@@ -1,10 +1,12 @@
 """Queue MCP calls for explicitly shared desktop endpoints."""
 
 import asyncio
+import re
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from hmac import compare_digest
 from secrets import token_urlsafe
+from unicodedata import combining, normalize
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
@@ -12,9 +14,13 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
 from core.database import get_db
-from core.util import decrypt_value, encrypt_value
+from core.util import decrypt_value, encrypt_value, validate_external_service_code
 from . import service
+from .administration_lock import lock_services
+from .assertions import service_can_edit
 from .desktop_relay_models import DesktopMcpRelay, DesktopMcpRequest
+from .models import Service
+from .naming import validate_custom_service_name
 from .schemas import McpConfig, ServiceCreate
 
 
@@ -24,9 +30,9 @@ POLL_SECONDS = 8
 MAX_REQUESTS = 16
 DESKTOP_HEADER = "X-Desktop-MCP-Token"
 SERVICE_HEADER = "X-Desktop-MCP-Service"
-SERVICE_CODE_PREFIX = "desk_"
 API_PATH = "/api/services/desktop-mcp"
 MCP_URL_PREFIX = f"http://127.0.0.1:8000{API_PATH}/"
+SERVICE_CODE_LENGTH = 100
 message_adapter = TypeAdapter(dict[str, JsonValue])
 
 
@@ -58,6 +64,10 @@ class Completion(BaseModel):
 
 
 class RelayUnavailable(Exception):
+    pass
+
+
+class RelayServiceCodeConflict(Exception):
     pass
 
 
@@ -93,36 +103,71 @@ async def _relay(
     return row
 
 
+def _service_code(label: str) -> str:
+    validate_custom_service_name(label)
+    name = "".join(char for char in normalize("NFKD", label) if not combining(char))
+    code = re.sub(r"[^A-Za-z0-9_-]+", "_", name.strip())[:SERVICE_CODE_LENGTH]
+    if code != label:
+        code = code.strip("_")
+    if not re.search(r"[A-Za-z0-9]", code) or not service_can_edit(code.lower()):
+        raise ValueError("Invalid desktop Service code")
+    validate_custom_service_name(code)
+    return validate_external_service_code(code, file_share=False)
+
+
 async def register(data: Registration, token: str) -> int:
     if not _valid_token(token):
         raise PermissionError
     db = get_db()
-    access = token_urlsafe(32)
+    code: str | None = None
+    desktop_digest = _digest(token)
+    url = f"{MCP_URL_PREFIX}{data.relay}/mcp"
+    legacy_code = f"desk_{data.relay.hex[:16]}"
     # An interrupted response can be retried with the same desktop-generated identity.
     try:
         async with db.begin_nested():
             existing = await db.get(DesktopMcpRelay, data.relay)
             if existing is not None:
-                if not compare_digest(existing.desktop_digest, _digest(token)):
+                if not compare_digest(existing.desktop_digest, desktop_digest):
                     raise PermissionError
-                return existing.service_id
-            record = await service.create_service(
-                ServiceCreate(
-                    code=f"{SERVICE_CODE_PREFIX}{data.relay.hex[:16]}",
-                    label=data.label,
-                    description="",
-                    mcp_config=McpConfig(
-                        type="http", url=f"{MCP_URL_PREFIX}{data.relay}/mcp",
-                        headers={SERVICE_HEADER: access},
+                await lock_services([existing.service_id], db=db)
+                record = await db.get(Service, existing.service_id)
+                if record is None:
+                    raise PermissionError
+                # Preserve the service identity and any code that now owns resource URIs.
+                if (record.code == legacy_code and service_can_edit(record)
+                        and record.mcp_config and record.mcp_config.get("url") == url
+                        and record.file_share_config is None and record.mail_config is None
+                        and record.messenger_config is None):
+                    try:
+                        code = _service_code(data.label)
+                    except ValueError:
+                        # A reserved or unsupported name must still allow the old relay to reconnect.
+                        return record.id
+                    record.code = code
+            else:
+                code = _service_code(data.label)
+                access = token_urlsafe(32)
+                record = await service.create_service(
+                    ServiceCreate(
+                        code=code,
+                        label=data.label,
+                        mcp_config=McpConfig(type="http", url=url, headers={SERVICE_HEADER: access}),
                     ),
-                ),
-                commit=False,
-            )
-            db.add(DesktopMcpRelay(id=data.relay, service_id=record.id,
-                                   desktop_digest=_digest(token), service_digest=_digest(access)))
-    except IntegrityError:
-        existing = await _relay(data.relay, token, desktop=True)
-        return existing.service_id
+                    commit=False,
+                )
+                db.add(DesktopMcpRelay(id=data.relay, service_id=record.id,
+                                       desktop_digest=desktop_digest, service_digest=_digest(access)))
+    except IntegrityError as exc:
+        existing = await db.get(DesktopMcpRelay, data.relay, populate_existing=True)
+        if existing is not None:
+            if not compare_digest(existing.desktop_digest, desktop_digest):
+                raise PermissionError from exc
+            # A concurrent registration won, or the legacy relay's preferred code is taken.
+            return existing.service_id
+        if code is not None and await db.scalar(select(Service.id).where(Service.code == code)) is not None:
+            raise RelayServiceCodeConflict(f"Service code {code!r} is already in use") from exc
+        raise
     await db.commit()
     return record.id
 

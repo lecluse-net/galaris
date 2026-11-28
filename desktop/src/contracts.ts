@@ -55,7 +55,7 @@ export interface LocalMcpState {
   scanning: boolean
   unreadable: number
   error: '' | 'mcpSignIn' | 'mcpPermission' | 'mcpSaveError' | 'mcpServerError' | 'mcpLimit'
-    | 'mcpLocalAuthRequired' | 'mcpLocalAccessDenied'
+    | 'mcpLocalAuthRequired' | 'mcpLocalAccessDenied' | 'mcpCodeConflict' | 'mcpInvalidName'
   entries: (LocalMcpSummary & {
     shared: boolean
     status: 'mcpPrivate' | 'mcpConnecting' | 'mcpOnline' | 'mcpOffline' | 'mcpRevoked' | 'mcpChanged' | 'mcpMissing'

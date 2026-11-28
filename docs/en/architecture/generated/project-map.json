@@ -18156,7 +18156,7 @@
         "declared_path": "/desktop-mcp/{identifier}/complete",
         "file": "back/app/services/desktop_relay_router.py",
         "handler": "complete_desktop_relay",
-        "line": 55,
+        "line": 57,
         "method": "POST",
         "module": "app.services"
       },
@@ -18165,7 +18165,7 @@
         "declared_path": "/desktop-mcp/{identifier}/poll",
         "file": "back/app/services/desktop_relay_router.py",
         "handler": "poll_desktop_relay",
-        "line": 42,
+        "line": 44,
         "method": "POST",
         "module": "app.services"
       },

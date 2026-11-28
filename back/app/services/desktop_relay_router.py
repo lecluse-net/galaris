@@ -32,8 +32,10 @@ async def register_desktop_relay(data: relay.Registration, request: Request) -> 
         service_id = await relay.register(data, request.headers.get(relay.DESKTOP_HEADER, ""))
     except PermissionError as exc:
         raise HTTPException(403, "Invalid desktop registration") from exc
+    except relay.RelayServiceCodeConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(422, "Invalid Service label") from exc
+        raise HTTPException(422, "Invalid desktop Service name") from exc
     return {"service_id": service_id}
 
 

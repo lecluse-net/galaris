@@ -1577,8 +1577,8 @@ No cyclic component detected.
 | GET | `/definitions/{process_id}` | `app.process` | `read_definition` | yes | `back/app/process/router.py:201` |
 | PUT | `/definitions/{process_id}` | `app.process` | `update_definition` | yes | `back/app/process/router.py:207` |
 | POST | `/desktop-mcp` | `app.services` | `register_desktop_relay` | yes | `back/app/services/desktop_relay_router.py:30` |
-| POST | `/desktop-mcp/{identifier}/complete` | `app.services` | `complete_desktop_relay` | no | `back/app/services/desktop_relay_router.py:55` |
-| POST | `/desktop-mcp/{identifier}/poll` | `app.services` | `poll_desktop_relay` | no | `back/app/services/desktop_relay_router.py:42` |
+| POST | `/desktop-mcp/{identifier}/complete` | `app.services` | `complete_desktop_relay` | no | `back/app/services/desktop_relay_router.py:57` |
+| POST | `/desktop-mcp/{identifier}/poll` | `app.services` | `poll_desktop_relay` | no | `back/app/services/desktop_relay_router.py:44` |
 | POST | `/documents` | `app.document` | `create_managed_document` | yes | `back/app/document/router.py:246` |
 | GET | `/documents/folder-collections` | `app.document` | `read_folder_collection` | yes | `back/app/document/router.py:105` |
 | GET | `/documents/folder-collections/{folder_id}` | `app.document` | `read_folder_collection` | yes | `back/app/document/router.py:105` |

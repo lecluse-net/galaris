@@ -14,6 +14,12 @@ const digestPattern = /^[0-9a-f]{64}$/
 const maxShared = 8
 const maxImports = 16
 const maxMessage = 1024 * 1024
+const registrationErrors: Partial<Record<number, LocalMcpState['error']>> = {
+  401: 'mcpSignIn',
+  403: 'mcpPermission',
+  409: 'mcpCodeConflict',
+  422: 'mcpInvalidName',
+}
 type SavedShare = { relay: string; token: string; fingerprint: string; enabled: boolean; summary: LocalMcpSummary }
 type Preferences = { imported: string[]; servers: Record<string, Record<string, SavedShare>> }
 type Link = { abort: AbortController; status: LocalMcpState['entries'][number]['status'] }
@@ -225,7 +231,7 @@ export class DesktopMcpRelay {
         await response.body?.cancel()
         if (this.server !== server) return
         if (!response.ok) {
-          this.error = response.status === 401 ? 'mcpSignIn' : response.status === 403 ? 'mcpPermission' : 'mcpServerError'
+          this.error = registrationErrors[response.status] ?? 'mcpServerError'
           this.publish()
           return
         }

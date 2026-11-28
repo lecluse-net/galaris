@@ -44,6 +44,14 @@ nom détecté. Dans **Services & connexions**, créer ou choisir une Connexion p
 l’agent, tester la découverte et régler les permissions des fonctions. Pour les
 utiliser dans le Chat, autoriser aussi les outils voulus dans **Outils en conversation**.
 
+Le code du Service reprend le nom affiché dans **MCP locaux**. Par exemple, `inventaire`
+expose la fonction `stock` sous `inventaire_stock`. Les espaces et les caractères incompatibles
+sont adaptés au format des noms d’outils. Si le code est déjà pris, choisir un autre nom dans la
+configuration locale. Pour un ancien Service MCP au code `desk_…`, désactiver puis réactiver le
+partage pour renommer sur place le Service avec ses connexions et permissions de fonction. Les
+prochains appels utilisent le nouveau code. Si le nom est réservé ou déjà pris, le relais reste
+utilisable avec son ancien code.
+
 Les outils du MCP s’exécutent avec les droits de l’application locale. Le relais
 refuse les lectures directes de ressources `file://` sur le poste.
 

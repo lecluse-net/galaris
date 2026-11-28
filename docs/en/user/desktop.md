@@ -44,6 +44,14 @@ discovered name. In **Services & connections**, create or select a Connection
 for an agent, test discovery, and set function permissions. For use in Chat,
 also enable the selected tools in **Conversation tools**.
 
+The Service code uses the name shown in **Local MCP**. For example, `inventory` exposes
+the `stock` function as `inventory_stock`. Spaces and unsupported characters are adapted
+to the tool naming format. If another Service uses the code, choose another name in the
+local configuration. For an older MCP Service with a `desk_…` code, turn sharing off and
+back on to rename the Service in place with its connections and function permissions. New
+calls use the new code.
+If the name is reserved or already in use, the relay remains available under its old code.
+
 MCP tools run with the local application's permissions. The relay rejects direct
 reads of `file://` resources on the device.
 
