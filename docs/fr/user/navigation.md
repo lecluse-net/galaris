@@ -357,6 +357,11 @@ un autre responsable, **Consulter la connexion** ouvre une fiche en lecture seul
 l’agent, le service et l’état. Les paramètres et les actions de gestion sont réservés au
 périmètre de gestion.
 
+Les connexions Console que vous gérez signalent dans la liste un `galaris-exec` absent
+ou à mettre à jour, ainsi qu’un éditeur de code distant dont l’accès n’a pas été configuré.
+Si la vérification SSH échoue, `galaris-exec` apparaît comme non vérifié. Ouvrez la
+connexion pour tester SSH, installer ou mettre à jour `galaris-exec`, ou déployer l’éditeur.
+
 Dans **Services**, **Services internes à Galaris** regroupe les définitions intégrées protégées par le
 logiciel. Les Services créés ou importés restent dans **Services personnalisés**, y compris
 lorsqu’ils utilisent un bridge dédié comme Nextcloud ou AFFiNE. Le nom du bridge ne

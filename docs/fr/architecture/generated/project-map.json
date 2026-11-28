@@ -17634,7 +17634,7 @@
         "declared_path": "/console/connections/{connection_id}/generate-key",
         "file": "back/app/console/router.py",
         "handler": "generate_connection_key",
-        "line": 86,
+        "line": 87,
         "method": "POST",
         "module": "app.console"
       },
@@ -17643,7 +17643,7 @@
         "declared_path": "/console/connections/{connection_id}/install-editor",
         "file": "back/app/console/router.py",
         "handler": "install_connection_code_editor",
-        "line": 150,
+        "line": 161,
         "method": "POST",
         "module": "app.console"
       },
@@ -17652,8 +17652,17 @@
         "declared_path": "/console/connections/{connection_id}/install-helper",
         "file": "back/app/console/router.py",
         "handler": "install_connection_galaris_exec",
-        "line": 115,
+        "line": 126,
         "method": "POST",
+        "module": "app.console"
+      },
+      {
+        "authorized": true,
+        "declared_path": "/console/connections/{connection_id}/software",
+        "file": "back/app/console/router.py",
+        "handler": "connection_software",
+        "line": 113,
+        "method": "GET",
         "module": "app.console"
       },
       {
@@ -17661,7 +17670,7 @@
         "declared_path": "/console/connections/{connection_id}/test",
         "file": "back/app/console/router.py",
         "handler": "test_connection",
-        "line": 97,
+        "line": 98,
         "method": "POST",
         "module": "app.console"
       },
@@ -17670,7 +17679,7 @@
         "declared_path": "/console/embedded/provision",
         "file": "back/app/console/router.py",
         "handler": "provision_embedded",
-        "line": 133,
+        "line": 144,
         "method": "POST",
         "module": "app.console"
       },
@@ -17679,7 +17688,7 @@
         "declared_path": "/console/executor/action",
         "file": "back/app/console/router.py",
         "handler": "executor_action",
-        "line": 192,
+        "line": 203,
         "method": "POST",
         "module": "app.console"
       },
@@ -17688,7 +17697,7 @@
         "declared_path": "/console/executor/availability",
         "file": "back/app/console/router.py",
         "handler": "executor_availability",
-        "line": 175,
+        "line": 186,
         "method": "GET",
         "module": "app.console"
       },
@@ -17697,7 +17706,7 @@
         "declared_path": "/console/executor/status",
         "file": "back/app/console/router.py",
         "handler": "executor_status",
-        "line": 181,
+        "line": 192,
         "method": "GET",
         "module": "app.console"
       },
@@ -17706,7 +17715,7 @@
         "declared_path": "/console/host-key/scan",
         "file": "back/app/console/router.py",
         "handler": "scan_host_key",
-        "line": 67,
+        "line": 68,
         "method": "POST",
         "module": "app.console"
       },
@@ -23647,7 +23656,8 @@
       },
       {
         "files": [
-          "front/app/connection/components/ConnectionForm.vue"
+          "front/app/connection/components/ConnectionForm.vue",
+          "front/app/connection/components/ConsoleSoftwareBadges.vue"
         ],
         "source": "app/connection",
         "target": "app/console"
@@ -23709,6 +23719,7 @@
           "front/app/connection/components/ConnectionForm.vue",
           "front/app/connection/components/ConnectionList.vue",
           "front/app/connection/components/ConnectionTestButton.vue",
+          "front/app/connection/components/ConsoleSoftwareBadges.vue",
           "front/app/connection/components/FunctionPolicyToggle.vue",
           "front/app/connection/components/MailInboundJournal.vue",
           "front/app/connection/components/PermissionToolBrowser.vue",

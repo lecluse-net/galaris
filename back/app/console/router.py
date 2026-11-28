@@ -11,7 +11,7 @@ from app.connection import connection_service
 from app.services import service
 from core.authorize import Privileges, authorize
 
-from .connection_service import is_embedded_executor_in_use, resolve_connection
+from .connection_service import is_embedded_executor_in_use, read_console_software, resolve_connection
 from .helper_service import install_connection_helper
 from .editor_service import install_connection_editor
 from .keys import generate_ed25519_keypair
@@ -19,6 +19,7 @@ from .manager import embedded_executor_manager
 from .provisioning import provision_embedded_console
 from .schemas import (
     ConsoleConnectionTest,
+    ConsoleSoftwareStatus,
     ConsoleHelperInstallResult,
     ConsoleEditorInstallResult,
     EmbeddedProvisionRequest,
@@ -105,6 +106,16 @@ async def test_connection(connection_id: int) -> ConsoleConnectionTest:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return ConsoleConnectionTest(connection_id=connection_id, status=result)
+
+
+@router.get("/connections/{connection_id}/software", response_model=ConsoleSoftwareStatus)
+@authorize(privileges=[Privileges.CONNECTION_ACCESS, Privileges.CONNECTION_EDIT])
+async def connection_software(connection_id: int) -> ConsoleSoftwareStatus:
+    connection = await _managed_connection(connection_id)
+    try:
+        return await read_console_software(connection)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Connection is not an SSH console") from exc
 
 
 @router.post(

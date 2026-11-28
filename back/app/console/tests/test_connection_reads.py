@@ -3,15 +3,21 @@
 from contextlib import asynccontextmanager
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+from fastapi import HTTPException
 import pytest
 from sqlalchemy import event, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent import AgentManagementScope
 from app.agent.models import Agent, Title
 from app.connection import Connection, connection_service
 from app.connection.models import ConnectionParam
 from app.console.connection_service import is_embedded_executor_in_use, resolve_ssh_connection
+from app.console import router as console_router
+from app.console.ssh_client import SshExecutionTransport
 from app.file_share.browser import browser_context
 from app.file_share.resource_service import list_schemes
 from app.services.models import Service
@@ -53,6 +59,55 @@ async def owners(db, count=2, driver="internal"):
     db.add_all(agents)
     await db.flush()
     return agents
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("host", "version", "editor", "expected"), [
+    ("ssh.example.test", None, False, "missing"),
+    ("ssh.example.test", "1", False, "outdated"),
+    ("ssh.example.test", "2", True, "current"),
+    ("ssh.example.test", "timeout", False, "unknown"),
+    ("ssh-executor", "2", False, "current"),
+])
+async def test_connection_software_reads_only_managed_console_targets(db, monkeypatch, host, version, editor, expected):
+    owner, peer = await owners(db)
+    tool = await db.scalar(select(Service).where(Service.code == "console"))
+    if editor:
+        tool.global_params = {"code_runtime_token": {
+            "value": get_encryption_service().encrypt("synthetic-editor-secret"), "forced": True,
+        }}
+    connection = Connection(service_id=tool.id, agent_id=owner.id, active=False)
+    db.add(connection)
+    await db.flush()
+    params = {"host": host, "username": "synthetic", "private_key": "synthetic-key", "known_host_key": "synthetic-host-key"}
+    if editor:
+        params["code_runtime_port"] = "32123"
+    await connection_service.set_params_bulk(connection.id, params)
+
+    async def simple(_transport, command):
+        if version == "timeout":
+            raise TimeoutError
+        if command.startswith("printf"):
+            return SimpleNamespace(exit_status=0, stdout="/home/synthetic")
+        if command.startswith("command -v"):
+            return SimpleNamespace(exit_status=1, stdout="")
+        if command.startswith("test -x"):
+            return SimpleNamespace(exit_status=int(version is None), stdout="")
+        assert command.endswith(" --version")
+        return SimpleNamespace(exit_status=0, stdout=f"galaris-exec {version}")
+
+    probe = AsyncMock(side_effect=simple)
+    monkeypatch.setattr(SshExecutionTransport, "_simple", lambda transport, command: probe(transport, command))
+    scope = AsyncMock(return_value=AgentManagementScope(7, frozenset({peer.id})))
+    monkeypatch.setattr(console_router, "current_management_scope", scope)
+    with pytest.raises(HTTPException) as denied:
+        await console_router.connection_software(connection.id)
+    assert denied.value.status_code == 404
+    probe.assert_not_awaited()
+
+    scope.return_value = AgentManagementScope(7, frozenset({owner.id}))
+    status = await console_router.connection_software(connection.id)
+    assert status.model_dump() == {"helper": expected, "editor_configured": editor or host == "ssh-executor"}
 
 
 @pytest.mark.asyncio

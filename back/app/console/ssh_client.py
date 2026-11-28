@@ -243,8 +243,12 @@ class SshExecutionTransport:
     async def _has_helper(self) -> bool:
         return await self._working_helper() is not None
 
+    async def helper_version(self) -> str | None:
+        await self._working_helper()
+        return self._helper_version
+
     async def supports_recovery(self) -> bool:
-        return await self._working_helper() is not None and self._helper_version == "2"
+        return await self.helper_version() == "2"
 
     async def install_helper(self, payload: bytes, *, expected_version: str) -> str:
         """Atomically install and verify the user-scoped enhanced-console helper."""

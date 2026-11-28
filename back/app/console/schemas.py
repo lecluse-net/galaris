@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -12,6 +12,11 @@ from .contracts import ConsoleStatus
 class ConsoleConnectionTest(BaseModel):
     connection_id: int
     status: ConsoleStatus
+
+
+class ConsoleSoftwareStatus(BaseModel):
+    helper: Literal["current", "outdated", "missing", "unknown"] = "unknown"
+    editor_configured: bool | None = None
 
 
 class ConsoleHelperInstallResult(BaseModel):

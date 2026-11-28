@@ -9,6 +9,8 @@ for (const active of [true, false]) {
     let failSave = true
     let generated = false
     let tests = 0
+    let editorConfigured = false
+    const helper = active ? 'missing' : 'outdated'
     await jsonRoute(page, '**/api/agents?*', [{ id: 7, first_name: 'Alice', last_name: 'Example', agent_driver: 'internal' }])
     const tools = [{ id: 8, code: 'console', label: 'Console', can_disable: true, can_edit: false,
       connection_schema: { params: { host: { type: 'string' }, known_host_key: { type: 'password' },
@@ -47,8 +49,14 @@ for (const active of [true, false]) {
         reachable: true, authenticated, host_key_verified: authenticated, home_writable: true, sftp_available: true, mode: 'standard',
       } } })
     })
-    await jsonRoute(page, '**/api/console/connections/42/install-editor', {
-      connection_id: 42, port: 32123, version: '4.141.0', ready: true, already_installed: false,
+    await page.route('**/api/console/connections/42/software', route => route.fulfill({
+      json: { helper, editor_configured: editorConfigured },
+    }))
+    await page.route('**/api/console/connections/42/install-editor', route => {
+      editorConfigured = true
+      return route.fulfill({ json: {
+        connection_id: 42, port: 32123, version: '4.141.0', ready: true, already_installed: false,
+      } })
     })
     await mount(page, 'app/connection/components/ConnectionList.vue', {
       shell: true, dark: !active,
@@ -56,6 +64,10 @@ for (const active of [true, false]) {
     })
     if (!active) await page.locator('.q-drawer__backdrop').click({ position: { x: 380, y: 200 } })
     await page.getByRole('button', { name: 'All', exact: true }).click()
+    const helperWarning = page.getByText(active ? 'galaris-exec not installed' : 'galaris-exec needs an update', { exact: true })
+    const editorWarning = page.getByText('Remote code editor not deployed', { exact: true })
+    await expect(helperWarning).toBeVisible()
+    await expect(editorWarning).toBeVisible()
     for (const action of ['Generate key', 'Test', 'Deploy code editor']) {
       await page.getByRole('button', { name: 'Edit', exact: true }).click()
       const form = page.getByRole('dialog').first()
@@ -84,6 +96,8 @@ for (const active of [true, false]) {
       await form.getByRole('button', { name: 'Cancel', exact: true }).click()
       await expect(page.getByRole('dialog')).toHaveCount(0)
     }
+    await expect(helperWarning).toBeVisible()
+    await expect(editorWarning).toHaveCount(0)
     await page.getByRole('button', { name: 'Edit', exact: true }).click()
     await expect(page.getByRole('switch', { name: 'Active connection', exact: true })).toHaveAttribute('aria-checked', String(active))
     expect(connection.active).toBe(active)

@@ -328,6 +328,11 @@ the matching connections. For a teammate’s agent managed by someone else, **Vi
 opens a read-only view with the agent, service and status. Parameters and management actions
 require management access.
 
+In the list, Console connections you manage flag a missing or outdated `galaris-exec`
+and remote code editor access that has not been configured. If the SSH check fails,
+`galaris-exec` appears as unverified. Open the connection to test SSH, install or update
+`galaris-exec`, or deploy the editor.
+
 Under **Services**, **Galaris built-in services** groups integrated definitions protected by the
 software. Created or imported Services remain under **Custom services**, including those
 using a dedicated bridge such as Nextcloud or AFFiNE. A bridge name does not determine

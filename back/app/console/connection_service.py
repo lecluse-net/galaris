@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
+import asyncssh
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import select
 
@@ -11,10 +13,15 @@ from app.agent import Agent, list_driver_specs
 from app.connection import Connection
 from app.connection import connection_service
 from app.services import service
-from core.database import get_db
+from core.database import get_db, release_db_transaction
 from core.i18n import render_prompt, tr
 
 from .contracts import SshConnectionConfig
+from .schemas import ConsoleSoftwareStatus
+from .ssh_client import SshExecutionTransport
+
+
+_software_probes = asyncio.Semaphore(4)
 
 
 async def _message(key: str, **values: Any) -> str:
@@ -44,7 +51,7 @@ def _bounded_number(
     return value
 
 
-async def _config_from_connection(connection: Connection) -> SshConnectionConfig:
+async def _console_params(connection: Connection) -> dict[str, Any]:
     tool = await service.get_service_by_id(connection.service_id)
     if tool is None or tool.code != "console":
         raise ValueError("Connection is not an SSH console connection")
@@ -52,9 +59,17 @@ async def _config_from_connection(connection: Connection) -> SshConnectionConfig
         connection,
         decrypt_passwords=True,
     )
+    return params
+
+
+async def _config_from_connection(connection: Connection) -> SshConnectionConfig:
+    return await _config_from_params(connection.id, await _console_params(connection))
+
+
+async def _config_from_params(connection_id: int, params: dict[str, Any]) -> SshConnectionConfig:
     try:
         return SshConnectionConfig(
-            connection_id=connection.id,
+            connection_id=connection_id,
             host=_required(params, "host"),
             port=int(_bounded_number(params, "port", 22, 1, 65535)),
             username=_required(params, "username"),
@@ -82,6 +97,34 @@ async def _config_from_connection(connection: Connection) -> SshConnectionConfig
         raise ValueError(
             await _message("invalid_parameter", parameter="configuration", value=exc)
         ) from exc
+
+
+async def read_console_software(connection: Connection) -> ConsoleSoftwareStatus:
+    """Read effective editor configuration and probe the SSH helper without writing remotely."""
+    params = await _console_params(connection)
+    host = str(params.get("host") or "").strip()
+    result = ConsoleSoftwareStatus()
+    if host:
+        result.editor_configured = host == "ssh-executor" or bool(
+            params.get("code_runtime_port") and params.get("code_runtime_token")
+        )
+    try:
+        config = await _config_from_params(connection.id, params)
+        await release_db_transaction()
+        async with asyncio.timeout(12), _software_probes:
+            transport = SshExecutionTransport(config)
+            try:
+                if await transport.supports_recovery():
+                    result.helper = "current"
+                elif await transport.helper_version():
+                    result.helper = "outdated"
+                else:
+                    result.helper = "missing"
+            finally:
+                await transport.close()
+    except (ValueError, OSError, asyncssh.Error, RuntimeError):
+        pass
+    return result
 
 
 async def resolve_connection(connection_id: int) -> SshConnectionConfig:

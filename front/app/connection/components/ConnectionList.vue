@@ -97,6 +97,8 @@
           {{ getToolLabel(props.row.service_id) }}
           <SystemServiceIcon v-if="isSystemTool(props.row.service_id)" class="q-ml-xs" />
           <ServiceOriginBadge :tool="serviceStore.services.find(tool => tool.id === props.row.service_id)" class="q-ml-sm" />
+          <ConsoleSoftwareBadges v-if="canInspectConsoleSoftware(props.row)" :connection="props.row"
+            :revision="consoleSoftwareRevisions[props.row.id]" />
         </q-td>
       </template>
       <template v-slot:body-cell-active="props">
@@ -175,6 +177,8 @@
                 />
               </div>
 
+              <ConsoleSoftwareBadges v-if="canInspectConsoleSoftware(props.row)" :connection="props.row"
+                :revision="consoleSoftwareRevisions[props.row.id]" class="q-mt-xs" />
               <div
                 v-if="hasVisibleParams(props.row.id, props.row.service_id)"
                 class="config-table full-width q-mt-sm"
@@ -280,6 +284,7 @@
               :default-agent-id="managedFilterAgent"
               :default-tool-id="filterTool"
               :persist-for-action="persistForAction"
+              :on-console-software-changed="refreshConsoleSoftware"
               :footer-target="connectionFooter"
               @submit="onSubmit"
               @configured="onEmbeddedConfigured"
@@ -324,6 +329,7 @@ import { AgentSelect, getAgentSelection, type AgentSelectionOption } from '@/app
 import ConnectionForm from './ConnectionForm.vue'
 import ConnectionTestButton from './ConnectionTestButton.vue'
 import ConnectionPermissions from './ConnectionPermissions.vue'
+import ConsoleSoftwareBadges from './ConsoleSoftwareBadges.vue'
 import { SystemServiceIcon, ServiceIdentityIcon, ServiceFilterSelect, ServiceOriginBadge, type Service } from '@/app/services'
 import { useI18n } from 'vue-i18n'
 import { connectionParamLabel, connectionParamOptions, toolMessageKey } from '@/app/services/facade'
@@ -386,6 +392,7 @@ const canViewPermissions = computed(() => privilegeStore.hasAnyPrivilege([
 ]))
 const refreshNotice = ref('')
 const refreshFailed = ref(false)
+const consoleSoftwareRevisions = reactive<Record<number, number>>({})
 
 const showDialog = ref(Boolean(props.previewConnectionId))
 const previewLoading = ref(Boolean(props.previewConnectionId))
@@ -449,6 +456,14 @@ const pagination = ref({
 const isEdit = computed(() => !!currentConnection.value || Boolean(props.previewConnectionId))
 const agentsById = computed(() => new Map(agentOptionsData.value.map(agent => [agent.id, agent])))
 const toolsById = computed(() => new Map(serviceStore.services.map(tool => [tool.id, tool])))
+
+function canInspectConsoleSoftware(connection: Connection): boolean {
+  return canTestConnection(connection) && toolsById.value.get(connection.service_id)?.code === 'console'
+}
+
+function refreshConsoleSoftware(connectionId: number): void {
+  consoleSoftwareRevisions[connectionId] = (consoleSoftwareRevisions[connectionId] ?? 0) + 1
+}
 
 const managedFilterAgent = computed(() => filterAgent.value !== null && agentsById.value.has(filterAgent.value)
   ? filterAgent.value : null)

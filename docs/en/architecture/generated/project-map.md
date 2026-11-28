@@ -17,7 +17,7 @@ tests remain authoritative for behavior.
 - 30 directly bidirectional domain pairs;
 - 1 strongly connected components;
 - 0 directly bidirectional frontend pairs;
-- 869 detected HTTP/WebSocket handlers;
+- 870 detected HTTP/WebSocket handlers;
 - 223 detected SQLAlchemy tables;
 - 290 detected native MCP tools;
 - 61 detected Vue pages.
@@ -855,12 +855,12 @@ tests remain authoritative for behavior.
 | `app/chat` | `core/websocket` | `front/app/chat/components/AgentExecutionTrace.vue`, `front/app/chat/components/AgentTasksPanel.vue`, `front/app/chat/components/ConversationDocumentsPanel.vue`, `front/app/chat/components/ConversationProcessesPanel.vue`, `front/app/chat/components/DocumentConversationPanel.vue`, `front/app/chat/pages/index.vue`, `front/app/chat/stores/chat.ts`, `front/app/chat/stores/inbox.ts`, `front/app/chat/useDeepConversation.ts`, `front/app/chat/useMessagePreviewFreshness.ts` |
 | `app/connection` | `app/agent` | `front/app/connection/components/ActionAuthorizations.vue`, `front/app/connection/components/AuthorizationManager.vue`, `front/app/connection/components/ConnectionForm.vue`, `front/app/connection/components/ConnectionList.vue`, `front/app/connection/components/MailInboundJournal.vue`, `front/app/connection/components/RuntimePermissions.vue`, `front/app/connection/index.ts`, `front/app/connection/pages/mail.vue`, `front/app/connection/pages/permissions.vue`, `front/app/connection/services/permissionDashboardSources.ts` |
 | `app/connection` | `app/calendar` | `front/app/connection/pages/calendars.vue`, `front/app/connection/services/calendarService.ts` |
-| `app/connection` | `app/console` | `front/app/connection/components/ConnectionForm.vue` |
+| `app/connection` | `app/console` | `front/app/connection/components/ConnectionForm.vue`, `front/app/connection/components/ConsoleSoftwareBadges.vue` |
 | `app/connection` | `app/services` | `front/app/connection/components/AuthorizationManager.vue`, `front/app/connection/components/ConnectionForm.vue`, `front/app/connection/components/ConnectionList.vue`, `front/app/connection/services/connectionService.ts` |
 | `app/connection` | `core/api` | `front/app/connection/availability.ts`, `front/app/connection/components/McpOAuthConnection.vue`, `front/app/connection/pages/oauth-callback.vue`, `front/app/connection/pages/permissions.vue`, `front/app/connection/services/connectionService.ts`, `front/app/connection/services/mailService.ts`, `front/app/connection/services/mcpOAuthService.ts`, `front/app/connection/services/permissionDashboardSources.ts`, `front/app/connection/services/permissionService.ts`, `front/app/connection/stores/connectionStore.ts` |
 | `app/connection` | `core/authorize` | `front/app/connection/availability.ts`, `front/app/connection/components/ActionAuthorizations.vue`, `front/app/connection/components/AuthorizationManager.vue`, `front/app/connection/components/ConnectionForm.vue`, `front/app/connection/components/ConnectionList.vue`, `front/app/connection/components/MailInboundJournal.vue`, `front/app/connection/components/PermissionDashboardPanel.vue`, `front/app/connection/components/RuntimePermissions.vue`, `front/app/connection/navigation.ts`, `front/app/connection/pages/mail.vue`, `front/app/connection/services/permissionDashboardSources.ts` |
 | `app/connection` | `core/navigation` | `front/app/connection/navigation.ts`, `front/app/connection/pages/mail.vue` |
-| `app/connection` | `core/util` | `front/app/connection/components/ActionAuthorizations.vue`, `front/app/connection/components/ConnectionForm.vue`, `front/app/connection/components/ConnectionList.vue`, `front/app/connection/components/ConnectionTestButton.vue`, `front/app/connection/components/FunctionPolicyToggle.vue`, `front/app/connection/components/MailInboundJournal.vue`, `front/app/connection/components/PermissionToolBrowser.vue`, `front/app/connection/components/RuntimePermissions.vue`, `front/app/connection/index.ts`, `front/app/connection/pages/mail.vue`, `front/app/connection/pages/permissions.vue`, `front/app/connection/permissionPresentation.ts`, `front/app/connection/stores/connectionStore.ts` |
+| `app/connection` | `core/util` | `front/app/connection/components/ActionAuthorizations.vue`, `front/app/connection/components/ConnectionForm.vue`, `front/app/connection/components/ConnectionList.vue`, `front/app/connection/components/ConnectionTestButton.vue`, `front/app/connection/components/ConsoleSoftwareBadges.vue`, `front/app/connection/components/FunctionPolicyToggle.vue`, `front/app/connection/components/MailInboundJournal.vue`, `front/app/connection/components/PermissionToolBrowser.vue`, `front/app/connection/components/RuntimePermissions.vue`, `front/app/connection/index.ts`, `front/app/connection/pages/mail.vue`, `front/app/connection/pages/permissions.vue`, `front/app/connection/permissionPresentation.ts`, `front/app/connection/stores/connectionStore.ts` |
 | `app/console` | `core/api` | `front/app/console/navigation.ts`, `front/app/console/services/consoleService.ts`, `front/app/console/stores/consoleStore.ts` |
 | `app/console` | `core/authorize` | `front/app/console/navigation.ts`, `front/app/console/pages/executor.vue` |
 | `app/console` | `core/navigation` | `front/app/console/navigation.ts`, `front/app/console/pages/executor.vue` |
@@ -1519,15 +1519,16 @@ No cyclic component detected.
 | PATCH | `/connections/{connection_id}/params/{param_name}` | `app.connection` | `update_connection_param` | yes | `back/app/connection/router.py:632` |
 | POST | `/connections/{connection_id}/test` | `app.connection` | `test_connection` | yes | `back/app/connection/router.py:746` |
 | PUT | `/connections/{connection_id}/voice-auto-answer` | `app.connection` | `update_voice_auto_answer` | yes | `back/app/connection/router.py:521` |
-| POST | `/console/connections/{connection_id}/generate-key` | `app.console` | `generate_connection_key` | yes | `back/app/console/router.py:86` |
-| POST | `/console/connections/{connection_id}/install-editor` | `app.console` | `install_connection_code_editor` | yes | `back/app/console/router.py:150` |
-| POST | `/console/connections/{connection_id}/install-helper` | `app.console` | `install_connection_galaris_exec` | yes | `back/app/console/router.py:115` |
-| POST | `/console/connections/{connection_id}/test` | `app.console` | `test_connection` | yes | `back/app/console/router.py:97` |
-| POST | `/console/embedded/provision` | `app.console` | `provision_embedded` | yes | `back/app/console/router.py:133` |
-| POST | `/console/executor/action` | `app.console` | `executor_action` | yes | `back/app/console/router.py:192` |
-| GET | `/console/executor/availability` | `app.console` | `executor_availability` | yes | `back/app/console/router.py:175` |
-| GET | `/console/executor/status` | `app.console` | `executor_status` | yes | `back/app/console/router.py:181` |
-| POST | `/console/host-key/scan` | `app.console` | `scan_host_key` | yes | `back/app/console/router.py:67` |
+| POST | `/console/connections/{connection_id}/generate-key` | `app.console` | `generate_connection_key` | yes | `back/app/console/router.py:87` |
+| POST | `/console/connections/{connection_id}/install-editor` | `app.console` | `install_connection_code_editor` | yes | `back/app/console/router.py:161` |
+| POST | `/console/connections/{connection_id}/install-helper` | `app.console` | `install_connection_galaris_exec` | yes | `back/app/console/router.py:126` |
+| GET | `/console/connections/{connection_id}/software` | `app.console` | `connection_software` | yes | `back/app/console/router.py:113` |
+| POST | `/console/connections/{connection_id}/test` | `app.console` | `test_connection` | yes | `back/app/console/router.py:98` |
+| POST | `/console/embedded/provision` | `app.console` | `provision_embedded` | yes | `back/app/console/router.py:144` |
+| POST | `/console/executor/action` | `app.console` | `executor_action` | yes | `back/app/console/router.py:203` |
+| GET | `/console/executor/availability` | `app.console` | `executor_availability` | yes | `back/app/console/router.py:186` |
+| GET | `/console/executor/status` | `app.console` | `executor_status` | yes | `back/app/console/router.py:192` |
+| POST | `/console/host-key/scan` | `app.console` | `scan_host_key` | yes | `back/app/console/router.py:68` |
 | GET | `/contacts` | `app.contact` | `read_contacts` | yes | `back/app/contact/router.py:67` |
 | POST | `/contacts` | `app.contact` | `create_contact` | yes | `back/app/contact/router.py:84` |
 | GET | `/contacts/defaults` | `app.contact` | `read_contact_defaults` | yes | `back/app/contact/router.py:36` |

@@ -89,6 +89,11 @@ export interface ConsoleConnectionTestResult {
   status: ConsoleConnectionStatus
 }
 
+export interface ConsoleSoftwareStatus {
+  helper: 'current' | 'outdated' | 'missing' | 'unknown'
+  editor_configured: boolean | null
+}
+
 export interface ConsoleHelperInstallResult {
   connection_id: number
   path: string
@@ -125,6 +130,9 @@ export const consoleService = {
   },
   testConnection(connectionId: number): Promise<AxiosResponse<ConsoleConnectionTestResult>> {
     return api.post(`/console/connections/${connectionId}/test`)
+  },
+  softwareStatus(connectionId: number, signal: AbortSignal): Promise<AxiosResponse<ConsoleSoftwareStatus>> {
+    return api.get(`/console/connections/${connectionId}/software`, { signal })
   },
   installHelper(connectionId: number): Promise<AxiosResponse<ConsoleHelperInstallResult>> {
     return api.post(`/console/connections/${connectionId}/install-helper`)

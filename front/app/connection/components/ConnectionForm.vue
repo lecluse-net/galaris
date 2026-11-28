@@ -489,6 +489,7 @@ const props = defineProps<{
   defaultToolId?: number | null
   footerTarget?: HTMLElement | null
   persistForAction?: (payload: ConnectionSubmitPayload) => Promise<ConnectionActionResult>
+  onConsoleSoftwareChanged?: (connectionId: number) => void
 }>()
 
 const emit = defineEmits<{
@@ -1020,9 +1021,12 @@ async function testMail(): Promise<void> {
 
 async function installHelper(): Promise<void> {
   if (!form.value.id || !canInstallHelper.value) return
+  const context = consoleContext
   consoleAction.value = 'install'
   try {
     const { data } = await consoleService.installHelper(form.value.id)
+    props.onConsoleSoftwareChanged?.(data.connection_id)
+    if (context !== consoleContext || form.value.id !== data.connection_id) return
     consoleTestStatus.value = data.status
     consoleTestResult.value = JSON.stringify(data, null, 2)
     showConsoleTestResult.value = true
@@ -1031,14 +1035,15 @@ async function installHelper(): Promise<void> {
       message: t('connection.console.helperInstalled', { version: data.version }),
     })
   } catch (error) {
-    $q.notify({
+    if (context === consoleContext) $q.notify({
       type: 'negative',
       message: `${t('connection.console.helperInstallError')}: ${consoleErrorMessage(error)}`,
     })
-  } finally { consoleAction.value = null }
+  } finally { if (context === consoleContext) consoleAction.value = null }
 }
 
-const editorRuntimeConfigured = computed(() => Boolean(effectiveParamValue('code_runtime_port')))
+const editorRuntimeConfigured = computed(() => Boolean(effectiveParamValue('code_runtime_port'))
+  && hasConsoleCredential('code_runtime_token'))
 
 async function installEditor(): Promise<void> {
   if (!canEdit.value || consoleAction.value !== null) return
@@ -1051,6 +1056,7 @@ async function installEditor(): Promise<void> {
   try {
     const connection = await persistConsoleDraft()
     const { data } = await consoleService.installEditor(connection.id)
+    props.onConsoleSoftwareChanged?.(data.connection_id)
     if (context !== consoleContext || form.value.id !== data.connection_id) return
     paramValues.value.code_runtime_port = String(data.port)
     paramValues.value.code_runtime_token = ''
