@@ -1,5 +1,6 @@
 """Run-owned business data, file links and atomic execution receipts."""
 
+from collections.abc import Iterable
 from copy import deepcopy
 import hashlib
 import json
@@ -14,7 +15,7 @@ from core.params import runtime_settings
 from core.storage import DiskFileDriver, StoredFile, ensure_disk_identity, file_key, fingerprint, register_file, retire_file_reference
 from core.util import complete_io
 
-from .models import ProcessRun, ProcessRunFile
+from .models import ProcessNodeRun, ProcessRun, ProcessRunFile, ProcessVariableChange
 from .process_service import TERMINAL_STATUSES
 
 
@@ -73,6 +74,56 @@ async def read_run_workspace(run_id: UUID) -> tuple[dict[str, Any], list[dict[st
     return deepcopy(run.data), await run_files(run_id)
 
 
+def with_data_reads(context: dict[str, Any], reader: UUID, writers: dict[str, str],
+                    names: Iterable[str]) -> dict[str, Any]:
+    own = str(reader)
+    sources = {writers[name] for name in names if name in writers and writers[name] != own}
+    if not sources:
+        return context
+    return {**context, "data_predecessors": sorted(sources | set(context.get("data_predecessors", [])))}
+
+
+def _scope_writer(writers: dict[str, str] | None, name: str, context: dict[str, Any]) -> None:
+    if writers is not None:
+        source: str | None = context.get("scoped_data_writers", {}).get(name)
+        if source is None:
+            writers.pop(name, None)
+        else:
+            writers[name] = source
+
+
+async def occurrence_workspace(data: dict[str, Any], occurrence: ProcessNodeRun, *,
+                               writers: dict[str, str] | None = None) -> dict[str, Any]:
+    items: dict[str, Any] = occurrence.context.get("foreach_items", {})
+    values = {**data, **items}
+    if writers is not None:
+        for name in items:
+            writers.pop(name, None)
+    scopes: dict[str, str] = occurrence.context.get("scoped_outputs", {})
+    for name, identity in scopes.items():
+        anchor = await get_db().get(ProcessNodeRun, UUID(identity), populate_existing=True)
+        assert anchor is not None
+        _scope_writer(writers, name, anchor.context)
+        if "scoped_output_value" in anchor.context:
+            values[name] = anchor.context["scoped_output_value"]
+        else:
+            values.pop(name, None)
+    properties: dict[str, str] = occurrence.context.get("scoped_properties", {})
+    owners: dict[str, dict[str, Any]] = {}
+    for name, identity in properties.items():
+        if identity not in owners:
+            owner = await get_db().get(ProcessNodeRun, UUID(identity), populate_existing=True)
+            assert owner is not None
+            owners[identity] = owner.context
+        _scope_writer(writers, name, owners[identity])
+        properties_at_owner: dict[str, Any] = owners[identity].get("scoped_property_values", {})
+        if name in properties_at_owner:
+            values[name] = properties_at_owner[name]
+        else:
+            values.pop(name, None)
+    return values
+
+
 async def _replace_files(run: ProcessRun, files: list[dict[str, Any]]) -> None:
     from app.file_share import parse_resource_uri
     if len(files) > 500:
@@ -105,21 +156,26 @@ async def _replace_files(run: ProcessRun, files: list[dict[str, Any]]) -> None:
     await get_db().flush()
 
 
-async def initialize_run_data(run_id: UUID, files: list[dict[str, Any]]) -> None:
+async def initialize_run_data(run_id: UUID, files: list[dict[str, Any]], *, checkpoint_data: dict[str, Any] | None = None) -> None:
     run = await lock_run(run_id)
     require_active(run)
     if not run.execution_state.get("data_initialized"):
-        data = validate_run_data(run.input)
+        data = validate_run_data(run.input if checkpoint_data is None else checkpoint_data)
         await _replace_files(run, files)
         run.data = data
-        run.execution_state = {**run.execution_state, "data_initialized": True}
+        if run.launch_snapshot.get("definition", {}).get("graph", {}).get("schema_version") == "galaris.bpmn/v2":
+            for name, value in data.items():
+                record_variable_change(run_id, name, None, value, origin="initial")
+        run.execution_state = {**run.execution_state, "data_initialized": True, "data_writers": {}}
     await get_db().commit()
 
 
 async def integrate_workflow_values(run_id: UUID, *, command: str,
     baseline: dict[str, Any], changes: dict[str, Any], files: list[dict[str, Any]],
     remove: list[str] | None = None, files_mode: Literal["append", "replace"] = "append",
-    baseline_files: list[dict[str, Any]] | None = None, actor_agent_id: int | None = None) -> dict[str, Any]:
+    baseline_files: list[dict[str, Any]] | None = None, actor_agent_id: int | None = None,
+    producer: UUID | None = None,
+    commit: bool = True) -> dict[str, Any]:
     run = await lock_run(run_id)
     deletions = sorted(set(remove or []))
     if set(deletions).intersection(changes) or files_mode not in {"append", "replace"}:
@@ -161,12 +217,33 @@ async def integrate_workflow_values(run_id: UUID, *, command: str,
     await _replace_files(run, merged_files)
     run.data = updated
     run.data_revision += 1
+    for name in sorted(changes.keys() | set(deletions)):
+        record_variable_change(run_id, name, data.get(name), updated.get(name), origin="run", producer=producer)
     receipts[command] = digest
-    run.execution_state = {**run.execution_state, "integrations": receipts,
+    state: dict[str, Any] = {**run.execution_state, "integrations": receipts,
         "integration_results": {**run.execution_state.get("integration_results", {}),
             command: {"revision": run.data_revision}}}
-    await get_db().commit()
+    if "data_writers" in state and (changes or deletions):
+        writers: dict[str, str] = dict(state["data_writers"])
+        for name in deletions:
+            writers.pop(name, None)
+        for name in changes:
+            if producer is not None:
+                writers[name] = str(producer)
+            elif data.get(name) != updated.get(name):
+                writers.pop(name, None)
+        state["data_writers"] = writers
+    run.execution_state = state
+    if commit:
+        await get_db().commit()
     return {"id": str(run.id), "data": deepcopy(run.data), "revision": run.data_revision}
+
+
+def record_variable_change(run_id: UUID, name: str, previous: Any, value: Any, *,
+                           origin: Literal["initial", "run", "scope"], producer: UUID | None = None) -> None:
+    if previous != value:
+        get_db().add(ProcessVariableChange(run_id=run_id, occurrence_id=producer,
+            name=name, origin=origin, previous=previous, value=value))
 
 
 async def workflow_attachment_receipt(run_id: UUID, key: str) -> dict[str, Any] | None:

@@ -858,9 +858,16 @@ async def test_due_goal_creates_an_ordinary_dispatcher_owned_task(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("direct_process", [False, True])
 async def test_messenger_goal_cycles_keep_the_linked_galaris_requester(
-    db, monkeypatch: pytest.MonkeyPatch
+    db, monkeypatch: pytest.MonkeyPatch, direct_process: bool,
 ) -> None:
+    from uuid import UUID
+    from app.process.bpmn import CONVERSATION_ACTOR
+    from app.process.mcp import process_start
+    from app.process.models import ProcessNodeRun
+    from app.services import McpToolContext
+
     agent = await _new_agent(db)
     tool = Service(
         code=f"goal-requester-{uuid4().hex[:8]}",
@@ -902,6 +909,12 @@ async def test_messenger_goal_cycles_keep_the_linked_galaris_requester(
     )
     monkeypatch.setattr("app.task.scheduler.wake", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("app.task.task_service.publish_created", AsyncMock())
+    definition = await create_native_process(actor_agent_id=agent.id, title="Synthetic review process", graph=Workflow(
+        nodes=[Node(id="start", kind="start"), Node(id="review", kind="human_task",
+            config={"actor": CONVERSATION_ACTOR, "prompt": "Review the synthetic Goal."}), Node(id="end", kind="end")],
+        flows=[Flow(id="review_request", source="start", target="review"), Flow(id="review_done", source="review", target="end")]))
+    agent_id, definition_id, code = agent.id, definition.id, definition.code
+    assert code is not None
 
     user_service.set_current_user(creator)
     try:
@@ -910,6 +923,7 @@ async def test_messenger_goal_cycles_keep_the_linked_galaris_requester(
                 title="Messenger-owned Goal",
                 description="Keep the subscription requester durable.",
                 agent_id=agent.id,
+                process_definition_id=definition_id if direct_process else None,
                 referrer=GoalMessengerReferrerInput(
                     type="MESSENGER",
                     connection_id=connection.id,
@@ -933,6 +947,7 @@ async def test_messenger_goal_cycles_keep_the_linked_galaris_requester(
     await db.commit()
     assert await runner.start_due_cycle() is False
     assert await db.scalar(select(Task.id).where(Task.goal_id == created.id)) is None
+    assert await db.scalar(select(ProcessRun.id).where(ProcessRun.process_id == definition_id)) is None
     await db.refresh(owner)
     await db.refresh(budget)
     await db.refresh(persisted)
@@ -940,13 +955,42 @@ async def test_messenger_goal_cycles_keep_the_linked_galaris_requester(
     persisted.requester_user_id = None  # Simulate a Goal created before requester snapshots.
     await db.commit()
     assert await runner.start_due_cycle() is True
-    task = await db.scalar(select(Task).where(Task.goal_id == created.id))
-    assert task is not None
-    assert task.requester_user_id == owner.id
-    from app.goal.evaluation import goal_cycle_work_instructions
-    assert goal_cycle_work_instructions("MESSENGER") in (task.objective or "")
+    cycle = await db.scalar(select(GoalCycle).where(GoalCycle.goal_id == created.id))
+    assert cycle is not None
+    if direct_process:
+        run_id = cycle.process_run_reference
+        assert run_id is not None and cycle.task_id is None
+    else:
+        task = await db.get(Task, cycle.task_id)
+        assert task is not None and task.requester_user_id == owner.id
+        from app.goal.evaluation import goal_cycle_work_instructions
+        assert goal_cycle_work_instructions("MESSENGER") in (task.objective or "")
+        ordinary = Task(label="Synthetic stand-alone work", objective="<p>Review a sample.</p>",
+            agent_id=agent_id)
+        db.add(ordinary)
+        await db.flush()
+        with pytest.raises(RuntimeError, match="identified human participant"):
+            await process_start(McpToolContext(agent_id=agent_id, runtime="internal", task_id=ordinary.id), code)
+        ordinary.requester_user_id = owner.id
+        delegated = Task(label="Synthetic delegated work", objective="<p>Continue the review.</p>",
+            agent_id=agent_id, parent_id=ordinary.id)
+        db.add(delegated)
+        await db.flush()
+        from app.process.native_actors import frozen_conversation_user
+        standalone = await process_start(McpToolContext(agent_id=agent_id, runtime="internal", task_id=delegated.id), code)
+        standalone_run = await db.get(ProcessRun, UUID(standalone["run_id"]))
+        assert standalone_run is not None and frozen_conversation_user(standalone_run) == owner.id
+        response = await process_start(McpToolContext(agent_id=agent_id, runtime="internal", task_id=task.id), code)
+        run_id = UUID(response["run_id"])
     await db.refresh(persisted)
     assert persisted.requester_user_id == owner.id
+    run = await db.get(ProcessRun, run_id)
+    assert run is not None and run.requester_user_id is None
+    await process_service.process_start_jobs(engine_code="galaris")
+    for _ in range(4):
+        await process_service.refresh_run(run_id)
+    review = await db.scalar(select(ProcessNodeRun).where(ProcessNodeRun.run_id == run_id, ProcessNodeRun.node_key == "review"))
+    assert review is not None and review.context["human_user_id"] == owner.id
 
 
 @pytest.mark.asyncio

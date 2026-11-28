@@ -12,7 +12,10 @@
         <q-item-section v-if="scope.opt.value != null" avatar>
           <AgentAvatar :agent-id="scope.opt.value" :name="scope.opt.label" :has-avatar="scope.opt.hasAvatar" size="32px" />
         </q-item-section>
-        <q-item-section>{{ scope.opt.label }}</q-item-section>
+        <q-item-section>
+          <q-item-label>{{ scope.opt.label }}</q-item-label>
+          <q-item-label v-if="scope.opt.caption" caption>{{ scope.opt.caption }}</q-item-label>
+        </q-item-section>
       </q-item>
     </template>
   </AgentTeamSelect>

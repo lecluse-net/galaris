@@ -36,11 +36,11 @@ test('file previews open a read-only Process modal and a Run modal with their di
   await expect(page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
   await page.getByRole('dialog').getByRole('button', { name: 'Synthetic review · work', exact: true }).click()
   await expect(page.getByText('Review this invented example.', { exact: true })).toBeVisible()
-  await page.keyboard.press('Escape')
-  await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
+  await page.getByRole('dialog', { name: 'Activity settings', exact: true }).getByRole('button', { name: 'Close window', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Close window', exact: true }).click()
   await page.locator('.file-main').getByRole('button', { name: 'Open Synthetic execution', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('link', { name: `Copy run URL: ${runId}`, exact: true })).toHaveAttribute('href', runUri)
-  await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Close window', exact: true }).click()
 })
 
 for (const width of [1440, 390]) test(`document diagram citations preserve their URI and expose zoom and the full preview at ${width}px`, async ({ page }, testInfo) => {

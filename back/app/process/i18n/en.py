@@ -1,6 +1,7 @@
 default = {
     "process": {
         "human": {"messaging_reply": "Reply in this conversation. You can attach the requested files; I will ask for any missing details.",
+                  "call_inputs": "To start «${title}», please provide ${fields}.",
                   "yes": "Yes", "no": "No"},
         "tracking": "Process started. Galaris tracking ID: ${run_id}.",
         "summary": {

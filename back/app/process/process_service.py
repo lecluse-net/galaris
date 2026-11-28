@@ -2,21 +2,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Awaitable, Callable, Collection
 import asyncio
 import hashlib
 import json
 import mimetypes
 import secrets
 from datetime import datetime, timedelta, timezone
+from functools import wraps
 from pathlib import Path
-from typing import Any, Optional, Sequence, cast
+from typing import TYPE_CHECKING, Any, Optional, ParamSpec, Sequence, cast
 from uuid import UUID, uuid4
 
 from loguru import logger
 from app.agent import AgentManagementScope
 from pydantic import ValidationError
-from sqlalchemy import DateTime, Select, String, case, cast as sa_cast, func, or_, and_, select, true, false
+from sqlalchemy import DateTime, Select, String, case, cast as sa_cast, func, or_, and_, select, true, false, update
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.orm import defer
 from sqlalchemy.exc import IntegrityError, InvalidRequestError
@@ -31,13 +32,18 @@ from app.services.facade import AuthorizationClosed, AuthorizationSuspended, con
 
 from . import metrics, registry
 from .checkpoints import LaunchSnapshot
+from .retry_planning import RetryCheckpoint
 from .engine import IntegratedProcessEngine, ProcessEngineError
 from .models import (
     ProcessDefinition,
+    ProcessMessageDispatch,
     ProcessRun,
     ProcessRunEvent,
+    ProcessSignalStartDelivery,
     ProcessStartJob,
 )
+from .wait_events import ProcessSignal
+from .parallel_starts import ParallelStartReceipt, parallel_start_receipt, stage_parallel_start, validate_parallel_start
 from .sanitizer import sanitize
 from .schemas import (
     EngineRunSnapshot,
@@ -57,6 +63,12 @@ from .schemas import (
     ProcessLLMCallRead,
     ProcessOperationsRead,
 )
+
+if TYPE_CHECKING:
+    from .bpmn_call_io import IOSpecification
+    from .bpmn_calls import CallOutputs, FrozenCall
+    from .bpmn_collaboration import MessageRoute, ParticipantReference
+    from .message_dispatch import ConversationStartReceipt, StoredCorrelation
 
 TERMINAL_STATUSES = frozenset({"success", "error", "cancelled"})
 PROCESS_FILE_MAX_BYTES = 512 * 1024 * 1024
@@ -80,13 +92,24 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _json_fingerprint(process_id: int, input_data: dict[str, Any], files: list[dict[str, Any]]) -> str:
+def _json_fingerprint(process_id: int, input_data: dict[str, Any], files: list[dict[str, Any]],
+                      start_event_id: str | None = None, *, called_process: bool = False,
+                      bpmn_input_set: int | None = None, bpmn_participant: ParticipantReference | None = None) -> str:
     stable_files = [
         {"uri": item.get("uri"), "runtime": item.get("runtime"), "size": item.get("size")}
         for item in files
     ]
+    invocation: dict[str, object] = {"process_id": process_id, "input": input_data, "files": stable_files}
+    if called_process:
+        invocation["called_process"] = True
+    if start_event_id is not None:
+        invocation["start_event_id"] = start_event_id
+    if bpmn_input_set is not None:
+        invocation["bpmn_input_set"] = bpmn_input_set
+    if bpmn_participant is not None:
+        invocation["bpmn_participant"] = bpmn_participant.model_dump(mode="json")
     raw = json.dumps(
-        {"process_id": process_id, "input": input_data, "files": stable_files},
+        invocation,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
@@ -462,14 +485,14 @@ async def list_resource_definitions_for_agent(
     return list((await get_db().execute(statement)).scalars().all())
 
 
-async def get_for_agent(agent_id: int, workflow_id: str, *,
+async def get_for_agent(agent_id: int, workflow_id: str, *, include_archived: bool = False,
                         definition_id: int | None = None) -> Optional[ProcessDefinition]:
     result = await get_db().execute(
         select(ProcessDefinition).where(
             agent_definition_access(agent_id),
             ProcessDefinition.engine_process_id == workflow_id,
             true() if definition_id is None else ProcessDefinition.id == definition_id,
-            ProcessDefinition.archived.is_(False),
+            true() if include_archived else ProcessDefinition.archived.is_(False),
         )
     )
     return result.scalar_one_or_none()
@@ -723,7 +746,7 @@ async def _ensure_process_wait(run: ProcessRun, process: ProcessDefinition) -> N
         )
 
 
-async def start_process(
+async def admit_process(
     *,
     agent_id: int,
     workflow_id: str,
@@ -734,18 +757,61 @@ async def start_process(
     task_id: UUID | None = None,
     runtime: str = "internal",
     requester_user_id: int | None = None,
+    conversation_user_id: int | None = None,
     parent_run_id: UUID | None = None,
     root_run_id: UUID | None = None,
     caller_node_attempt_id: UUID | None = None,
     typed_input: bool = False,
     external_input: bool = False,
     input_origins: dict[str, dict[str, Any]] | None = None,
+    start_event_id: str | None = None,
+    actor_assignments: dict[str, int] | None = None,
+    bpmn_participant: ParticipantReference | None = None,
+    start_message: ProcessSignal | None = None,
+    start_message_route: MessageRoute | None = None,
+    message_dispatch: ProcessMessageDispatch | None = None,
+    start_signal: ProcessSignal | None = None,
+    signal_delivery: ProcessSignalStartDelivery | None = None,
+    message_retry_from: ProcessRun | None = None,
+    _called_process: FrozenCall | None = None,
+    _call_interface: IOSpecification | None = None,
+    _call_input_set: int | None = None,
+    _call_outputs: CallOutputs | None = None,
+    _retry_checkpoint: RetryCheckpoint | None = None,
+    _parallel_start_replay: ProcessRun | None = None,
     _scheduled_definition_id: int | None = None,
     _calendar_trigger: bool = False,
     _scheduled_by_agent: bool = False,
-) -> ProcessStartResponse:
+) -> ProcessStartResponse | None:
+    """Admit a run, or durably receive one trigger of a pending Parallel Multiple Start."""
+    inherited_call = _called_process is not None and parent_run_id is not None
+    if idempotency_key and idempotency_key.strip().startswith("bpmn-parallel-start:"):
+        raise ValueError("This invocation identity is reserved for BPMN Parallel Multiple starts")
     if not _calendar_trigger and idempotency_key and idempotency_key.strip().startswith("calendar-trigger:"):
         raise ValueError("This invocation identity is reserved for Calendar launches")
+    if inherited_call and (caller_node_attempt_id is None or idempotency_key != f"process-node:{caller_node_attempt_id}"):
+        raise ValueError("A BPMN Call Activity requires an admitted activity attempt")
+    if start_message is not None and (start_event_id is None or start_message.message_ref is None):
+        raise ValueError("A Message start requires a selected event and a BPMN Message")
+    if start_message_route is not None and (start_message is None or not start_message_route.instantiates
+            or start_message_route.target_node != start_event_id or start_message_route.message_ref != start_message.message_ref
+            or start_message_route.target_requires_participant and start_message_route.target_pool != bpmn_participant):
+        raise ValueError("The BPMN Message route does not match the selected Start Event")
+    if message_dispatch is not None:
+        if start_message is None or start_message.event_id != message_dispatch.id or message_dispatch.delivered_at is not None:
+            raise ValueError("Cannot admit a process from this Message delivery")
+        idempotency_key = f"bpmn-message:{message_dispatch.id}"
+    elif idempotency_key is not None and idempotency_key.strip().startswith("bpmn-message:"):
+        raise ValueError("This invocation identity is reserved for BPMN Message deliveries")
+    if start_signal is not None and (start_event_id is None or start_signal.signal_ref is None or start_message is not None):
+        raise ValueError("A Signal start requires a selected event and a qualified BPMN Signal")
+    if signal_delivery is not None:
+        if (start_signal is None or start_signal.event_id != signal_delivery.id or signal_delivery.settled_at is not None
+                or start_event_id != signal_delivery.target_node_key):
+            raise ValueError("Cannot admit a process from this Signal delivery")
+        idempotency_key = f"bpmn-signal:{signal_delivery.id}"
+    elif idempotency_key is not None and idempotency_key.strip().startswith("bpmn-signal:"):
+        raise ValueError("This invocation identity is reserved for BPMN Signal deliveries")
     provided_input_names = set(input_data)
     if idempotency_key and idempotency_key.strip():
         # Reattach an admitted native operation even when its definition has
@@ -769,10 +835,16 @@ async def start_process(
             if definition is None:
                 raise LookupError("Admitted process definition not found")
             await require_run(admitted.id, actor)
+            _check_retry_replay(admitted, _retry_checkpoint)
+            _check_called_process_replay(admitted, _called_process, parent_run_id, caller_node_attempt_id, _call_input_set)
+            _check_start_event_replay(admitted, start_event_id, start_message, message_retry_from, start_signal=start_signal,
+                message_route=start_message_route,
+                participant=bpmn_participant, parallel_replay=_parallel_start_replay, actor_assignments=actor_assignments)
             if wait_for_completion:
                 await _ensure_process_wait(admitted, definition)
             return await _start_response(admitted, definition, deduplicated=True)
-    allowed = await get_for_agent(agent_id, workflow_id, definition_id=_scheduled_definition_id)
+    allowed = await get_for_agent(agent_id, workflow_id, include_archived=inherited_call,
+                                  definition_id=_scheduled_definition_id)
     human_scope = None
     if requester_user_id is not None:
         from app.agent import management_scope_for
@@ -785,7 +857,7 @@ async def start_process(
         if allowed is None or allowed.code is not None:
             from .native_definitions import get
             allowed, _ = await get(workflow_id, human_scope)
-            if allowed.archived:
+            if allowed.archived and not inherited_call:
                 raise PermissionError("This process is archived")
     if allowed is None:
         raise PermissionError(render_prompt(
@@ -794,18 +866,32 @@ async def start_process(
         ))
     if task_id is not None and parent_run_id is None:
         # Causality is resolved from engine-owned attempts, never agent input.
+        from app.task import task_service
         from .models import ProcessNodeAttempt, ProcessNodeRun
-        origin = (await get_db().execute(select(ProcessRun, ProcessNodeAttempt.id)
+        task = await task_service.get_by_id(task_id)
+        origin_query = (select(ProcessRun, ProcessNodeAttempt.id)
             .join(ProcessNodeRun, ProcessNodeRun.run_id == ProcessRun.id)
             .join(ProcessNodeAttempt, ProcessNodeAttempt.node_run_id == ProcessNodeRun.id)
-            .where(ProcessNodeAttempt.task_id == task_id, ProcessRun.launcher_agent_id == agent_id)
-            .limit(1))).first()
+            .where(ProcessNodeAttempt.task_id == task_id))
+        if task is None or task.agent_id != agent_id:
+            origin_query = origin_query.where(ProcessRun.launcher_agent_id == agent_id)
+        origin = (await get_db().execute(origin_query.limit(1))).first()
         if origin is not None:
             parent, caller = origin
             parent_run_id = parent.id
             root_run_id = parent.root_run_id or parent.id
             caller_node_attempt_id = caller
     process = allowed
+    if _called_process is not None and (process.id != _called_process.definition_id or process.code is None):
+        raise ValueError("The callable BPMN process belongs to another definition")
+    if (_call_interface is not None or _call_outputs is not None) and process.code is None:
+        raise ValueError("A BPMN Call Activity data interface requires a native callable Process")
+    if signal_delivery is not None and signal_delivery.target_process_id != process.id:
+        raise ValueError("The Signal delivery is for a different process definition")
+    if start_event_id is not None and process.code is None:
+        raise ValueError("Start Event selection requires a native BPMN process")
+    if bpmn_participant is not None and process.code is None:
+        raise ValueError("Participant selection requires a native BPMN process")
     if not process.engine_process_id:
         raise ValueError(await tr("process.errors.engine_process_id_missing"))
     tool = await _process_tool(process.service_id)
@@ -826,27 +912,185 @@ async def start_process(
             ))
         ).scalar_one_or_none()
         if existing is not None:
+            _check_retry_replay(existing, _retry_checkpoint)
+            _check_called_process_replay(existing, _called_process, parent_run_id, caller_node_attempt_id, _call_input_set)
+            _check_start_event_replay(existing, start_event_id, start_message, message_retry_from, start_signal=start_signal,
+                message_route=start_message_route,
+                participant=bpmn_participant, parallel_replay=_parallel_start_replay, actor_assignments=actor_assignments)
             if wait_for_completion:
                 await _ensure_process_wait(existing, process)
             return await _start_response(existing, process, deduplicated=True)
 
+    if parent_run_id is not None and caller_node_attempt_id is not None:
+        await _check_call_ancestry(parent_run_id, process.id, direct_call=_call_outputs is not None)
+
     native_definition: dict[str, Any] | None = None
     typed_native = False
+    selected_inputs: list[str] = []
+    bpmn_input_set: int | None = None
+    parallel_gateway: str | None = None
+    replayed: dict[str, ProcessSignal] = {}
+    replay_routes: dict[str, dict[str, Any]] = {}
+    conversation_replay: list[ConversationStartReceipt] = []
+    start_conversation = start_message_route.start_conversation if start_message_route is not None else None
+    initial_keys: StoredCorrelation = {}
+    parallel_receipts: list[ParallelStartReceipt] = []
+    parallel_entry = None
     if process.code is not None:
         from .native_definitions import read
-        from .bpmn import Workflow
-        from .native_actors import validate_assignments
-        native_definition = await read(process.engine_process_id, human_scope or agent_id)
+        from .bpmn import Workflow, compile_bpmn_with_execution_declaration
+        from .bpmn_event_data import matches_payload
+        from .native_actors import resolve_assignments
+        if _called_process is None:
+            native_definition = await read(process.engine_process_id, human_scope or agent_id, include_imports=True)
+        else:
+            if not inherited_call:
+                from .bpmn_calls import current_called_process
+                current = await read(process.engine_process_id, human_scope or agent_id, include_imports=True)
+                _called_process = current_called_process(_called_process, current)
+            called_graph, executable = compile_bpmn_with_execution_declaration(_called_process.xml, sources=_called_process.sources)
+            native_definition = {"xml": _called_process.xml, "revision": _called_process.revision,
+                "title": _called_process.title, "graph": called_graph.model_dump(mode="json"),
+                "declared_executable": executable, **(_called_process.sources or {})}
+        declared_executable = native_definition["declared_executable"]
+        if declared_executable is False and start_signal is None:
+            raise ValueError("This BPMN process is declared non-executable")
+        if bpmn_participant is not None:
+            from .bpmn_collaboration import require_launch_participant
+            from .bpmn_imports import snapshot_sources
+
+            require_launch_participant(native_definition["xml"], bpmn_participant, snapshot_sources(native_definition))
         native_graph = Workflow.model_validate(native_definition["graph"])
-        await validate_assignments(native_graph, human_scope or agent_id)
+        if _retry_checkpoint is not None and native_definition["revision"] != _retry_checkpoint.revision:
+            raise ValueError("The Process revision changed after checking the continuation")
+        if _call_outputs is not None:
+            if native_definition["archived"]:
+                raise PermissionError("This process is archived")
+            _call_outputs.validate_against(native_graph, declared_executable)
+        callable_interface = native_graph.io_specification
+        if (_call_interface is not None and (callable_interface is None or not _call_interface.matches(callable_interface))
+                or inherited_call and _call_interface is None and callable_interface is not None):
+            raise ValueError("The BPMN Call Activity I/O specification does not match its callable Process")
+        if conversation_user_id is None and task_id is not None:
+            from app.task.facade import goal_task_requester_user, task_origin_requester_user
+            conversation_user_id = (await goal_task_requester_user(task_id, agent_id=agent_id)
+                or await task_origin_requester_user(task_id, agent_id=agent_id))
+        await resolve_assignments(native_graph, agent_id, human_scope or agent_id, actor_assignments,
+            conversation_user_id=conversation_user_id)
+        native_definition["graph"] = native_graph.model_dump(mode="json")
+        entry = None
+        if _parallel_start_replay is not None:
+            if (_parallel_start_replay.process_id != process.id or start_event_id is None
+                    or _parallel_start_replay.launch_snapshot["definition"]["revision"] != native_definition["revision"]):
+                raise ValueError("Replaying a BPMN Parallel Multiple Start requires its original revision")
+            entry = native_graph.node(start_event_id)
+            parallel_receipts = validate_parallel_start(entry, [ParallelStartReceipt.model_validate(raw)
+                for raw in _parallel_start_replay.launch_snapshot["parallel_start_receipts"]])
+            initial_keys = _parallel_start_replay.launch_snapshot.get("parallel_start_correlation", {})
+        elif start_signal is not None:
+            assert start_signal.signal_ref is not None
+            if declared_executable is not True:
+                raise ValueError("A Signal Start requires an executable BPMN process")
+            entry = native_graph.signal_start(start_event_id, start_signal.signal_ref)
+            if not matches_payload(start_signal.payload, entry.start_payload_binding(start_signal)):
+                raise ValueError(f"{entry.id}: missing or incompatible data for BPMN Signal admission")
+        elif start_message is None:
+            selected_inputs = native_graph.inputs_for_start(start_event_id)
+        else:
+            entry = native_graph.message_start(start_event_id, start_message.message_ref)
+            if start_conversation is not None and entry.start_event not in {"message", "multiple"}:
+                raise ValueError(f"{entry.id}: a start Conversation requires a root BPMN Message Start Event")
+            if (branch := native_graph.instantiating_gateway_flow(entry)) is not None and native_graph.node(branch.source).parallel_event_gateway:
+                if start_message.correlation is None and (start_message_route is None or not start_message_route.correlation_keys):
+                    raise ValueError(f"{branch.source}: a parallel Event-Based Gateway requires Message correlation")
+                parallel_gateway = branch.source
+            if not matches_payload(start_message.payload, entry.start_payload_binding(start_message)):
+                raise ValueError(f"{entry.id}: missing or incompatible data for BPMN Message admission")
+        if entry is not None and entry.parallel_multiple:
+            parallel_entry = entry
+            if start_conversation is not None:
+                raise ValueError(f"{entry.id}: joining a start Conversation and Parallel Multiple Start is unsupported")
+        if message_retry_from is not None and start_conversation is None:
+            from .wait_events import parallel_retry_signals
+
+            if (message_retry_from.process_id != process.id or parallel_gateway is None or start_message is None
+                    or message_retry_from.launch_snapshot.get("start_parallel_gateway") != parallel_gateway):
+                raise ValueError("The saved BPMN revision does not contain the previous parallel start")
+            replayed, replay_routes = await parallel_retry_signals(message_retry_from, native_graph, parallel_gateway, start_message)
         typed_native = native_graph.typed
         if typed_native:
-            from .values import conversational_patch, initialize_variables, validate_resource_constraints
+            from .values import conversational_patch, initialize_variables, normalize_patch, validate_resource_constraints
+            declarations = [variable for variable in native_graph.variables if variable.name in selected_inputs]
+            if _call_outputs is not None:
+                from .bpmn_calls import MissingCallInputs
+                from .facade import validate_launch_input_fields
+                input_data, _ = await validate_launch_input_fields(agent_id,
+                    [variable.model_dump(mode="json") for variable in declarations],
+                    {name: input_data[name] for name in selected_inputs if name in input_data}, typed_values=True)
+                provided_input_names = set(input_data)
+                missing = [variable for variable in declarations if variable.name not in input_data and variable.default is None]
+                if missing:
+                    raise MissingCallInputs(str(native_definition["title"]), missing)
             if external_input:
-                input_data = conversational_patch([variable for variable in native_graph.variables
-                    if variable.name in native_graph.inputs], input_data, path="process.input", typed_values=typed_input)
-            input_data = initialize_variables(native_graph.variables, input_data, inputs=native_graph.inputs)
+                input_data = conversational_patch(declarations, input_data, path="process.input", typed_values=typed_input)
+            if (callable_interface is not None and callable_interface.has_variants
+                    and start_signal is None and start_message is None
+                    and _parallel_start_replay is None):
+                supplied = normalize_patch(declarations, input_data, path="process.input")
+                input_data = initialize_variables(native_graph.variables, supplied)
+                available = {name for name, value in input_data.items() if value.get("value") is not None}
+                bpmn_input_set = callable_interface.select_start_set(set(supplied),
+                    available if _call_input_set is None else available.intersection(supplied), _call_input_set)
+                included = set(callable_interface.input_sets[bpmn_input_set].refs)
+                for port in callable_interface.inputs:
+                    if port.id not in included or (_call_input_set is not None and port.name not in supplied):
+                        input_data.pop(port.name, None)
+            else:
+                input_data = initialize_variables(native_graph.variables, input_data, inputs=selected_inputs)
             await validate_resource_constraints(native_graph.variables, input_data, agent_id=agent_id)
+            if _retry_checkpoint is not None:
+                await validate_resource_constraints(native_graph.variables, _retry_checkpoint.data, agent_id=agent_id)
+    if start_message_route is not None:
+        from .bpmn_imports import snapshot_sources
+        from .bpmn import Workflow
+        from .message_dispatch import replay_conversation_starts, start_message_keys
+
+        if (native_definition is None or start_message is None or parallel_gateway != start_message_route.parallel_gateway):
+            raise ValueError("The current BPMN revision does not contain the previous Message route")
+        sources = snapshot_sources(native_definition)
+        initial_keys = start_message_keys(native_definition["xml"], start_message_route, start_message, replayed, replay_routes, sources=sources)
+        if start_conversation is not None and message_retry_from is not None:
+            if message_retry_from.process_id != process.id:
+                raise ValueError("The previous start Conversation belongs to a different BPMN definition")
+            conversation_replay = await replay_conversation_starts(message_retry_from, Workflow.model_validate(native_definition["graph"]),
+                native_definition["xml"], start_message_route, start_message, initial_keys, sources)
+    if (parallel_gateway is not None or start_conversation is not None) and start_message is not None:
+        from .message_dispatch import require_new_message_group
+
+        await require_new_message_group(process.id, parallel_gateway, agent_id, requester_user_id,
+            start_message, start_message_route, initial_keys, participant=bpmn_participant)
+    if parallel_entry is not None and _parallel_start_replay is None:
+        if message_dispatch is None and signal_delivery is None:
+            raise ValueError(f"{parallel_entry.id}: Parallel Multiple Start requires an admitted trigger")
+        assert native_definition is not None
+        receipt = parallel_start_receipt(parallel_entry, message=start_message, signal=start_signal)
+        group = await stage_parallel_start(process.id, native_definition["revision"], parallel_entry,
+            agent_id, requester_user_id, bpmn_participant, receipt, initial_keys)
+        db = get_db()
+        if len(group.receipts) < len(parallel_entry.start_triggers):
+            if message_dispatch is not None:
+                message_dispatch.delivered_at = _utcnow()
+            if signal_delivery is not None:
+                signal_delivery.settled_at = _utcnow()
+            await db.commit()
+            return None
+        parallel_receipts = validate_parallel_start(parallel_entry, [ParallelStartReceipt.model_validate(raw)
+            for raw in group.receipts.values()])
+        initial_keys = group.correlation
+        explicit_key = f"bpmn-parallel-start:{group.id}"
+        await db.delete(group)
+        start_message = start_signal = None
+        start_message_route = None
     if typed_input and not typed_native:
         from .values import unwrap, validate_values
         input_data = {key: unwrap(value) for key, value in validate_values(input_data).items()}
@@ -856,7 +1100,8 @@ async def start_process(
         agent_id, runtime, files, run_id=run_id, task_id=task_id, references_only=typed_native
     )
     serialized_files = [item.model_dump(mode="json") for item in resolved_files]
-    fingerprint = _json_fingerprint(process.id, input_data, serialized_files)
+    fingerprint = _json_fingerprint(process.id, input_data, serialized_files, start_event_id,
+        called_process=_called_process is not None, bpmn_input_set=bpmn_input_set, bpmn_participant=bpmn_participant)
     if not explicit_key:
         window = runtime_settings.PROCESS_IDEMPOTENCY_WINDOW_SECONDS
         if window:
@@ -894,13 +1139,63 @@ async def start_process(
     if native_definition is not None:
         definition = native_definition
         launch_snapshot["definition"] = {key: definition[key] for key in ("xml", "graph", "revision")}
+        if "imports" in definition:
+            launch_snapshot["definition"].update(imports=definition["imports"], location=definition["location"])
         launch_snapshot["process_label"] = definition["title"]
+        if _retry_checkpoint is not None:
+            launch_snapshot["retry_checkpoint"] = _retry_checkpoint.model_dump(mode="json")
+        if _called_process is not None:
+            launch_snapshot["called_process"] = True
+        if bpmn_input_set is not None:
+            launch_snapshot["bpmn_input_set"] = bpmn_input_set
         from .run_participants import participant_agents
         launch_snapshot["participant_agents"] = participant_agents(launch_snapshot, agent_id)
+        if actor_assignments:
+            launch_snapshot["actor_assignments"] = actor_assignments.copy()
+    elif actor_assignments:
+        raise ValueError("Actor assignments require a native BPMN process")
+    if start_event_id is not None:
+        launch_snapshot["start_event_id"] = start_event_id
+    if bpmn_participant is not None:
+        launch_snapshot["bpmn_participant"] = bpmn_participant.model_dump(mode="json")
+    if start_message is not None:
+        launch_snapshot["start_message"] = start_message.model_dump(mode="json")
+    if start_message_route is not None:
+        launch_snapshot["start_message_route"] = start_message_route.model_dump(mode="json")
+    if start_signal is not None:
+        launch_snapshot["start_signal"] = start_signal.model_dump(mode="json")
+    if parallel_receipts:
+        launch_snapshot["parallel_start_receipts"] = [receipt.model_dump(mode="json", exclude_none=True)
+            for receipt in parallel_receipts]
+        launch_snapshot["parallel_start_correlation"] = initial_keys
+        if _parallel_start_replay is not None:
+            launch_snapshot["parallel_start_replay_source"] = str(_parallel_start_replay.id)
+    if parallel_gateway is not None:
+        launch_snapshot["start_parallel_gateway"] = parallel_gateway
+    if message_retry_from is not None and start_conversation is not None:
+        launch_snapshot["start_conversation_replay_source"] = str(message_retry_from.id)
+        launch_snapshot["start_conversation_replay"] = [receipt.model_dump(mode="json") for receipt in conversation_replay]
+    elif message_retry_from is not None:
+        launch_snapshot["start_parallel_replay_source"] = str(message_retry_from.id)
+        launch_snapshot["start_parallel_replay"] = {target: signal.model_dump(mode="json") for target, signal in replayed.items()}
+        if replay_routes:
+            launch_snapshot["start_parallel_routes"] = replay_routes
     from app.services.facade import register_deferred_dispatch
     authorization_permit = await register_deferred_dispatch(launch_snapshot)
     if authorization_permit is not None:
         launch_snapshot["authorization_permit"] = str(authorization_permit)
+    if parent_run_id is not None and caller_node_attempt_id is not None:
+        from .models import ProcessNodeAttempt, ProcessNodeRun
+        parent = await _locked_run(parent_run_id)
+        caller = await get_db().scalar(select(ProcessNodeRun).join(ProcessNodeAttempt).where(
+            ProcessNodeAttempt.id == caller_node_attempt_id, ProcessNodeRun.run_id == parent_run_id)
+            .execution_options(populate_existing=True))
+        if (parent is None or caller is None or caller.stopping or parent.status in TERMINAL_STATUSES
+                or parent.status == "cancelling" or parent.engine_metadata.get("native", {}).get("cancel_requested")):
+            raise PermissionError("The calling activity has stopped")
+        if _called_process is not None and (parent.process_id != process.id
+                or parent.launch_snapshot.get("definition", {}).get("revision") != _called_process.revision):
+            raise ValueError("The called process does not belong to the caller's BPMN revision")
     run = ProcessRun(
         id=run_id,
         process_id=process.id,
@@ -918,23 +1213,45 @@ async def start_process(
         callback_token=callback_token,
         status="queued",
         input=input_data,
+        execution_state={"bpmn_correlation": initial_keys} if initial_keys else {},
     )
     job = ProcessStartJob(run_id=run.id)
     db = get_db()
     db.add_all([run, job])
-    await _append_event(run, "run.created", payload={"workflow_id": process.engine_process_id})
+    await _append_event(run, "run.created", payload={"workflow_id": process.engine_process_id,
+        **({"start_event_id": start_event_id} if start_event_id is not None else {})})
     await _append_event(run, "engine.start.requested", payload={"service_code": tool.code})
+    if _retry_checkpoint is not None:
+        await _append_event(run, "run.resumed_from_failure", payload={"source_run": str(_retry_checkpoint.source_run), "node_key": _retry_checkpoint.node_key})
+    if start_message is not None:
+        await _append_event(run, "run.message.started", payload={"event": start_message.model_dump(mode="json")})
+    if start_signal is not None:
+        await _append_event(run, "run.signal.started", payload={"event": start_signal.model_dump(mode="json")})
+    if parallel_receipts:
+        await _append_event(run, "run.parallel_multiple.started",
+            payload={"triggers": launch_snapshot["parallel_start_receipts"]})
     process_id = process.id
     try:
         if native_definition is not None:
             from .input_provenance import record_inputs
-            from .bpmn import Workflow
-            graph = Workflow.model_validate(native_definition["graph"])
             await db.flush()
-            selected = {name: value for name, value in input_data.items() if name in graph.inputs}
+            selected = {name: value for name, value in input_data.items() if name in selected_inputs}
             origins = input_origins if input_origins is not None else {name: ({"kind": "human", "actor_user_id": requester_user_id}
                 if requester_user_id is not None else {"kind": "agent"}) for name in selected if name in provided_input_names}
             await record_inputs(run, selected, origins=origins)
+        if parallel_receipts and _parallel_start_replay is None:
+            for kind, delivery in (("message", ProcessMessageDispatch), ("signal", ProcessSignalStartDelivery)):
+                trigger_ids = [receipt.event.event_id for receipt in parallel_receipts
+                    if receipt.kind == kind and receipt.event is not None]
+                if trigger_ids:
+                    await db.execute(update(delivery).where(delivery.id.in_(trigger_ids), delivery.target_run_id.is_(None))
+                        .values(target_run_id=run.id))
+        if message_dispatch is not None:
+            message_dispatch.target_run_id = run.id
+            message_dispatch.delivered_at = _utcnow()
+        if signal_delivery is not None:
+            signal_delivery.target_run_id = run.id
+            signal_delivery.settled_at = _utcnow()
         if _scheduled_definition_id is not None:
             # The scheduler commits the job and its owning trigger together.
             await db.flush()
@@ -955,6 +1272,11 @@ async def start_process(
         ).scalar_one_or_none()
         if existing is None:
             raise
+        _check_retry_replay(existing, _retry_checkpoint)
+        _check_called_process_replay(existing, _called_process, parent_run_id, caller_node_attempt_id, _call_input_set)
+        _check_start_event_replay(existing, start_event_id, start_message, message_retry_from, start_signal=start_signal,
+            message_route=start_message_route,
+            participant=bpmn_participant, parallel_replay=_parallel_start_replay, actor_assignments=actor_assignments)
         # Rollback expires loaded ORM objects even with expire_on_commit=False.
         # Reload explicitly before building the existing invocation's receipt.
         await db.refresh(process)
@@ -968,6 +1290,64 @@ async def start_process(
 async def publish_run_created(run_id: UUID, workflow_id: str, engine_code: str) -> None:
     metrics.increment("process_runs_started_total", process_code=workflow_id, engine=engine_code)
     await websocket.emit("process_run", "create", {"id": str(run_id), "status": "queued"}, None)
+
+
+_StartParams = ParamSpec("_StartParams")
+
+
+def _requires_started_run(admit: Callable[_StartParams, Awaitable[ProcessStartResponse | None]]
+                          ) -> Callable[_StartParams, Awaitable[ProcessStartResponse]]:
+    @wraps(admit)
+    async def start(*args: _StartParams.args, **kwargs: _StartParams.kwargs) -> ProcessStartResponse:
+        result = await admit(*args, **kwargs)
+        if result is None:
+            raise ValueError("This BPMN Start Event is waiting for its remaining triggers")
+        return result
+    return start
+
+
+start_process = _requires_started_run(admit_process)
+
+
+def _check_called_process_replay(run: ProcessRun, target: FrozenCall | None, parent_id: UUID | None,
+                                 attempt_id: UUID | None, input_set: int | None) -> None:
+    if input_set is not None and input_set != run.launch_snapshot.get("bpmn_input_set"):
+        raise ValueError("This invocation already selected a different BPMN input set")
+    if target is None:
+        return
+    from .bpmn_calls import called_process_identity
+    from .bpmn_imports import snapshot_sources
+
+    definition = run.launch_snapshot.get("definition", {})
+    if (not run.launch_snapshot.get("called_process") or run.process_id != target.definition_id
+            or run.parent_run_id != parent_id or run.caller_node_attempt_id != attempt_id):
+        raise ValueError("This invocation already selected a different callable BPMN process")
+    if parent_id is None:
+        if called_process_identity(definition["xml"]) != called_process_identity(target.xml):
+            raise ValueError("This invocation already selected a different callable BPMN process")
+    elif (definition.get("xml") != target.xml or definition.get("revision") != target.revision
+            or snapshot_sources(definition) != target.sources):
+        raise ValueError("This invocation already selected a different callable BPMN process")
+
+
+def _check_retry_replay(run: ProcessRun, checkpoint: RetryCheckpoint | None) -> None:
+    if checkpoint is not None and run.launch_snapshot.get("retry_checkpoint") != checkpoint.model_dump(mode="json"):
+        raise ValueError("This invocation already selected a different Process checkpoint")
+
+
+async def _check_call_ancestry(parent_id: UUID, process_id: int, *, direct_call: bool) -> None:
+    from sqlalchemy import literal
+    from .bpmn_calls import MAX_CALL_DEPTH
+
+    ancestry = select(ProcessRun.parent_run_id, ProcessRun.process_id, literal(1).label("depth")).where(
+        ProcessRun.id == parent_id).cte(recursive=True)
+    ancestry = ancestry.union_all(select(ProcessRun.parent_run_id, ProcessRun.process_id, ancestry.c.depth + 1)
+        .join(ancestry, ProcessRun.id == ancestry.c.parent_run_id).where(ancestry.c.depth < MAX_CALL_DEPTH))
+    ancestors = (await get_db().execute(select(ancestry.c.process_id, ancestry.c.depth))).tuples().all()
+    if any(depth >= MAX_CALL_DEPTH for _, depth in ancestors):
+        raise ValueError(f"Process call depth exceeds {MAX_CALL_DEPTH}")
+    if direct_call and any(identity == process_id for identity, _ in ancestors):
+        raise ValueError("Process call cycle: the called process is already an ancestor of this execution")
 
 
 async def _locked_run(run_id: UUID) -> Optional[ProcessRun]:
@@ -1751,14 +2131,95 @@ async def cancel_run(run_id: UUID) -> ProcessRun:
     return locked
 
 
+def _check_start_event_replay(run: ProcessRun, identity: str | None, start_message: ProcessSignal | None = None,
+                              message_retry_from: ProcessRun | None = None, *, start_signal: ProcessSignal | None = None,
+                              message_route: MessageRoute | None = None, participant: ParticipantReference | None = None,
+                              parallel_replay: ProcessRun | None = None, actor_assignments: dict[str, int] | None = None) -> None:
+    if actor_assignments and actor_assignments != run.launch_snapshot.get("actor_assignments"):
+        raise ValueError("This invocation already selected different actor assignments")
+    if identity is not None and identity != run.launch_snapshot.get("start_event_id"):
+        raise ValueError("This invocation already selected a different Start Event")
+    if (participant.model_dump(mode="json") if participant is not None else None) != run.launch_snapshot.get("bpmn_participant"):
+        raise ValueError("This invocation already selected a different BPMN participant")
+    if (start_message.model_dump(mode="json") if start_message is not None else None) != run.launch_snapshot.get("start_message"):
+        raise ValueError("This invocation already selected a different start trigger")
+    if (message_route.model_dump(mode="json") if message_route is not None else None) != run.launch_snapshot.get("start_message_route"):
+        raise ValueError("This invocation already selected a different Message route")
+    if (start_signal.model_dump(mode="json") if start_signal is not None else None) != run.launch_snapshot.get("start_signal"):
+        raise ValueError("This invocation already selected a different start trigger")
+    replay_source = run.launch_snapshot.get("start_conversation_replay_source") or run.launch_snapshot.get("start_parallel_replay_source")
+    if (str(message_retry_from.id) if message_retry_from is not None else None) != replay_source:
+        raise ValueError("This invocation already selected a different run to replay")
+    if (str(parallel_replay.id) if parallel_replay is not None else None) != run.launch_snapshot.get("parallel_start_replay_source"):
+        raise ValueError("This invocation already selected a different Parallel Multiple Start to replay")
+
+
 def retry_input(run: ProcessRun) -> dict[str, Any]:
     """Re-submit process inputs without turning internal defaults into caller inputs."""
     graph = run.launch_snapshot.get("definition", {}).get("graph", {})
+    if any(run.launch_snapshot.get(key) is not None for key in
+           ("start_message", "start_signal", "parallel_start_receipts")):
+        return {}
     if graph.get("schema_version") == "galaris.bpmn/v2":
         from .bpmn import Workflow
-        inputs = Workflow.model_validate(graph).inputs
+        inputs = Workflow.model_validate(graph).inputs_for_start(run.launch_snapshot.get("start_event_id"))
         return {name: run.input[name] for name in inputs if name in run.input}
     return run.input
+
+
+async def admitted_retry_checkpoint(run: ProcessRun, idempotency_key: str) -> RetryCheckpoint | None:
+    snapshot = await get_db().scalar(select(ProcessRun.launch_snapshot).where(
+        ProcessRun.launcher_agent_id == run.launcher_agent_id, ProcessRun.engine_code == "galaris",
+        ProcessRun.idempotency_key == idempotency_key,
+        ProcessRun.launch_snapshot["workflow_id"].astext == run.launch_snapshot["workflow_id"],
+    ))
+    if snapshot is None:
+        return None
+    checkpoint = RetryCheckpoint.model_validate(snapshot.get("retry_checkpoint"))
+    if checkpoint.source_run != run.id:
+        raise ValueError("This invocation already selected a different Process checkpoint")
+    return checkpoint
+
+
+async def launch_retry(run: ProcessRun, *, agent_id: int, workflow_id: str, requester_user_id: int | None = None,
+                       task_id: UUID | None = None, idempotency_key: str | None = None, runtime: str = "internal",
+                       checkpoint: RetryCheckpoint | None = None) -> ProcessStartResponse:
+    from .bpmn_calls import retry_called_process
+    from .native_actors import frozen_conversation_user
+    from .bpmn_collaboration import MessageRoute, ParticipantReference
+
+    if run.status not in TERMINAL_STATUSES:
+        raise ValueError("Only a terminal run can be retried")
+    if run.launch_snapshot.get("compensation_source") is not None:
+        raise ValueError("A BPMN compensation is launched by its calling process")
+    raw_message = run.launch_snapshot.get("start_message")
+    raw_signal = run.launch_snapshot.get("start_signal")
+    parallel_replay = run if run.launch_snapshot.get("parallel_start_receipts") is not None else None
+    raw_message_route = run.launch_snapshot.get("start_message_route")
+    message_route = MessageRoute.model_validate(raw_message_route) if raw_message_route is not None else None
+    participant = run.launch_snapshot.get("bpmn_participant")
+    called = retry_called_process(run)
+    if any(item is not None for item in (raw_message, raw_signal, parallel_replay, called)) and not idempotency_key:
+        idempotency_key = f"retry:{run.id}:{uuid4().hex}"
+    return await start_process(
+        agent_id=agent_id, workflow_id=workflow_id, input_data=retry_input(run),
+        start_event_id=run.launch_snapshot.get("start_event_id"),
+        actor_assignments=run.launch_snapshot.get("actor_assignments"),
+        conversation_user_id=frozen_conversation_user(run),
+        bpmn_participant=ParticipantReference.model_validate(participant) if participant is not None else None,
+        start_message=ProcessSignal.model_validate(raw_message) if raw_message is not None else None,
+        start_message_route=message_route,
+        start_signal=ProcessSignal.model_validate(raw_signal) if raw_signal is not None else None,
+        message_retry_from=run if run.launch_snapshot.get("start_parallel_gateway") is not None
+            or message_route is not None and message_route.start_conversation is not None else None,
+        requester_user_id=requester_user_id, task_id=task_id, idempotency_key=idempotency_key, runtime=runtime,
+        _called_process=called, _call_input_set=run.launch_snapshot.get("bpmn_input_set") if called is not None else None,
+        _parallel_start_replay=parallel_replay,
+        _retry_checkpoint=checkpoint,
+        files=[ProcessFileInput(uri=str(item.get("uri") or item.get("path") or ""),
+            slot=item.get("slot"), description=str(item.get("description") or ""))
+            for item in run.launch_snapshot.get("files", []) if item.get("uri") or item.get("path")],
+    )
 
 
 async def retry_run(run_id: UUID) -> ProcessStartResponse:
@@ -1779,23 +2240,15 @@ async def retry_run(run_id: UUID) -> ProcessStartResponse:
     if process is None:
         raise LookupError(await tr("process.errors.definition_not_found"))
     raw_files = cast(list[dict[str, Any]], run.launch_snapshot.get("files") or [])
-    files = [
-        ProcessFileInput(
-            uri=str(item.get("uri") or item.get("path") or ""),
-            description=str(item.get("description") or ""),
-        )
-        for item in raw_files
-        if item.get("uri") or item.get("path")
-    ]
     runtime = str(raw_files[0].get("runtime") or "internal") if raw_files else "internal"
-    response = await start_process(
+    response = await launch_retry(run,
         agent_id=run.launcher_agent_id,
         workflow_id=process.engine_process_id,
-        input_data=retry_input(run),
-        files=files,
+        requester_user_id=run.requester_user_id if any(run.launch_snapshot.get(key) is not None
+            for key in ("start_message", "start_signal", "called_process")) else None,
         idempotency_key=f"retry:{run.id}:{uuid4().hex}",
         task_id=run.task_id,
-        runtime=cast(Any, runtime),
+        runtime=runtime,
     )
     await _append_event(run, "run.retried", payload={"new_run_id": str(response.run_id)})
     await get_db().commit()

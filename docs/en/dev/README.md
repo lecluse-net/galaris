@@ -20,6 +20,7 @@ and tests remain authoritative; plans describe extensions still open.
 | Declare Link, Card and Embed modes | [Document references](document-references.md) |
 | Handle JSON and the typed codec | [Data documents](datasets.md) |
 | Execute an internal workflow | [Native BPMN profile](native-processes.md) |
+| Qualify a process from diagram to execution | [Process testing protocol](process-qualification.md) |
 | Attribute inference costs to an account | [LLM call attribution](llm-attribution.md) |
 | Configure and verify inference usage limits | [Usage limits](inference-budgets.md) |
 | Share resources | [ACL contracts and migration](sharing.md) |

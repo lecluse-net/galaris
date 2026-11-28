@@ -13,7 +13,8 @@
     :document-id="target.id" :agent-id="target.agentId ?? null" :title="target.title" :editable="target.kind === 'dataset'"
     @update:model-value="!$event && emit('close')" @deleted="changedAndClose" />
   <ConversationTurnDialog v-else v-model="detailOpen" :title="resolvedTitle || target.title || t(titleKeys[target.kind] || 'common.open')" :icon="icons[target.kind] || 'info'"
-    :width="target.kind === 'agent' ? '700px' : undefined" :close-label="t('common.close')" @hide="emit('close')">
+    :width="target.kind === 'agent' ? '700px' : undefined" :close-label="t('common.close')"
+    :close-action-label="target.kind === 'process' ? t('processes.closeWindow') : undefined" @hide="emit('close')">
     <div v-if="loading" class="flex flex-center q-pa-xl"><q-spinner color="primary" size="42px" /></div>
     <q-banner v-else-if="error" class="q-ma-md">
       {{ error }}

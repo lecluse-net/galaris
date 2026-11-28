@@ -631,6 +631,59 @@ Seule cette computation pure peut être recalculée après perte du résultat ; 
 externes ne sont pas rejoués. Un IF configuré suit une seule sortie True/False après
 validation de son booléen. Son mode humain réutilise `human_waiting` et les choix Messenger,
 sans tâche IA d'attente et sans intégration du booléen dans les données du run.
+Un retour au test admet une nouvelle occurrence du IF en `ready`, ou en `waiting`
+avec une échéance persistée si une pause est configurée. À échéance, l’occurrence
+passe en `ready` et suit les contrôles d’admission habituels avant le test.
+Pour un FOREACH, l’occurrence de la passerelle passe en `waiting` pendant le traitement
+de l’élément courant. La fin du dernier descendant actif de ce passage remet la
+passerelle en `ready`. Après épuisement du tableau, elle passe à `success` et admet
+la branche Terminé une seule fois.
+Une condition d’achèvement parallèle est évaluée après la fin de tous les
+descendants d’une instance. Au seuil, l’occurrence parente enregistre les
+portées à arrêter et passe les descendants restants à `cancelling` dans la
+transaction qui termine cette instance. Les workers refusent toute nouvelle
+admission dans ces portées. Lorsque l’arrêt des Tasks, runners et processus
+enfants est confirmé, les occurrences passent à `cancelled` et le parent
+admet le flux sortant une seule fois. Une reprise retrouve les mêmes portées.
+Une fin Terminate passe en `waiting` et fait passer les occurrences actives de
+sa portée à `cancelling` dans la même transaction. Après confirmation de leur
+arrêt, elle les passe à `cancelled` et finit en `success`. À la racine le run
+se termine. Dans un sous-processus, le moteur remet la fin de la portée à
+l’activité parente. Une reprise utilise la portée enregistrée sur l’événement.
+Une fin Error enregistre la portée du premier gestionnaire compatible et arrête
+ses descendants avant de remettre le jeton à la bordure. L’activité interrompue
+passe à `error` et le flux de bordure démarre dans la même transaction. Sans
+gestionnaire, le run se termine à `error` après arrêt des activités. Un appel
+conserve le code reçu dans le reçu de tentative pour reprendre sa propagation.
+Si le gestionnaire est un sous-processus événementiel, l’occurrence de fin
+conserve son identité et celle de la portée à interrompre. Après confirmation
+des arrêts, le moteur termine cette interruption et admet le début Error
+dans la même transaction. Le run reste actif jusqu’à la fin du gestionnaire.
+Un début Timer arme une échéance dans la transaction qui ouvre sa portée.
+À l’échéance, le moteur retire l’abonnement et admet le gestionnaire sous le
+même verrou. Le mode interruptif clôt l’admission des activités concernées,
+puis attend la confirmation de leur arrêt avant d’exécuter le corps.
+Un cycle non interruptif enregistre sa prochaine échéance dans la transaction
+qui crée le gestionnaire. En fin de flux principal, les gestionnaires déjà
+admis se terminent et les échéances suivantes ne déclenchent plus d’activité.
+Un minuteur de bordure appartient à une occurrence d’activité. Le mode
+interruptif la passe à `cancelling` avec ses descendants et attend leur
+arrêt avant la sortie du minuteur. En mode non interruptif, la fin du travail
+de l’activité retire les échéances restantes et persiste la reprise du flux
+normal jusqu’à la fin des branches de bordure déjà ouvertes.
+La passerelle parallèle met les arrivées en attente par flux entrant et par
+occurrence de la portée. Lorsqu’un groupe est complet, elle consomme sa plus
+ancienne arrivée par flux et rend le franchissement exécutable dans la même
+transaction. Les autres arrivées restent en attente. Le flux qui en résulte
+conserve le rattachement à toutes les activités des branches de bordure jointes.
+La convergence inclusive part du marquage courant dans sa portée. Elle
+attend un jeton qui peut atteindre uniquement des entrées vides. Dès que ce
+jeton quitte les chemins concernés ou rejoint la passerelle, le moteur
+réévalue la convergence, y compris après reprise.
+Dans une portée BPMN, chaque arrivée sur une activité admet une occurrence
+distincte. Un flux de retour suit la même transition que les autres flux.
+Un minuteur placé sur le retour porte sa propre échéance et le moteur reprend
+cette occurrence après un redémarrage.
 Dans le traitement IA, le sous-mode `task` conserve la tâche agentique ; `llm` place la
 tentative en `llm_waiting` et observe une inférence durable. Seul son résultat réussi et
 validé termine la tentative. Échec ou interruption ne sélectionne aucune branche.

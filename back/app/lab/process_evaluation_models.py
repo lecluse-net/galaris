@@ -11,6 +11,16 @@ from sqlalchemy.orm import Mapped, mapped_column
 from core.database import Base, HistoryMixin
 
 
+class LabProcessTest(Base):
+    """An editor test references its canonical Dataset and Process definition."""
+
+    __tablename__ = "lab_process_tests"
+    __table_args__ = (UniqueConstraint("process_id", "dataset_document_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    process_id: Mapped[int] = mapped_column(ForeignKey("process_definitions.id", ondelete="CASCADE"), index=True)
+    dataset_document_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), index=True)
+
+
 class LabProcessCampaign(HistoryMixin, Base):
     __tablename__ = "lab_process_campaigns"
     __table_args__ = (UniqueConstraint("owner_agent_id", "invocation_key"),
@@ -26,6 +36,7 @@ class LabProcessCampaign(HistoryMixin, Base):
     title: Mapped[str] = mapped_column(String(300))
     invocation_key: Mapped[str] = mapped_column(String(200))
     fingerprint: Mapped[str] = mapped_column(String(64))
+    execution_profile: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     status: Mapped[str] = mapped_column(String(20), default="running", server_default="running")
     lease_token: Mapped[UUID | None] = mapped_column()
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -40,6 +51,8 @@ class LabProcessCase(HistoryMixin, Base):
     input: Mapped[dict[str, Any]] = mapped_column(JSONB)
     files: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     expected: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    responses: Mapped[dict[str, dict[str, Any]]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
+    simulation_context: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     run_id: Mapped[UUID | None] = mapped_column(ForeignKey("process_runs.id", ondelete="RESTRICT"), index=True)
     status: Mapped[str] = mapped_column(String(20), default="queued", server_default="queued")
     evidence: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))

@@ -6,13 +6,7 @@
   --diagram-muted: #64748B;
   --diagram-line: #475569;
   --diagram-separator: #E2E8F0;
-  --diagram-lane: #FBFCFD;
-  --diagram-lane-alt: #F6F8FB;
-  --diagram-actor: #334155;
-  --diagram-actor-alt: #3F4B5E;
-  --diagram-actor-system: #1E293B;
-  --diagram-actor-text: #FFFFFF;
-  --diagram-actor-muted: #CBD5E1;
+  --diagram-preview-surface: #FBFCFD;
   --diagram-gray-fill: #F1F5F9;
   --diagram-gray-border: #94A3B8;
   --diagram-yellow-fill: #FEF3C7;
@@ -33,11 +27,7 @@
   --diagram-muted: #CBD5E1;
   --diagram-line: #CBD5E1;
   --diagram-separator: #354459;
-  --diagram-lane: #151C26;
-  --diagram-lane-alt: #1B2431;
-  --diagram-actor: #29384B;
-  --diagram-actor-alt: #334155;
-  --diagram-actor-system: #1E293B;
+  --diagram-preview-surface: #151C26;
   --diagram-gray-fill: #283547;
   --diagram-yellow-fill: #463914;
   --diagram-green-fill: #153D39;
@@ -56,7 +46,7 @@
   --node-fill: var(--diagram-gray-fill);
   --node-border-width: 1.5px;
 }
-.process-diagram-node:is(.human_task, .for, .while, .if, .parallel) {
+.process-diagram-node:is(.human_task, .for, .while, .if, .inclusive, .complex, .parallel, .event_choice, .foreach) {
   --node-accent: var(--diagram-yellow-border);
   --node-fill: var(--diagram-yellow-fill);
   --node-border-width: 2px;
@@ -64,6 +54,13 @@
 .process-diagram-node.start {
   --node-accent: var(--diagram-blue-border);
   --node-fill: var(--diagram-blue-fill);
+}
+.process-diagram-node.case-when {
+  --node-accent: var(--solaire-yellow-accent);
+  --node-fill: var(--solaire-yellow-light);
+}
+.body--dark .process-diagram-node.case-when {
+  --node-fill: var(--solaire-yellow-dark);
 }
 .process-diagram-node.end {
   --node-accent: var(--diagram-red-border);

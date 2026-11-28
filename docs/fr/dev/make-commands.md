@@ -114,6 +114,8 @@ Voir [Tester les comportements](testing.md).
 | `tests-harness-manager` | Tests du gestionnaire de harnais dans Docker. |
 | `tests-front-tooling` | Vérifier que le contrôle TypeScript refuse le code invalide. |
 | `tests-front-components` | Interactions des vrais composants Vue/Quasar dans un navigateur isolé. |
+| `tests-processes` | Qualification du moteur Process, du Lab, du lancement et de l’éditeur. |
+| `tests-processes-e2e` | Parcours Process sur l’application isolée dans Chromium, Firefox et WebKit. |
 | `tests-focus-gates` | Vérifier que les configurations Playwright refusent les tests focalisés. |
 | `tests-e2e` | Parcours navigateur et mises à jour PWA dans une stack isolée. |
 | `tests-update` | Vérifier installation, configuration conservée, mises à jour et échecs avec Docker simulé. |

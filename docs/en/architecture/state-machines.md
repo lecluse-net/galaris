@@ -614,6 +614,58 @@ computation may repeat after a lost result; external effects are never replayed.
 A configured IF follows exactly one True/False output after validating its boolean.
 Human mode reuses `human_waiting` and Messenger choices, without an AI waiting Task or
 integrating the boolean into run data.
+A return to the test admits a new IF occurrence as `ready`, or as `waiting` with a
+persisted deadline when a pause is configured. At the deadline, it becomes `ready`
+and follows the ordinary admission controls before evaluating the test.
+For FOREACH, the gateway occurrence stays `waiting` while its current item is processed.
+When the last active descendant of that pass finishes, the gateway becomes `ready`.
+After the array is exhausted, the gateway moves to `success` and admits the Done branch once.
+A parallel completion condition is evaluated when the final descendant of an
+instance finishes. At the threshold, the parent records the scopes to stop and
+marks remaining descendants as `cancelling` in the same transaction that
+completes the instance. Workers reject new admissions in those scopes. Once
+Tasks, runners and child processes confirm their stop, the descendants become
+`cancelled` and the parent activates the outgoing flow once. Recovery restores
+the same scopes.
+A Terminate End Event enters `waiting` and moves active occurrences in its
+scope to `cancelling` in the same transaction. After their stops are confirmed,
+it moves them to `cancelled` and finishes in `success`. At the root the run
+ends. In an embedded subprocess, the engine delivers scope completion to the
+parent activity. Recovery reuses the scope recorded on the event.
+An Error End records the first compatible handler's scope and stops its
+descendants before delivering the token to the boundary. The interrupted
+activity becomes `error` and the boundary path starts in the same transaction.
+With no handler the run ends in `error` after its activities stop. A call
+retains the code in its attempt receipt to recover propagation.
+For an event subprocess handler, the end occurrence records the handler and
+the interrupted scope. After shutdown is confirmed, the engine completes the
+interruption and admits the Error Start in the same transaction. The run
+stays active until the handler completes.
+A Timer Start arms a deadline in the transaction that opens its scope.
+At the deadline, the engine removes the subscription and admits the handler
+under the same lock. Interrupting mode fences the affected activities and
+waits for shutdown confirmation before running the body. A non-interrupting
+cycle records its next deadline in the transaction that creates the handler.
+Once the main flow finishes, admitted handlers can complete and later
+deadlines no longer start activities.
+A boundary timer belongs to an activity occurrence. Interrupting mode
+marks the activity and its descendants `cancelling` and waits for their
+shutdown before the timer's outgoing path. In non-interrupting mode, the
+end of the activity's work removes remaining deadlines and persists the
+normal continuation until admitted boundary paths complete.
+A parallel gateway queues arrivals by incoming flow and scope occurrence.
+When a group is complete, it consumes the oldest arrival on each flow and
+makes the firing executable in the same transaction. Excess arrivals stay
+queued. The resulting flow retains the dependencies on all joined boundary
+branches' attached activities.
+An inclusive merge uses the current marking of its scope. It waits for a
+token that can reach empty inputs only. When that token leaves the relevant
+paths or reaches the gateway, the engine re-evaluates the merge, including
+after recovery.
+Within a BPMN scope, each arrival at an activity admits a separate occurrence.
+A returning sequence flow uses the same transition as other flows. A Timer
+on that path owns its deadline, and the engine resumes the same occurrence
+after a restart.
 Within AI processing, the `task` submode retains the agent Task; `llm` marks the attempt
 `llm_waiting` and observes durable inference. Only a successful validated answer completes
 the attempt. Failure or interruption selects no branch. Process cancellation waits for

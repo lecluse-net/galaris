@@ -2,20 +2,51 @@
 
 from datetime import datetime, timezone
 from typing import Any, cast
+from uuid import UUID
 
 from sqlalchemy import func, select
 
 from app.task.facade import inspect_workflow_tasks
 from core.database import get_db
+from core.user import UserModel
 
+from .human_directory import accessible_process_conversations
 from .models import ProcessNodeAttempt, ProcessNodeRun, ProcessRun, ProcessRunEvent, ProcessStartJob
 from .process_service import TERMINAL_STATUSES
 
 
-async def observe_run(run: ProcessRun, *, can_control: bool, visible_children: set[str]) -> dict[str, Any]:
+async def _last_milestone(run_id: UUID, graph: dict[str, Any]) -> dict[str, str | list[str]] | None:
+    titles: dict[str, str] = {}
+    scopes = [graph]
+    while scopes:
+        for node in cast(list[dict[str, Any]], scopes.pop().get("nodes", [])):
+            if node.get("kind") == "event_none":
+                key = str(node["id"])
+                titles[key] = str(node.get("title") or key)
+            if node.get("body"):
+                scopes.append(node["body"])
+    if not titles:
+        return None
+
+    occurrence = (await get_db().execute(select(ProcessNodeRun.node_key, ProcessNodeRun.id,
+        ProcessNodeRun.finished_at, ProcessNodeRun.context["body_path"]).where(
+        ProcessNodeRun.run_id == run_id, ProcessNodeRun.node_key.in_(titles.keys()),
+        ProcessNodeRun.status == "success", ProcessNodeRun.finished_at.is_not(None))
+        .order_by(ProcessNodeRun.finished_at.desc(), ProcessNodeRun.admission_order.desc(), ProcessNodeRun.id.desc()).limit(1))).one_or_none()
+    if occurrence is None:
+        return None
+    key, identity, reached_at, body_path = occurrence
+    assert reached_at is not None
+    return {"node_key": key, "title": titles[key], "occurrence_id": str(identity),
+        "reached_at": reached_at.isoformat(), "body_path": cast(list[str], body_path or [])}
+
+
+async def observe_run(run: ProcessRun, *, can_control: bool, visible_children: set[str],
+                      viewer_user_id: int | None = None) -> dict[str, Any]:
     db = get_db()
     observed_at = datetime.now(timezone.utc)
     state: dict[str, Any] = run.engine_metadata.get("native", {})
+    frozen_graph: dict[str, Any] = run.launch_snapshot.get("definition", {}).get("graph") or {}
     counts = {status: count for status, count in (await db.execute(select(ProcessNodeRun.status, func.count())
         .where(ProcessNodeRun.run_id == run.id).group_by(ProcessNodeRun.status))).all()}
     active = list(await db.scalars(select(ProcessNodeRun).where(ProcessNodeRun.run_id == run.id,
@@ -28,11 +59,18 @@ async def observe_run(run: ProcessRun, *, can_control: bool, visible_children: s
         .order_by(ProcessNodeAttempt.node_run_id, ProcessNodeAttempt.number.desc(), ProcessNodeAttempt.id.desc()))) if active else []
     latest = {attempt.node_run_id: attempt for attempt in attempts}
     task_states = await inspect_workflow_tasks([attempt.task_id for attempt in latest.values() if attempt.task_id])
+    assignees = {node.context["human_user_id"] for node in active if type(node.context.get("human_user_id")) is int}
+    names = dict((await db.execute(select(UserModel.id, UserModel.display_name).where(UserModel.id.in_(assignees)))).tuples().all()) if assignees else {}
+    visible_rooms: set[str] = set()
+    if viewer_user_id is not None:
+        rooms = {UUID(identity) for node in active
+            if (identity := (cast(dict[str, str | None], node.context.get("human_request_delivery") or {})).get("room_id"))}
+        visible_rooms = {str(room) for room in await accessible_process_conversations(rooms, viewer_user_id)}
     signals: list[dict[str, Any]] = []
     for node in active:
         attempt = latest.get(node.id)
         context = node.context
-        graph: dict[str, Any] = run.launch_snapshot.get("definition", {}).get("graph") or {}
+        graph = frozen_graph
         for key in context.get("body_path", []):
             graph = next((cast(dict[str, Any], item.get("body") or {}) for item in
                 cast(list[dict[str, Any]], graph.get("nodes", [])) if item.get("id") == key), dict[str, Any]())
@@ -43,12 +81,19 @@ async def observe_run(run: ProcessRun, *, can_control: bool, visible_children: s
         detail: dict[str, Any] = {}
         if context.get("pending_waits"):
             waits: list[dict[str, Any]] = context["pending_waits"]
-            kind = "event_choice" if definition.get("kind") == "event_choice" else "timer" if waits[0].get("due_at") else "event_wait"
+            wait_kind = definition.get("kind")
+            kind = wait_kind if wait_kind in {"event_choice", "receive_task", "signal_catch"} else "timer" if waits[0].get("due_at") else "event_wait"
             detail = {"waits": waits, "wake_received": bool(context.get("wake_receipt"))}
         elif question.get("status") == "pending" or attempt and attempt.status == "human_waiting":
             kind = "human_reply"
+            subject: object = question.get("user_id") or context.get("human_user_id")
+            assignee = subject if type(subject) is int else None
+            delivery: dict[str, str | None] = context.get("human_request_delivery") or {}
             detail = {"question": str(question.get("question") or (attempt.prompt if attempt else "") or "")[:2000],
-                "user_id": question.get("user_id") or context.get("human_user_id")}
+                "user_id": assignee, "assignee": names.get(assignee) if assignee is not None else None,
+                "delivered": bool(context.get("human_request_sent")), "sent_at": delivery.get("sent_at")}
+            if (identity := delivery.get("room_id")) in visible_rooms:
+                detail["conversation_room_id"] = identity
         elif attempt and attempt.status == "authorization":
             kind = "authorization"
         elif attempt and attempt.child_run_id:
@@ -107,6 +152,7 @@ async def observe_run(run: ProcessRun, *, can_control: bool, visible_children: s
         actions = ["cancel"] if can_control else []
     startup = await db.scalar(select(ProcessStartJob).where(ProcessStartJob.run_id == run.id)) if run.status == "queued" else None
     return {"phase": phase, "observed_at": observed_at.isoformat(), "last_activity_at": last_activity.isoformat(),
+        "last_milestone": await _last_milestone(run.id, frozen_graph),
         "last_event": {"at": last_event.created_at.isoformat(), "type": last_event.event_type} if last_event else None,
         "seconds_since_activity": max(0, (observed_at - last_activity).total_seconds()),
         "progress": {"occurrences": sum(counts.values()), "completed": counts.get("success", 0),

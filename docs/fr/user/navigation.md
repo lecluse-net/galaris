@@ -597,8 +597,7 @@ Galaris transmet votre réponse au prochain cycle autorisé. Le message de suivi
 si l’objectif est terminé ou demande encore du travail.
 Les pauses humaines et les questions au référent conservent leur fonctionnement.
 
-La page **Processus** affiche ses listes sans attendre le contrôle du moteur externe ni
-le catalogue des agents. Les détails d'une exécution et son diagramme se chargent seulement
+La page **Processus** affiche les processus métier internes. Les détails d'une exécution et son diagramme se chargent seulement
 à l'ouverture de sa fiche ; vous pouvez fermer celle-ci pendant le chargement et la rouvrir.
 
 Les traitements de **Processus** utilisent le moteur de leur définition affectée.

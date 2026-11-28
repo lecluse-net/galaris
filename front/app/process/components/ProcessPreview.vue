@@ -11,11 +11,17 @@
       </div>
       <BpmnCanvas ref="canvas" :model-value="graph" readonly auto-fit :embedded="embedded" :show-guide="!inline" :selected="selected" @select="selected = $event" @dismiss="selected = null">
         <template #inspector>
-          <div v-if="selectedNode" class="q-pa-sm">
-            <div class="text-subtitle2">{{ selectedNode.title }}</div>
-            <p v-if="selectedNode.config.prompt">{{ selectedNode.config.prompt }}</p>
-            <q-btn color="primary" v-if="selectedNode.body" outline :label="t('nativeProcesses.openBody')" @click="path.push(selectedNode.id); selected = null" />
-          </div>
+          <template v-if="selectedNode">
+            <div class="galaris-dialog-body q-pa-sm">
+              <div class="text-subtitle2">{{ selectedNode.title }}</div>
+              <RichText v-if="selectedNode.config.prompt_media_type === 'text/html'" :content="String(selectedNode.config.prompt ?? '')" />
+              <p v-else-if="selectedNode.config.prompt">{{ selectedNode.config.prompt }}</p>
+              <q-btn color="primary" v-if="selectedNode.body" outline :label="t('nativeProcesses.openBody')" @click="path.push(selectedNode.id); selected = null" />
+            </div>
+            <q-card-actions align="right" class="galaris-dialog-actions">
+              <ProcessDialogClose @close="selected = null" />
+            </q-card-actions>
+          </template>
         </template>
       </BpmnCanvas>
       <q-btn color="primary" v-if="path.length" outline icon="arrow_back" :label="t('nativeProcesses.resources.parentDiagram')" @click="parentDiagram" />
@@ -25,9 +31,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch, watchEffect, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { captureElementRendering } from '@/core/util'
+import { captureElementRendering, RichText } from '@/core/util'
 import type { RegisterDocumentReferenceActions } from '@/core/util/facade'
 import BpmnCanvas from './BpmnCanvas.vue'
+import ProcessDialogClose from './ProcessDialogClose.vue'
 import { processResourceService, type ProcessResourcePreview } from '../services/processResourceService'
 const { uri, agentId = null, inline = false, embedded = false, registerActions } = defineProps<{
   uri: string; agentId?: number | null; inline?: boolean; embedded?: boolean; registerActions?: RegisterDocumentReferenceActions

@@ -6,6 +6,8 @@ from app.agent import EffectDescriptorV1
 from typing import Any, Optional, Literal
 from uuid import UUID
 
+from pydantic import StrictInt
+
 from app.services.mcp_loader import McpToolContext, context_language, mcp_tool
 from app.services.facade import AdministrationScope, administration_scope
 from core.i18n import render_prompt, t
@@ -111,25 +113,29 @@ async def process_activity_question(ctx: McpToolContext, question: str,
 @mcp_tool("process", approval="ask", approval_reason="Create a governed business process",
     name="process_create", description="Create your private internal BPMN process from a typed graph or BPMN XML; its code is immutable.")
 async def process_create(ctx: McpToolContext, title: str, graph: dict[str, Any] | None = None,
-                         xml: str | None = None, code: str | None = None) -> dict[str, Any]:
+                         xml: str | None = None, code: str | None = None, process_ref: str | None = None) -> dict[str, Any]:
     record = await native_definitions.create(actor_agent_id=ctx.agent_id, title=title,
-        graph=Workflow.model_validate(graph) if graph is not None else None, xml=xml, code=code)
+        graph=Workflow.model_validate(graph) if graph is not None else None, xml=xml, code=code, process_ref=process_ref)
     return await native_definitions.read(record.code or "", ctx.agent_id)
 
 
 @mcp_tool("process", approval="ask", approval_reason="Edit a governed business process",
     name="process_update", description="Update a process you may edit with the read expected_revision. Future launches use this save; active runs keep their original graph.")
 async def process_update(ctx: McpToolContext, process_code: str, expected_revision: int,
-                         graph: dict[str, Any] | None = None, xml: str | None = None, title: str | None = None) -> dict[str, Any]:
+                         graph: dict[str, Any] | None = None, xml: str | None = None, title: str | None = None,
+                         process_ref: str | None = None) -> dict[str, Any]:
     return await native_definitions.update(process_code, ctx.agent_id, expected_revision=expected_revision,
-        graph=Workflow.model_validate(graph) if graph is not None else None, xml=xml, title=title)
+        graph=Workflow.model_validate(graph) if graph is not None else None, xml=xml, title=title, process_ref=process_ref)
 
 
 @mcp_tool("process", approval="enabled", approval_reason="Pure profile validation", effect_policy="read",
+    ignored_arguments=lambda _ctx, arguments: ("xml", "process_ref") if arguments.get("graph") is not None else (),
     name="process_validate", description="Validate BPMN or a typed graph without saving or executing effects.")
-async def process_validate(ctx: McpToolContext, graph: dict[str, Any] | None = None, xml: str | None = None) -> dict[str, Any]:
-    validated = validate_graph(Workflow.model_validate(graph)) if graph is not None else compile_bpmn(xml or "")
-    return {"valid": True, "diagnostics": [], "graph": validated.model_dump(mode="json")}
+async def process_validate(ctx: McpToolContext, graph: dict[str, Any] | None = None, xml: str | None = None,
+                           process_ref: str | None = None) -> dict[str, Any]:
+    validated = validate_graph(Workflow.model_validate(graph)) if graph is not None else compile_bpmn(xml or "", process_ref=process_ref)
+    diagnostics = await native_definitions.validate_direct_calls(validated, ctx.agent_id)
+    return {"valid": True, "diagnostics": diagnostics, "graph": validated.model_dump(mode="json")}
 
 
 @mcp_tool("process", approval="enabled", approval_reason="Resource-authorized Process history", effect_policy="read",
@@ -211,12 +217,8 @@ async def process_run_signal(ctx: McpToolContext, run_id: str, event_id: UUID,
     name="process_run_retry", description="Launch a terminal native run again using its inputs and canonical files with the latest saved process. Reuse the same idempotency key if the reply is lost.")
 async def process_run_retry(ctx: McpToolContext, run_id: str, idempotency_key: str) -> dict[str, Any]:
     run = await native_runs.require_run(_run_id(run_id), ctx.agent_id, control=True)
-    if run.status not in process_service.TERMINAL_STATUSES:
-        raise ValueError("Only a terminal run can be retried")
-    response = await process_service.start_process(agent_id=ctx.agent_id,
-        workflow_id=str(run.launch_snapshot["workflow_id"]), input_data=process_service.retry_input(run),
-        files=[ProcessFileInput(uri=str(item["uri"]), slot=item.get("slot"), description=str(item.get("description") or ""))
-            for item in run.launch_snapshot.get("files", [])], idempotency_key=idempotency_key, task_id=ctx.task_id)
+    response = await process_service.launch_retry(run, agent_id=ctx.agent_id,
+        workflow_id=str(run.launch_snapshot["workflow_id"]), idempotency_key=idempotency_key, task_id=ctx.task_id)
     return response.model_dump(mode="json")
 
 
@@ -231,7 +233,10 @@ async def process_run_retry(ctx: McpToolContext, run_id: str, idempotency_key: s
         "file_schemes resource and is transferred transparently when the process downloads it."
         " input uses ordinary JSON values, including a canonical URI string for a File. "
         "Set typed_values=true only for explicit {type, value} envelopes. "
-        "Read the process URI with file_read."
+        "Read the process URI with file_read. When it lists multiple start_events, specify start_event_id and supply that event's inputs. "
+        "Unassigned agent roles use the launching agent. In a Goal, human roles use its identified human supervisor. "
+        "Pass actor_assignments for explicit overrides or human roles without a contextual assignee. "
+        "Use an eligible ID for each override and human_actor_candidates to find contacts."
     ),
 )
 async def process_start(
@@ -242,6 +247,8 @@ async def process_start(
     wait_for_completion: bool = False,
     idempotency_key: Optional[str] = None,
     typed_values: bool = False,
+    start_event_id: str | None = None,
+    actor_assignments: dict[str, StrictInt] | None = None,
 ) -> dict[str, Any]:
     refs = [ProcessFileInput.model_validate(item) for item in (files or [])]
     try:
@@ -256,6 +263,8 @@ async def process_start(
             runtime=ctx.runtime,
             external_input=True,
             typed_input=typed_values,
+            start_event_id=start_event_id,
+            actor_assignments=actor_assignments,
         )
     except Exception as exc:
         language = await context_language(ctx)
@@ -487,6 +496,8 @@ async def process_admin_start(
     files: list[dict[str, str]] | None = None,
     wait_for_completion: bool = False,
     idempotency_key: str | None = None,
+    start_event_id: str | None = None,
+    actor_assignments: dict[str, StrictInt] | None = None,
 ) -> dict[str, Any]:
 
     (await _process_administration(ctx)).require(agent_id)
@@ -509,6 +520,8 @@ async def process_admin_start(
         idempotency_key=idempotency_key,
         task_id=ctx.task_id if agent_id == ctx.agent_id else None,
         runtime=ctx.runtime,
+        start_event_id=start_event_id,
+        actor_assignments=actor_assignments,
     )
     return dict(response.model_dump(mode="json"))
 

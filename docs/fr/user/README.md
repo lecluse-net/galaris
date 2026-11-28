@@ -976,7 +976,7 @@ les fichiers à examiner.
 
 ### Lancer un processus métier
 
-La page **Processus** réunit workflows BPMN internes et workflows externes, dont n8n.
+La page **Processus** présente les processus BPMN internes et leurs exécutions.
 Demandez à l'agent de lancer le processus avec les informations et fichiers nécessaires.
 Pour un processus interne, les pages servent à l'édition et au suivi ; le lancement passe
 par le Chat, sans formulaire de lancement manuel. Les activités humaines vous sollicitent

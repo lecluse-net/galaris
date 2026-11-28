@@ -8,7 +8,8 @@ import pytest
 
 from app.process.values import (VALUE_TYPES, MAX_INTEGER, Variable, ValueContractError,
     loads_values, normalize, validate_value)
-from app.process.bpmn import ACTIVITY_KINDS, Actor, Flow, Node, Workflow, compile_bpmn, to_bpmn
+from app.process.bpmn import ACTIVITY_KINDS, MESSAGE_TASK_KINDS, Actor, Flow, Node, Workflow, compile_bpmn, to_bpmn
+from app.process.wait_events import MessageDefinition, MessageReference
 
 
 @pytest.mark.parametrize("kind,value", [
@@ -127,11 +128,13 @@ def test_every_activity_uses_process_declarations_and_preserves_them_in_xml(kind
     config = deepcopy(configuration)
     if kind == "human_task":
         config["actor"] = "reviewer"
+    message = (MessageDefinition(reference=MessageReference(namespace="urn:synthetic:activity", id="WorkMessage"))
+               if kind in MESSAGE_TASK_KINDS else None)
     definition = Workflow(schema_version="galaris.bpmn/v2", variables=[
         Variable(name="source", type="File", nullable=True),
         Variable(name="accepted", type="bool", nullable=False, default={"type": "bool", "value": False})],
         actors=[Actor(id="reviewer", name="Reviewer", kind="human", user_id=101)],
-        nodes=[Node(id="start", kind="start"), Node(id="work", kind=kind, config=config),
+        nodes=[Node(id="start", kind="start"), Node(id="work", kind=kind, config=config, message=message),
             Node(id="end", kind="end")],
         flows=[Flow(id="a", source="start", target="work"), Flow(id="b", source="work", target="end")])
     assert compile_bpmn(to_bpmn(definition)).model_dump() == definition.model_dump()

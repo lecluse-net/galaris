@@ -59,7 +59,7 @@ The [navigation guide](../../user/navigation.md) explains tabs, the account menu
 ## Act → Processes
 
 - Route : `/process`
-- Purpose : Business processes and external runs
+- Purpose : Internal business processes
 - Menu visibility (privileges) : (PROCESS_READ OR PROCESS_EDIT OR PROCESS_ADMIN)
 - Additional conditions : —
 - Sources : `front/app/process/navigation.ts`

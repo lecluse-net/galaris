@@ -104,7 +104,7 @@ async def observe_decision(
                 output=inference_output_spec("galaris.process.task-answer/v1"), output_retries=0)
         elif "decision" in capabilities:
             request = DecisionInferenceRequest(**common, allow_text_fallback=False, questions={
-                "decision": ChoiceQuestion(instructions=str(node.config["prompt"]), criteria={
+                "decision": ChoiceQuestion(instructions=node.human_instructions, criteria={
                     "true": "The condition is satisfied by the supplied process data.",
                     "false": "The condition is not satisfied by the supplied process data.",
                 })})

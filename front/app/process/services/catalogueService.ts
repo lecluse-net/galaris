@@ -1,7 +1,6 @@
 import { api } from '@/core/api'
 import type { ProcessRunStatus } from './processService'
 
-export type CatalogueKind = 'all' | 'native' | 'external'
 export type CatalogueArchive = 'all' | 'active' | 'archived'
 export type CatalogueSort = 'label' | 'tool' | 'agent' | 'description'
 export interface CatalogueItem {
@@ -11,8 +10,8 @@ export interface CatalogueItem {
 }
 export interface CataloguePage { items: CatalogueItem[]; total: number; page: number; page_size: number }
 export const catalogueService = {
-  async list(params: { page: number; page_size: number; search: string; kind: CatalogueKind; archive: CatalogueArchive;
-    agent_id: number | null; sort_by: CatalogueSort; descending: boolean }): Promise<CataloguePage> {
-    return (await api.get<CataloguePage>('/processes/catalogue', { params })).data
+  async list(params: { page: number; page_size: number; search: string; archive: CatalogueArchive;
+    sort_by: CatalogueSort; descending: boolean }): Promise<CataloguePage> {
+    return (await api.get<CataloguePage>('/processes/catalogue', { params: { ...params, kind: 'native' } })).data
   },
 }

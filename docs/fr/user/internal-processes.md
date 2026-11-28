@@ -2,11 +2,10 @@
 
 # Processus métier internes
 
-Les diagrammes et leurs miniatures reprennent la même charte : en-têtes d'acteurs ardoise,
-couloirs clairs alternés et cartes gris bleuté, ambre ou vert profond selon le type d'activité.
-Le suivi conserve ses badges d'état distincts et les diagrammes s'adaptent au thème sombre,
-avec des fonds de couloirs distincts des cartes. Les branches True/False sont indiquées sans
-fond, à l'écart des traits. Un IF affiche son titre personnalisé s'il en possède un.
+Les diagrammes et leurs miniatures utilisent la même charte graphique, en clair comme en sombre.
+Dans le diagramme, une pastille identifie l’acteur responsable d’un nœud. Les sorties **Oui**
+et **Non** sont indiquées à l’écart des traits. Un nœud **Décision** affiche son titre
+personnalisé s’il en possède un.
 
 Dans le suivi d’une exécution, les fichiers proposent **Renommer** si vous avez les droits
 de contrôle du processus. Cette action change leur nom affiché et téléchargé sans modifier
@@ -16,20 +15,15 @@ Les processus sont gérés exclusivement dans **Processus**. Leur définition BP
 historique leur appartiennent ; ils ne figurent jamais dans la bibliothèque **Documents**,
 qui contient du HTML. Les variables et les pièces jointes de chaque run sont stockées directement dans Process.
 
-La page **Processus** réunit les processus internes et externes, dont n8n, dans une seule liste.
-Cliquez sur la ligne d’un processus pour ouvrir sa page d’édition, qu’il soit interne ou externe.
-La zone de la flèche à gauche charge et déplie ses exécutions ; un second clic replie la sous-liste.
-L’icône de modification à droite ouvre également sa page d’édition.
-L’ajout d’un processus externe utilise également une page dédiée.
-Dans chaque éditeur, **Retour à la liste** se trouve sous le titre, en haut à gauche.
-La recherche porte sur la liste commune ; le filtre par agent concerne les processus externes.
-**Moteur** permet de choisir Galaris ou les processus externes. **Archivage** affiche par
-défaut les processus non archivés ; les archives restent accessibles depuis ce filtre.
+La page **Processus** affiche les processus métier internes. Cliquez sur une ligne ou
+sur l’icône de modification pour ouvrir l’éditeur. La flèche à gauche déplie les
+exécutions. Dans l’éditeur, **Retour à la liste** se trouve sous le titre. La
+recherche filtre les processus et **Archivage** permet d’accéder aux archives.
 La liste est paginée côté serveur, avec 50 processus par page par défaut. Elle affiche aussi
 la description, la dernière exécution, le nombre d’exécutions actives et celles qui attendent
 une réponse humaine. Ces résumés suivent les droits du lecteur et s’actualisent sans ouvrir
 les exécutions. Une recherche sans résultat propose **Effacer les filtres**.
-Le retour de l’éditeur conserve la recherche, le filtre par agent, le tri, la pagination
+Le retour de l’éditeur conserve la recherche, le tri, la pagination
 et les processus dépliés pendant la session courante. Les sous-listes retrouvent aussi leur
 page après un repli puis une réouverture. Ces préférences sont effacées à la déconnexion
 ou au changement d’utilisateur ; un rechargement complet de l’application les réinitialise.
@@ -37,17 +31,11 @@ Les sous-listes ouvertes s’actualisent lors des événements d’exécution, d
 et du retour sur l’onglet, sans changer leur page. Si la dernière page disparaît après
 une suppression, la dernière page disponible est chargée. Les listes repliées ne chargent
 ni leurs listes d’exécutions ni les fiches détaillées ; seuls les résumés du catalogue sont lus.
-Les exécutions internes et externes présentent la date et l’heure de début, la durée,
+Les exécutions présentent la date et l’heure de début, la durée,
 l’identifiant, le statut, puis le résultat avant les actions. Le bouton **Rafraîchir**
-en haut de page recharge aussi les sous-listes ouvertes. L’ajout d’un processus interne se
-trouve sur la ligne suivante en développement. La durée exclut l’attente avant
+en haut de page recharge aussi les sous-listes ouvertes. En développement, **Créer un processus interne** figure dans la même barre. La durée exclut l’attente avant
 le démarrage, évolue pendant l’exécution et se fige à la fin. Une date de début absente
-laisse la durée indisponible. Les exécutions externes n’ont pas de filtre supplémentaire.
-**Intégrations**, accessible aux administrateurs Process, ouvre une modale avec l’état de
-l’API n8n et les compteurs d’exploitation. Elle regroupe **Ajouter un processus externe**
-et **Synchroniser n8n** ; vous pouvez la fermer pendant la synchronisation.
-Sur la page, seul un échec de connexion à une instance n8n configurée affiche un bandeau
-d’erreur ; une intégration non configurée n’affiche pas ce bandeau.
+laisse la durée indisponible.
 Chaque processus interne a un propriétaire humain ou agent et des droits de lecture ou d'écriture attribués aux
 utilisateurs, agents et groupes ; il peut aussi être partagé publiquement. Les utilisateurs voient aussi les
 processus des agents gérés. Sans propriétaire actif, la définition est réservée aux
@@ -60,16 +48,234 @@ d'interface ne remplace pas les droits API et MCP.
 
 ## Construire et enregistrer
 
-Le menu des poignées du diagramme regroupe les actions dans **Tâches**, **Choix**,
-**Début et fin**, **Boucles** et **Appels**. Il affiche les groupes disponibles à l’endroit
-où vous insérez le nœud. Le nœud **Début** est fourni à la création du diagramme.
-Utilisez **Python** pour un programme CPython
-sur le runner dédié. Dans cette activité, le champ **Capacités MCP et REST** déclare
-les opérations que le programme peut appeler via `call_service`. Les activités
-**Appel MCP** et **Appel REST** exécutent chacune un appel déclaré directement dans
-le diagramme. [Configurer le code et ses capacités](../dev/native-processes.md#python-capabilities)
+Pour un fichier BPMN qui contient plusieurs processus, l’API d’import accepte
+l’identifiant XML du processus à ouvrir dans `process_ref`. Les autres processus,
+les participants et les flux de message restent dans le fichier enregistré
+quand vous éditez le processus sélectionné.
 
-Si la configuration ou la requête REST est rejetée avant envoi, **Appel REST** termine
+Ouvrez **Créer un processus interne** pour partir d’un diagramme avec un début
+et une fin. Ajoutez les activités au fil des connexions, puis utilisez
+**Valider** et **Enregistrer**. La validation indique les erreurs de structure
+BPMN et les éléments à corriger. **Télécharger le BPMN** exporte le fichier
+complet de la dernière révision enregistrée. Si un fichier historique ne peut
+pas être affiché dans l’éditeur, il reste téléchargeable.
+[Importer un fichier BPMN par l’API](../dev/native-processes.md#bpmn-model-projection)
+
+Si le modèle importe d’autres fichiers BPMN, fournissez-les avec le fichier
+principal via l’API. Les fichiers référencés sont enregistrés avec la révision
+et restaurés avec elle. **Valider** utilise ces fichiers pour la révision
+ouverte. Le moteur y retrouve les messages, les signaux et les définitions
+d’événements utilisés par le processus, y compris les Link. Une activité d’appel
+peut aussi désigner un processus de ces fichiers avec `calledElement`. Ses
+associations de données peuvent transmettre des entrées et récupérer des
+sorties dont le nom diffère dans le processus appelant. Dans le XML BPMN, une
+transformation XPath peut aussi combiner plusieurs valeurs avant de les
+transmettre ou de les récupérer.
+Si plusieurs ensembles d’entrée sont définis dans le XML, l’appel utilise le
+premier dont les données requises sont disponibles.
+Un appel multi-instance peut transmettre un élément par exécution et
+récupérer l’ensemble des résultats dans l’ordre de la collection d’origine.
+Une activité d’appel peut aussi réutiliser une tâche de script globale
+définie dans le XML ou dans un fichier importé. L’exécution se poursuit
+dans le même processus.
+Une tâche utilisateur globale apparaît dans la file de la personne désignée.
+La réponse utilise les noms des ports de la tâche, puis les associations BPMN
+transmettent le résultat au processus appelant.
+Une tâche globale de règles métier peut confier son calcul à une opération
+de Service. Les autorisations du Service s’appliquent à cet appel.
+[Validation d’un modèle multifichier](../dev/native-processes.md#bpmn-model-projection)
+
+Un flux de message relie deux participants d’une collaboration. Les
+collaborations et leurs flux de message sont conservés dans le fichier BPMN.
+Si les deux processus se trouvent dans des fichiers BPMN différents,
+joignez les sources de la collaboration à la révision de chacun. À
+l’exécution, un flux de message peut reprendre le processus destinataire
+ou le démarrer sur un événement de début Message.
+Si deux pools utilisent le même processus, un flux raccordé au pool
+destinataire peut distinguer les participants. Pour une exécution
+lancée manuellement par l’API, choisissez le participant au lancement
+afin que l’attente puisse recevoir les messages destinés à son pool.
+Si une conversation relie plusieurs débuts Message, ses flux peuvent
+viser la bordure du pool ou raccorder les débuts. Pour une même clé de
+corrélation, les messages destinés au même pool rejoignent une seule
+exécution active.
+
+[API des collaborations](../dev/native-processes.md#bpmn-model-projection)
+
+
+Le menu des poignées du diagramme regroupe les actions dans **Tâches**, **Choix**,
+**Début et fin**, **Attentes**, **Boucles** et **Appels**. Il affiche les groupes disponibles à l’endroit
+où vous insérez le nœud. Le nœud **Début** est fourni à la création du diagramme.
+Insérez une **Tâche**, puis choisissez son **Traitement**. Pour un **Appel MCP**,
+renseignez l’opération et ses arguments. Pour un **Appel API**, indiquez le code du
+Service et la requête REST. Pour une tâche **Python**, donnez-lui un titre,
+sélectionnez ses variables d’entrée et de sortie, puis saisissez le programme dans
+le bloc de code. Le bouton **Traitement** dans l’en-tête permet de changer de mode.
+[Consulter la référence Python](../dev/native-processes.md#python-capabilities)
+
+Dans un nouveau processus, chaque lien qui arrive directement à une tâche
+la lance. Pour régler combien de branches doivent arriver avant de lancer la tâche, choisissez
+**Choix → Synchronisation** sur sa poignée d’entrée. Reliez les nœuds précédents
+à la synchronisation et sa sortie à la tâche. Chaque antécédent compte une seule
+fois, même si deux de ses sorties arrivent au même endroit. Dans **Attendre**, choisissez la règle.
+
+- **La première arrivée** lance la suite dès qu’un des chemins atteint le nœud.
+- **Au moins…** déclenche la suite dès que le nombre d’entrées distinctes est
+  atteint. Avec un seuil de **2 sur 3**, la deuxième entrée distincte lance la tâche.
+  La troisième arrivée du même passage ne la relance pas.
+- **Tous les antécédents** attend une arrivée de chaque nœud précédent.
+
+Un nœud déjà enregistré avec **Les branches actives** conserve cette règle à la réouverture.
+
+Dans **Choix → Choix par cas**, ajoutez un nœud avec une entrée à gauche, une
+sortie par cas à droite et **Sinon** en bas. Raccordez les sorties, puis
+ouvrez le nœud pour saisir une condition XPath par cas raccordé.
+**Ajouter un cas** crée une sortie et les flèches changent l’ordre des
+conditions. Le processus suit le premier cas dont la condition est vraie.
+Si aucun ne correspond, il suit **Sinon**.
+
+Dans un diagramme contenant déjà une **Passerelle exclusive**, celle-ci choisit une seule
+sortie à chaque arrivée. Saisissez une condition XPath pour chaque chemin,
+puis utilisez les flèches pour régler l’ordre d’évaluation. Le premier chemin
+dont la condition est vraie est suivi. Vous pouvez désigner un **Flux par
+défaut** pour le cas où aucune condition ne correspond. Une passerelle qui
+réunit des branches vers un seul flux transmet chaque arrivée séparément.
+
+Les passerelles BPMN déjà présentes dans un diagramme gardent leurs
+réglages dans l’éditeur. Le [profil BPMN natif](../dev/native-processes.md)
+détaille leurs règles.
+
+Une activité avec plusieurs sorties peut porter directement des conditions
+XPath. Sélectionnez l’activité ou un de ses liens pour les modifier. À la
+fin de l’activité, les sorties sans condition et celles dont la condition
+est vraie sont suivies. Choisissez un **Flux par défaut** pour le cas où
+aucune autre sortie ne s’applique. Le petit losange marque une sortie
+conditionnelle et la barre oblique marque le flux par défaut.
+
+Dans une nouvelle définition ou un processus BPMN importé, reliez une sortie à une
+activité en amont pour répéter le traitement. Avec une **Passerelle exclusive**,
+placez la condition de répétition sur un flux et désignez le flux qui quitte la
+boucle comme **Flux par défaut**. Pour faire une pause, insérez un événement
+intermédiaire **Minuteur** sur le chemin qui revient en arrière.
+
+Dans une définition historique Galaris, raccordez **Oui** d’un nœud **Décision** à la
+première étape du traitement et **Non** à la suite du processus. Reliez la sortie de la
+dernière étape à l’entrée de la même décision. Si cette étape menait directement à **Non**,
+le retour remplace ce lien. Toutes les branches ouvertes par le traitement doivent se
+rejoindre avant le retour.
+
+Sélectionnez **Retour au test** sur le diagramme pour régler la pause. Saisissez une
+durée entière en secondes, minutes, heures, jours, semaines ou mois. `0` relance le test
+immédiatement. La pause commence à la fin du traitement. Elle reprend à la même échéance
+après un redémarrage. Les mois suivent le calendrier UTC et s’arrêtent au dernier jour
+du mois si le jour de départ n’existe pas dans le mois d’arrivée.
+
+Pour réutiliser des étapes dans plusieurs processus, ajoutez **Appeler un processus**.
+Sélectionnez les **Variables d’entrée** à transmettre et les **Variables de sortie**
+à récupérer, puis choisissez le **Processus appelé** par son titre. La liste se filtre
+sur les sorties. Les entrées compatibles sont transmises par nom, les entrées
+supplémentaires sont ignorées et les valeurs par défaut complètent les entrées absentes.
+S’il manque encore une information, l’agent la demande au demandeur authentifié
+et reprend l’appel après une réponse valide. **Valider** vérifie les sorties contre
+la dernière révision du processus appelé et signale les incompatibilités sur le nœud
+concerné. Il indique aussi les fins susceptibles d’omettre une sortie attendue.
+Le moteur répète le contrôle au moment de l’appel. Avant d’enregistrer une révision
+qui fragilise un appel ou d’archiver le sous-processus, l’éditeur affiche les appels
+affectés que vous pouvez lire et demande confirmation.
+Si la liste change entre son affichage et la confirmation, l’éditeur vous soumet la
+liste actualisée. **Valider** signale aussi les appels circulaires, par exemple
+`A → B → A`. Le moteur limite les appels imbriqués à 32 exécutions dans une même chaîne.
+Pour planifier une relance, utilisez l’agenda de l’agent.
+
+Les diagrammes BPMN peuvent fonctionner sans événements **Début** et **Fin**.
+Lorsque vous retirez les deux, les activités sans flux entrant démarrent
+ensemble et l’exécution se termine lorsque le dernier chemin aboutit.
+Pour rétablir un début explicite, utilisez le point d’entrée de la première
+activité, puis ajoutez au moins une **Fin**. Vous pouvez ajouter un autre
+**Début** au point d’entrée d’une branche sans flux entrant. Un lancement
+par API choisit alors le début du run et démarre les chemins qui en partent.
+
+Pour une activité dont le BPMN contient déjà une répétition conditionnelle,
+les paramètres permettent de modifier la **Condition XPath**, par exemple
+`$remaining > 0`. **Tester avant la
+première itération** permet de passer directement à la suite si la condition
+est fausse. Sinon, le premier passage a lieu avant le test. Le **Nombre maximal
+d’itérations** est facultatif.
+
+Pour une tâche multi-instance, choisissez la **Source des instances** dans ses paramètres.
+
+Avec **Variable entière**, sélectionnez la variable qui contient le nombre
+d’instances, par exemple `instance_count`. Le moteur lit sa valeur au démarrage
+de l’activité. Avec `0`, le flux poursuit directement.
+Avec **Expression XPath**, saisissez un calcul comme `$instance_count + 1`
+qui renvoie un entier positif ou nul. Il est enregistré dans
+`loopCardinality` en BPMN. Le moteur utilise le résultat initial pendant
+toute la boucle.
+
+**Terminer après ce nombre d’instances** permet de poursuivre quand le seuil
+est atteint. En parallèle, la suite attend la confirmation de l’arrêt des
+instances restantes. Dans le XML, une `completionCondition` XPath peut aussi
+utiliser les compteurs et les résultats déjà collectés pour décider quand
+poursuivre. Sans condition d’arrêt, la boucle attend toutes les instances.
+En séquentiel, `numberOfInstances` compte les instances déjà créées.
+Pour une boucle sur tableau, `count($loopDataInput)` donne le nombre
+d’éléments prévu à l’entrée.
+
+Dans **Signaux d’achèvement**, choisissez **Au premier achèvement** (`One`)
+ou **À chaque achèvement** (`None`). Gardez le signal par défaut ou
+sélectionnez un signal nommé sous **Signal émis**. Depuis la sortie de
+l’activité, choisissez **Ajouter un signal de bordure** et raccordez sa
+sortie au traitement à lancer. La bordure reprend le signal de l’activité.
+Activez **Interrompre l’activité associée** pour arrêter les instances
+restantes lorsque la bordure reçoit le signal. Le signal peut transmettre
+les compteurs de l’activité, par exemple le nombre d’instances terminées.
+Choisissez **Règles XPath (Complex)** pour associer une condition XPath à
+chaque signal. Dans **Modifier les règles d’achèvement**, vous pouvez ajouter
+plusieurs règles et réutiliser le même signal. Après chaque achèvement,
+chaque règle vraie émet son signal. Avec zéro règle, l’activité termine sans
+émettre de signal.
+
+Si le BPMN importé contient une règle d’achèvement qui émet un message,
+**Modifier les règles d’achèvement** affiche le **Message émis** et permet de
+modifier sa condition XPath. Le flux de message peut démarrer le processus
+du participant destinataire.
+
+Pour une règle importée qui déclenche une erreur, le même dialogue affiche
+**Erreur émise** et permet d’en modifier la condition XPath. Une bordure
+d’erreur compatible interrompt les instances restantes et ouvre son chemin
+de traitement.
+
+Pour émettre une escalade, ajoutez une règle d’achèvement et sélectionnez
+**Escalade** dans **Type d’événement émis**. Renseignez le **Code d’escalade**
+et la condition XPath. Une bordure compatible de l’activité multi-instance
+ouvre son chemin de traitement. Activez **Interrompre l’activité associée**
+pour arrêter les instances restantes avant ce traitement.
+
+Pour une tâche multi-instance existante en mode tableau, sélectionnez la variable
+d’élément courant dans les entrées de la tâche. Cette variable est en lecture seule
+pendant l’instance.
+
+Pour récupérer un résultat par instance, sélectionnez une sortie scalaire dans
+les **Variables de sortie** de la tâche. Choisissez ensuite un **Tableau de
+résultats** et associez-lui cette **Sortie par instance**. L’étape suivante reçoit
+le tableau des instances terminées dans l’ordre où elles ont été lancées.
+
+Pour un sous-processus, choisissez le **Tableau de résultats** et la **Sortie
+par instance** dans ses paramètres. Dans le corps, ajoutez cette variable aux
+sorties d’une tâche qui la renseigne. Les étapes de la même instance peuvent
+ensuite la lire et la modifier. Le tableau reçoit sa valeur à la fin de l’instance.
+
+Pour insérer une boucle qui traite les éléments un par un, cliquez sur un point
+de connexion et choisissez **Boucles → Pour chaque élément**. Raccordez
+**Traiter l’élément** à son traitement et **Liste terminée** à la suite du processus.
+
+Choisissez la **Liste à parcourir** et la **Variable de l’élément courant** parmi
+les variables du processus. Le nœud renseigne cette variable à chaque passage,
+dans l’ordre de la liste. Il attend la fin du traitement avant de passer à l’élément
+suivant. Une liste vide emprunte directement **Liste terminée**. La variable
+de l’élément courant est en lecture seule dans le traitement.
+
+Si la configuration ou la requête REST est rejetée avant envoi, la tâche **Appel API** termine
 en erreur. Dans **Python**, `call_service` signale ce refus au programme.
 
 Dans **Python**, `input_files` contient les références des fichiers du run.
@@ -144,56 +350,87 @@ se modifient depuis ce menu ou leur libellé : départ, arrivée et condition. A
 **Fin** supplémentaire pour fermer une branche. Pour raccorder deux éléments existants,
 glisser une poignée de sortie vers la poignée d'entrée de l'autre élément : un lien
 apparaît pendant le geste et est créé au relâchement. Le geste inverse fonctionne aussi.
-Échap annule le raccordement ; les doublons, les liens vers soi-même et les cycles sont
-refusés. Le dernier événement Fin et le Début ne peuvent pas être supprimés.
-Les flèches du clavier déplacent une
-activité sélectionnée ; Suppr la retire si l'édition est autorisée. **Organiser** aligne le
-graphe ; le zoom et le défilement permettent de consulter les grands diagrammes.
+Échap annule le raccordement. Toute sortie visible peut être reliée à toute entrée
+visible dans le brouillon. **Valider** indique les réglages encore nécessaires à
+l’exécution. Le dernier événement Fin et le Début ne peuvent pas être supprimés.
+Les flèches du clavier déplacent l’activité sélectionnée. En mode édition, sélectionnez
+une activité ou un lien dans le diagramme et appuyez sur **Suppr** pour le supprimer.
+**Organiser** aligne le graphe. Le zoom et le défilement permettent de consulter les grands
+diagrammes.
 Le bouton **Plein écran** du cartouche de navigation agrandit le diagramme et conserve
 ses menus d'édition. Le bouton de sortie ou Échap revient à la page.
+Les blocs se déplacent sur une grille invisible de 10 pixels. Sélectionnez une tâche
+puis tirez la poignée en bas à droite pour ajuster sa largeur par pas de 10 pixels.
+Les flèches gauche et droite sur cette poignée ajustent aussi la largeur.
+Glissez un segment d'une flèche pour déplacer son tracé par pas de 5 pixels. Dans les paramètres du lien,
+**Rétablir le tracé automatique** efface son tracé manuel. Enregistrez pour conserver
+la disposition à la réouverture.
 
-Définir des **acteurs nommés**, par exemple « exécutant » et « valideur ». Chaque acteur
-a un type fixe, agent ou humain, et une affectation. Une tâche agentique choisit uniquement
-un acteur agent ; une tâche humaine choisit uniquement un acteur humain. Les tâches sont
-placées sur la ligne de leur acteur. Un agent affecté remplace effectivement l'agent de
-lancement pour ses tâches, dans le périmètre de gestion du lanceur. Sans affectation
-spécifique, l'acteur agent utilise l'agent exécutant. Un acteur humain doit être affecté
-à un utilisateur actif avant le lancement. Un acteur utilisé ne peut pas être supprimé.
-Le nom et l'affectation se règlent directement dans l'en-tête de chaque ligne. Le bouton
-**Nouvel acteur**, dans la bande hachurée sous le diagramme, crée une ligne agent ou humain.
-Le nom est un champ de saisie encadré. La corbeille de l'en-tête retire directement une ligne
-inutilisée ; elle est désactivée si des activités utilisent cet acteur. Il n'y a plus de bloc Acteurs séparé.
-Glisser la poignée de l'en-tête réordonne les lignes avec leurs tâches, sans changer
-leurs affectations. Le déplacement s'applique au relâchement ; Échap l'annule.
-Les flèches haut et bas sur cette poignée permettent aussi de déplacer la ligne au clavier.
-Enregistrer conserve cet ordre.
+La section **Acteurs du processus**, sous le diagramme, s’applique aussi aux sous-processus
+intégrés. **Agent qui lance le processus** et **Responsable humain de l’agent déclencheur**
+sont calculés à chaque lancement. **Ajouter un acteur** crée un rôle agent ou humain.
+Choisissez son nom, sa couleur et une personne ou un agent précis, ou sélectionnez
+**À déterminer au lancement**. Les rôles sans titulaire utilisent par défaut l’agent
+qui lance le processus ou l’interlocuteur humain identifié, selon le type du rôle.
 
-Pour changer d'acteur, **glisser-déposer la tâche sur la ligne de l'acteur voulu**.
-L'affectation change au relâchement et la tâche s'aligne sur sa nouvelle ligne, en conservant
-ses instructions, son type de traitement et ses liens. Les tâches **IA agentique** restent
-sur les lignes IA et les tâches **Humain** sur les lignes humaines. Les tâches **IA appel LLM**,
-**Code** et les IF peuvent être placés sur toute ligne, y compris la ligne du processus.
-La ligne de l'agent exécutant accueille aussi les tâches agentiques : créer une tâche ou
-changer son traitement ne crée pas de ligne supplémentaire. Dans le panneau d'une tâche
-agentique, **Agent affecté** permet de choisir directement l'agent de sa ligne, comme dans
-l'en-tête. Sans rôle nommé, ce choix règle l'agent exécutant du processus ; avec un rôle,
-il règle l'agent partagé par les tâches de cette ligne. **Utiliser l’agent exécutant** permet
-de rattacher une tâche à la ligne par défaut.
-Échap ou une interruption du geste annule le déplacement. Enregistrer conserve l'affectation.
-Déposer une tâche hors du tableau crée une nouvelle ligne et un nouvel acteur du même type,
-puis lui affecte la tâche. La bande hachurée de 40 px sous le diagramme accepte aussi ce dépôt
-et contient le bouton **Nouvel acteur**. Renommer le
-nouvel acteur et choisir son agent ou son humain dans l'en-tête de sa ligne ; un acteur
-humain doit être affecté avant le lancement. Un geste annulé ne crée aucune ligne.
+Une nouvelle activité humaine sélectionne **Humain en conversation avec l’agent**.
+Ce rôle correspond à l’interlocuteur identifié dans la conversation de lancement.
+Dans un objectif, il désigne le responsable humain de l’objectif. Le processus conserve
+cette affectation pour toute l’exécution. Pour une tâche hors objectif, il utilise
+le demandeur identifié de la tâche d’origine. Vous pouvez choisir un autre rôle dans
+**Acteur responsable**.
 
-Cliquer une activité affiche ses paramètres dans le panneau à droite du diagramme ;
-cliquer le libellé d'un lien utilise ce même panneau. Sur mobile, le panneau se place sous
-le diagramme. Il reste disponible en plein écran et ne masque pas le processus par une modale.
-Échap ou le bouton de fermeture efface la sélection ; un clic ailleurs laisse le panneau ouvert.
-Les modifications et les brouillons JSON,
-même invalides, sont conservés à la réouverture jusqu'à la sauvegarde ou au rechargement.
+Choisissez **Acteur responsable** dans les paramètres d’un nœud. Une tâche agentique
+attend un acteur agent et une tâche humaine un acteur humain. La couleur du rôle apparaît
+sur le nœud, avec son nom au survol. Les appels API ou MCP, les activités de code et les
+décisions en mode code s’exécutent automatiquement et n’ont pas d’acteur à choisir.
+
+Cliquez sur une activité ou le libellé d’un lien pour ouvrir ses paramètres au-dessus du
+diagramme, y compris en plein écran. Déplacez la fenêtre en glissant sa barre de titre.
+Au clavier, placez le focus sur la barre puis utilisez les flèches.
+Fermez la fenêtre avec **Fermer la fenêtre**, Échap, la croix ou un clic à l’extérieur. Le nœud ou le lien
+reste sélectionné. Les modifications et les brouillons JSON, même invalides, sont
+conservés à la réouverture jusqu’à la sauvegarde ou au rechargement.
+Après la fermeture, la poignée de redimensionnement du nœud sélectionné est accessible
+sur le diagramme. Dans les paramètres d’un lien, Suppr le retire lorsque la barre de titre a le focus.
 Le bouton **Enregistrer** se trouve dans la barre du diagramme, à côté de **Valider**,
 et reste disponible en plein écran.
+**Réessayer** rejoue la validation ou l’enregistrement sur le brouillon courant.
+**Ouvrir le nœud** mène directement aux paramètres d’un diagnostic localisé.
+Pour un parcours séquentiel ou une décision, **Valider** peut indiquer le chemin par
+lequel une étape reçoit une variable encore non renseignée. Les entrées d’un
+sous-processus peuvent toujours être demandées à l’exécution.
+
+**Simuler** ouvre un formulaire avec les entrées déclarées du brouillon. Lancez le cas,
+puis renseignez les réponses fictives demandées par les étapes rencontrées. Si une
+version enregistrée existe, le même cas affiche les chemins et les sorties des deux
+versions. Le premier écart indique l’étape concernée et, lorsqu’elles sont disponibles,
+les conditions évaluées et leurs valeurs. La simulation conserve le brouillon et ne
+lance ni service, ni tâche, ni message.
+
+Après un premier passage, **Simuler un imprévu** propose des événements sur les étapes
+rencontrées. Un refus avant envoi, un HTTP 403, une absence de réponse humaine avant
+un minuteur interruptif et une sortie manquante de sous-processus peuvent être injectés.
+La simulation suit le traitement prévu et n’attend pas l’échéance réelle.
+
+**Garder comme test** enregistre le début, les entrées, les réponses fictives, les
+événements choisis et le résultat attendu dans un jeu de données du Lab. Le test est
+associé au processus s’il est déjà enregistré. **Charger un test** permet de le retrouver
+par son nom ou d’utiliser l’URI d’un jeu existant puis **Associer à ce processus**.
+Après **Valider**, **Rejouer les tests associés** vérifie le brouillon. Dépliez un cas
+pour voir le premier écart et comparer les résultats. Si vous enregistrez un brouillon
+dont un test a échoué, la confirmation permet de poursuivre ou de revenir à l’éditeur.
+
+Ouvrez **Conversation** sous le titre de l’éditeur et choisissez une discussion ou
+démarrez-en une avec un agent. Le bandeau s’affiche à droite sur ordinateur et dans
+une fenêtre dédiée sur mobile. Chaque envoi transmet le processus tel qu’il est affiché,
+y compris les modifications en cours, et le nœud ou le flux sélectionné. Vous pouvez
+par exemple sélectionner une activité et demander à l’agent de compléter ses consignes.
+Depuis ce bandeau, un utilisateur habilité à éditer les processus peut demander à l’agent
+de valider un brouillon, de créer une définition enregistrée ou de modifier un processus
+existant directement dans la conversation. L’agent peut aussi créer et modifier des fichiers.
+Ces commandes suivent les droits et approbations des Services Processus et Partage de fichiers.
+Un brouillon ouvert peut servir à préparer une proposition à reporter dans l’éditeur.
 
 Juste sous le diagramme, **Entrées et sorties du processus** récapitule les variables acceptées
 au lancement et celles rendues au demandeur. Ce récapitulatif est en lecture seule : ses entrées
@@ -202,8 +439,8 @@ depuis les variables. Il n'existe aucune sélection globale indépendante ni uti
 « Processus ». Le lancement et les agents utilisent uniquement la liste de Début ; un run
 retourne les sorties des Fin réellement atteintes.
 
-Pour chaque étape — début, tâche, IF, boucle ou fin — ouvrir ses paramètres permet de choisir
-les directions autorisées : **Début** et **IF** ont uniquement des **Variables d'entrée**,
+Les paramètres de chaque étape permettent de choisir ses variables selon son rôle.
+**Début** et **Décision** ont uniquement des **Variables d'entrée**,
 **Fin** uniquement des **Variables de sortie**, les tâches peuvent avoir les deux.
 La colonne **Utilisée par** du registre
 présente les mêmes liens dans l'autre sens : ajouter ou retirer un élément dans **En entrée de**
@@ -226,14 +463,14 @@ Pour **Document**, le type **Texte** ou **Données** est facultatif. Pour **Fich
 recherchable permet de choisir le format attendu, par exemple PDF ou Images ; un type MIME
 personnalisé peut aussi être saisi. Laissez ce champ vide pour accepter tout format.
 Le format est vérifié via les métadonnées et les droits de la ressource avant son intégration.
-Si vous fournissez un PDF pour un champ qui exige une image, l’agent peut utiliser le Service
-**Image** (`image_from_pdf`) pour rendre la page concernée en PNG avant de la transmettre.
+Si vous fournissez un PDF pour un champ qui exige une image, une tâche autorisée peut utiliser
+`image_from_pdf` du service **Multimédia** pour rendre la page concernée en PNG.
 Il réutilise l’URI de cette image pour le lancement ou la réponse humaine ; le PDF original
 reste intact. Cette conversion n’exige aucun modèle génératif ni console. Le Service doit être
 actif et autorisé dans le contexte utilisé ; une sélection de page ambiguë nécessite une précision.
-Dans l’autre sens, `file_to_pdf` permet à l’agent de fournir un PDF depuis une image, un document
+Dans l’autre sens, `file_to_pdf` permet à une tâche de fournir un PDF depuis une image, un document
 Word/Excel/PowerPoint ou OpenDocument, du RTF, du HTML/SVG/Markdown ou un contenu textuel.
-Le service **Fichiers** fournit cette conversion sans modèle IA ni console. L’original est conservé
+Le service **Partage de fichiers** fournit cette conversion sans modèle IA ni console. L’original est conservé
 et le PDF reçoit sa propre URI. La conversion suit la mise en page imprimable ; le HTML est statique,
 sans exécution des scripts ni chargement de ressources externes. Les formats non pris en charge
 et les fichiers corrompus sont signalés explicitement.
@@ -243,35 +480,37 @@ Les défauts s'appliquent au lancement de chaque run. Sans valeur, une variable 
 partie des variables ; les autres gardent leur valeur. Un null explicite exige nullable
 et n'est pas remplacé par le défaut. False et zéro
 restent des valeurs. Une erreur de contrat indique la tâche et la variable concernées.
-Les corps FOR et WHILE utilisent le même éditeur et un fil d'Ariane.
+Les anciennes activités **Boucle sur une liste** et **Répéter tant que** s’ouvrent avec un fil d’Ariane.
 Une ancienne définition conserve son pool partagé ; **Configurer les variables du processus**
 prépare une conversion explicite à compléter avant sauvegarde. Les runs déjà
 lancés conservent leur profil d'origine.
 Une erreur d'exécution arrête le processus et ses branches actives. Le suivi renvoie
 le code d'erreur, avec son message ; les données du run et les fichiers sont conservés.
-Le champ **Traitement** propose quatre types de tâches. **IA agentique** lance une tâche
+Après avoir inséré une **Tâche**, choisissez son mode dans **Traitement**. **IA agentique** lance une tâche
 confiée à un agent et **Humain** attend la réponse de la personne affectée dans sa messagerie.
-**Code** exécute un programme Python. Pour **IA appel LLM**, choisissez un niveau de texte,
+**Python** exécute un programme Python. Pour **IA appel LLM**, choisissez un niveau de texte,
 un profil principal et un profil de secours. Les choix hérités utilisent le profil courant et
 le secours par défaut, comme sur la fiche d’un agent. Les sorties LLM sont contrôlées selon
 les variables sélectionnées avant intégration.
 
-Le menu des poignées propose **IF · Python**, **IF · LLM décisionnel** et **IF · Humain**.
-Le premier retourne un booléen. Le deuxième utilise la colonne Décision des profils principal
-et de secours. Le troisième envoie une question à la personne affectée avec les options Oui et
+Dans le menu des poignées, choisissez **Décision**, puis sélectionnez **Python**, **IA décisionnelle**
+ou **Humain** dans **Traitement**. **Python** retourne un booléen. **IA décisionnelle**
+utilise la colonne Décision des profils principal et de secours. **Humain** envoie une
+question à la personne affectée avec les options Oui et
 Non. Saisissez une question fixe ou sélectionnez comme source une entrée texte produite par
-une étape précédente, par exemple une tâche Code ou LLM. Les sorties du diagramme restent
-**True** et **False**. Les nœuds historiques qui désignent directement un modèle peuvent être
+une étape précédente, par exemple une tâche Python ou LLM. Les sorties du diagramme sont
+**Oui** et **Non**. Les nœuds historiques qui désignent directement un modèle peuvent être
 convertis aux profils depuis l’éditeur.
 Le code reçoit les variables du
-run directement : `return variable_2 != "pas mon projet"` pour un IF, ou
+run directement. Utilisez `return variable_2 != "pas mon projet"` pour une décision, ou
 `return {"variable_1": variable_1 + 1}` pour mettre à jour une sortie déclarée d'une tâche.
 Le champ est prérempli avec un exemple commenté ; seules les sorties valides sont intégrées.
 Relier la sortie d'une tâche à plusieurs tâches les lance en parallèle. Depuis sa poignée
-de sortie, **Ajouter une branche** conserve la liaison existante et ajoute une autre tâche ;
-**Relier à une activité** permet de choisir une tâche déjà présente.
+de sortie, **Ajouter une branche** conserve la liaison existante et ajoute une autre tâche.
+Pour relier deux activités déjà présentes, faites glisser la poignée de sortie de la première
+jusqu’à la poignée d’entrée de la seconde.
 Pour réunir les branches, reliez-les directement à la tâche suivante : elle attend la réussite
-des branches activées puis démarre une seule fois. Une branche IF non choisie ne bloque pas
+des branches activées puis démarre une seule fois. Une branche de décision non choisie ne bloque pas
 cette attente. Aucun bloc de parallélisme dédié n'est à ajouter. Le harnais détermine combien
 de tâches peuvent réellement s'exécuter ensemble.
 
@@ -281,9 +520,95 @@ un événement** attend un nom précis et une valeur de corrélation, par exempl
 de commande. L’intégration qui observe la livraison doit transmettre le signal à ce run.
 Le suivi affiche le motif de l’attente. Une attente armée survit au redémarrage.
 
-Dans **Choix**, **Premier événement reçu** permet, par exemple, de poursuivre à la
-livraison ou d’envoyer une relance à l’échéance. Reliez chaque sortie à sa propre attente.
-Une seule branche démarre. Depuis la sortie d’une activité, **Ajouter une branche d’erreur**
+Une collaboration BPMN importée peut relier un événement intermédiaire
+**Émettre un message BPMN** à une attente Message par un flux de message. Importez
+le même document en sélectionnant chacun des deux processus. Lorsque le processus
+émetteur atteint l’événement, le destinataire reprend automatiquement si les
+deux définitions ont le même propriétaire et les deux exécutions le même agent
+et le même demandeur. Avec des variables typées, choisissez le numéro de commande
+dans les deux événements pour distinguer plusieurs commandes en cours. Si le
+destinataire commence plus tard, le message reste en attente.
+Si le flux vise un pool qui propose plusieurs réceptions pour le même message,
+la livraison reprend celle qui attend. Le message reste en attente tant
+qu’aucune ou plusieurs réceptions correspondent.
+Si le message peut démarrer le processus de plusieurs façons, les flux
+reliés aux réceptions permettent de distinguer les émetteurs. Par exemple,
+un flux direct depuis le fournisseur de secours réserve un démarrage à ce
+fournisseur, même si le fournisseur principal utilise le même Message.
+Dans un modèle importé, les références d’opération BPMN peuvent aussi
+distinguer deux démarrages qui partagent le même message et le même émetteur.
+Le même mécanisme relie les **Tâches d’envoi** et les **Tâches de réception**
+importées. Une passerelle événementielle peut poursuivre à la réception ou
+après un délai, suivant ce qui arrive en premier.
+Lorsque les tâches importées déclarent une association de données, leur fiche
+affiche la variable liée. La tâche d’envoi lit sa valeur et la tâche de réception
+la rend disponible dans les données de son exécution. Les associations directes
+acceptent le texte, les booléens, les entiers, les nombres à virgule flottante,
+les objets dont le type est déclaré par un schéma importé, et leurs collections.
+Une transformation XPath importée peut composer le message à partir de
+plusieurs propriétés ou extraire un champ à la réception. Par exemple,
+la tâche de réception peut écrire le seul numéro de commande dans sa variable.
+Les affectations XPath importées peuvent aussi modifier des champs précis
+d’un objet. Elles s’appliquent dans l’ordre indiqué dans le BPMN.
+Un flux importé vers une attente existante peut aussi déclarer une clé de
+corrélation BPMN. Les expressions de l’abonnement du destinataire comparent
+les valeurs extraites du message à ses données courantes. Par exemple, le
+numéro de commande et la région, y compris dans un objet imbriqué, peuvent
+former ensemble la clé. Le message
+reste en attente tant que plusieurs exécutions correspondent.
+Le premier message peut fixer cette clé à l’envoi et au démarrage du
+destinataire. Une réponse reprenant la clé retrouve alors l’exécution
+d’origine, même si plusieurs conversations se déroulent en parallèle.
+Un flux dirigé vers un **Début par message** ou vers une **Tâche de réception**
+importée avec `instantiate="true"` crée une exécution chez le destinataire.
+Le processus destinataire doit être importé et actif. Quand une
+définition contient aussi un début ordinaire, ce début reste utilisable pour
+lancer le processus manuellement. Lorsque plusieurs débuts Message de la même
+définition appartiennent à une Conversation BPMN, une clé commune permet aux
+messages suivants d’ouvrir leur branche dans l’exécution déjà active.
+Une **Fin Message** émet son message
+lorsqu’un jeton atteint la fin. Les événements Message importés peuvent transmettre
+les mêmes types de valeurs que les tâches d’envoi et de réception par association directe.
+Une **Fin Multiple** importée peut envoyer plusieurs messages distincts pour
+chaque jeton qui l’atteint. Chaque message utilise les données de son port d’entrée.
+La même fin peut aussi diffuser un signal avec ses propres données.
+Elle peut également émettre une escalade pour déclencher un gestionnaire
+local ou remonter au processus appelant.
+Avec des messages ou des signaux, la fin peut aussi émettre une erreur. Le
+gestionnaire d’erreur ou le processus appelant reçoit le détail associé.
+Une fin avec des messages ou des signaux peut aussi terminer la portée d’où
+elle les émet. Si cette portée est un sous-processus, son parent peut continuer.
+Dans une transaction à compensation locale, une fin Multiple peut envoyer
+des messages ou signaux et déclencher l’annulation. La branche d’annulation
+s’ouvre une fois les compensations terminées.
+Une fin Multiple peut aussi déclencher explicitement une compensation. Si
+elle attend la fin du gestionnaire, le sous-processus parent reprend ensuite.
+Deux résultats peuvent utiliser le même message si des opérations BPMN
+distinctes permettent d’identifier leurs réceptions.
+Une passerelle événementielle exclusive importée avec `instantiate="true"`
+peut aussi démarrer une exécution. Le message reçu détermine quelle branche
+de la passerelle démarre.
+Une passerelle événementielle parallèle démarre sur le premier message et attend
+les messages des autres branches. Les messages rejoignent la même exécution
+quand leurs clés BPMN concordent. Les flux peuvent aussi utiliser une même
+valeur de corrélation configurée sur leurs émetteurs.
+Une relance réutilise les messages déjà reçus par les branches de démarrage
+et conserve les attentes pour les messages encore manquants.
+Un **Sous-processus sur message** s’ouvre dans une exécution en cours. Dans
+son événement de début, **Interrompre la portée englobante** arrête les
+activités de cette portée avant le traitement du message. Désactivez ce
+réglage pour permettre aux activités de continuer.
+Un **Message de bordure** est rattaché à une activité. **Interrompre
+l’activité associée** arrête celle-ci avant d’ouvrir la branche du message.
+En mode non interruptif, l’activité peut se terminer et continuer sur son
+flux normal pendant que la branche du message se poursuit.
+
+Dans un diagramme contenant déjà **Premier événement reçu**, ce nœud permet de poursuivre à la
+livraison ou d’envoyer une relance à l’échéance. Reliez sa sortie à l’activité
+de destination. Dans les paramètres du lien, choisissez l’**Événement de la branche**.
+La flèche reste directe dans le diagramme. Seule la branche dont l’événement arrive
+en premier démarre.
+Depuis la sortie d’une activité, **Ajouter une branche d’erreur**
 permet de traiter un refus REST confirmé ou un échec de calcul confirmé. Le code d’erreur
 facultatif précise les erreurs prises en charge. Une opération au résultat incertain
 conserve son état de réconciliation.
@@ -298,6 +623,8 @@ L'icône **Revenir à cet état**, sur chaque ligne, demande confirmation avant 
 le diagramme et la configuration du processus courant. Le dialogue explique que les
 modifications non enregistrées seront perdues et que l'historique et les exécutions
 existantes seront conservés. Aucun lancement ne sélectionne une ancienne version.
+Si la restauration modifie la compatibilité d’appels existants, l’éditeur affiche les
+appels affectés avant de vous laisser confirmer ou annuler.
 La corbeille **Supprimer cet état** demande confirmation puis supprime définitivement
 la sauvegarde choisie. L'état courant ne figure pas dans cette liste et ne peut pas être
 supprimé. Supprimer une sauvegarde ne modifie ni le brouillon ni les exécutions existantes.
@@ -309,11 +636,15 @@ affichées. Le pied indique aussi la plage affichée, le total et les flèches d
 
 Demandez à l'agent de lancer le processus depuis le Chat. L'agent recueille les informations
 et les fichiers nécessaires, prépare les variables d'entrée déclarées et lance la dernière
-version enregistrée. La page des processus sert à l'édition et au suivi, sans formulaire
+version enregistrée. Si le processus propose plusieurs événements **Début**,
+indiquez celui à utiliser. Le Chat recueille les entrées de ce début et reprend
+le même dossier lors des échanges suivants. Si les entrées changent pendant la collecte,
+les réponses encore compatibles sont conservées. L’exécution démarre quand les
+entrées requises par la version courante sont complètes. La page des processus sert à l'édition et au suivi, sans formulaire
 de lancement manuel. Un appel transmet ses entrées locales à
-l'enfant et intègre ses sorties validées. Chaque enfant conserve ses propres données.
-Les sous-processus n'ont pas de
-profondeur métier maximale.
+l'enfant et intègre ses sorties validées. Pour un appel BPMN importé dont l’enfant propose plusieurs débuts,
+ouvrez les réglages du flux qui arrive sur **Appeler un processus** et renseignez
+**Identifiant du début appelé**. Chaque enfant conserve ses propres données.
 
 Chaque run conserve son graphe de départ et ses variables dans son champ `data`.
 Une table de pièces jointes relie les fichiers à ce run. Aucun Dataset n'est créé.
@@ -352,6 +683,10 @@ sous-processus disponibles. Les valeurs se consultent dans les cartes des variab
 processus ; la fiche n'affiche plus les anciens blocs JSON d'entrée, de sortie ou de
 retour d'opération. Le sélecteur de la fiche permet de consulter les
 différentes exécutions d'une activité, avec pagination si nécessaire.
+**Historique** sur une carte de variable affiche sa valeur au lancement et les écritures
+enregistrées ensuite, avec les valeurs avant et après, l’étape et l’itération concernée.
+**Ouvrir l’étape** affiche l’occurrence qui a produit le changement. L’historique commence
+avec les écritures enregistrées depuis l’ajout de cette fonction.
 Une activité non exécutée l'indique explicitement. Fermer la modale arrête son rafraîchissement.
 Le diagramme et la fiche d'activité ouverte suivent les événements du run en temps réel,
 sans perdre la sélection. Après une reconnexion, l'affichage rattrape les changements
@@ -386,7 +721,9 @@ attente ne suffit pas à déclarer un blocage.
 Dans une activité Claude Agent, une fonction MCP **Sur demande** attend l'accord avant
 d'agir. La même activité se poursuit après la décision.
 
-Les agents utilisent `file_read` sur l’URI de l’exécution pour cette vue. Les droits du processus autorisent
+Les agents utilisent `file_read` sur l’URI de l’exécution pour cette vue. Ils poursuivent la
+lecture des occurrences avec `selector="/nodes/<page>"` et celle des événements avec
+`selector="/events/<cursor>"`. Les droits du processus autorisent
 la lecture de ses runs et de leurs données ; son droit d'écriture autorise les contrôles.
 L'administration dédiée `process` reste disponible. Le partage d'un processus
 s'applique à ses exécutions existantes.
@@ -409,6 +746,8 @@ sans variable de sortie peut simplement produire un message de résultat.
 Une activité affectée à un humain utilise une messagerie reliée au compte de cette personne.
 Une tâche humaine envoie ses consignes
 dans la conversation et attend durablement la réponse, sans lancer de tâche IA pour attendre.
+Le suivi de l’exécution affiche le destinataire, la confirmation d’envoi et le lien vers
+la conversation lorsque vous y avez accès.
 Répondez naturellement ou joignez le fichier demandé, même sans texte. L'agent retrouve les
 demandes en attente et leurs données attendues ; il demande une précision si la réponse est
 incomplète ou pourrait concerner plusieurs étapes. Un message sans rapport laisse le processus
@@ -427,16 +766,32 @@ Le montant facturé et la valeur d'inférence sont séparés, notamment sous abo
 La table détaille ces mesures pour chaque occurrence, y compris les boucles et retries.
 Archiver une définition conserve son BPMN, son historique et les liens de ses runs.
 
+**Relancer depuis le début** ouvre une nouvelle exécution. La confirmation rappelle
+qu’elle peut rejouer des étapes terminées et répéter leurs effets. **Reprendre à l’étape
+en échec** apparaît pour un parcours linéaire dont les étapes terminées ont des reçus
+confirmés. L’étape en échec doit être un calcul ou une opération de Service dont le refus
+avant exécution est confirmé. Une erreur HTTP distante ou un résultat incertain exige
+un autre traitement. La reprise réutilise les résultats acquis, utilise la version
+courante et vérifie que le parcours déjà exécuté est identique. L’exécution d’origine
+reste dans l’historique.
+
 ## Auditer et tester
 
 Les agents autorisés inspectent la définition complète par MCP, ses prompts, acteurs et
 historique, puis proposent ou appliquent une correction selon leurs droits.
 Une capacité Service ne remplace pas l'accès au processus et à ses données.
 
-**Lab → Processus** prépare des cas inventés, éventuellement générés par le modèle Lab,
-puis lance une campagne réelle. Chaque cas conserve son run, ses mesures et un contrôle
-exact facultatif de sortie. Les vrais Services autorisés sont utilisés ; les mocks sont
-reportés à une seconde phase.
+**Lab → Processus** prépare des cas inventés, éventuellement générés par le modèle Lab.
+Chaque cas utilise la version courante du processus à son lancement. Lors d’une
+exécution réelle, chaque sous-processus enregistré utilise la version courante au
+moment de l’appel. Le Lab affiche la révision utilisée par chaque cas. **Simulation**
+parcourt les étapes et les décisions avec les
+résultats saisis dans le champ `responses` de chaque cas, sans créer de tâche,
+contacter de participant ni appeler de Service. Les résultats sont un objet JSON indexé par
+identifiant d’étape, avec la forme `appel/étape` dans un sous-processus. La simulation
+couvre les parcours séquentiels et les décisions, et signale les structures qu’elle ne
+peut pas simuler. **Exécutions réelles** utilise les Services autorisés et conserve les
+exécutions et leurs mesures. Les deux modes acceptent un contrôle exact des sorties.
 Pour qualifier une campagne, renseignez la sortie attendue de chaque cas et relevez
 son identifiant dans le Lab pour produire le [rapport de qualification](../dev/testing.md).
 

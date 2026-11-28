@@ -55,6 +55,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     tesseract-ocr-fra \
     && rm -rf /var/lib/apt/lists/*
 
+FROM base AS bpmn-schemas
+WORKDIR /opt/galaris-bpmn
+COPY bpmn-schemas.sha256 ./
+RUN set -eu; \
+    while read -r checksum filename; do \
+        curl --fail --silent --show-error --location --retry 3 --connect-timeout 10 --max-time 30 \
+            "https://www.omg.org/spec/BPMN/20100501/${filename}" --output "${filename}"; \
+    done < bpmn-schemas.sha256; \
+    sha256sum --check bpmn-schemas.sha256
+
 # Compilers stay in build stages, never in the production image.
 FROM base AS build-tools
 
@@ -82,6 +92,7 @@ RUN addgroup --system app && \
 COPY pyproject.toml ./
 COPY uv.lock ./
 RUN uv sync --frozen --no-cache --no-install-project --group dev
+COPY --from=bpmn-schemas /opt/galaris-bpmn /opt/galaris-bpmn
 
 # Copy source and install project
 COPY . .
@@ -130,6 +141,7 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
 
 # Copy the completed environment; production never installs build dependencies.
 COPY --from=prod-builder --chown=app:app /opt/venv /opt/venv
+COPY --from=bpmn-schemas /opt/galaris-bpmn /opt/galaris-bpmn
 COPY --chown=app:app . /app/
 # Only distributable files, never host .env, instances or local environments.
 COPY --from=harness_manager main.py update.py Makefile pyproject.toml uv.lock README.md .env.example /opt/galaris-harness-manager/

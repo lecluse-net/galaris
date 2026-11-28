@@ -8,7 +8,7 @@ les ressources de données et pièces jointes sous `galaris://processes/runs/`.
 
 ## Décision
 
-Le détail d'une exécution et l'outil agentique `processus_get` partagent une projection
+Le détail d'une exécution et la lecture de son URI avec `file_read` partagent une projection
 opérationnelle issue des occurrences, tentatives, Tasks et événements persistés. Elle
 expose les attentes humaines, autorisations, sous-processus, travaux en file ou en cours,
 erreurs et dernière activité. Un délai sans événement n'établit pas un blocage. Les
@@ -16,8 +16,9 @@ compteurs d'occurrences ne prétendent pas mesurer un pourcentage pour un graphe
 L'inspection ne fait pas avancer le moteur.
 
 La référence copiable d'un run est `galaris://processes/runs/<uuid>`, indépendante de l'adresse
-Web de l'installation. File Sharing expose cette projection native en lecture seule : info,
-lecture JSON paginée et export par copie, sans liste ni recherche générique. Process
+Web de l'installation. Le Partage de fichiers expose la lecture JSON paginée, les métadonnées
+et la copie. La collection `galaris://processes/runs/` permet de lister et rechercher les
+exécutions visibles. Processus
 possède la projection et les autorisations ; le provider ne fait pas avancer le moteur.
 Les commandes métier acceptent aussi cette référence à la place de l'UUID brut.
 

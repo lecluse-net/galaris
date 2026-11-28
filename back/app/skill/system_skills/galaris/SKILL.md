@@ -1120,7 +1120,7 @@ repeating them. A failure notification alone does not request another attempt.
   interaction after interpreting the user's free-form reply. Use only a reference and option ID
   shown in the current Pending interactions block. Never infer ambiguous consent; ask a concise
   clarification instead.
-- `process_prepare(workflow_id: str, input: dict | None = None, typed_values: bool = False) -> dict`
+- `process_prepare(workflow_id: str, input: dict | None = None, typed_values: bool = False, start_event_id: str | None = None, actor_assignments: dict[str, int] | None = None) -> dict`
   creates or updates this participant's durable input dossier. Once execution is requested,
   one native run is recorded as `waiting`, with no activities or start job. Use
   `file_read` on the Process URI, search authorized Memory/files, and pass verified ordinary JSON values with
@@ -1135,13 +1135,14 @@ repeating them. A failure notification alone does not request another attempt.
   Send only verified additions/corrections; omitted fields retain their values. Repeating a read
   for the same admitted message reuses its assessment. Type checking and missing-field questions
   are deterministic; a new human contribution is interpreted again when intent is ambiguous.
-- `process_start_conversation(workflow_id: str, input: dict | None = None, occurrence: int = 1, typed_values: bool = False) -> dict`
+- `process_start_conversation(workflow_id: str, input: dict | None = None, occurrence: int = 1, typed_values: bool = False, start_event_id: str | None = None, actor_assignments: dict[str, int] | None = None) -> dict`
   launches an assigned Process without waiting and links its terminal event to the current
   mailbox. An incomplete v2 call returns a dossier with its `run_id` and `run_status=waiting`.
   If inputs are already complete/defaulted, call this tool directly without a separate preparation.
   For a ready dossier, omit `input` to reuse its stored typed values, including nested nulls,
   and start this same run. `started=true`
-  confirms release; a retry has `started=false` and reuses that invocation.
+  confirms release; a retry has `started=false` and reuses that invocation. When the definition
+  lists alternative start events, use the selected `start_event_id` in both preparation and launch.
   Ordinary JSON is the default; use
   `typed_values=true` for explicit typed envelopes. A single "relaunch it" in a new human
   message uses `occurrence=1`, resolving the workflow and values from actual recent runs.
@@ -1195,8 +1196,13 @@ check whether a listed process matches the user's intent. Prefer the matching pr
 user explicitly requests another method. Refresh the catalog with `file_list`, confirm the
 current label and description with `file_read`, then call
 `process_start`. Never invent or reuse a workflow ID that is not returned for you.
+Resolve `roles_to_assign` before invoking a native Process. Map each role's exact ID
+to an eligible assignee ID in `actor_assignments`. Use the Process definition's
+`human_actor_candidates` for human roles and the launcher's management scope for agent
+roles. Ask when the assignee is unclear. Galaris resolves the launching agent and its
+manager automatically.
 
-- `process_start(workflow_id: str, input: dict | None = None, files: list[dict[str, str]] | None = None, wait_for_completion: bool = False, idempotency_key: str | None = None) -> dict`
+- `process_start(workflow_id: str, input: dict | None = None, files: list[dict[str, str]] | None = None, wait_for_completion: bool = False, idempotency_key: str | None = None, actor_assignments: dict[str, int] | None = None) -> dict`
   starts a workflow and returns its tracking data. Reuse an idempotency key when retrying the same
   business action. Each file object contains a canonical `uri` and an optional `description`.
   Native files enter the run's shared attachments pool. Native runs retain canonical references; external
@@ -1206,7 +1212,9 @@ current label and description with `file_read`, then call
   persisted status and outputs. Inside an activity Task, use the run URI in the task
   instructions. The native run's `operational` section
   explains active occurrences, messaging/authorization/Task/child waits, last activity,
-  uncertain effects and available controls. Elapsed time alone is not proof of a blockage;
+  uncertain effects and available controls. Read `operational.last_milestone` for the last
+  reached milestone's `title` and `reached_at`; it is null before any milestone is reached.
+  Read `operational.activities` for the current wait. Elapsed time alone is not proof of a blockage;
   occurrence counts are not a percentage of a graph containing loops.
   Run data and files inherit the parent Process's existing read/edit rights, including
   immediate sharing and revocation for existing runs. No separate Dataset or run grant is
@@ -1360,8 +1368,9 @@ Use `data-resource-mode="card"` on the same block for a compact preview. The vie
 supplies zoom controls. Run diagrams retain their frozen definition.
 Readers still need independent access to the Process.
 
-Use `file_read` on the run URI for the frozen graph. Page through occurrences with
-`selector="/nodes/<page>"` and events with `selector="/events/<cursor>"`. Use
+Read the run URI for its frozen graph and current occurrences. Follow `next_node_page`
+with `file_read` and `selector="/nodes/<page>"` or `next_event_cursor` with
+`selector="/events/<cursor>"`. Use
 `process_run_occurrence` for an occurrence's actual prompt and attempt receipts,
 `process_run_children` for immediate children, and `process_run_metrics` for recorded direct and
 inclusive measurements. Unknown or partial cost is not zero. `process_run_control` supports

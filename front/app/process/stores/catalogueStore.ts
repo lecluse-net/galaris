@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { onScopeDispose, ref } from 'vue'
 import { AUTH_TOKEN_CHANGED_EVENT, sessionGeneration } from '@/core/api'
-import type { CatalogueArchive, CatalogueKind } from '../services/catalogueService'
+import type { CatalogueArchive } from '../services/catalogueService'
 
 interface Pagination {
   page: number
@@ -15,8 +15,6 @@ interface Pagination {
 export const useProcessCatalogueStore = defineStore('processCatalogue', () => {
   let session = sessionGeneration()
   const filter = ref<string | null>('')
-  const agentFilter = ref<number | null>(null)
-  const kind = ref<CatalogueKind>('all')
   const archive = ref<CatalogueArchive>('active')
   const pagination = ref<Pagination>({ page: 1, rowsPerPage: 50, rowsNumber: 0 })
   const expanded = ref<string[]>([])
@@ -26,8 +24,6 @@ export const useProcessCatalogueStore = defineStore('processCatalogue', () => {
   function reset(): void {
     sessionRevision.value++
     filter.value = ''
-    agentFilter.value = null
-    kind.value = 'all'
     archive.value = 'active'
     pagination.value = { page: 1, rowsPerPage: 50, rowsNumber: 0 }
     expanded.value = []
@@ -45,5 +41,5 @@ export const useProcessCatalogueStore = defineStore('processCatalogue', () => {
     window.removeEventListener('storage', sessionChanged)
   })
 
-  return { filter, agentFilter, kind, archive, pagination, expanded, runPages, sessionRevision }
+  return { filter, archive, pagination, expanded, runPages, sessionRevision }
 })

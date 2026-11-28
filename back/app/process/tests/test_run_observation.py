@@ -12,7 +12,8 @@ from sqlalchemy import select
 from app.agent import Agent
 from app.connection import Connection
 from app.process import process_service
-from app.process.bpmn import Actor
+from app.process.bpmn import Actor, Node
+from app.process.wait_events import ProcessSignal, signal_run
 from app.process.dbadmin import _backfill_run_participants
 from app.process.mcp import process_admin_list_runs
 from app.process.resource_facade import read_process_run_resource
@@ -23,7 +24,8 @@ from app.services import McpToolContext, ServiceModel
 from core.user import UserModel
 from core.user import HumanActor
 
-from .test_native_bpmn import native as native, graph
+from .test_native_bpmn import native as native, graph, finish_run
+from .test_wait_events import armed, delivery_node, workflow
 
 
 def test_participation_uses_nested_execution_defaults_and_used_roles_only():
@@ -182,6 +184,52 @@ async def test_process_sharing_and_revocable_dedicated_admin_apply_to_every_run_
     await _backfill_run_participants(db); await db.commit()
     assert run.launch_snapshot["participant_agents"] == sorted([owner.id, participant.id])
     assert run.launch_snapshot["definition"] == frozen
+
+
+@pytest.mark.asyncio
+async def test_agent_run_resource_shows_the_latest_reached_milestone_and_wait(db, native):
+    from app.file_share import ResourceContext, resource_read
+
+    owner, _ = native
+    value = workflow(
+        Node(id="received", kind="event_none", title="Request received"),
+        Node(id="reviewed", kind="event_none", title="Request reviewed"), delivery_node(),
+        edges=(("start", "received"), ("received", "reviewed"), ("reviewed", "delivery"), ("delivery", "end")),
+    )
+    definition = await create(actor_agent_id=owner.id, title="Synthetic milestone workflow", graph=value)
+    run_id = (await process_service.start_process(agent_id=owner.id, workflow_id=definition.code, input_data={})).run_id
+    ctx = ResourceContext(agent_id=owner.id, runtime="internal")
+    uri = f"galaris://processes/runs/{run_id}"
+
+    async def read_operational():
+        result = await resource_read(ctx, uri, max_chars=20_000)
+        return json.loads(result.content)["operational"]
+
+    assert (await read_operational())["last_milestone"] is None
+    await process_service.process_start_jobs(engine_code="galaris")
+    await armed(db, run_id, "delivery")
+    occurrence = await db.scalar(select(ProcessNodeRun).where(
+        ProcessNodeRun.run_id == run_id, ProcessNodeRun.node_key == "reviewed"))
+
+    value.node("reviewed").title = "Title in a future revision"
+    await update(definition.code, owner.id, expected_revision=1, graph=value)
+
+    waiting = await read_operational()
+    milestone = {"node_key": "reviewed", "title": "Request reviewed", "occurrence_id": str(occurrence.id),
+        "reached_at": occurrence.finished_at.isoformat(), "body_path": []}
+    assert waiting["last_milestone"] == milestone
+    assert waiting["phase"] == "waiting"
+    assert waiting["activities"][0]["node_key"] == "delivery"
+    first_page = await inspect_run(run_id, owner.id, page_size=1)
+    assert first_page["nodes"][0]["node_key"] == "start"
+    assert first_page["operational"]["last_milestone"] == milestone
+
+    await signal_run(run_id, owner.id, ProcessSignal(
+        event_id=uuid4(), name="order.delivered", correlation="order-42"))
+    assert (await finish_run(db, run_id)).status == "success"
+    completed = await read_operational()
+    assert completed["last_milestone"] == milestone
+    assert completed["activities"] == []
 
 
 @pytest.mark.asyncio

@@ -48,18 +48,18 @@ async def lab_process_dataset_generate(ctx: McpToolContext, code: str, title: st
         code=code, title=title, invocation_key=invocation_key, instructions=instructions, count=count)
 
 
-@mcp_tool("lab", name="lab_process_campaign_start", description="Benchmark a process with real runs using a synthetic Dataset. Each admission resolves the latest saved definition. Real external effects may occur.", approval="ask", approval_reason="Start a campaign of real process executions", effect_policy="idempotent")
+@mcp_tool("lab", name="lab_process_campaign_start", description="Benchmark the current Process version using a synthetic Dataset. Each case uses the version current when it starts. Simulation consumes synthetic responses without dispatching effects. Live mode executes real effects.", approval="ask", approval_reason="Start a Process benchmark campaign", effect_policy="idempotent")
 @lab_call(mutation=True)
 async def lab_process_campaign_start(ctx: McpToolContext, code: str,
                                      title: str, invocation_key: str, dataset_id: UUID | None = None,
-                                     dataset_document_id: UUID | None = None) -> dict[str, Any]:
+                                     dataset_document_id: UUID | None = None, mode: Literal["live", "simulation"] = "live") -> dict[str, Any]:
     if dataset_id is not None and dataset_document_id is not None and dataset_id != dataset_document_id:
         raise ValueError("Choose one Dataset identity")
     identity = dataset_id or dataset_document_id
     if identity is None:
         raise ValueError("A Dataset identity is required")
     campaign = await process_evaluations.start_campaign(ctx.agent_id, agent_id=ctx.agent_id,
-        code=code, dataset_id=identity, title=title, invocation_key=invocation_key)
+        code=code, dataset_id=identity, title=title, invocation_key=invocation_key, mode=mode)
     return await process_evaluations.inspect_campaign(campaign.id, ctx.agent_id)
 
 

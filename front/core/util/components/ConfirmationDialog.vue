@@ -36,7 +36,7 @@ function buttonProps(value: boolean | string | QBtnProps, label: string): QBtnPr
   const props: QBtnProps = { color, label: typeof value === 'string' ? value : label,
     ...(typeof value === 'object' ? value : {}) }
   props.flat = flatActions
-  props.outline = !flatActions && props.color !== 'negative'
+  props.outline = !flatActions && (props.outline ?? props.color !== 'negative')
   return props
 }
 const okProps = computed(() => buttonProps(ok, $q.lang.label.ok))

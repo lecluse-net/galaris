@@ -9,8 +9,8 @@ from app.connection import Connection
 
 from app.file_share import ResourceContext, resource_info
 from app.messenger import (ChoiceRequest, ChoiceOption, ChoiceResolution, PendingChoice, register_choice_handler, apply_interpreted_response, create_choice,
-    messenger_for_agent_connection, request_user_choice, list_pending_choices, expire_user_choice, Room, Message, MessengerUser)
-from app.process import ProcessHumanContact, ProcessHumanRequest
+    messenger_for_agent_connection, request_user_choice, list_pending_choices, expire_user_choice, accessible_chat_rooms, Room, Message, MessengerUser)
+from app.process import ProcessHumanContact, ProcessHumanDelivery, ProcessHumanRequest
 from app.process.facade import complete_human_activity, human_activity_pending, normalize_human_reply, ValueContractError
 from app.services import RecoverableToolError
 from core.i18n import current_language, t
@@ -57,12 +57,15 @@ class ProcessHumanMessenger:
         await expire_user_choice(agent_id=agent_id, kind=PROCESS_HUMAN_INTERACTION,
             idempotency_key=f"process-human:{question_id or attempt_id}")
 
-    async def deliver(self, request: ProcessHumanRequest, contact: ProcessHumanContact | None) -> None:
+    async def accessible_conversations(self, room_ids: set[UUID], user_id: int) -> set[UUID]:
+        return await accessible_chat_rooms(user_id, room_ids)
+
+    async def deliver(self, request: ProcessHumanRequest, contact: ProcessHumanContact | None) -> ProcessHumanDelivery | None:
         user = await get_user_record(request.user_id)
         if user is None or not user.is_active:
             raise PermissionError("The assigned human is inactive")
         if not await human_activity_pending(request.attempt_id, question_id=request.question_id):
-            return
+            return None
         language = await current_language(user_id=request.user_id)
         choice = ChoiceRequest(kind=PROCESS_HUMAN_INTERACTION, title=request.title,
             body=request.instructions if request.decision else request.instructions + "\n\n" + t("process.human.messaging_reply", language),
@@ -92,16 +95,22 @@ class ProcessHumanMessenger:
         if origin is not None:
             room, peer = origin
             messenger = await messenger_for_agent_connection(request.agent_id, room.connection_id)
-            await create_choice(messenger, agent_id=request.agent_id, room_id=str(room.id), user_id=peer,
+            delivered = await create_choice(messenger, agent_id=request.agent_id, room_id=str(room.id), user_id=peer,
                 request=choice, idempotency_key=key)
         elif contact is not None and contact.connection_id is not None and contact.external_user:
             messenger = await messenger_for_agent_connection(request.agent_id, contact.connection_id)
             room = await messenger.ensure_direct_room(contact.external_user)
-            await create_choice(messenger, agent_id=request.agent_id, room_id=str(room.id),
+            delivered = await create_choice(messenger, agent_id=request.agent_id, room_id=str(room.id),
                 user_id=contact.external_user, request=choice, idempotency_key=key)
         else:
-            await request_user_choice(agent_id=request.agent_id, user_id=request.user_id,
+            delivered = await request_user_choice(agent_id=request.agent_id, user_id=request.user_id,
                 request=choice, idempotency_key=key)
+        if not delivered.prompt_message_id:
+            return None
+        try:
+            return ProcessHumanDelivery(UUID(delivered.room_id) if delivered.room_id else None)
+        except ValueError:
+            return ProcessHumanDelivery(None)
 
 
 async def respond_to_process_activity(turn: ConversationTurn, reference: str,

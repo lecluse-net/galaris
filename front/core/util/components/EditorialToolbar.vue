@@ -48,8 +48,8 @@ import zipIcon from '../icons/bootstrap/file-zip-fill.svg?raw'
 import { solaire } from '../solaire'
 import { editorialIcon } from '../editorialIcons'
 import { imageAlignment } from '../imageAlignment'
-const { editor, revision, mode = 'full', document = false, outlineOpen = false, source = false, findOpen = false, fullWidth = false, fullscreen = false, fits = true, disabledActions = [], hiddenActions = [], documentNavigation = false, fullscreenExit = false } = defineProps<{
-  editor: Editor; revision: number; mode?: 'full' | 'simple'; document?: boolean; outlineOpen?: boolean; source?: boolean; findOpen?: boolean; fullWidth?: boolean; fullscreen?: boolean; fits?: boolean; disabledActions?: readonly string[]; hiddenActions?: readonly string[]
+const { editor, revision, mode = 'full', compact = false, document = false, outlineOpen = false, source = false, findOpen = false, fullWidth = false, fullscreen = false, fits = true, disabledActions = [], hiddenActions = [], documentNavigation = false, fullscreenExit = false } = defineProps<{
+  editor: Editor; revision: number; mode?: 'full' | 'simple'; compact?: boolean; document?: boolean; outlineOpen?: boolean; source?: boolean; findOpen?: boolean; fullWidth?: boolean; fullscreen?: boolean; fits?: boolean; disabledActions?: readonly string[]; hiddenActions?: readonly string[]
   documentNavigation?: boolean; fullscreenExit?: boolean
 }>()
 const emit = defineEmits<{ action: [key: string, value?: string] }>()
@@ -65,6 +65,7 @@ function dispatch(key: string, value?: string): void {
 }
 const mobile = computed(() => $q.screen.lt.md && mode === 'full')
 const coloredIcon = (svg: string, color: string) => 'img:data:image/svg+xml,' + encodeURIComponent(svg.replaceAll('<path ', `<path fill="${color}" `))
+const compactKeys = ['bold', 'italic', 'bulletList', 'orderedList', 'link']
 const simpleKeys = ['undo', 'redo', 'removeFormat', 'bold', 'italic', 'underline', 'shortcuts.inlineCode', 'heading', 'bulletList', 'orderedList', 'checklist', ...alignments, 'code', 'link', 'galarisLink', 'insertTable', 'separator']
 const mobileKeys = ['undo', 'redo', 'find', 'bold', 'italic', 'removeFormat', 'heading', 'callout', 'bulletList', 'orderedList', 'checklist', 'outline', ...alignments, 'galarisLink', 'insertEmoji', 'share.action', 'fullscreen', 'help']
 const mobileItems = computed(() => {
@@ -132,7 +133,7 @@ const groups = computed(() => {
         button('separator', 'horizontal_rule')]] : [])] },
   ].map(group => {
     const rows = group.rows.map(row => row.filter(item => !hiddenActions.includes(item.key))).filter(row => row.length)
-    return { ...group, rows: mode === 'full' ? rows : [rows.flat().filter(item => simpleKeys.includes(item.key))] }
+    return { ...group, rows: mode === 'full' ? rows : [rows.flat().filter(item => (compact ? compactKeys : simpleKeys).includes(item.key))] }
   })
     .filter(group => group.rows.some(row => row.length) || group.name === 'reading' && Boolean(slots.voice))
 })

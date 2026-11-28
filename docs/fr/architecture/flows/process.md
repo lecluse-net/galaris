@@ -64,6 +64,52 @@ Agent runtime
 
 ## Découverte par l’agent
 
+Le serveur MCP écarte avant validation les arguments sans effet dans le contexte de
+l’appel. Par exemple, le Chat lance `task_run` sans les options de délégation et
+`file_create` tire son nom d’une URI de fichier exacte. La portée et l’autorisation
+s’appuient sur les arguments applicables. Les paramètres requis, les cibles ambiguës
+et les préconditions d’écriture restent validés. Un refus avant l’exécution de l’outil
+permet à l’agent de poursuivre. Claude compare les arguments applicables et les valeurs
+par défaut lors d’une reprise. Un appel rejeté sans effet peut être soumis de nouveau
+sous les droits courants. Dans une tâche Pydantic AI ou Claude, le serveur MCP enregistre
+un accusé durable pour les opérations non idempotentes, y compris celles des services
+MCP externes. Il le lie à l’agent, à la tâche, à l’outil et à l’identifiant de l’opération.
+Il le valide avec la transaction de l’outil lorsqu’il la contrôle, ou dès réception d’une
+réponse MCP sans erreur avant de la transmettre au harnais. Après une interruption,
+le harnais vérifie l’autorisation de la tentative et consulte l’accusé avant toute inférence.
+L’accusé confirme la réponse et permet de poursuivre. Pour vérifier l’état de la ressource,
+l’agent utilise une lecture sous ses droits courants. Pour les appels autorisés au point
+de passage commun, l’admission de l’envoi est enregistrée dans la transaction qui vérifie
+le bail de la tâche et consomme, le cas échéant, l’accord humain. Après remplacement du
+bail, le harnais reprend l’appel original dont l’envoi n’a pas été admis. Il réutilise
+son identifiant et ses arguments, vérifie l’autorisation courante et retrouve la demande
+d’accord existante avant toute nouvelle requête au modèle. Les outils dont l’autorisation se
+prépare dans leur domaine suivent leur contrat de reprise propre. Une lecture ou opération idempotente
+interrompue peut être relancée. Un effet non idempotent sans preuve reste en suspens et
+bloque les écritures. Pendant la tentative,
+`file_info` peut consulter les métadonnées de la cible exacte d’un `file_create` incertain
+si l’outil est déjà autorisé. Cette lecture ne tient pas lieu de reçu de création.
+Lorsqu’un accusé MCP manque, les deux harnais peuvent consulter une preuve fournie par
+le connecteur. Pour l’envoi, la réponse et le transfert Mail, le journal d’envoi existant
+lie l’opération à son compte. Un envoi déjà confirmé localement suffit. Un envoi incertain
+peut être confirmé par le Message-ID dans le dossier Envoyés du même compte. La reprise
+revérifie la liaison et les droits, puis restitue un reçu technique. Le chemin normal
+d’envoi ajoute cette liaison à l’écriture existante, sans requête SQL ou réseau supplémentaire.
+Si un worker s’arrête après la création d’un Document ou d’un Dataset natif, Pydantic AI
+et Claude retrouvent le reçu de la première révision par la clé enregistrée avec la ressource.
+Les deux harnais comparent les arguments applicables et leurs valeurs par défaut si le modèle
+repropose cette création. La clé lie l’agent, la tâche et l’opération MCP. La reprise revérifie
+`file_create` et le droit de lecture avant de restituer ce reçu et de rattacher la ressource à la tâche
+si nécessaire. Une création introuvable ou inaccessible laisse l’effet incertain.
+Si une erreur survient après l’appel de création alors que le worker est actif,
+le serveur MCP vérifie le même reçu avant de répondre. Il restitue l’URI vérifiée
+et retente le rattachement à la tâche. Si le reçu reste introuvable ou inaccessible,
+la création reste en suspens et le harnais empêche une seconde écriture.
+La création native et la demande de rattachement sont enregistrées ensemble. Si
+le rattachement échoue durablement, le scheduler des tâches reprend la demande
+sous les droits courants, y compris après la fin de la tâche. La réparation
+conserve l’URI d’origine et respecte les ressources retirées ou remplacées.
+
 Pour un processus natif v2, `process_prepare` conserve les entrées collectées
 dans `ConversationRound.process_preparations`, sous le périmètre room/agent/participant.
 Une inférence `conversation.process_inputs` propose les valeurs, recherches et questions ;
@@ -71,9 +117,10 @@ le contrôleur consulte Memory et les fichiers autorisés avant de demander ce q
 Les types, dates, droits et MIME sont revérifiés sur le contrat courant. Toute entrée
 sélectionnée par Début doit être fournie ou avoir un défaut, indépendamment de `nullable`.
 Un ProcessRun `waiting` est créé dès que le lancement est demandé, sans job de démarrage ni
-activité ; son contrat est figé à cet instant. Il expose les entrées manquantes dans l'état
-opérationnel et les travaux en cours de l'agent. Le dossier complet libère ce même run vers
-`queued`, après l'autorisation de lancement. La reprise expose le dossier aux messages
+activité. La collecte revérifie les réponses existantes selon la définition courante et
+expose les entrées manquantes dans l'état opérationnel et les travaux en cours de l'agent.
+Le dossier complet libère ce même run vers `queued`, après l'autorisation de lancement et
+un dernier contrôle sur la définition courante. La reprise expose le dossier aux messages
 suivants ; annulation, changement de sujet et résultat tardif ne le lancent pas.
 L'analyse est liée au message canonique et au participant : relecture, contrôle des types et
 complément de valeurs dans ce même contexte restent déterministes. Les métadonnées d'une URI

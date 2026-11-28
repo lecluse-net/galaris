@@ -37,8 +37,7 @@ pas l'exposition passée aux réponses.
 
 ## Extension Process : mocks d'applications
 
-Le [plan des processus internes](processus-metier-internes-bpmn.md) confie au Lab la
-génération synthétique, les tests et benchmarks des processus, sans deuxième moteur.
+Le Lab prend en charge la génération synthétique, les tests et benchmarks des processus.
 Le socle utilise déjà les accès publics, Datasets, résultats et métriques Process.
 Les tests de droits, DB, reprise et runs réels conservent ces garanties ; les mocks
 d'applications restent un travail distinct.

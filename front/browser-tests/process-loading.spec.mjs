@@ -20,6 +20,8 @@ const catalogueItems = () => [
   { id: 1, code: null, label: 'Synthetic n8n workflow', description: null, archived: false, tool: 'Synthetic n8n', agent: 'Alice Example',
     active_runs: 0, human_waiting_runs: 0, latest_run: null },
 ]
+const secondProcess = () => ({ ...catalogueItems()[0], id: 3, code: 'second', label: 'Second synthetic process' })
+
 async function fixtures(page) {
   await catalogueRoute(page, catalogueItems())
   await jsonRoute(page, '**/api/processes/internal/definitions?*', { items: [{ id: 2, code: 'synthetic', title: 'Synthetic process', archived: false, document_id: 'synthetic-document' }], total: 1, page: 1, page_size: 50 })
@@ -41,7 +43,7 @@ test('measure process catalogue startup without opening an execution', async ({ 
   const started = Date.now()
   await mount(page, 'app/process/pages/index.vue', { privileges: ['PROCESS_READ', 'PROCESS_ADMIN'] })
   await expect(page.getByText('Synthetic process', { exact: true })).toBeVisible()
-  await expect(page.getByText('Synthetic n8n workflow', { exact: true })).toBeVisible()
+  await expect(page.getByText('Synthetic n8n workflow', { exact: true })).toHaveCount(0)
   expect(runRequests).toEqual([])
   const measurement = await page.evaluate(() => {
     const resources = performance.getEntriesByType('resource')
@@ -72,12 +74,7 @@ for (const width of [1440, 390]) {
     await page.evaluate(() => window.testApp.emitSocket('process_run.update', { data: { id: 'synthetic-run' } }))
     await expect(page.locator('.process-table').getByText('Succeeded', { exact: true })).toBeVisible()
     await expect(page.getByText('1 awaiting a human reply', { exact: true })).toHaveCount(0)
-    await page.getByRole('combobox', { name: 'Engine', exact: true }).click()
-    await page.getByRole('option', { name: 'External', exact: true }).click()
-    await expect(page.getByText('Synthetic process', { exact: true })).toHaveCount(0)
-    await expect(page.getByText('Synthetic n8n workflow', { exact: true })).toBeVisible()
-    await page.getByRole('combobox', { name: 'Archive', exact: true }).click()
-    await page.getByRole('option', { name: 'Archived', exact: true }).click()
+    await page.getByPlaceholder('Filter processes…').fill('n8n')
     await expect(page.getByText('No processes match these filters.', { exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'Clear filters', exact: true }).click()
     await expect(page.getByText('Synthetic process', { exact: true })).toBeVisible()
@@ -96,20 +93,20 @@ test('catalogue filters ignore late responses and allow retry after a failure', 
     const search = new URL(route.request().url()).searchParams.get('search')
     if (search === 'slow') { delayed = route; return }
     if (search === 'broken' && failed) return route.fulfill({ status: 503, json: { detail: 'Synthetic failure' } })
-    return route.fulfill({ json: { items: [catalogueItems()[1]], total: 1, page: 1, page_size: 50 } })
+    return route.fulfill({ json: { items: [secondProcess()], total: 1, page: 1, page_size: 50 } })
   })
   await mount(page, 'app/process/pages/index.vue', { privileges: ['PROCESS_READ'] })
   await page.getByPlaceholder('Filter processes…').fill('slow')
   await expect.poll(() => Boolean(delayed)).toBe(true)
-  await page.getByPlaceholder('Filter processes…').fill('n8n')
-  await expect(page.getByText('Synthetic n8n workflow', { exact: true })).toBeVisible()
+  await page.getByPlaceholder('Filter processes…').fill('Second')
+  await expect(page.getByText('Second synthetic process', { exact: true })).toBeVisible()
   await delayed.fulfill({ json: { items: [catalogueItems()[0]], total: 1, page: 1, page_size: 50 } })
   await expect(page.getByText('Synthetic process', { exact: true })).toHaveCount(0)
   await page.getByPlaceholder('Filter processes…').fill('broken')
   await expect(page.getByRole('alert')).toBeVisible()
   failed = false
   await page.getByRole('button', { name: 'Retry', exact: true }).click()
-  await expect(page.getByText('Synthetic n8n workflow', { exact: true })).toBeVisible()
+  await expect(page.getByText('Second synthetic process', { exact: true })).toBeVisible()
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
 
@@ -132,7 +129,7 @@ for (const width of [1440, 390]) {
       await page.getByLabel('Show details: Synthetic execution', { exact: true }).click()
       await expect.poll(() => requested).toBe(true)
       await expect(page.getByRole('dialog').getByRole('status').filter({ hasText: 'Loading' })).toBeVisible()
-      await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
+      await page.getByRole('dialog').getByRole('button', { name: 'Close window', exact: true }).click()
     } finally { release(); await mounted }
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await page.getByLabel('Show details: Synthetic execution', { exact: true }).click()
@@ -143,23 +140,21 @@ for (const width of [1440, 390]) {
     await page.getByLabel('Runs: Synthetic process', { exact: true }).click()
     await expect(page.getByLabel('Show details: Synthetic execution', { exact: true })).toBeVisible()
     await page.screenshot({ path: test.info().outputPath('process-expanded.png'), fullPage: true, animations: 'disabled' })
-    await expect(page.getByText('Synthetic n8n workflow', { exact: true })).toBeVisible()
+    await expect(page.getByText('Synthetic n8n workflow', { exact: true })).toHaveCount(0)
   })
 }
 
-test('external definitions display before slow auxiliary catalogues and engine health', async ({ page }) => {
+test('internal definitions display before slow auxiliary catalogues and engine health', async ({ page }) => {
   await fixtures(page)
   let release
   const pending = new Promise(resolve => { release = resolve })
   await page.route(url => ['/api/agents', '/api/agents/selection', '/api/processes/services', '/api/processes/services/n8n/health'].includes(url.pathname), async route => { await pending; await route.fallback() })
   await mount(page, 'app/process/pages/index.vue', { privileges: ['PROCESS_READ', 'PROCESS_ADMIN'] })
   try {
-    await expect(page.getByText('Synthetic n8n workflow', { exact: true })).toBeVisible()
+    await expect(page.getByText('Synthetic n8n workflow', { exact: true })).toHaveCount(0)
     await expect(page.getByText('Synthetic process', { exact: true })).toBeVisible()
     await page.getByPlaceholder('Filter processes…').fill('Synthetic')
   } finally { release() }
-  await expect(page.getByText('Synthetic n8n', { exact: true })).toBeVisible()
-  await expect(page.getByText('Alice Example', { exact: true })).toBeVisible()
 })
 
 for (const width of [1440, 390]) {
@@ -169,7 +164,7 @@ for (const width of [1440, 390]) {
     const requests = []
     page.on('request', request => { if (/\/processes\/(internal\/)?runs/.test(new URL(request.url()).pathname)) requests.push(request.url()) })
     await mount(page, 'app/process/pages/index.vue', { privileges: ['PROCESS_READ', 'PROCESS_ADMIN'] })
-    for (const [label, path] of [['Synthetic n8n workflow', '/process/external/1'], ['Synthetic process', '/process/internal/synthetic']]) {
+    for (const [label, path] of [['Synthetic process', '/process/internal/synthetic']]) {
       await page.getByText(label, { exact: true }).click()
       await expect.poll(() => page.evaluate(() => window.testApp.router.currentRoute.value.fullPath)).toBe(path)
       await expect(page.getByRole('button', { name: `Runs: ${label}`, exact: true })).toHaveAttribute('aria-expanded', 'false')
@@ -180,11 +175,6 @@ for (const width of [1440, 390]) {
       await expect.poll(() => page.evaluate(() => window.testApp.router.currentRoute.value.fullPath)).toBe(path)
       await expect(page.getByRole('button', { name: `Runs: ${label}`, exact: true })).toHaveAttribute('aria-expanded', 'false')
     }
-    const external = page.getByRole('link', { name: 'Edit: Synthetic n8n workflow', exact: true })
-    await expect(external).toHaveAttribute('href', '/process/external/1')
-    await external.click()
-    await expect.poll(() => page.evaluate(() => window.testApp.router.currentRoute.value.fullPath)).toBe('/process/external/1')
-    await expect(page.getByLabel('Runs: Synthetic n8n workflow', { exact: true })).toHaveAttribute('aria-expanded', 'false')
     const internal = page.getByRole('link', { name: 'Edit: Synthetic process', exact: true })
     await expect(internal).toHaveAttribute('href', '/process/internal/synthetic')
     await internal.click()
@@ -197,42 +187,43 @@ for (const width of [1440, 390]) {
   test(`process sublists isolate runs and recover from loading errors at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 })
     await fixtures(page)
+    await catalogueRoute(page, [...catalogueItems(), secondProcess()])
     let failed = true
     const requestedProcesses = []
-    await page.route('**/api/processes/runs?*', route => {
+    await page.route('**/api/processes/internal/runs?*', route => {
       const params = new URL(route.request().url()).searchParams
-      requestedProcesses.push(params.get('process_id'))
-      expect(params.get('process_id')).toBe('1')
+      if (params.get('code') !== 'second') return route.fallback()
+      requestedProcesses.push(params.get('code'))
       if (failed) return route.fulfill({ status: 503, json: { detail: 'Synthetic temporary failure' } })
-      return route.fulfill({ json: { items: [{ id: 'external-run', process_id: 1, status: 'success', summary: 'External execution', launcher_agent_id: 7,
+      return route.fulfill({ json: { items: [{ id: 'second-run', process_id: 3, status: 'success', process_label: 'Second execution', launcher_agent_id: 7,
         output: { message: 'Synthetic external result' }, started_at: '2026-01-01T12:00:00Z', created_at: '2026-01-01T11:59:00Z', finished_at: '2026-01-01T12:01:05Z' }], total: 1, page: 1, page_size: 50 } })
     })
     await mount(page, 'app/process/pages/index.vue', { privileges: ['PROCESS_READ'] })
     const internal = page.getByLabel('Runs: Synthetic process', { exact: true })
-    const external = page.getByLabel('Runs: Synthetic n8n workflow', { exact: true })
-    await expect(external).toBeVisible()
+    const second = page.getByLabel('Runs: Second synthetic process', { exact: true })
+    await expect(second).toBeVisible()
     expect(requestedProcesses).toEqual([])
     // The whole left-hand area expands runs, including the space around the arrow.
     await page.getByPlaceholder('Filter processes…').fill('Synthetic')
     await internal.locator('..').click({ position: { x: 2, y: 2 } })
     await expect.poll(() => page.evaluate(() => window.testApp.router.currentRoute.value.fullPath)).toBe('/')
     await expect(page.getByLabel('Show details: Synthetic execution', { exact: true })).toBeVisible()
-    await external.click()
+    await second.click()
     await expect.poll(() => page.evaluate(() => window.testApp.router.currentRoute.value.fullPath)).toBe('/')
-    const error = page.getByRole('alert').filter({ hasText: 'An error occurred' })
+    const error = page.getByRole('alert').filter({ has: page.getByRole('button', { name: 'Retry', exact: true }) })
     await expect(error).toBeVisible()
     failed = false
     await error.getByRole('button', { name: 'Retry', exact: true }).click()
-    await expect(page.getByLabel('Show details: External execution', { exact: true })).toBeVisible()
+    await expect(page.getByLabel('Show details: Second execution', { exact: true })).toBeVisible()
     await expect(page.getByLabel('Show details: Synthetic execution', { exact: true })).toBeVisible()
     await test.info().attach('expanded-run-lists', { body: await page.screenshot({ fullPage: true, animations: 'disabled' }), contentType: 'image/png' })
-    await external.click()
-    await expect(page.getByLabel('Show details: External execution', { exact: true })).toHaveCount(0)
-    await external.click()
-    await expect(page.getByLabel('Show details: External execution', { exact: true })).toBeVisible()
-    await page.getByPlaceholder('Filter processes…').fill('n8n')
+    await second.click()
+    await expect(page.getByLabel('Show details: Second execution', { exact: true })).toHaveCount(0)
+    await second.click()
+    await expect(page.getByLabel('Show details: Second execution', { exact: true })).toBeVisible()
+    await page.getByPlaceholder('Filter processes…').fill('Second')
     await expect(page.getByText('Synthetic process', { exact: true })).toHaveCount(0)
-    await expect(page.getByText('Synthetic n8n workflow', { exact: true })).toBeVisible()
+    await expect(page.getByText('Second synthetic process', { exact: true })).toBeVisible()
   })
 }
 
@@ -337,106 +328,57 @@ test('external process creation navigates to its own editor page', async ({ page
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
-const n8nHealth = (message, code = null) => ({
-  service_code: 'n8n', status: code ? 'error' : 'healthy', reachable: code !== 'engine_unreachable', authenticated: code !== 'unauthorized',
-  supports_cancel: true, cancel_mode: 'best_effort', message, details: code ? [code] : [], checked_at: '2026-01-01T12:00:00Z',
-})
-
-for (const width of [1440, 390]) {
-  test(`n8n diagnostics open on synchronization and stay hidden after closing at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 1000 })
-    await fixtures(page)
-    await jsonRoute(page, '**/api/processes/services/n8n/health', n8nHealth('Synthetic n8n API available; 3 workflows discovered.'))
-    let release, calls = 0
-    const pending = new Promise(resolve => { release = resolve })
-    await page.route('**/api/processes/definitions/sync?*', async route => {
-      calls++
-      await pending
-      await route.fulfill({ json: [] })
-    })
-    await mount(page, 'app/process/pages/index.vue', { privileges: ['PROCESS_READ', 'PROCESS_ADMIN'] })
-    await expect(page.getByText('Synthetic n8n API available; 3 workflows discovered.', { exact: true })).toHaveCount(0)
-    await page.getByRole('button', { name: 'Integrations', exact: true }).click()
-    await page.getByRole('button', { name: 'Sync n8n', exact: true }).click()
-    const dialog = page.getByRole('dialog')
-    await expect(dialog).toBeVisible()
-    await expect.poll(() => calls).toBe(1)
-    await dialog.getByRole('button', { name: 'Close', exact: true }).click()
-    release()
-    await expect(dialog).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Integrations', exact: true })).toBeEnabled()
-    await expect(page.getByText('Synthetic n8n API available; 3 workflows discovered.', { exact: true })).toHaveCount(0)
-    await page.getByRole('button', { name: 'Integrations', exact: true }).click()
-    await expect(dialog.getByText('Synthetic n8n API available; 3 workflows discovered.', { exact: true })).toBeVisible()
-    await expect(dialog.getByText(/pending launch/)).toBeVisible()
-    await test.info().attach('n8n-diagnostics', { body: await dialog.screenshot({ animations: 'disabled' }), contentType: 'image/png' })
-    await dialog.getByRole('button', { name: 'Close', exact: true }).click()
-    await expect(page.getByText('Synthetic n8n API available; 3 workflows discovered.', { exact: true })).toHaveCount(0)
-  })
-}
-
-for (const [code, visible] of [['not_configured', false], ['engine_unreachable', true]]) {
-  test(`n8n connection banner distinguishes ${code}`, async ({ page }) => {
-    await fixtures(page)
-    await jsonRoute(page, '**/api/processes/services/n8n/health', n8nHealth('Synthetic n8n connection diagnostic', code))
-    await mount(page, 'app/process/pages/index.vue', { privileges: ['PROCESS_READ'] })
-    const banner = page.getByRole('alert').filter({ hasText: 'Synthetic n8n connection diagnostic' })
-    if (visible) await expect(banner).toBeVisible()
-    else {
-      await expect(page.getByText('Synthetic process', { exact: true })).toBeVisible()
-      await expect(banner).toHaveCount(0)
-    }
-    await expect(page.getByRole('dialog')).toHaveCount(0)
-  })
-}
-
 test('run lists keep their server totals and navigate independently to the next page', async ({ page }) => {
   await fixtures(page)
-  const pages = { internal: [], external: [] }
-  for (const [kind, pattern] of [['internal', '**/api/processes/internal/runs?*'], ['external', '**/api/processes/runs?*']]) {
-    await page.route(pattern, route => {
-      const params = new URL(route.request().url()).searchParams
-      const pageNumber = Number(params.get('page'))
-      expect(params.get('page_size')).toBe('50')
-      pages[kind].push(pageNumber)
-      return route.fulfill({ json: { items: Array.from({ length: pageNumber === 1 ? 50 : 1 }, (_, index) => ({
-        id: `${kind}-run-${(pageNumber - 1) * 50 + index + 1}`, status: 'success', process_label: 'Synthetic paged process',
-        engine_code: kind === 'internal' ? 'galaris' : 'n8n', process_id: 1, summary: 'Synthetic paged run', output: null,
-      })), total: 51, page: pageNumber, page_size: 50 } })
-    })
-  }
+  await catalogueRoute(page, [...catalogueItems(), secondProcess()])
+  const pages = { synthetic: [], second: [] }
+  await page.route('**/api/processes/internal/runs?*', route => {
+    const params = new URL(route.request().url()).searchParams
+    const code = params.get('code')
+    const pageNumber = Number(params.get('page'))
+    expect(params.get('page_size')).toBe('50')
+    pages[code].push(pageNumber)
+    return route.fulfill({ json: { items: Array.from({ length: pageNumber === 1 ? 50 : 1 }, (_, index) => ({
+      id: `${code}-run-${(pageNumber - 1) * 50 + index + 1}`, status: 'success', process_label: 'Synthetic paged process',
+      engine_code: 'galaris', summary: 'Synthetic paged run', output: null,
+    })), total: 51, page: pageNumber, page_size: 50 } })
+  })
   await mount(page, 'app/process/pages/index.vue', { privileges: ['PROCESS_READ'] })
-  await page.getByLabel('Runs: Synthetic process', { exact: true }).click()
-  await page.getByLabel('Runs: Synthetic n8n workflow', { exact: true }).click()
-  for (const [kind, selector] of [['internal', '.native-runs-table'], ['external', '.run-table']]) {
-    const table = page.locator(selector)
-    await expect(table.getByRole('link', { name: `Copy run URL: ${kind}-run-1`, exact: true })).toBeVisible()
+  const labels = { synthetic: 'Synthetic process', second: 'Second synthetic process' }
+  const codes = Object.keys(labels)
+  const tableFor = code => page.locator('.native-runs-table').filter({
+    has: page.getByRole('link', { name: new RegExp(`^Copy run URL: ${code}-run-`) }),
+  })
+  for (const code of codes) {
+    await page.getByLabel(`Runs: ${labels[code]}`, { exact: true }).click()
+    const table = tableFor(code)
+    await expect(table.getByRole('link', { name: `Copy run URL: ${code}-run-1`, exact: true })).toBeVisible()
     await table.getByRole('button', { name: 'Next page', exact: true }).click()
-    await expect(table.getByRole('link', { name: `Copy run URL: ${kind}-run-51`, exact: true })).toBeVisible()
-    expect(pages[kind]).toEqual([1, 2])
+    await expect(table.getByRole('link', { name: `Copy run URL: ${code}-run-51`, exact: true })).toBeVisible()
+    expect(pages[code]).toEqual([1, 2])
   }
-  await page.locator('.process-toolbar-actions').getByRole('button', { name: 'Refresh', exact: true }).click()
-  for (const [kind, selector] of [['internal', '.native-runs-table'], ['external', '.run-table']]) {
-    await expect.poll(() => pages[kind]).toEqual([1, 2, 2])
-    await expect(page.locator(selector).getByRole('link', { name: `Copy run URL: ${kind}-run-51`, exact: true })).toBeVisible()
+  await page.locator('.process-toolbar').getByRole('button', { name: 'Refresh', exact: true }).click()
+  for (const code of codes) {
+    await expect.poll(() => pages[code]).toEqual([1, 2, 2])
+    await expect(tableFor(code).getByRole('link', { name: `Copy run URL: ${code}-run-51`, exact: true })).toBeVisible()
   }
   // Live events preserve each sublist's current page, including after reconnecting.
-  await page.evaluate(() => window.testApp.emitSocket('process_run.update', { data: { id: 'internal-run-51' } }))
-  for (const kind of ['internal', 'external']) await expect.poll(() => pages[kind]).toEqual([1, 2, 2, 2])
+  await page.evaluate(() => window.testApp.emitSocket('process_run.update', { data: { id: 'synthetic-run-51' } }))
+  for (const code of codes) await expect.poll(() => pages[code]).toEqual([1, 2, 2, 2])
   await page.evaluate(() => window.testApp.emitSocket('connect'))
-  for (const kind of ['internal', 'external']) await expect.poll(() => pages[kind]).toEqual([1, 2, 2, 2, 2])
-  for (const [kind, label, selector] of [['internal', 'Synthetic process', '.native-runs-table'], ['external', 'Synthetic n8n workflow', '.run-table']]) {
-    await page.getByLabel(`Runs: ${label}`, { exact: true }).click()
-    await page.getByLabel(`Runs: ${label}`, { exact: true }).click()
-    await expect.poll(() => pages[kind]).toEqual([1, 2, 2, 2, 2, 2])
-    await expect(page.locator(selector).getByRole('link', { name: `Copy run URL: ${kind}-run-51`, exact: true })).toBeVisible()
+  for (const code of codes) await expect.poll(() => pages[code]).toEqual([1, 2, 2, 2, 2])
+  for (const code of codes) {
+    await page.getByLabel(`Runs: ${labels[code]}`, { exact: true }).click()
+    await page.getByLabel(`Runs: ${labels[code]}`, { exact: true }).click()
+    await expect.poll(() => pages[code]).toEqual([1, 2, 2, 2, 2, 2])
+    await expect(tableFor(code).getByRole('link', { name: `Copy run URL: ${code}-run-51`, exact: true })).toBeVisible()
   }
   // An event must recover when deletion removes the current page.
   await jsonRoute(page, '**/api/processes/internal/runs?*', { items: [], total: 0, page: 1, page_size: 50 })
-  await page.getByLabel('Runs: Synthetic n8n workflow', { exact: true }).click()
-  await page.evaluate(() => window.testApp.emitSocket('process_run.delete', { data: { id: 'internal-run-51' } }))
+  await page.getByLabel('Runs: Second synthetic process', { exact: true }).click()
+  await page.evaluate(() => window.testApp.emitSocket('process_run.delete', { data: { id: 'synthetic-run-51' } }))
   await expect(page.locator('.native-runs-table')).toContainText('No runs for this process')
-  expect(pages.external).toEqual([1, 2, 2, 2, 2, 2])
+  expect(pages.second).toEqual([1, 2, 2, 2, 2, 2])
 })
 
 test('live refresh coalesces bursts during slow requests and stops after collapse', async ({ page }) => {
@@ -480,15 +422,21 @@ for (const width of [1440, 390]) {
   test(`catalogue navigation survives an editor visit at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 })
     await fixtures(page)
-    const definitions = Array.from({ length: 12 }, (_, index) => ({ ...catalogueItems()[1], id: index + 1, label: `Synthetic catalogue ${String(index + 1).padStart(2, '0')}` }))
-    const agentQueries = []
-    await catalogueRoute(page, [...definitions, catalogueItems()[0]], params => agentQueries.push(params.get('agent_id')))
-    await jsonRoute(page, '**/api/processes/definitions/11', { ...externalDefinition, ...definitions[10] })
-    await jsonRoute(page, '**/api/processes/runs?*', { items: [{ id: 'retained-run', process_id: 11, status: 'success', summary: 'Retained execution' }], total: 1, page: 1, page_size: 50 })
+    const definitions = Array.from({ length: 12 }, (_, index) => ({
+      ...catalogueItems()[0], id: index + 10, code: `catalogue-${index + 1}`, label: `Synthetic catalogue ${String(index + 1).padStart(2, '0')}`,
+    }))
+    const selected = definitions[10]
+    await catalogueRoute(page, [...definitions, catalogueItems()[0]])
+    await jsonRoute(page, '**/api/processes/internal/definitions/catalogue-11', {
+      ...selected, title: selected.label, graph: { schema_version: 'galaris.bpmn/v2', nodes: [], flows: [] },
+    })
+    await jsonRoute(page, '**/api/processes/internal/definitions/catalogue-11/sharing', {
+      lock_version: 1, can_manage: false, can_write: false, grants: [], options: [], level: 'private', owner_groups: [],
+    })
+    await jsonRoute(page, '**/api/processes/internal/agents', [])
+    await jsonRoute(page, '**/api/processes/internal/runs?*', { items: [{ id: 'retained-run', status: 'success', process_label: 'Retained execution' }], total: 1, page: 1, page_size: 50 })
     await mount(page, 'test-support/browser/ProcessCatalogueHarness.vue', { route: '/process', privileges: ['PROCESS_READ'] })
     await page.getByPlaceholder('Filter processes…').fill('Synthetic catalogue')
-    await page.getByRole('combobox', { name: 'External process agent', exact: true }).click()
-    await page.getByRole('option').filter({ hasText: 'Alice Example' }).click()
     const table = page.locator('.process-table')
     await table.getByRole('combobox').click()
     await page.getByRole('option', { name: '10', exact: true }).click()
@@ -498,14 +446,12 @@ for (const width of [1440, 390]) {
     await expand.click()
     await expect(page.getByLabel('Show details: Retained execution', { exact: true })).toBeVisible()
     await page.getByRole('link', { name: 'Edit: Synthetic catalogue 11', exact: true }).click()
-    await expect(page.getByRole('heading', { name: 'Synthetic catalogue 11', exact: true })).toBeVisible()
+    await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue('Synthetic catalogue 11')
     await page.getByRole('link', { name: 'Back to list', exact: true }).click()
     await expect(page.getByPlaceholder('Filter processes…')).toHaveValue('Synthetic catalogue')
-    await expect(page.getByRole('combobox', { name: 'External process agent', exact: true })).toHaveValue('Alice Example')
     await expect(expand).toHaveAttribute('aria-expanded', 'true')
     await expect(page.getByLabel('Show details: Retained execution', { exact: true })).toBeVisible()
     await expect(table.getByRole('button', { name: 'Next page', exact: true })).toBeDisabled()
-    expect(agentQueries.at(-1)).toBe('7')
     if (width === 1440) await expect(table.getByRole('columnheader', { name: 'Label', exact: true })).toHaveAttribute('aria-sort', 'ascending')
     await jsonRoute(page, '**/api/chat/status', { enabled: false })
     await jsonRoute(page, '**/api/mail/status', { enabled: false })

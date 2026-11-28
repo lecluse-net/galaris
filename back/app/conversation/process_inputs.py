@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from sqlalchemy import Select, and_, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import JSONPATH, UUID as PGUUID
 
-from app.agent import get_agent_record
+from app.agent import get_agent_record, management_scope_for
 from app.connection import Connection
 from app.llm import LLMCallPurpose, llm_service, model_usages, reasoning_effort_scope, run_structured
 from app.llm.facade import register_inference_output
@@ -22,6 +22,7 @@ from app.process.facade import (prepare_launch_inputs, validate_launch_input_fie
     input_run, sync_input_run, validate_input_run_replay)
 from core.database import get_db
 from core.i18n import t, render_prompt
+from core.user import get_user_record
 from app.services import RecoverableToolError
 
 from .contracts import ConversationTurn
@@ -46,6 +47,8 @@ register_inference_output("galaris.conversation.process-inputs/v1", ProcessInput
 _PREPARATION_TIMEOUT_SECONDS = 35.0
 
 PROCESS_INPUT_ASSESSMENT_PROMPT = """Prepare this assigned business Process's input dossier. Do not execute anything.
+When the input contract names a Start Event, collect only for that event. Confirm launch intent
+only if the human requested that entry or is completing an existing request for it.
 All selected Start inputs must be supplied or have an actual declared default before launch,
 even nullable inputs. Nullable permits an explicit null; it does not authorize inventing null,
 empty strings, false or placeholder documents for unknown information. Preserve genuine zero/false.
@@ -95,21 +98,27 @@ def _scope(turn: ConversationTurn) -> str:
     return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
 
 
-async def _find(turn: ConversationTurn, workflow_id: str) -> tuple[UUID, dict[str, Any]] | None:
+def preparation_key(workflow_id: str, start_event_id: str | None = None) -> str:
+    if start_event_id is None:
+        return workflow_id
+    return "start:" + hashlib.sha256(_canonical([workflow_id, start_event_id]).encode()).hexdigest()
+
+
+async def _find(turn: ConversationTurn, key: str) -> tuple[UUID, dict[str, Any]] | None:
     rows = (await get_db().execute(select(ConversationRound.id, ConversationRound.process_preparations, ProcessRun.status.label("run_status"),
             ProcessRun.input.label("run_input"), ProcessRun.engine_metadata.label("run_metadata"), ProcessRun.data_revision.label("run_revision"))
         .join(Room, Room.id == ConversationRound.room_id).join(Connection, Connection.id == Room.connection_id)
-        .outerjoin(ProcessRun, and_(ProcessRun.id == ConversationRound.process_preparations[workflow_id]["run_id"].as_string().cast(PGUUID(as_uuid=True)),
+        .outerjoin(ProcessRun, and_(ProcessRun.id == ConversationRound.process_preparations[key]["run_id"].as_string().cast(PGUUID(as_uuid=True)),
             ProcessRun.launcher_agent_id == turn.agent_id, ProcessRun.engine_code == "galaris"))
         .where(ConversationRound.room_id == turn.room_id, Connection.agent_id == turn.agent_id,
-            ConversationRound.process_preparations[workflow_id]["scope"].as_string() == _scope(turn),
-            or_(ConversationRound.process_preparations[workflow_id]["status"].as_string().in_(["collecting", "ready"]),
-                and_(ConversationRound.process_preparations[workflow_id]["status"].as_string().in_(["launched", "cancelled"]),
-                    ConversationRound.process_preparations[workflow_id]["last_round"].as_string() == str(turn.round_id))))
+            ConversationRound.process_preparations[key]["scope"].as_string() == _scope(turn),
+            or_(ConversationRound.process_preparations[key]["status"].as_string().in_(["collecting", "ready"]),
+                and_(ConversationRound.process_preparations[key]["status"].as_string().in_(["launched", "cancelled"]),
+                    ConversationRound.process_preparations[key]["last_round"].as_string() == str(turn.round_id))))
         .order_by(ConversationRound.created_at.desc(), ConversationRound.id.desc()).limit(1))).first()
     if rows is None:
         return None
-    dossier = cast(dict[str, Any], rows.process_preparations[workflow_id])
+    dossier = cast(dict[str, Any], rows.process_preparations[key])
     if dossier.get("run_id"):
         preparation = cast(dict[str, Any], cast(dict[str, Any], rows.run_metadata or {}).get("input_preparation", {}))
         if preparation.get("status") == "completed":
@@ -129,20 +138,22 @@ async def _find(turn: ConversationTurn, workflow_id: str) -> tuple[UUID, dict[st
     return rows.id, dossier
 
 
-async def launch_preparation_context(turn: ConversationTurn, workflow_id: str) -> dict[str, Any] | None:
-    found = await _find(turn, workflow_id)
+async def launch_preparation_context(turn: ConversationTurn, workflow_id: str, *,
+                                     start_event_id: str | None = None) -> dict[str, Any] | None:
+    found = await _find(turn, preparation_key(workflow_id, start_event_id))
     if found is None:
         return None
     origin, dossier = found
     return {"origin_round_id": str(origin), "workflow_id": workflow_id, "original_request": dossier["request"],
+        **({"start_event_id": start_event_id, "start_event_title": dossier.get("start_event_title")} if start_event_id is not None else {}),
         "launch_requested": dossier["launch_requested"], "values": dossier["values"], "status": dossier["status"],
         "run_revision": dossier.get("run_revision")}
 
 
 async def prepared_launch_permission(turn: ConversationTurn, workflow_id: str, values: dict[str, Any], *,
-                                      typed_values: bool) -> dict[str, Any] | None:
+                                      typed_values: bool, start_event_id: str | None = None) -> dict[str, Any] | None:
     """Reuse one model-assessed launch intent, never controller text or an unbound dossier."""
-    found = await _find(turn, workflow_id)
+    found = await _find(turn, preparation_key(workflow_id, start_event_id))
     if found is None:
         return None
     origin, dossier = found
@@ -154,6 +165,7 @@ async def prepared_launch_permission(turn: ConversationTurn, workflow_id: str, v
         return None
     run = await input_run(turn.agent_id, UUID(dossier["run_id"]))
     if (run.status != "waiting" or run.launch_snapshot.get("workflow_id") != workflow_id
+            or run.launch_snapshot.get("start_event_id") != start_event_id
             or run.engine_metadata.get("input_preparation", {}).get("status") != "ready"):
         return None
     from app.process.facade import plain_launch_inputs
@@ -216,15 +228,47 @@ async def recent_process_launches(turn: ConversationTurn) -> list[dict[str, Any]
                 ConversationRoundMessage.message_id.in_(_participant_messages(turn)))))
         .order_by(ConversationRound.created_at.desc()).limit(3))).all()
     return [{"uri": f"galaris://processes/runs/{row.id}", "workflow_id": row.launch_snapshot.get("workflow_id"),
+        **({"start_event_id": entry} if (entry := row.launch_snapshot.get("start_event_id")) is not None else {}),
         "label": row.launch_snapshot.get("process_label"), "input": row.input} for row in rows]
 
 
+async def conversation_participant_user(turn: ConversationTurn) -> int | None:
+    """Bind a human role to the authenticated sender without transferring management rights."""
+    sender = (select(ConversationRound.requester_user_id)
+        .join(Room, Room.id == ConversationRound.room_id)
+        .join(Connection, Connection.id == Room.connection_id)
+        .where(ConversationRound.id == turn.round_id, Room.id == turn.room_id, Connection.agent_id == turn.agent_id))
+    if turn.origin == "voice":
+        # Voice rounds already inherit the authenticated requester from their session.
+        return await get_db().scalar(sender.where(ConversationRound.voice_session_id.is_not(None)))
+    return await get_db().scalar(sender
+        .join(ConversationRoundMessage, ConversationRoundMessage.round_id == ConversationRound.id)
+        .join(Message, Message.id == ConversationRoundMessage.message_id)
+        .join(MessengerUser, MessengerUser.id == Message.sender_messenger_user_id)
+        .where(ConversationRoundMessage.role == "input", Message.direction == "inbound", Message.messenger_room_id == Room.id,
+            Message.requester_user_id == ConversationRound.requester_user_id,
+            MessengerUser.galaris_user_id == ConversationRound.requester_user_id, MessengerUser.is_ai.is_(False))
+        .limit(1))
+
+
+async def process_requester_user(turn: ConversationTurn) -> int | None:
+    identity = await get_db().scalar(select(ConversationRound.requester_user_id).where(
+        ConversationRound.id == turn.round_id, ConversationRound.room_id == turn.room_id))
+    user = await get_user_record(identity) if identity is not None else None
+    if user is not None and user.is_active and (await management_scope_for(user, get_db())).allows(turn.agent_id):
+        return user.id
+    return None
+
+
 async def prepare_process_inputs(turn: ConversationTurn, workflow_id: str, values: dict[str, Any], *,
-                                 typed_values: bool = False, assess_complete: bool = False) -> dict[str, Any] | None:
+                                 typed_values: bool = False, assess_complete: bool = False,
+                                 start_event_id: str | None = None,
+                                 actor_assignments: dict[str, int] | None = None) -> dict[str, Any] | None:
     """Keep partial values across turns; only live complete contracts can become ready."""
     if turn.sender_is_ai or turn.force_response:
         raise PermissionError("Only the current human conversation may prepare a process launch")
-    found = await _find(turn, workflow_id)
+    key = preparation_key(workflow_id, start_event_id)
+    found = await _find(turn, key)
     origin, previous = found if found is not None else (turn.round_id, None)
     binding = _input_binding(turn)
     proposal_binding = hashlib.sha256(_canonical([typed_values, values]).encode()).hexdigest()
@@ -235,14 +279,30 @@ async def prepare_process_inputs(turn: ConversationTurn, workflow_id: str, value
         raise RecoverableToolError("This launch belongs to different admitted input; use a new human request")
     if reusable and previous is not None and previous["status"] == "launched" and previous.get("run_id"):
         try:
+            if actor_assignments:
+                run = await input_run(turn.agent_id, UUID(previous["run_id"]))
+                if actor_assignments != run.launch_snapshot.get("actor_assignments"):
+                    raise ValueError("This input preparation already selected different actor assignments")
             status = await validate_input_run_replay(turn.agent_id, UUID(previous["run_id"]), values, typed_values=typed_values)
         except ValueError as error:
             raise RecoverableToolError(str(error)) from error
         return _preparation_response(origin, workflow_id, {**previous, "run_status": status})
     run_id = UUID(previous["run_id"]) if previous and previous.get("run_id") else None
-    contract = await prepare_launch_inputs(turn.agent_id, workflow_id, {}, typed_values=True, run_id=run_id, validate_defaults=False)
+    try:
+        contract = await prepare_launch_inputs(turn.agent_id, workflow_id, {}, typed_values=True, run_id=run_id,
+            validate_defaults=False, start_event_id=start_event_id)
+    except ValueError as error:
+        raise RecoverableToolError(str(error)) from error
     if contract is None:
         return None
+    if run_id is not None and actor_assignments and actor_assignments != contract["actor_assignments"]:
+        raise RecoverableToolError("This input preparation already selected different actor assignments")
+    participant = await conversation_participant_user(turn) if run_id is None else None
+    roles = [role for role in contract["roles_to_assign"] if role["kind"] == "human"
+        and participant is None and role["id"] not in (actor_assignments or {})]
+    if roles and run_id is None:
+        return {"status": "actors_required", "roles_to_assign": roles,
+            "instruction": "Identify the eligible assignees, then supply all role IDs in actor_assignments."}
     names = {entry["name"] for entry in contract["declarations"]}
     stored = {key: value for key, value in (previous or {}).get("values", {}).items() if key in names}
     # Batch normalization remains field-specific, with live metadata once per URI.
@@ -270,7 +330,8 @@ async def prepare_process_inputs(turn: ConversationTurn, workflow_id: str, value
             and _canonical(previous["values"]) == _canonical(valid)):
         return _preparation_response(origin, workflow_id, previous)
     if reusable and previous is not None and not needs_null_evidence:
-        if previous["values"] == valid and previous.get("issues", {}) == issues:
+        if (previous["values"] == valid and previous.get("issues", {}) == issues
+                and previous.get("missing", []) == contract["missing"]):
             return _preparation_response(origin, workflow_id, previous)
         if previous["status"] == "launched":
             raise RecoverableToolError("This preparation has already launched; its values cannot be changed")
@@ -347,7 +408,7 @@ async def prepare_process_inputs(turn: ConversationTurn, workflow_id: str, value
     if row is None:
         raise PermissionError("Preparation origin is no longer available")
     dossiers = dict(row.process_preparations or {})
-    current = cast(dict[str, Any], dossiers.get(workflow_id, {}))
+    current = cast(dict[str, Any], dossiers.get(key, {}))
     if current and current.get("scope") != _scope(turn):
         raise PermissionError("This dossier belongs to another participant")
     if current.get("revision", 0) != (previous or {}).get("revision", 0):
@@ -367,13 +428,17 @@ async def prepare_process_inputs(turn: ConversationTurn, workflow_id: str, value
             _values_digest(valid) if status == "ready" and assessment.single_launch else None),
         "question": assessment.question, "searches": assessment.searches, "issues": issues,
         "revision": current.get("revision", 0) + 1, "label": contract["label"], "last_round": str(turn.round_id)}
+    if start_event_id is not None:
+        dossier.update(workflow_id=workflow_id, start_event_id=start_event_id, start_event_title=contract.get("start_event_title"))
     run_created = False
     run_status = (previous or {}).get("run_status")
     if run_id is not None or consent and status != "cancelled":
         run_created = run_id is None
         try:
+            requester_user_id = await process_requester_user(turn) if actor_assignments and run_id is None else None
             run = await run_preparation(turn, lambda: sync_input_run(agent_id=turn.agent_id, workflow_id=workflow_id,
-                invocation_key=f"conversation-preparation:{origin}:{workflow_id}:1"[:255],
+                invocation_key=f"conversation-preparation:{origin}:{key}:1"[:255], start_event_id=start_event_id,
+                actor_assignments=actor_assignments, requester_user_id=requester_user_id, conversation_user_id=participant,
                 values=valid, missing=contract["missing"], issues=issues, question=assessment.question,
                 identity=run_id, cancelled=status == "cancelled", expected_revision=(previous or {}).get("run_revision"),
                 origins={name: {"kind": "agent" if name in accepted_proposals else "conversation",
@@ -391,8 +456,8 @@ async def prepare_process_inputs(turn: ConversationTurn, workflow_id: str, value
         link = await get_db().scalar(select(ConversationProcessLink).where(ConversationProcessLink.process_run_id == run.id))
         if link is None:
             get_db().add(ConversationProcessLink(round_id=origin, process_run_id=run.id,
-                action_key=f"input-preparation:{workflow_id}"[:200]))
-    dossiers[workflow_id] = dossier
+                action_key=f"input-preparation:{key}"[:200]))
+    dossiers[key] = dossier
     if len(json.dumps(dossiers, ensure_ascii=False).encode()) > 2_000_000:
         raise ValueContractError("Process input dossiers exceed the 2 MB storage limit")
     row.process_preparations = dossiers
@@ -456,6 +521,7 @@ def _preparation_response(origin: UUID, workflow_id: str, dossier: dict[str, Any
         "An explicit nullable null is allowed only when actually supplied; never use null as a placeholder.")
     return {"status": "ready" if status == "launched" else status, "created": created, "started": False,
         "origin_round_id": str(origin), "workflow_id": workflow_id, "run_id": run_id, "run_status": run_status,
+        **({name: dossier.get(name) for name in ("start_event_id", "start_event_title")} if "start_event_id" in dossier else {}),
         "run_revision": dossier.get("run_revision"),
         "input": dossier["values"], "missing": dossier.get("missing", []), "issues": dossier.get("issues", {}),
         "question": dossier["question"], "searches": dossier["searches"], "prepared": True,
@@ -466,8 +532,10 @@ def _known_null(name: str, values: dict[str, Any]) -> bool:
     return name in values and values[name]["value"] is None
 
 
-async def mark_preparation_launched(turn: ConversationTurn, workflow_id: str, run_id: UUID) -> None:
-    found = await _find(turn, workflow_id)
+async def mark_preparation_launched(turn: ConversationTurn, workflow_id: str, run_id: UUID, *,
+                                     start_event_id: str | None = None) -> None:
+    key = preparation_key(workflow_id, start_event_id)
+    found = await _find(turn, key)
     if found is None:
         return
     origin, live = found
@@ -475,7 +543,7 @@ async def mark_preparation_launched(turn: ConversationTurn, workflow_id: str, ru
         .with_for_update().execution_options(populate_existing=True))
     assert row is not None
     dossiers = dict(row.process_preparations or {})
-    dossier = dict(cast(Mapping[str, object], dossiers[workflow_id]))
+    dossier = dict(cast(Mapping[str, object], dossiers[key]))
     if live.get("status") != "launched" and dossier.get("status") not in {"ready", "launched"}:
         raise RecoverableToolError("Process preparation changed before launch linkage; reload its state")
     run_ids = list(cast(list[str], dossier.get("run_ids", [])))
@@ -484,7 +552,7 @@ async def mark_preparation_launched(turn: ConversationTurn, workflow_id: str, ru
     run_ids.append(str(run_id))
     dossier.update(status="launched", values=live["values"], missing=[], issues={},
         run_ids=run_ids, revision=cast(int, dossier["revision"]) + 1)
-    dossiers[workflow_id] = dossier
+    dossiers[key] = dossier
     row.process_preparations = dossiers
 
 
@@ -498,7 +566,7 @@ async def pending_process_preparations(turn: ConversationTurn) -> tuple[dict[str
         .order_by(ConversationRound.created_at.desc()).limit(20))).scalars().all()
     result: list[dict[str, object]] = []
     for dossiers in rows:
-        for workflow, raw in (dossiers or {}).items():
+        for key, raw in (dossiers or {}).items():
             dossier = cast(dict[str, Any], raw)
             if dossier.get("scope") == _scope(turn) and dossier.get("status") in {"collecting", "ready"}:
                 if dossier.get("run_id"):
@@ -513,12 +581,15 @@ async def pending_process_preparations(turn: ConversationTurn) -> tuple[dict[str
                                 "issues": preparation.get("issues", {}), "question": ""}
                     except (PermissionError, LookupError):
                         continue
+                workflow = dossier.get("workflow_id", key)
                 view = {"workflow_id": workflow, "run_id": dossier.get("run_id"), "run_status": "waiting" if dossier.get("run_id") else None,
                     "values": dossier["values"], "issues": dossier["issues"], "searches": dossier["searches"]}
                 if len(json.dumps(view, ensure_ascii=False)) > 12_000:
                     view = {"workflow_id": workflow, "run_id": dossier.get("run_id"), "run_status": "waiting" if dossier.get("run_id") else None,
                         "known_names": list(dossier["values"]),
                         "instruction": "Read the full dossier with process_prepare; values omitted from this bounded context."}
+                if "start_event_id" in dossier:
+                    view.update(start_event_id=dossier["start_event_id"], start_event_title=dossier.get("start_event_title"))
                 result.append({"reference": workflow, "kind": "process_input_preparation", "title": dossier["label"],
                     "body": dossier["question"], "process_data": json.dumps({"workflow_id": workflow,
                         **view}, ensure_ascii=False)})

@@ -1,14 +1,22 @@
 # Décisions d'architecture
 
+- [0331 — Shared actors in native Processes](0331-process-actor-assignments.md)
 - [0330 — Process runs in Goal cycles](0330-goal-process-cycles.md)
 - [0329 — Per-user inference budgets](0329-per-user-inference-budgets.md)
 - [0328 — Retire the containerized Claude harness](0328-retire-containerized-claude-harness.md)
 - [0327 — Embedded harness inference origin](0327-embedded-conversation-inference-origin.md)
+
+- [0326 — BPMN model schema validation](0326-bpmn-model-schema-validation.md)
+
 - [0325 — Index partagé des ressources courantes](0325-shared-current-resource-index.md)
 
 - [0324 — One-shot desktop screenshots in Chat](0324-chat-desktop-screenshot.md)
 
 - [0323 — Desktop MCP relay over outbound HTTPS](0323-desktop-mcp-relay.md)
+
+- [0322 — FOREACH gateway in native Processes](0322-process-foreach.md)
+
+- [0321 — Return-to-test connections in native Processes](0321-process-if-loop-returns.md)
 
 - [0320 — Rattachement des permissions des outils natifs](0320-native-tool-permission-ownership.md)
 

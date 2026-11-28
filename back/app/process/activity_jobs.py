@@ -27,8 +27,9 @@ async def execute_external_activity(identity: UUID) -> None:
     if run is None or attempt is None or attempt.status not in {"rest_ready", "tool_ready"}:
         await get_db().commit()
         return
+    await get_db().refresh(occurrence)
     state: dict[str, Any] = run.engine_metadata.get("native", {})
-    if run.status in TERMINAL_STATUSES or state.get("cancel_requested"):
+    if run.status in TERMINAL_STATUSES or state.get("cancel_requested") or occurrence.stopping:
         attempt.status = "cancelled"
         await get_db().commit()
         return
@@ -36,7 +37,8 @@ async def execute_external_activity(identity: UUID) -> None:
     from .native_actors import execution_agent
     graph = local_graph(run, occurrence)
     node = graph.node(occurrence.node_key)
-    if not graph.typed or node.kind not in {"rest", "tool_call"}:
+    operation = node.tool_operation
+    if not graph.typed or (node.kind != "rest" and operation is None):
         raise ValueError("This intent does not belong to a typed external activity")
     agent_id = execution_agent(graph, node, run.launcher_agent_id)
     prepared = dict(attempt.receipt or {})
@@ -51,8 +53,9 @@ async def execute_external_activity(identity: UUID) -> None:
     tool_receipt: dict[str, Any] | None = None
     error: str | None = None
     safe_failure = False
+    rejected_before_dispatch = False
 
-    async def mark_dispatched() -> bool:
+    async def settle_claim(*, dispatch: bool = True) -> bool:
         current = await get_db().scalar(select(ProcessRun).where(ProcessRun.id == run_id)
             .with_for_update().execution_options(populate_existing=True))
         effect = await get_db().scalar(select(ProcessNodeAttempt).where(ProcessNodeAttempt.id == identity)
@@ -61,39 +64,44 @@ async def execute_external_activity(identity: UUID) -> None:
                 or (effect.receipt or {}).get("worker_token") != token):
             await get_db().commit()
             return False
-        if current.status in TERMINAL_STATUSES or current.engine_metadata.get("native", {}).get("cancel_requested"):
+        await get_db().refresh(occurrence)
+        if (current.status in TERMINAL_STATUSES or current.engine_metadata.get("native", {}).get("cancel_requested")
+                or occurrence.stopping):
             effect.status = "cancelled"
             await get_db().commit()
             return False
-        effect.status = "started"
+        if dispatch:
+            effect.status = "started"
+        else:
+            effect.status = "authorization" if "authorization" in prepared else "tool_ready"
+            effect.receipt = prepared
         await get_db().commit()
         return True
 
     try:
         if node.kind == "rest":
             request = RestRequest.model_validate(prepared["request"])
-            if not await mark_dispatched():
+            if not await settle_claim():
                 return
             response = await execute_rest_request(agent_id=agent_id, service_code=str(node.config["service_code"]), request=request)
             result = response.model_dump(mode="json")
         else:
-            assert attempt.task_id is not None
+            assert attempt.task_id is not None and operation is not None
             async with task_service.workflow_operation(attempt.task_id) as admitted:
                 if not admitted:
-                    attempt.status = "authorization" if "authorization" in prepared else "tool_ready"
-                    attempt.receipt = prepared
-                    await get_db().commit()
+                    await settle_claim(dispatch=False)
                     return
-                if not await mark_dispatched():
+                if not await settle_claim():
                     await task_service.complete_workflow_operation(attempt.task_id, {}, error="Workflow stopped before dispatch")
                     return
                 tool_receipt = await execute_workflow_tool(agent_id=agent_id, task_id=attempt.task_id,
-                    tool_name=str(node.config["tool"]), arguments=prepared["arguments"], operation_id=attempt.id,
+                    tool_name=operation, arguments=prepared["arguments"], operation_id=attempt.id,
                     continuation=prepared.get("authorization", {}).get("continuation"))
                 if tool_receipt["status"] == "completed":
                     result = tool_receipt["output"]
     except (PermissionError, RestRequestRejected) as exc:
         safe_failure = node.kind == "rest" or attempt.status == "claiming"
+        rejected_before_dispatch = node.kind == "rest" and isinstance(exc, RestRequestRejected)
         error = str(exc) if safe_failure else "Tool outcome is unknown; reconcile before retrying"
     except Exception:
         # A transport interruption may follow a remote effect. Keep its intent
@@ -123,12 +131,14 @@ async def execute_external_activity(identity: UUID) -> None:
     elif safe_failure:
         attempt.status = "failed"
         attempt.error = error
+        if rejected_before_dispatch:
+            attempt.receipt = {"status": "rejected"}
     else:
         # "started" remains an uncertainty blocker even after the worker exits.
         attempt.receipt = {**(attempt.receipt or {}), "lease_until": datetime.now(timezone.utc).isoformat()}
         attempt.error = error
     await get_db().commit()
-    if node.kind == "tool_call" and attempt.task_id is not None:
+    if node.tool_activity and attempt.task_id is not None:
         if attempt.status in {"authorization", "returned"}:
             await task_service.suspend_workflow_operation(attempt.task_id)
         elif attempt.status == "failed":

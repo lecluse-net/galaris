@@ -1,5 +1,5 @@
 <template>
-  <section class="q-pa-md q-gutter-y-md" :aria-label="t('nativeProcesses.execution.details')" :aria-busy="loading">
+  <section class="galaris-dialog-body q-pa-md q-gutter-y-md" :aria-label="t('nativeProcesses.execution.details')" :aria-busy="loading">
     <div class="row items-center no-wrap q-gutter-sm">
       <div class="text-subtitle1 col">{{ title }}</div>
       <q-btn flat round dense icon="close" :aria-label="t('nativeProcesses.execution.close')" @click="emit('close')" />
@@ -10,16 +10,16 @@
     </q-banner>
     <q-spinner v-if="loading" color="primary" />
     <template v-else-if="!error">
-      <template v-if="occurrences && occurrences.total > 1">
+      <div v-if="occurrences && occurrences.total > 1" class="process-dialog-fields">
         <q-select :model-value="selectedOccurrence" :options="options" emit-value map-options outlined dense
           :label="t('nativeProcesses.execution.occurrence')" @update:model-value="emit('select', $event)" />
-        <div class="row items-center q-gutter-sm">
+        <div class="process-dialog-actions-row">
           <q-select :model-value="pageSize" :options="[10, 20, 50, 100, 500]" dense outlined hide-bottom-space
             :aria-label="t('nativeProcesses.execution.pageSize')" @update:model-value="emit('page', 1, $event)" />
           <q-pagination v-if="occurrences.total > pageSize" :model-value="occurrences.page" :max="Math.ceil(occurrences.total / pageSize)"
             :max-pages="5" direction-links @update:model-value="emit('page', $event, pageSize)" />
         </div>
-      </template>
+      </div>
       <template v-if="detail">
         <div class="row items-center q-gutter-sm">
           <q-badge outline>{{ status(detail.status) }}</q-badge>
@@ -45,13 +45,18 @@
     <slot />
     <ResourceDetailDialog v-if="taskTarget && canReadTasks" :target="taskTarget" @close="taskTarget = null" />
   </section>
+  <q-card-actions align="right" class="galaris-dialog-actions">
+    <ProcessDialogClose @close="emit('close')" />
+  </q-card-actions>
 </template>
 
 <script setup lang="ts">
+import '../processDialogFields.css'
 import { computed, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePrivilegeStore } from '@/core/authorize'
 import { CodeEditor, ResourceDetailDialog, richLinkTarget, type ResourceDetailTarget } from '@/core/util'
+import ProcessDialogClose from './ProcessDialogClose.vue'
 import type { NodeExecutionDetail, NodeOccurrencePage } from '../services/nativeProcessService'
 const props = defineProps<{
   title: string; detail: NodeExecutionDetail | null; occurrences: NodeOccurrencePage | null

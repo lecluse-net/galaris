@@ -893,7 +893,8 @@ async def start_due_cycle(
         if goal.process_definition_id is not None:
             try:
                 async with db.begin_nested():
-                    run = await stage_scheduled_process(goal.agent_id, goal.process_definition_id, cycle_id=cycle_id)
+                    run = await stage_scheduled_process(goal.agent_id, goal.process_definition_id, cycle_id=cycle_id,
+                        conversation_user_id=goal.requester_user_id)
             except (PermissionError, LookupError, ValueError, ProcessEngineError) as exc:
                 goal.status = GoalStatus.ERROR
                 goal.last_error = await tr("goal_process.admission_failed")

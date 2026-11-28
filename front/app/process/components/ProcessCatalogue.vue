@@ -29,7 +29,6 @@
             <span class="text-weight-medium">{{ scope.row.label }}</span>
             <q-badge v-if="scope.row.archived" outline class="process-archive q-ml-sm">{{ t('nativeProcesses.archived') }}</q-badge>
           </q-td>
-          <q-td key="tool" :props="scope">{{ scope.row.tool }}</q-td>
           <q-td key="agent" :props="scope">{{ scope.row.agent }}</q-td>
           <q-td key="description" :props="scope" class="process-description">{{ scope.row.description }}</q-td>
           <q-td key="monitoring" :props="scope"><ProcessCatalogueStatus :item="scope.row" /></q-td>
@@ -42,8 +41,7 @@
         </q-tr>
         <q-tr v-if="scope.expand" :props="scope" :key="`${scope.row.key}-runs`">
           <q-td colspan="100%" class="process-runs-cell">
-            <NativeRunsTable v-if="scope.row.code" :code="scope.row.code" :navigation-key="scope.row.key" :refresh-revision="runsRevision" />
-            <ExternalProcessRuns v-else :definition="scope.row" :revision="runsRevision" @open-run="emit('openRun', $event)" />
+            <NativeRunsTable :code="scope.row.code" :navigation-key="scope.row.key" :refresh-revision="runsRevision" />
           </q-td>
         </q-tr>
       </template>
@@ -62,7 +60,7 @@
               <div class="col process-identity">
                 <div class="text-subtitle2">{{ scope.row.label }}</div>
                 <q-badge v-if="scope.row.archived" outline class="process-archive">{{ t('nativeProcesses.archived') }}</q-badge>
-                <div class="text-caption q-mt-sm">{{ scope.row.tool }}<span v-if="scope.row.agent"> · {{ scope.row.agent }}</span></div>
+                <div v-if="scope.row.agent" class="text-caption q-mt-sm">{{ scope.row.agent }}</div>
                 <div v-if="scope.row.description" class="process-description q-mt-sm">{{ scope.row.description }}</div>
                 <ProcessCatalogueStatus class="q-mt-sm" :item="scope.row" />
               </div>
@@ -74,8 +72,7 @@
             <template v-if="scope.expand">
               <q-separator />
               <q-card-section class="process-runs-cell">
-                <NativeRunsTable v-if="scope.row.code" :code="scope.row.code" :navigation-key="scope.row.key" :refresh-revision="runsRevision" />
-                <ExternalProcessRuns v-else :definition="scope.row" :revision="runsRevision" @open-run="emit('openRun', $event)" />
+                <NativeRunsTable :code="scope.row.code" :navigation-key="scope.row.key" :refresh-revision="runsRevision" />
               </q-card-section>
             </template>
           </q-card>
@@ -92,9 +89,7 @@ import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import type { QTableColumn } from 'quasar'
 import { catalogueService, type CatalogueItem, type CatalogueSort } from '../services/catalogueService'
-import type { ProcessRun } from '../services/processService'
 import NativeRunsTable from './NativeRunsTable.vue'
-import ExternalProcessRuns from './ExternalProcessRuns.vue'
 import { useProcessCatalogueStore } from '../stores/catalogueStore'
 import ProcessCatalogueStatus from './ProcessCatalogueStatus.vue'
 import { useProcessRunRefresh } from '../composables/useProcessRunRefresh'
@@ -102,7 +97,6 @@ import { useProcessRunRefresh } from '../composables/useProcessRunRefresh'
 defineProps<{
   runsRevision: number
 }>()
-const emit = defineEmits<{ openRun: [run: ProcessRun] }>()
 const { t } = useI18n()
 const router = useRouter()
 const items = ref<CatalogueItem[]>([])
@@ -110,14 +104,13 @@ const loading = ref(false), error = ref(false)
 const view = useProcessCatalogueStore()
 const { pagination, expanded } = storeToRefs(view)
 let generation = 0
-const rows = computed(() => items.value.map(item => ({ ...item, key: `${item.code ? 'native' : 'external'}-${item.id}`,
-  editorUrl: item.code ? `/process/internal/${item.code}` : `/process/external/${item.id}` })))
-const hasFilters = computed(() => !!view.filter || view.agentFilter !== null || view.kind !== 'all' || view.archive !== 'active')
-function clearFilters(): void { view.$patch({ filter: '', agentFilter: null, kind: 'all', archive: 'active' }) }
+const rows = computed(() => items.value.flatMap(item => item.code
+  ? [{ ...item, key: `native-${item.id}`, editorUrl: `/process/internal/${item.code}` }] : []))
+const hasFilters = computed(() => !!view.filter || view.archive !== 'active')
+function clearFilters(): void { view.$patch({ filter: '', archive: 'active' }) }
 const columns = computed<QTableColumn[]>(() => [
   { name: 'expand', label: '', field: 'key', align: 'left' },
   { name: 'label', label: t('processes.label'), field: 'label', align: 'left', sortable: true },
-  { name: 'tool', label: t('processes.tool'), field: 'tool', align: 'left', sortable: true },
   { name: 'agent', label: t('processes.agent'), field: 'agent', align: 'left', sortable: true },
   { name: 'description', label: t('processes.description'), field: 'description', align: 'left', sortable: true },
   { name: 'monitoring', label: t('processes.catalogue.monitoring'), field: 'latest_run', align: 'left' },
@@ -128,10 +121,10 @@ async function load(): Promise<void> {
   loading.value = true; error.value = false
   try {
     const sortBy = pagination.value.sortBy
-    const sort: CatalogueSort = sortBy === 'tool' || sortBy === 'agent' || sortBy === 'description' ? sortBy : 'label'
+    const sort: CatalogueSort = sortBy === 'agent' || sortBy === 'description' ? sortBy : 'label'
     const result = await catalogueService.list({ page: pagination.value.page, page_size: pagination.value.rowsPerPage,
       sort_by: sort, descending: pagination.value.descending ?? false, search: view.filter ?? '',
-      kind: view.kind, archive: view.archive, agent_id: view.agentFilter })
+      archive: view.archive })
     if (token !== generation) return
     items.value = result.items
     pagination.value = { ...pagination.value, page: result.page, rowsPerPage: result.page_size, rowsNumber: result.total }
@@ -141,10 +134,10 @@ async function load(): Promise<void> {
 function request(value: { pagination: { page: number; rowsPerPage: number; sortBy?: string | null; descending?: boolean } }): void {
   pagination.value = { ...pagination.value, ...value.pagination }; void load()
 }
-watch(() => [view.filter, view.agentFilter, view.kind, view.archive, view.sessionRevision] as const, (current, previous) => {
+watch(() => [view.filter, view.archive, view.sessionRevision] as const, (current, previous) => {
   // A debounced input flushes on blur. Keep row targets stable through that click;
   // only a session change must immediately discard the previous resource data.
-  if (current[4] !== previous[4]) items.value = []
+  if (current[2] !== previous[2]) items.value = []
   pagination.value.page = 1; void load()
 })
 useProcessRunRefresh(load, loading)

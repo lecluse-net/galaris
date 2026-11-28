@@ -15,7 +15,7 @@ from starlette.background import BackgroundTask
 from core.params import runtime_settings
 from core.authorize import Privileges, authorize, independent_auth
 from core.i18n import tr
-from app.agent import AgentManagementScope, current_management_scope
+from app.agent import AgentManagementScope, current_dialogue_scope, current_management_scope
 
 from . import metrics, process_service
 from .schemas import (
@@ -48,6 +48,16 @@ async def _require_agent(
 ) -> None:
     if agent_id is not None and not scope.allows(agent_id):
         raise _not_found(await tr("process.errors.agent_not_found"))
+
+
+async def _agent_filter_ids(scope: AgentManagementScope, agent_id: int | None) -> frozenset[int] | None:
+    if agent_id is None:
+        return scope.agent_ids
+    if scope.allows(agent_id):
+        return frozenset({agent_id})
+    if (await current_dialogue_scope(agent_id=agent_id)).allows(agent_id):
+        return frozenset()
+    raise _not_found(await tr("process.errors.agent_not_found"))
 
 
 async def _definition_or_404(process_id: int) -> Any:
@@ -146,9 +156,7 @@ async def read_process_operations(
     agent_id: Optional[int] = Query(default=None, gt=0),
 ) -> ProcessOperationsRead:
     scope = await current_management_scope()
-    await _require_agent(scope, agent_id)
-    agent_ids = frozenset({agent_id}) if agent_id is not None else scope.agent_ids
-    return await process_service.get_operations(agent_ids=agent_ids)
+    return await process_service.get_operations(agent_ids=await _agent_filter_ids(scope, agent_id))
 
 
 @routes.get("/definitions", response_model=list[ProcessDefinitionRead])
@@ -237,6 +245,9 @@ async def create_run(data: AdminProcessStartRequest) -> ProcessStartResponse:
             files=data.files,
             wait_for_completion=data.wait_for_completion,
             idempotency_key=data.idempotency_key,
+            start_event_id=data.start_event_id,
+            actor_assignments=data.actor_assignments,
+            requester_user_id=scope.user_id if data.actor_assignments else None,
             task_id=data.task_id,
             runtime=data.runtime,
         )
@@ -289,7 +300,7 @@ async def read_runs(
     page_size: int = Query(default=50, ge=1, le=500),
 ) -> ProcessRunPage:
     scope = await current_management_scope()
-    await _require_agent(scope, agent_id)
+    agent_ids = await _agent_filter_ids(scope, agent_id)
     rows, total = await process_service.paginate_runs(
         agent_id=agent_id,
         process_id=process_id,
@@ -303,7 +314,7 @@ async def read_runs(
         descending=descending,
         page=page,
         page_size=page_size,
-        agent_ids=scope.agent_ids,
+        agent_ids=agent_ids,
         native_actor=scope,
         summary_only=True,
     )

@@ -4,7 +4,7 @@ Statut : accepté — 16 octobre 2026.
 
 ## Contrat
 
-La surface MCP `conversation_process_start` vérifie les nouveaux lancements avant effet.
+La surface MCP `process_start_conversation` vérifie les nouveaux lancements avant effet.
 Au premier appel, le modèle conversationnel sans outil interprète le message admis
 préservé par le serveur, vingt messages canoniques précédents nettoyés, les travaux
 actifs, les questions et le catalogue affecté. La proposition de l'exécuteur est une

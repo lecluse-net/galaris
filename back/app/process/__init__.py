@@ -74,6 +74,8 @@ def register_scheduler_jobs(register: PeriodicJobRegistrar, unregister: Periodic
     from .engine import IntegratedProcessEngine
     from .workers import start_engine_jobs
     from .human_requests import deliver_human_requests
+    from .message_dispatch import deliver_process_messages
+    from .signal_dispatch import deliver_process_signals, deliver_process_signal_starts
     unregister("process-outbox")
     unregister("process-refresh")
     register("process-external-activities", effects.external.tick, interval=1.0)
@@ -81,6 +83,9 @@ def register_scheduler_jobs(register: PeriodicJobRegistrar, unregister: Periodic
     if configured_python_runner() is not None:
         register("process-python-capabilities", effects.python.tick, interval=1.0)
     register("process-human-requests", deliver_human_requests, interval=1.0, timeout=60)
+    register("process-message-flows", deliver_process_messages, interval=1.0, timeout=60)
+    register("process-signal-deliveries", deliver_process_signals, interval=1.0, timeout=60)
+    register("process-signal-starts", deliver_process_signal_starts, interval=1.0, timeout=60)
     for code in registry.codes():
         engine = registry.get(code)
         start_timeout = engine.start_timeout_seconds if isinstance(engine, IntegratedProcessEngine) else runtime_settings.PROCESS_START_TIMEOUT_SECONDS
@@ -99,11 +104,11 @@ def register_scheduler_jobs(register: PeriodicJobRegistrar, unregister: Periodic
         "process-retention", process_service.purge_retention, interval=3600.0
     )
 
-from .human_directory import (ProcessHumanContact, ProcessHumanDirectory, register_process_human_directory,
+from .human_directory import (ProcessHumanContact, ProcessHumanDelivery, ProcessHumanDirectory, register_process_human_directory,
     ProcessHumanRequest, ProcessHumanMessenger, register_process_human_messenger)
 
 __all__ = [
-    "ProcessHumanContact", "ProcessHumanDirectory", "register_process_human_directory",
+    "ProcessHumanContact", "ProcessHumanDelivery", "ProcessHumanDirectory", "register_process_human_directory",
     "ProcessHumanRequest", "ProcessHumanMessenger", "register_process_human_messenger",
     "ProcessDefinition",
     "ProgramExecutor", "register_program_executor",

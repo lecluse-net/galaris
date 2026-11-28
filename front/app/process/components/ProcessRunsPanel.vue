@@ -75,7 +75,8 @@
             />
             <AgentSelect
               v-model="selectedAgentId"
-              :options="agentOptions"
+              scope="catalogue"
+              :all-label="t('processes.allAgents')"
               :label="t('processes.agentFilter')"
               clearable
               dense
@@ -202,7 +203,7 @@ import { MetricCard } from '@/core/util'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useInterval, type QTableColumn } from 'quasar'
 import { useI18n } from 'vue-i18n'
-import { AgentSelect, useAgentChoices } from '@/app/agent'
+import { AgentSelect } from '@/app/agent'
 import {
   defineAsyncView,
   ExecutionDateFilters,
@@ -238,7 +239,6 @@ interface RunsRequest {
 
 const { t, te, locale } = useI18n()
 const { registerInterval } = useInterval()
-const agentStore = useAgentChoices()
 const runs = ref<ProcessRun[]>([])
 const activeRuns = ref<ProcessRun[]>([])
 const operations = ref<ProcessOperations | null>(null)
@@ -310,13 +310,6 @@ const processRunStatuses: ProcessRunStatus[] = [
 const statusOptions = computed(() => (
   processRunStatuses.map(status => ({ label: statusLabel(status), value: status }))
 ))
-const agentOptions = computed(() => [
-  { label: t('processes.allAgents'), value: null },
-  ...agentStore.sortedAgents.map(agent => ({
-    label: agent.label,
-    value: agent.id,
-  })),
-])
 
 const metrics = computed(() => {
   const counts = operations.value?.status_counts ?? {}
@@ -528,9 +521,6 @@ function scheduleRealtimeRefresh(): void {
 }
 
 onMounted(() => {
-  if (agentStore.agents.length === 0 && !agentStore.loading) {
-    void agentStore.fetchAgents()
-  }
   void refreshAll()
   registerInterval(() => { void refreshAll() }, 15000)
   websocket.createWebsocket()

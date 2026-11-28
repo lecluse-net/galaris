@@ -14,16 +14,17 @@
 import { computed, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { BpmnGraph } from '../services/nativeProcessService'
-import { allowsVariableDirection, variableConsumers, variableUsage, setVariableUsage, type VariableDirection } from '../variableBindings'
+import { nodeKindLabelKey } from '../graphEditing'
+import { allowsNodeVariableDirection, variableConsumers, variableUsage, setVariableUsage, type VariableDirection } from '../variableBindings'
 const { graph, name, readonly = false } = defineProps<{ graph: BpmnGraph; name: string; readonly?: boolean }>()
 const emit = defineEmits<{ 'update:graph': [value: BpmnGraph] }>()
 const { t } = useI18n()
 const directions: VariableDirection[] = ['inputs', 'outputs']
 const searches = reactive({ inputs: '', outputs: '' })
-const consumers = computed(() => variableConsumers(graph).map(consumer => ({ value: consumer.key, kind: consumer.node.kind,
-  label: `${consumer.node.title || t(`nativeProcesses.kinds.${consumer.node.kind}`)} · ${consumer.path.join(' / ')}` })))
+const consumers = computed(() => variableConsumers(graph).map(consumer => ({ value: consumer.key, node: consumer.node, nested: consumer.path.length > 1,
+  label: `${consumer.node.title || t(nodeKindLabelKey(consumer.node))} · ${consumer.path.join(' / ')}` })))
 function options(direction: VariableDirection): { value: string; label: string }[] {
-  return consumers.value.filter(option => allowsVariableDirection(option.kind, direction)
+  return consumers.value.filter(option => allowsNodeVariableDirection(option.node, direction, name, option.nested)
     && option.label.toLocaleLowerCase().includes(searches[direction].toLocaleLowerCase()))
 }
 </script>

@@ -838,7 +838,7 @@ an EML email or archive are not analysed recursively; attach the files to examin
 
 ### Launching a Business Process
 
-The **Processes** page combines internal BPMN workflows and external workflows, including n8n.
+The **Processes** page shows internal BPMN processes and their runs.
 Ask the agent to launch a Process with the required information and files. Internal Process
 pages are for editing and monitoring; launch takes place through Chat without a manual launch
 form. Human activities ask through messaging, and an answer continues the existing run.

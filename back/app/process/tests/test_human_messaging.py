@@ -28,7 +28,75 @@ from app.services import McpToolContext
 from app.services.models import Service
 from core.user import UserModel
 
-from .test_native_bpmn import native as native, finish_run
+from .test_native_bpmn import native as native, finish_run, tick_run
+
+
+@pytest.mark.asyncio
+async def test_direct_call_requests_missing_inputs_from_the_requester_and_resumes(db, native, monkeypatch):
+    owner, _ = native
+    user = UserModel(email=f"call-{uuid4().hex}@example.invalid", display_name="Synthetic respondent",
+        hashed_password="synthetic", is_active=True)
+    db.add(user)
+    await db.flush()
+    owner.user_id = user.id
+    chat = await db.scalar(select(Service).where(Service.code == "chat"))
+    db.add(Connection(agent_id=owner.id, service_id=chat.id, active=True))
+    request = Variable(name="request", type="string", nullable=False)
+    approved = Variable(name="approved", label="Approval", type="bool", nullable=False)
+    child_graph = Workflow(schema_version="galaris.bpmn/v2", variables=[request, approved], nodes=[
+        Node(id="start", kind="start", inputs=["request", "approved"]),
+        Node(id="end", kind="end", outputs=["approved"]),
+    ], flows=[Flow(id="link", source="start", target="end")])
+    child = await create(actor_agent_id=owner.id, title="Synthetic intake", graph=child_graph)
+    parent_graph = Workflow(schema_version="galaris.bpmn/v2", variables=[request, approved], nodes=[
+        Node(id="start", kind="start", inputs=["request"]),
+        Node(id="call", kind="call", inputs=["request"], outputs=["approved"],
+            config={"process_code": child.code, "direct_call": True}),
+        Node(id="end", kind="end", outputs=["approved"]),
+    ], flows=[Flow(id="enter", source="start", target="call"), Flow(id="leave", source="call", target="end")])
+    parent = await create(actor_agent_id=owner.id, title="Synthetic caller", graph=parent_graph)
+    monkeypatch.setattr(human_directory, "_directory", SimpleNamespace(list_humans=AsyncMock(return_value=())))
+    monkeypatch.setattr(human_directory, "_messenger", ProcessHumanMessenger())
+    supplied = {"request": {"type": "string", "value": "synthetic context"}}
+    launched = await process_service.start_process(agent_id=owner.id, workflow_id=parent.code,
+        input_data=supplied, typed_input=True, requester_user_id=user.id)
+    await process_service.process_start_jobs(engine_code="galaris")
+    child_query = select(ProcessRun).where(ProcessRun.parent_run_id == launched.run_id)
+    for _ in range(10):
+        await tick_run(db, launched.run_id)
+        if await deliver_human_requests():
+            break
+    choice = await db.scalar(select(Interaction).where(Interaction.kind == PROCESS_HUMAN_INTERACTION))
+    assert choice is not None and choice.user_id == f"user:{user.id}"
+    assert choice.metadata_["outputs"] == [approved.model_dump(mode="json")]
+    assert choice.metadata_["input"] == {} and "Approval" in choice.body
+    from app.process.run_observation import observe_run
+    run = await db.get(ProcessRun, launched.run_id)
+    assert run is not None
+    visible = await observe_run(run, can_control=False, visible_children=set(), viewer_user_id=user.id)
+    waiting = visible["activities"][0]
+    assert waiting["assignee"] == "Synthetic respondent" and waiting["sent_at"]
+    assert waiting["conversation_room_id"] == choice.room_id
+    other_view = await observe_run(run, can_control=False, visible_children=set(), viewer_user_id=-1)
+    assert "conversation_room_id" not in other_view["activities"][0]
+    assert await db.scalar(child_query) is None
+    await tick_run(db, launched.run_id)
+    assert await deliver_human_requests() == 0
+
+    turn = ConversationTurn(room_id=UUID(choice.room_id), round_id=uuid4(), agent_id=owner.id, language="en",
+        objective="Approve the request", messages=({"text": "Approve the request"},),
+        messaging_context={"connection_id": choice.connection_id, "service_id": choice.service_id,
+            "participant_id": choice.user_id, "requester_user_id": user.id})
+    ctx = McpToolContext(agent_id=owner.id, runtime="internal", resources={"conversation_turn": turn})
+    assert (await process_respond(ctx, reference=choice.reference, output={"approved": True}))["applied"]
+    assert not (await process_respond(ctx, reference=choice.reference, output={"approved": True}))["applied"]
+    await tick_run(db, launched.run_id)
+    child_run = await db.scalar(child_query)
+    approved_value = {"approved": {"type": "bool", "value": True}}
+    assert child_run is not None and child_run.input == {**supplied, **approved_value}
+    await process_service.process_start_jobs(engine_code="galaris")
+    assert (await finish_run(db, child_run.id)).status == "success"
+    assert (await finish_run(db, launched.run_id)).output == approved_value
 
 
 async def setup_wait(db, native, monkeypatch, *, typed=True, file_output=False, sequential=False, decision=False,

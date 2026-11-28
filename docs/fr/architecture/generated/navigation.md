@@ -59,7 +59,7 @@ Le [guide de navigation](../../user/navigation.md) détaille les onglets, le men
 ## Agir → Processus
 
 - Route : `/process`
-- Usage : Processus métier et exécutions externes
+- Usage : Processus métier internes
 - Visibilité du menu (privilèges) : (PROCESS_READ OR PROCESS_EDIT OR PROCESS_ADMIN)
 - Conditions supplémentaires : —
 - Sources : `front/app/process/navigation.ts`

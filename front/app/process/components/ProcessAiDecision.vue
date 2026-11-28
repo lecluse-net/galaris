@@ -1,5 +1,5 @@
 <template>
-  <div class="q-gutter-y-sm">
+  <div class="process-dialog-fields">
     <template v-if="legacyModelId !== null">
       <q-input :model-value="t('nativeProcesses.legacyLlm', { id: legacyModelId })" outlined readonly
         :label="t('nativeProcesses.llmModel')" />
@@ -9,7 +9,7 @@
     <template v-else>
       <q-select :model-value="profileId('profile_id')" :options="primaryOptions" emit-value map-options outlined
         :readonly="readonly" :loading="loading" :label="t('nativeProcesses.primaryLlmProfile')"
-        :error="error" :error-message="t('nativeProcesses.llmProfilesError')"
+        hide-bottom-space :error="error" :error-message="t('nativeProcesses.llmProfilesError')"
         @update:model-value="changeProfile('profile_id', $event)" />
       <q-select :model-value="profileId('fallback_profile_id')" :options="fallbackOptions" emit-value map-options outlined
         :readonly="readonly" :loading="loading" :label="t('nativeProcesses.fallbackLlmProfile')"

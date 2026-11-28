@@ -8,6 +8,7 @@ from typing import Any, Literal, cast
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
+from pydantic import StrictInt
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -35,7 +36,7 @@ from .models import ConversationProcessLink, ConversationRound, ConversationTask
 from .task_objective import compose_task_objective, generate_task_fields, source_request_html
 from .preparation import ConversationSuperseded, run_preparation
 from .process_admission import ProcessLaunchRejected, admit_process_launch
-from .process_inputs import prepare_process_inputs, mark_preparation_launched
+from .process_inputs import conversation_participant_user, prepare_process_inputs, mark_preparation_launched, preparation_key, process_requester_user
 
 
 _TASK_RESOURCE_PREFIX = "galaris://task/"
@@ -1079,12 +1080,17 @@ async def task_cancel(ctx: McpToolContext, task_id: str, reason: str | None = No
         "An AI assesses the actual human message and known values, proposes searches and asks only for missing fields/files. "
         "The dossier persists across messages for this participant. A requested Process gets one WAITING run without starting activities. Every selected Start input is required "
         "even if nullable; explicit null must be real, never a placeholder. Convert files to the required MIME when possible. "
+        "If the definition lists alternative start_events, use the start_event_id requested by the human. Ask which entry when ambiguous. "
         "At status=ready call process_start_conversation with workflow_id and omit input to reuse the validated dossier. "
+        "Repeat its start_event_id when supplied. "
         "Cancellation and unrelated messages never launch."))
 async def process_prepare(ctx: McpToolContext, workflow_id: str,
-                                       input: dict[str, Any] | None = None, typed_values: bool = False) -> dict[str, Any]:
+                                       input: dict[str, Any] | None = None, typed_values: bool = False,
+                                       start_event_id: str | None = None,
+                                       actor_assignments: dict[str, StrictInt] | None = None) -> dict[str, Any]:
     turn = await _fresh(ctx, before_effect=False)
-    result = await prepare_process_inputs(turn, workflow_id.strip(), input or {}, typed_values=typed_values, assess_complete=True)
+    result = await prepare_process_inputs(turn, workflow_id.strip(), input or {}, typed_values=typed_values, assess_complete=True,
+        start_event_id=start_event_id, actor_assignments=actor_assignments)
     return result or {"status": "legacy", "instruction": "Inspect this historical/external workflow's own input contract."}
 
 
@@ -1105,6 +1111,8 @@ async def process_prepare(ctx: McpToolContext, workflow_id: str,
         "for missing ones. An incomplete call returns a preparation dossier and its WAITING run. Complete inputs release that same run. "
         "When all inputs are already known or defaulted, call this tool directly; no separate preparation call is needed. "
         "For a ready dossier, omit input: the server reuses its typed values without loss or resubmission. "
+        "If the definition read with file_read lists alternative start_events, supply the start_event_id requested by the human. Repeat the same start_event_id from a preparation or prior run. "
+        "Unassigned roles default to this agent and the identified human participant. Supply actor_assignments only for explicit overrides or roles from an actors_required response. "
         "Use occurrence=2 only when THIS SAME human message requests two identical executions; a single 'relaunch it' "
         "in a new message uses occurrence=1 and resolves its workflow/values from actual history."
     ),
@@ -1116,6 +1124,8 @@ async def process_start_conversation(
     input: dict[str, Any] | None = None,
     occurrence: int = 1,
     typed_values: bool = False,
+    start_event_id: str | None = None,
+    actor_assignments: dict[str, StrictInt] | None = None,
 ) -> dict[str, Any]:
     turn = await _fresh(ctx, before_effect=False)
     clean_workflow = workflow_id.strip()
@@ -1124,7 +1134,7 @@ async def process_start_conversation(
     if isinstance(occurrence, bool) or not 1 <= occurrence <= 20:
         raise ProcessLaunchRejected("occurrence must identify an explicitly requested execution from 1 to 20")
     legacy_key = _action_key("process", clean_workflow, repr(sorted((input or {}).items())))
-    if turn.origin == "text" and occurrence == 1 and not typed_values:
+    if turn.origin == "text" and occurrence == 1 and not typed_values and start_event_id is None and not actor_assignments:
         existing = await get_db().scalar(
             select(ConversationProcessLink).where(
                 ConversationProcessLink.round_id == turn.round_id,
@@ -1138,7 +1148,8 @@ async def process_start_conversation(
                 "status": "already_linked",
             }
 
-    prepared = await prepare_process_inputs(turn, clean_workflow, input or {}, typed_values=typed_values)
+    prepared = await prepare_process_inputs(turn, clean_workflow, input or {}, typed_values=typed_values,
+        start_event_id=start_event_id, actor_assignments=actor_assignments)
     if prepared is not None:
         if prepared["status"] != "ready":
             return prepared
@@ -1147,7 +1158,7 @@ async def process_start_conversation(
     draft_scope = prepared.get("origin_round_id") if prepared and prepared.get("prepared") else None
     try:
         action_key = await admit_process_launch(turn, clean_workflow, input or {}, occurrence=occurrence,
-            typed_values=typed_values)
+            typed_values=typed_values, start_event_id=start_event_id)
     except RecoverableToolError as exc:
         raise ProcessLaunchRejected(str(exc)) from exc
     if turn.origin == "text":
@@ -1160,33 +1171,24 @@ async def process_start_conversation(
 
     # Only a manager's authenticated scope can authorize other execution agents.
     # An ordinary participant retains the launcher's existing assigned rights.
-    authenticated_user_id = await get_db().scalar(select(ConversationRound.requester_user_id).where(
-        ConversationRound.id == turn.round_id, ConversationRound.room_id == turn.room_id,
-    ))
-    requester_user_id: int | None = None
-    if authenticated_user_id is not None:
-        from app.agent import management_scope_for
-        from core.user import get_user_record
-
-        user = await get_user_record(authenticated_user_id)
-        if user is not None and user.is_active:
-            scope = await management_scope_for(user, get_db())
-            if scope.allows(turn.agent_id):
-                requester_user_id = user.id
+    requester_user_id = await process_requester_user(turn)
     await _fresh(ctx)
+    key = preparation_key(clean_workflow, start_event_id)
     if prepared and prepared.get("run_id") and occurrence == 1:
         # Match the collector's lock order: dossier, then run. Recheck the
         # accepted values after the model's launch permission has returned.
         origin = await get_db().scalar(select(ConversationRound).where(
             ConversationRound.id == UUID(prepared["origin_round_id"]), ConversationRound.room_id == turn.room_id)
             .with_for_update().execution_options(populate_existing=True))
-        dossier = (origin.process_preparations or {}).get(clean_workflow) if origin else None
+        dossier = (origin.process_preparations or {}).get(key) if origin else None
         if not isinstance(dossier, dict):
             raise ProcessLaunchRejected("Process input preparation no longer exists")
         from .process_inputs import launch_preparation_context
-        current_dossier = await launch_preparation_context(turn, clean_workflow) or {}
+        current_dossier = await launch_preparation_context(turn, clean_workflow, start_event_id=start_event_id) or {}
         if (current_dossier.get("status") not in {"ready", "launched"}
-                or current_dossier.get("values") != prepared["input"]):
+                or current_dossier.get("values") != prepared["input"]
+                or cast(dict[str, object], dossier).get("run_id") != prepared["run_id"]
+                or current_dossier.get("origin_round_id") != prepared["origin_round_id"]):
             raise ProcessLaunchRejected("Process input preparation changed; read it again before releasing its waiting run")
         from app.process.facade import start_input_run
         # The dossier already holds canonical typed data, including nested nulls
@@ -1196,7 +1198,7 @@ async def process_start_conversation(
                 typed_values=True, requester_user_id=requester_user_id, expected_revision=prepared.get("run_revision"))
         except ValueError as exc:
             raise ProcessLaunchRejected(str(exc)) from exc
-        await mark_preparation_launched(turn, clean_workflow, response.run_id)
+        await mark_preparation_launched(turn, clean_workflow, response.run_id, start_event_id=start_event_id)
         await get_db().commit()
         from core import websocket
         await websocket.emit("process_run", "update", {"id": str(response.run_id), "status": response.status}, None)
@@ -1206,17 +1208,20 @@ async def process_start_conversation(
         workflow_id=clean_workflow,
         input_data=input or {},
         wait_for_completion=False,
-        idempotency_key=(f"conversation-preparation:{draft_scope}:{clean_workflow}:{occurrence}"
+        idempotency_key=(f"conversation-preparation:{draft_scope}:{key}:{occurrence}"
             if draft_scope else f"conversation:{_effect_scope(turn)}:{action_key}")[:255],
         task_id=None,
         runtime="internal",
         requester_user_id=requester_user_id,
         external_input=True,
+        conversation_user_id=await conversation_participant_user(turn),
         input_origins=({name: {"kind": "agent", "reference": f"galaris://text/{turn.round_id}"}
             for name in prepared.get("provided_names", [])} if prepared and not prepared.get("prepared") else None),
         typed_input=typed_values,
+        start_event_id=start_event_id,
+        actor_assignments=actor_assignments,
     )
-    await mark_preparation_launched(turn, clean_workflow, response.run_id)
+    await mark_preparation_launched(turn, clean_workflow, response.run_id, start_event_id=start_event_id)
     if turn.origin == "text":
         get_db().add(
             ConversationProcessLink(
@@ -1235,7 +1240,7 @@ async def process_start_conversation(
             ConversationProcessLink.process_run_id == response.run_id))
         if existing is None or existing.process_run_id != response.run_id:
             raise
-        await mark_preparation_launched(turn, clean_workflow, response.run_id)
+        await mark_preparation_launched(turn, clean_workflow, response.run_id, start_event_id=start_event_id)
         await get_db().commit()
         return {"created": False, "run_id": str(existing.process_run_id), "status": "already_linked"}
     return {"created": not response.deduplicated, **response.model_dump(mode="json")}

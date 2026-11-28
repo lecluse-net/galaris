@@ -2,11 +2,9 @@
 
 # Internal business processes
 
-Diagrams and their thumbnails share the same styling: slate actor headers, alternating
-light lanes and blue-gray, amber or deep green cards according to activity type.
-Run tracking retains distinct status badges, and diagrams adapt to the dark theme,
-with lane backgrounds distinct from cards. True/False branches use labels without
-backgrounds, offset from connections. An IF displays its custom title when provided.
+Diagrams and their thumbnails share the same styling in light and dark themes. A color
+dot identifies the responsible actor in the diagram. The **Yes** and **No** labels appear
+beside their connections. A **Decision** displays its custom title when provided.
 
 In run details, files offer **Rename** when you have Process control rights. This changes
 their display and download name without changing their content, URI, variables or run state.
@@ -15,36 +13,26 @@ Processes are managed exclusively in **Processes**. They own their BPMN definiti
 history and never appear in the **Documents** library, which contains HTML. Their JSON
 run variables and attachment links belong directly to Process.
 
-The **Processes** page brings internal and external processes, including n8n, into a single list.
-Click a process row to open its editor page for both internal and external processes.
-The arrow area on the left loads and expands its runs; click again to collapse the sublist.
-The edit icon on the right also opens its editor page.
-Adding an external process also uses a dedicated page.
-In each editor, **Back to list** is below the title, at the top left.
-Search applies to the combined list; the agent filter applies to external processes.
-**Engine** selects Galaris or external processes. **Archive** defaults to unarchived
-processes; archived definitions remain available through this filter. The server paginates
+The **Processes** page shows internal business processes. Click a row or its edit
+icon to open the editor. The arrow at the left expands its runs. In the editor,
+**Back to list** is below the title. Search filters the processes and **Archive**
+opens archived definitions. The server paginates
 the list, with 50 processes per page by default. Each row also shows its description,
 latest run, active run count and runs awaiting a human reply. These summaries follow
 the reader's permissions and update without opening runs. A search with no matches
 offers **Clear filters**.
-Returning from the editor preserves search, the agent filter, sorting, pagination and
+Returning from the editor preserves search, sorting, pagination and
 expanded processes during the current session. Sublists also retain their page when
 collapsed and reopened. Signing out, switching users or fully reloading the application
 resets these preferences. Open sublists update on run events, reconnection and returning
 to the browser tab without changing their page. If deletion removes the final page,
 the last available page is loaded. Collapsed lists load only catalogue summaries, without
 run lists or detailed views.
-Internal and external runs show their start date and time, duration, identifier, status,
+Runs show their start date and time, duration, identifier, status,
 then the result before the actions. **Refresh** at the top of the page also reloads open
-sublists. Internal process creation is on the following row in development. Duration excludes time spent waiting to start,
+sublists. In development, **Create an internal process** is in the same toolbar. Duration excludes time spent waiting to start,
 updates during execution and stops at completion. A missing start time leaves duration
-unavailable. External runs have no additional filter.
-**Integrations**, available to Process administrators, opens a dialog with n8n API health
-and operational counters. It groups **Add an external process** and **Sync n8n** and can
-close while synchronization is running. On the page,
-an error banner appears only when connection to a configured n8n instance fails;
-an unconfigured integration does not display this banner.
+unavailable.
 Each internal process has a human or agent owner and read or write access granted to users, agents and groups;
 it can also be shared publicly. Users also see managed agents' processes.
 Definitions without an active owner are restricted to human PROCESS_ADMIN administrators.
@@ -55,15 +43,213 @@ and monitoring of existing processes. This UI restriction does not replace API o
 
 ## Build and save
 
-The diagram handle menu groups actions under **Tasks**, **Choices**, **Start and end**,
-**Loops**, and **Calls**. It shows the groups available at the insertion point. A new
-diagram already contains its **Start** node. Use **Python** for a CPython program
-on the dedicated runner. Its **MCP and REST capabilities** field declares the
-operations the program may invoke through `call_service`. **MCP call** and
-**REST call** activities each perform a call declared directly in the diagram.
-[Configure Python code and capabilities](../dev/native-processes.md#python-capabilities)
+When a BPMN file contains several processes, the import API accepts the XML
+identifier of the process to open in `process_ref`. The other processes,
+participants and message flows remain in the saved file when you edit the
+selected process.
 
-If the REST configuration or request is rejected before sending, **REST call** ends
+Open **Create an internal process** to start with a Start and an End Event.
+Add activities along the connections, then use **Validate** and **Save**.
+Validation identifies BPMN structure errors and the elements to fix.
+**Download BPMN** exports the complete file for the last saved revision.
+Historical files that cannot be displayed in the editor remain downloadable.
+[Import a BPMN file through the API](../dev/native-processes.md#bpmn-model-projection)
+
+If the model imports other BPMN files, submit them with the main file
+through the API. The revision saves and restores the referenced files together.
+**Validate** uses these files for the open revision. The engine reads the
+process’s messages, signals, and event definitions, including Link, from
+these files. A Call Activity can also reference a process in them with
+`calledElement`. Its data associations can supply inputs and retrieve outputs
+under different names in the calling process. In BPMN XML, an XPath
+transformation can combine several values before sending or retrieving them.
+If the XML defines several input sets, the call uses the first one whose
+required values are available.
+A multi-instance call can send one item per run and collect the results
+in the order of the original collection.
+A Call Activity can also reuse a Global Script Task defined in the XML
+or in an imported file. Execution continues in the same process.
+A Global User Task appears in the assigned person's work list. The reply
+uses the task's port names, and the BPMN associations pass the result back
+to the calling process.
+A Global Business Rule Task can delegate its calculation to a Service
+operation. The call uses that Service's permissions.
+[Validate a multi-file model](../dev/native-processes.md#bpmn-model-projection)
+
+A Message Flow connects two participants in a Collaboration. The BPMN file
+retains its Collaborations and Message Flows.
+If the processes are in different BPMN files, attach the collaboration’s
+source files to each revision. At runtime, a Message Flow can resume the
+recipient process or start it through a Message Start Event.
+If two pools use the same process, a flow attached to the recipient
+pool can distinguish the participants. When launching manually through
+the API, select the participant so the waiting run can receive messages
+addressed to its pool.
+If a Conversation connects several Message Start Events, its flows can
+attach to the pool boundary or the Start Events. Messages with the same
+correlation key that address the same pool join one active run.
+
+[Collaboration API](../dev/native-processes.md#bpmn-model-projection)
+
+
+The diagram handle menu groups actions under **Tasks**, **Choices**, **Start and end**,
+**Waits**, **Loops**, and **Calls**. It shows the groups available at the insertion point. A new
+diagram already contains its **Start** node. Insert a **Task** and choose its mode
+under **Processing**. For an **MCP call**, enter the operation and its arguments.
+For an **API call**, enter the Service code and the REST request. For a **Python**
+task, give it a title, select its input and output variables, and enter the program
+in the code editor. Use **Processing** in the dialog header to change modes.
+[See the Python reference](../dev/native-processes.md#python-capabilities)
+
+In a new process, every link that reaches a task directly starts it. To set how
+many branches must arrive before the task starts, choose **Choices → Synchronization**
+on its input handle. Connect the preceding nodes to the synchronization node and its output
+to the task. Each predecessor counts once even if two of its outputs reach the node.
+Use **Wait for** to choose the rule.
+
+- **First arrival** starts the next step as soon as any incoming branch reaches the node.
+- **At least…** continues as soon as the required number of distinct inputs
+  arrives. With a threshold of **2 out of 3**, the second distinct input starts
+  the task. The third arrival in the same pass does not start it again.
+- **All predecessors** waits for an arrival from every preceding node.
+
+Nodes already saved with **Active branches** retain that rule when reopened.
+
+Under **Choices → Choose a case**, add a node with one input on the left, one
+output per case on the right, and **Otherwise** at the bottom. Connect the
+outputs, then open the node to enter an XPath condition for each connected
+case. **Add a case** creates an output, and the arrows change the evaluation
+order. The process follows the first case whose condition is true.
+If none match, it follows **Otherwise**.
+
+In a diagram that already contains an **Exclusive gateway**, the gateway chooses one outgoing
+path for each arrival. Enter an XPath condition for each path, then use the arrow
+buttons to set the evaluation order. The gateway follows the first path whose
+condition is true. You can select a **Default flow** for cases where no
+condition matches. When a gateway merges branches into a single outgoing
+flow, it forwards each arrival independently.
+
+Existing BPMN gateways keep their settings in the editor. The
+[native BPMN profile](../dev/native-processes.md) describes their rules.
+
+An activity with multiple outputs can carry XPath conditions directly.
+Select the activity or one of its links to edit them. At completion, the
+process follows outgoing flows with a true condition and unconditional
+flows. Select a **Default flow** for cases where no other flow applies.
+A small diamond marks a conditional flow, and a slash marks the default.
+
+In a new definition or an imported BPMN process, connect an output to an upstream
+activity to repeat the work. With an **Exclusive gateway**, put the repetition
+condition on a flow and select the exit as the **Default flow**. To pause before
+the next iteration, insert an intermediate **Timer** on the returning path.
+
+In a historical Galaris definition, connect **Yes** from a **Decision** to the first activity and
+**No** to the next part of the process. Connect the last activity's output to the same
+decision's input. If that activity already led directly to the **No** destination, the return
+replaces that connection. Any branches opened by the activities must rejoin before the return.
+
+Select **Return to test** on the diagram to set the pause. Enter a whole number of seconds,
+minutes, hours, days, weeks, or months. `0` tests again immediately. The pause starts when the
+last activity finishes and keeps the same deadline after a restart. Months follow the UTC
+calendar and use the final day of the destination month if the starting day is unavailable.
+
+To reuse a sequence of steps, add **Call process**. Select the **Input variables** to
+send and the **Output variables** to retrieve, then choose the **Called process** by
+title. The list filters on outputs. Compatible inputs transfer by name, extra inputs
+are ignored, and defaults fill omitted inputs. If information is still missing, the
+agent asks the authenticated requester and resumes the call after a valid reply.
+**Validate** checks the outputs against the called process’s latest revision and
+identifies the affected node. It also identifies End Events that may omit a required
+output. The engine repeats the check when the call starts. Before saving a change
+that affects an existing call or archiving a called process, the editor shows the
+affected calls you can read and asks for confirmation.
+If the list changes before you confirm, the editor shows the updated list for review.
+**Validate** also identifies circular calls, such as `A → B → A`. The engine caps a call
+chain at 32 nested executions.
+Use the agent’s calendar to schedule a follow-up.
+
+BPMN diagrams can run without **Start** and **End** events. Remove both to start
+all activities without an incoming flow together and complete the run when
+its last path finishes. To restore an explicit start, use
+the first activity's input port, then add at least one **End**. You can add
+another **Start** at the input port of a branch without an incoming flow.
+An API launch selects the run's start and follows the paths from that event.
+
+For an activity whose BPMN already defines a conditional loop, edit the
+**XPath condition**, such as `$remaining > 0`, in its settings.
+**Test before the first iteration** skips the body when the condition is false.
+Otherwise, the first iteration runs before the test. **Maximum iterations**
+is optional.
+
+For a multi-instance task, choose the **Instance source** in its settings.
+
+With **Integer variable**, select the variable that holds the instance count,
+such as `instance_count`. The engine reads it when the activity starts. A value
+of `0` takes the outgoing flow immediately.
+With **XPath expression**, enter a calculation such as `$instance_count + 1`
+that returns a non-negative integer. BPMN stores it in `loopCardinality`.
+The engine uses the initial result throughout the loop.
+
+**Finish after this many instances** advances the flow at the threshold. In
+parallel mode, the outgoing flow waits until the remaining instances have
+stopped. In BPMN XML, an XPath `completionCondition` can also use the counters
+and results collected so far to decide when to continue. With no completion
+condition, the loop waits for every instance.
+In sequential mode, `numberOfInstances` counts the instances already created.
+For a loop over an array, `count($loopDataInput)` gives the number of items
+captured at entry.
+
+Under **Completion signals**, choose **On the first completion** (`One`) or
+**On every completion** (`None`). Keep the default signal or choose a named
+signal under **Emitted Signal**. From the activity's output, choose **Add a
+Signal boundary** and connect its output to the handler. The boundary picks
+up the activity's signal. Turn on **Interrupt the attached activity** to stop
+the remaining instances when the boundary receives the signal. The signal
+can carry activity counters such as the number of completed instances.
+Choose **XPath rules (Complex)** to associate an XPath condition with each
+signal. In **Edit completion rules**, you can add multiple rules and reuse
+the same signal. After each completion, every rule whose condition is true
+emits its signal. With zero rules, the activity completes without emitting a
+signal.
+
+If the imported BPMN contains a completion rule that emits a message,
+**Edit completion rules** displays its **Emitted Message** and allows you to
+change its XPath condition. The Message Flow can start the receiving
+participant's process.
+
+For an imported rule that throws an error, the same dialog displays **Emitted
+Error** and allows editing its XPath condition. A matching error boundary
+interrupts the remaining instances and opens its handler path.
+
+To throw an Escalation, add a completion rule and select **Escalation** under
+**Emitted event type**. Set the **Escalation code** and XPath condition. A
+matching boundary on the multi-instance activity opens its handler path. Turn
+on **Interrupt the attached activity** to stop the remaining instances before
+handling the Escalation.
+
+For an existing multi-instance task that uses an array, select the current item
+variable as a task input. The variable is read-only during the instance.
+
+To collect one result per instance, select a scalar among the task's **Output
+variables**. Choose a **Result array** and assign that **Output per instance**.
+The next step receives the array of completed instances in the order in which
+they were started.
+
+For a subprocess, choose its **Result array** and **Output per instance**.
+Inside the subprocess, select that variable as an output on a task that sets it.
+Steps in the same instance can then read and update it. The array receives its
+value when the instance finishes.
+
+To process items one by one, click a connection handle and choose **Loops → For each item**.
+Connect **Process item** to the work for each item and **List complete** to the next
+part of the process.
+
+Select the **List to process** and **Current item variable** from the process variables.
+The node sets the current item on each pass, in list order. It waits for every step
+of the branch to finish before assigning the next item. An empty list takes
+**List complete** immediately. The current item variable is read-only in the item branch.
+
+If the REST configuration or request is rejected before sending, the **API call** task ends
 with an error. In **Python**, `call_service` reports the rejection to the program.
 
 In **Python**, `input_files` contains the run's file references. Add
@@ -128,59 +314,87 @@ handle to continue, insert an activity into a flow, add a branch or connect an e
 activity. Edit a flow's source, destination and condition from its handle menu or label.
 Add another **End** to close a branch. To connect existing activities, drag an output
 handle to the other activity's input handle: a line follows the gesture and is created
-on release. Dragging in the opposite direction also works. Escape cancels the connection;
-duplicates, self-links and cycles are refused. The last End and the Start cannot be removed.
-Arrow keys move a selected activity; Delete removes
-it when allowed. **Arrange** aligns the graph; zoom and scrolling support larger diagrams.
+on release. Dragging in the opposite direction also works. Escape cancels the connection.
+You can connect any visible output to any visible input in the draft. **Validate**
+reports the settings still required for execution. The last End and the Start cannot be removed.
+Arrow keys move the selected activity. In edit mode, select an activity or link
+in the diagram and press **Delete** to remove it. **Arrange** aligns the graph. Use zoom and
+scrolling to explore larger diagrams.
 The navigation capsule's **Full screen** button expands the diagram and preserves its
 editing menus. The exit button or Escape returns to the page.
 
-Define **named actors**, such as executor and reviewer. Each actor has a fixed agent or
-human type and an assignment. Agent tasks can only use agent actors; human tasks can
-only use human actors. Tasks appear on their actor's lane. An assigned agent actually
-replaces the launch agent for these tasks, within the launcher's management scope.
-Unassigned agent actors use the execution agent. Human actors require an active assigned
-user before launch. Actors in use cannot be removed.
-Edit names and assignments directly in each lane header. **New actor**, in the hatched
-strip below the diagram, creates an agent or human lane. The name uses an outlined input.
-The header's trash button directly removes an unused lane; it is disabled when activities
-use that actor. There is no separate Actors panel. Drag a header's handle to reorder lanes together
-with their tasks, preserving assignments. Release to apply the move; Escape cancels it.
-The up and down arrow keys on that handle also move the lane. Saving preserves the order.
+Blocks snap to an invisible 10-pixel grid. Select a task and drag the handle in its
+lower-right corner to resize its width in 10-pixel steps. The left and right arrow keys
+also resize the task when that handle has focus. Drag a line segment to adjust its route in 5-pixel steps.
+Use **Restore automatic routing** in the flow settings to clear a manual route.
+Save the diagram to keep the layout when you reopen it.
 
-To change actors, **drag the task onto the intended actor's lane**. Assignment changes on
-release and the task aligns to its new lane, retaining its instructions and flows.
-The processing type is preserved: **Agentic AI** tasks stay on AI lanes and **Human** tasks
-stay on human lanes. **AI LLM call**, **Code** tasks and IF nodes may use any lane, including
-the process lane.
-The execution-agent lane also accepts agentic tasks: creating a task or changing its
-processing does not create an extra lane. In an agentic task's panel, **Assigned agent**
-selects the lane's agent directly, just like its header. Without a named role, this sets
-the process execution agent; with a role, it sets the agent shared by tasks on that lane.
-**Use the execution agent** assigns the task to the default lane.
-Escape or an interrupted gesture
-cancels the move. Save retains the new assignment.
-Dropping a task outside the table creates a new lane and an actor of the same type, then
-assigns the task to it. The 40 px hatched strip below the diagram also accepts this drop
-and contains the **New actor** button. Rename the new actor
-and choose its agent or human in the lane header; human actors need an assignment before
-launch. Cancelling the gesture creates no lane.
+The **Process actors** section below the diagram also applies to embedded subprocesses.
+**Agent launching the process** and **Launching agent’s manager** are resolved at launch.
+Select **Add an actor** to create an agent or human role. Choose its name, color and a
+specific person or agent, or select **Assign at launch**. Unassigned roles default to the
+launching agent or the identified human participant according to the role type.
+New human activities select **Human in conversation with the agent**. The role uses the
+identified participant in the launching conversation. In a Goal, it uses the Goal’s
+human supervisor. For a stand-alone Task, it uses the identified requester of the
+original Task. The run keeps that assignment throughout. Choose another role in
+**Responsible actor** to change the assignment.
 
-Click an activity to edit its settings in the panel to the right of the diagram; flow
-labels use the same panel. On mobile, it appears below the diagram. It also remains available
-in full screen, without a modal covering the process. Escape or the close button clears the
-selection; clicking elsewhere leaves the panel open. Changes and JSON drafts, including invalid drafts, survive
-reopening until saving or reloading.
+Select **Responsible actor** in the node settings. An agentic task requires an agent role
+and a human task requires a human role. The node displays the role’s color and shows the
+name on hover. API calls, MCP calls, code activities and code decisions run automatically
+and require no actor selection.
+
+Click an activity or a flow label to open its settings over the diagram, including in full
+screen. Move the window by dragging its title bar. With the keyboard, focus the title bar
+and use the arrow keys. Dismiss the settings with **Close window**, Escape, the title bar’s close icon, or a click outside.
+The activity or flow stays selected. Changes and JSON drafts, including invalid drafts, remain
+available when you reopen the settings until you save or reload. After closing, you can use
+the selected node’s resize handle.
+In flow settings, press Delete while the title bar has focus to remove the link.
 The **Save** button is in the diagram toolbar, next to **Validate**, and remains
 available in full screen.
+**Retry** runs the failed validation or save again using the current draft.
+**Open the node** leads directly to the settings for a diagnostic tied to a node.
+On sequential and decision paths, **Validate** can show the path through which an
+activity receives an unset variable. A subprocess can still collect missing inputs
+during execution.
+
+**Simulate** opens a form with the draft’s declared inputs. Run the case, then enter
+synthetic responses as activities request them. If a saved version exists, the same
+case shows the paths and outputs of both versions. The first difference identifies the
+activity and shows evaluated conditions and their values when available. Simulation
+preserves the draft without starting tasks, calling Services or sending messages.
+
+After an initial run, **Simulate an unexpected event** offers events on the steps reached.
+Choose a refusal before dispatch, an HTTP 403 response, a missing human reply before an
+interrupting timer, or a missing child-process output. The simulation follows the modeled
+handling as soon as the case is run.
+
+**Keep as a test** stores the Start Event, inputs, synthetic responses, chosen events and
+expected result in a Lab Dataset. A test is linked automatically when the process is already
+saved. **Load a test** lets you find a linked test by name or enter an existing Dataset URI
+and use **Link to this process**. After **Validate**, select **Run linked tests** to check
+the draft. Expand a case to see the first difference and compare the results. When saving a
+draft with test failures, you can confirm the save or return to the editor.
+
+Open **Conversation** below the editor title and select a discussion or start one with
+an agent. The panel opens on the right on desktop and in a dedicated window on mobile.
+Each message includes the process as displayed, including in-progress changes and
+the selected node or flow. For example, select an activity and ask the agent to complete
+its instructions. With permission to edit processes, you can ask the agent to validate
+a draft, create a saved definition, or edit an existing process directly in the conversation.
+The agent can also create and edit files. The Processes and File Sharing Services enforce
+their permissions and approval settings. The agent can use the open draft to suggest changes
+for you to make in the editor.
 
 Directly below the diagram, **Process inputs and outputs** is a read-only summary. Inputs
 come from **Start** and outputs from **End** nodes. Configure these bindings on the nodes or
 from the variable list. There is no independent global selection or generic Process usage.
 Launch and agents use only Start inputs; a run returns outputs from End nodes actually reached.
 
-Open any step's settings — start, task, IF, loop or end — to select its **Input variables**
-and **Output variables** where permitted. **Start** and **IF** only accept input variables;
+Open a step's settings to select its **Input variables** and **Output variables** where
+permitted. **Start** and **Decision** only accept input variables;
 **End** only accepts output variables; tasks may have both. The registry's **Used by** column exposes the same links in reverse:
 adding or removing an element under **Input of** or **Output of** immediately updates that
 step. Nested loop steps are included. A variable may have both roles. Renaming or deleting
@@ -200,12 +414,12 @@ outputs and human replies; invalid calendar dates are rejected.
 for expected formats such as PDF or Images; a custom MIME type can also be entered.
 Leave the field empty to accept any format. Resource metadata and permissions are checked
 before integrating a constrained value.
-If you supply a PDF for a field requiring an image, the agent can use the **Multimedia** Service
-(`image_from_pdf`) to render the relevant page as a PNG before submitting it. It uses the
+If you supply a PDF for a field requiring an image, an authorized Task can use
+`image_from_pdf` on the **Multimedia** Service to render the relevant page as a PNG. The agent uses the
 new image URI for launch or a human reply; the original PDF remains intact. Conversion needs
 neither a generation model nor a console. The Service must be active and permitted in the current
 context; an ambiguous page selection requires clarification.
-Conversely, `file_to_pdf` lets the agent supply a PDF from an image, Word/Excel/PowerPoint or
+Conversely, `file_to_pdf` lets a Task supply a PDF from an image, Word/Excel/PowerPoint or
 OpenDocument file, RTF, HTML/SVG/Markdown or text content. **File sharing** provides this conversion
 without an AI model or console. The original is retained and the PDF receives its own URI.
 Conversion follows printable layout; HTML is static, without scripts or external resources.
@@ -213,29 +427,31 @@ Unsupported formats and corrupt files produce explicit errors.
 Defaults apply at each run's launch. A variable without a value remains **Not set** until
 its first write. Activities may update a subset; omitted variables retain their current
 values. Explicit null requires nullable and never uses the default. False and zero remain values.
-Contract errors identify the task and variable. FOR/WHILE use the same editor and breadcrumbs.
+Contract errors identify the task and variable. Saved **Loop over a list** and
+**Repeat while true** activities open with breadcrumbs.
 Old definitions retain their shared pool; **Configure process variables** starts
 an explicit conversion to complete before saving. Existing runs retain their original profile.
-**Processing** offers four task types. **Agentic AI** creates a Task for an agent and **Human**
-waits for the assignee's reply in messaging. **Code** executes Python. For **AI LLM call**,
+After inserting a **Task**, choose its mode under **Processing**. **Agentic AI** creates a Task for an agent and **Human**
+waits for the assignee's reply in messaging. **Python** runs a Python program. For **AI LLM call**,
 choose a text tier, a primary profile and a fallback profile. The inherited options use the
 current and default fallback profiles, as on an agent's settings. LLM outputs are checked
 against the selected variables before integration.
 
-The handle menu offers **IF · Python**, **IF · Decision LLM** and **IF · Human**. The first
-returns a boolean. The second uses the Decision column of the primary and fallback profiles.
-The third sends the assignee a question with Yes and No options. Enter a fixed question or
-choose a text input produced by an earlier step, such as a Code or LLM task. The diagram
-outputs remain **True** and **False**. The editor can convert saved direct-model activities
+Choose **Decision** in the handle menu, then select **Python**, **Decision AI** or **Human**
+under **Processing**. **Python** returns a boolean. **Decision AI** uses the Decision column
+of the primary and fallback profiles. **Human** sends the assignee a question with Yes and No options.
+Enter a fixed question or choose a text input produced by an earlier step, such as a Python or LLM task. The diagram
+outputs are **Yes** and **No**. The editor can convert saved direct-model activities
 to profiles.
-Code receives run data variables directly: `return variable_2 != "pas mon projet"` for
-an IF, or `return {"variable_1": variable_1 + 1}` to update a declared task output. The editor
+Code receives run data variables directly. Use `return variable_2 != "pas mon projet"` for
+a decision, or `return {"variable_1": variable_1 + 1}` to update a declared task output. The editor
 starts with a commented example; only valid outputs are integrated.
 Connecting a task's output to several tasks launches them in parallel. From its output handle,
-**Add a branch** keeps the existing connection and adds another task;
-**Connect to an activity** lets you select an existing task.
+**Add a branch** keeps the existing connection and adds another task.
+To connect two existing activities, drag the output handle of the first activity
+to the input handle of the second.
 To bring the branches together, connect them directly to the next task: it waits for the
-activated branches to succeed and then starts once. An unselected IF branch does not block
+activated branches to succeed and then starts once. An unselected decision branch does not block
 this wait. No dedicated parallel block needs to be added. The harness determines how many
 Tasks can actually execute concurrently.
 
@@ -245,8 +461,85 @@ matches a name and a correlation value such as the order number. The integration
 observes delivery must send the signal to that run. The run panel shows the reason for
 waiting. An active wait survives a restart.
 
-Under **Choices**, **First event wins** can continue on delivery or send a reminder at
-the deadline. Connect each output to its own wait. A single branch starts. From an
+An imported BPMN collaboration can connect an intermediate **Send a BPMN
+message** event to a Message wait with a Message Flow. Import the same document
+and select each of the two processes in turn. When the sender reaches the event,
+the receiver resumes if both definitions share an owner and both runs share a
+launcher agent and requester. With typed variables, select the order number on
+both events to distinguish concurrent orders. If the receiver starts later,
+the message stays pending.
+If the flow addresses a pool with several possible receivers for the same
+message, delivery resumes the waiting receiver. The message stays pending
+while zero or several receivers match.
+If the message can start the process in several ways, flows into the receivers
+can identify the senders. For example, a direct flow from the backup supplier
+reserves a start for that supplier even if the primary supplier uses the same
+Message.
+In an imported model, BPMN operation references can also distinguish two
+starts that use the same message and sender.
+The same mechanism connects imported **Send Tasks** and **Receive Tasks**.
+An event-based gateway can continue on receipt or on timeout, whichever comes first.
+When an imported task declares a data association, its settings show the bound
+variable. The Send Task reads its value and the Receive Task makes that value
+available in its run data. Direct associations support strings, booleans,
+integers, floating-point numbers, objects with a type declared by an imported
+schema, and collections of those types.
+An imported XPath transformation can build the message from multiple
+properties or extract a field on receipt. For example, a receiving task can
+write the order number into its variable.
+Imported XPath assignments can also update specific fields within an object.
+They run in the order given in the BPMN.
+An imported flow into an existing wait can also declare a BPMN correlation
+key. Expressions in the receiver's subscription match values extracted from
+the message against its current data. For example, the order number and region
+can form a composite key even when they sit inside a nested object. The
+message stays pending while multiple runs match.
+The first message can set this key on both the sending and newly started
+receiving runs. A reply carrying that key finds the original run when several
+conversations are active at once.
+A Message Flow targeting a **Message Start** or a **Receive Task** imported
+with `instantiate="true"` creates a new receiver run. The
+receiving definition must be imported and active. An ordinary Start Event on
+the same definition still supports manual launches. When several Message Start
+Events in the same definition belong to a BPMN Conversation, a shared key lets
+later Messages open their branch in the active run. A **Message End** sends
+its message when a token reaches the end. Imported Message events can use a
+direct data association to pass the same types as Send and Receive Tasks.
+An imported **Multiple End** can send several distinct messages for each
+token that reaches it. Each message uses the data from its own input port.
+The same end can also broadcast a signal with its own data.
+It can also throw an escalation to a local handler or the calling process.
+With messages or signals, it can also throw an error. The error handler or the
+calling process receives the associated detail.
+An end with messages or signals can also terminate its emitting scope. If the
+scope is a subprocess, its parent can continue.
+In a transaction with local compensation, a Multiple End can send messages
+or signals and trigger cancellation. The Cancel branch opens after
+compensation completes.
+A Multiple End can also request compensation explicitly. When it waits for
+the handler, its parent subprocess resumes afterward.
+Two results can use the same message when distinct BPMN operations identify
+their receivers.
+An exclusive Event-Based Gateway imported with `instantiate="true"` can also
+start a run. The received Message determines which branch of the gateway runs.
+A parallel Event-Based Gateway starts on the first Message and waits for the
+Messages on its other branches. Messages with matching BPMN keys reach the
+same run. Flows can also use the same correlation value configured on their
+senders.
+Retrying reuses the Messages already received by the starting branches and
+keeps waiting for any missing Messages.
+A **Message event subprocess** opens within an active run. On its Start
+Event, **Interrupt the containing scope** stops the activities in that scope
+before the Message is handled. Turn the setting off to let those activities continue.
+A **Message boundary** is attached to one activity. **Interrupt the attached
+activity** stops it before opening the Message branch. In non-interrupting mode,
+the activity can finish and continue along its normal path while the Message
+branch continues.
+
+In a diagram that already contains **First event wins**, the node can continue on delivery or send a reminder at
+the deadline. Connect its output to the destination activity, then choose the
+**Branch event** in the link settings. The diagram shows a direct arrow.
+Only the branch whose event arrives first starts. From an
 activity's output, **Add an error branch** handles a confirmed REST refusal or a failed
 calculation. An optional error code narrows the match. Operations with an uncertain
 outcome retain their reconciliation state.
@@ -258,7 +551,8 @@ opens its diagram on the right, or below the list on mobile. The current state
 remains visible in the editor above. The **Return to this state** icon on each row
 asks for confirmation before replacing the current process diagram and configuration.
 The dialog explains that unsaved changes will be lost while history and existing runs
-will be preserved. Launches never select an old version.
+will be preserved. Launches never select an old version. If restoring the revision
+changes compatibility with existing calls, the editor lists the affected calls for review.
 The **Delete this saved state** trash icon asks for confirmation, then permanently deletes
 the selected snapshot. The current state is excluded from this list and cannot be deleted.
 Deleting a snapshot preserves the draft and existing runs. Cancelling a confirmation or
@@ -270,9 +564,14 @@ revisions appear. The footer shows the displayed range, total and page navigatio
 
 Ask the agent to launch the process from Chat. The agent gathers the required information
 and files, prepares the initial process variables and launches the latest saved version.
+If the process offers several **Start** events, name the one to use. Chat collects
+that event’s inputs and keeps the same preparation in later messages. If the inputs
+change during collection, compatible answers are retained. Execution starts when the
+inputs required by the current version are complete.
 The process page provides editing and observation without a manual launch form.
-Calls forward their local inputs and
-integrate validated outputs. Children own independent data and have no fixed business depth.
+Calls forward their local inputs and integrate validated outputs. If an imported BPMN call
+offers multiple starts, open the settings for the flow entering **Call process** and enter the
+**Called Start Event ID**. Children own independent data.
 
 Each run retains its admitted graph and stores business variables in its `data` field.
 When a process launched from a conversation succeeds, its Chat reply keeps the summary and
@@ -302,7 +601,10 @@ Active activities are highlighted, including parallel branches. Clicking a node 
 status, dates, attempts, executed instructions, errors and available task or child-process
 links. Values are shown in the process variable cards; the details no longer display the
 old input, output or operation-result JSON blocks. Its execution selector reaches an activity's executions, with pagination
-when needed. Activities that have not run show an explicit message. Closing the
+when needed. **History** on a variable card shows its value at launch and later recorded
+writes, including previous and new values, the producing step, and the iteration. **Open the
+step** opens the occurrence responsible for the change. History begins with writes recorded
+since this feature was added. Activities that have not run show an explicit message. Closing the
 dialog stops its refresh loop.
 The diagram and open activity details follow run events in real time while preserving
 the selection. Reconnecting catches up on missed changes; a check every two seconds
@@ -316,8 +618,8 @@ The clickable UUID with a transparent background sits to the left of the inspect
 in the diagram toolbar. Clicking the UUID copies the internal
 `galaris://processes/runs/<uuid>` reference. The diagram replaces occurrence counters and lists of
 occurrences or child processes; the calling activity's details open its child process.
-Agents can read the reference through `file_info` and `file_read`, according to the parent Process rights
-or with dedicated Process administration access.
+Agents can read the reference through `file_info` and `file_read` with read access to
+the parent Process or dedicated Process administration access.
 
 The observer shows the graph, occurrences, actual prompts, errors, run data, children
 and available metrics. Loop bodies and children open on demand. Pause suspends new
@@ -335,7 +637,8 @@ that a run is blocked.
 In a Claude Agent activity, an **On demand** MCP function waits for approval before
 acting. The same activity continues after the decision.
 
-Agents use `file_read` on the run URI for this view. The Process's read policy authorizes its
+Agents use `file_read` on the run URI for this view. They page through occurrences with
+`selector="/nodes/<page>"` and events with `selector="/events/<cursor>"`. The Process's read policy authorizes its
 runs, data and files; its edit policy authorizes controls. Existing dedicated
 `process` access remains available. Sharing a Process also shares its existing runs.
 
@@ -356,6 +659,8 @@ variables may simply produce a result message.
 An activity assigned to a human uses a messaging channel
 linked to the assignee's account. A human activity sends its instructions to the conversation
 and waits durably for a reply without starting an AI task just to wait.
+Execution tracking shows the recipient, delivery confirmation, and a conversation link
+when you have access to it.
 Reply naturally or attach the requested file, even without text. The agent retrieves pending
 requests and their expected data, and asks for clarification when a reply is incomplete or
 could match several activities. Unrelated messages leave the process waiting. Files keep
@@ -373,15 +678,29 @@ Billed cost and inference value are separate, including subscription calls. The 
 details these measurements for each occurrence, including loops and retries. Archiving
 a definition preserves its BPMN, history and run links.
 
+**Restart from the beginning** opens a new run. Its confirmation explains that
+completed activities can run again and repeat their effects. **Continue from the failed
+step** is available for a linear path when the completed activities have confirmed
+receipts and the failed activity is a calculation or a Service operation with a
+confirmed pre-dispatch refusal. A remote HTTP error or uncertain outcome requires
+separate handling. The new run reuses recorded results and checks that the preceding
+path is identical in the current version. The original run stays in the history.
+
 ## Audit and test
 
 Authorized agents inspect complete definitions, prompts, actors and history
 through MCP, then propose or apply changes according to their rights. Service capabilities
 never replace access to the corresponding Process and its data.
 
-**Lab → Processes** prepares invented cases, optionally generated by the Lab model,
-and launches real campaigns. Cases retain actual runs, measurements and optional exact
-output checks. Actual authorized Services are used; mocks remain a second phase.
+**Lab → Processes** prepares invented cases, optionally generated by the Lab model.
+Each case uses the current process version when it starts. In a live run, each
+registered subprocess uses its current version when called. The Lab shows the revision
+used by each case. **Simulation** follows activities and decisions using the case’s
+`responses` field, without creating tasks, contacting participants or calling
+Services. Supply results as a JSON object keyed by activity ID, using
+`call/activity` within a subprocess. The simulation covers sequential paths and
+decisions and reports unsupported structures. **Real runs** use authorized Services
+and retains the actual runs and their measurements. Both modes accept exact output checks.
 To qualify a campaign, enter the expected output for each case and use its Lab
 identifier to produce the [qualification report](../dev/testing.md).
 

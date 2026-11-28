@@ -545,8 +545,7 @@ and then the outcome of the cycle. If the original cycle failed, Galaris passes 
 to the next eligible cycle. The follow-up shows whether the Goal is complete or still
 needs work.
 
-The **Processes** page displays its lists without waiting for the external engine check or
-agent catalogue. Execution details and their diagram load only when you open an execution;
+The **Processes** page shows internal business processes. Execution details and their diagram load only when you open an execution;
 you can close its dialog during loading and reopen it.
 
 **Processes** use the engine selected by their assigned definition.

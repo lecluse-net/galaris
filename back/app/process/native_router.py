@@ -2,13 +2,13 @@
 
 from collections.abc import Generator
 from contextlib import contextmanager
-from typing import Any, Literal
+from typing import Any, Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Response, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from app.agent import AgentManagementScope, current_management_scope
 from app.llm.facade import ProfileOptions, list_profile_options
@@ -20,9 +20,13 @@ from core.storage import FileRename
 
 from . import native_definitions as definitions, native_runs as runs, process_service
 from . import native_sharing as definition_sharing
-from .bpmn import Workflow, compile_bpmn, to_bpmn, validate_graph
+from .bpmn import Workflow, to_bpmn, validate_graph
+from .bpmn_calls import CallOutputs
+from .bpmn_collaboration import CollaborationDocument, CollaborationEdit, ParticipantReference
 from .schemas import ProcessFileInput
 from .run_data import RunDataConflictError
+from .simulation_contracts import SimulationEvent
+from .variable_diagnostics import missing_variable_diagnostics
 from .wait_events import ProcessSignal, signal_run
 
 routes = APIRouter(prefix="/internal")
@@ -40,6 +44,9 @@ async def _preview_actor(agent_id: int | None) -> int | AgentManagementScope:
 def domain_errors() -> Generator[None]:
     try:
         yield
+    except definitions.CallImpactError as error:
+        raise HTTPException(status_code=409, detail={"code": "process_call_impact", "callers": error.callers,
+            "truncated": error.truncated, "review": error.review}) from error
     except (MemoryConflictError, definitions.DefinitionConflictError, RunDataConflictError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (PermissionError, MemoryPermissionError) as error:
@@ -54,6 +61,38 @@ class DefinitionContent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     graph: Workflow | None = None
     xml: str | None = Field(default=None, max_length=2_000_000)
+    process_ref: str | None = Field(default=None, min_length=1, max_length=2048)
+    imports: dict[str, str] | None = Field(default=None, max_length=32)
+    location: str | None = Field(default=None, min_length=1, max_length=2048)
+
+    @model_validator(mode="after")
+    def check_import_sources(self) -> Self:
+        if self.graph is not None and self.imports is not None or self.location is not None and self.imports is None:
+            raise ValueError("BPMN imports require XML and a source location requires imports")
+        return self
+
+
+class DefinitionRevisionContext(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(min_length=1, max_length=255)
+    revision: int = Field(gt=0)
+
+
+class DefinitionValidation(DefinitionContent):
+    definition: DefinitionRevisionContext | None = None
+
+
+class DefinitionSimulation(DefinitionValidation):
+    input: dict[str, Any] = Field(default_factory=dict, max_length=500)
+    responses: dict[str, dict[str, Any]] = Field(default_factory=dict, max_length=500)
+    expected: dict[str, Any] | None = Field(default=None, max_length=500)
+    events: dict[str, SimulationEvent] = Field(default_factory=dict, max_length=500)
+    expected_error: str | None = Field(default=None, min_length=1, max_length=100)
+    start_event_id: str | None = Field(default=None, min_length=1, max_length=255)
+
+
+class CallTargetRequest(CallOutputs):
+    selected_code: str | None = Field(default=None, min_length=1, max_length=255)
 
 
 class DefinitionCreate(DefinitionContent):
@@ -69,6 +108,7 @@ class DefinitionUpdate(DefinitionContent):
     expected_revision: int = Field(ge=1)
     title: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = None
+    confirm_call_impact: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class OwnerUpdate(BaseModel):
@@ -79,8 +119,10 @@ class OwnerUpdate(BaseModel):
 
 
 class RestoreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=1)
     expected_revision: int = Field(ge=1)
+    confirm_call_impact: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class LaunchRequest(BaseModel):
@@ -89,6 +131,9 @@ class LaunchRequest(BaseModel):
     input: dict[str, Any] = Field(default_factory=dict)
     files: list[ProcessFileInput] = Field(default_factory=lambda: list[ProcessFileInput]())
     idempotency_key: str | None = Field(default=None, max_length=255)
+    start_event_id: str | None = Field(default=None, min_length=1, max_length=255)
+    actor_assignments: dict[str, StrictInt] | None = None
+    bpmn_participant: ParticipantReference | None = None
 
 
 class DebuggerRequest(BaseModel):
@@ -148,12 +193,76 @@ async def native_owner_options() -> list[dict[str, Any]]:
             for option in await definition_sharing.owner_options(scope)]
 
 
-@routes.post("/validate")
+@routes.post("/validate", response_model=None)
 @authorize(privileges=[Privileges.PROCESS_READ, "PROCESS_EDIT", Privileges.PROCESS_ADMIN])
-async def native_validate_definition(data: DefinitionContent) -> dict[str, Any]:
+async def native_validate_definition(data: DefinitionValidation) -> dict[str, Any] | Response:
     with domain_errors():
-        graph = validate_graph(data.graph) if data.graph is not None else compile_bpmn(data.xml or "")
-        return {"valid": True, "diagnostics": [], "graph": graph.model_dump(mode="json"), "xml": to_bpmn(graph)}
+        scope = await current_management_scope()
+        try:
+            xml, graph = await _compile_definition(data, scope)
+        except ValueError as error:
+            message = str(error)
+            issue: dict[str, Any] = {"code": "invalid_graph", "severity": "error", "message": message}
+            if data.graph is not None:
+                for path, node in definitions.scoped_nodes(data.graph):
+                    if message.startswith(f"{node.id}:"):
+                        issue.update(node=node.id, body_path=path)
+                        break
+            return _invalid_definition([issue])
+        diagnostics = await definitions.call_diagnostics(graph, scope, process_code=data.definition.code if data.definition else None)
+        diagnostics.extend(missing_variable_diagnostics(graph))
+        if any(item["severity"] == "error" for item in diagnostics):
+            return _invalid_definition(diagnostics)
+        return {"valid": True, "diagnostics": diagnostics, "graph": graph.model_dump(mode="json"), "xml": xml}
+
+
+async def _compile_definition(data: DefinitionValidation, scope: AgentManagementScope) -> tuple[str, Workflow]:
+    if (data.graph is None) == (data.xml is None):
+        raise ValueError("Provide either a graph or BPMN XML")
+    if data.graph is not None and data.process_ref is not None:
+        raise ValueError("A BPMN process selection requires XML")
+    if data.definition is not None:
+        return await definitions.validate_revision(data.definition.code, scope,
+            expected_revision=data.definition.revision, graph=data.graph, xml=data.xml, process_ref=data.process_ref,
+            imports=data.imports, location=data.location)
+    if data.graph is not None:
+        graph = validate_graph(data.graph)
+        return to_bpmn(graph), graph
+    xml, graph, _ = definitions.prepare_execution_xml(data.xml or "", data.process_ref, imports=data.imports, location=data.location)
+    return xml, graph
+
+
+@routes.post("/simulate")
+@authorize(privileges=["PROCESS_EDIT", Privileges.PROCESS_ADMIN])
+async def native_simulate_definition(data: DefinitionSimulation) -> dict[str, Any]:
+    from .simulation import compare_draft
+
+    with domain_errors():
+        scope = await current_management_scope()
+        _, draft = await _compile_definition(data, scope)
+        saved = None
+        code = ""
+        if data.definition is not None:
+            code = data.definition.code
+            record, saved, _ = await definitions.compile_saved(code, scope)
+            if record.archived:
+                raise PermissionError("This process is archived")
+            if record.revision != data.definition.revision:
+                raise definitions.DefinitionConflictError("Process revision changed; reload before simulating")
+        return await compare_draft(scope, draft, saved, code, data.input, data.responses, data.start_event_id,
+            expected=data.expected, events=data.events, expected_error=data.expected_error)
+
+
+def _invalid_definition(diagnostics: list[dict[str, Any]]) -> JSONResponse:
+    return JSONResponse(status_code=422, content={"valid": False, "diagnostics": diagnostics,
+        "detail": "\n".join(item["message"] for item in diagnostics if item["severity"] == "error")})
+
+
+@routes.post("/call-targets")
+@authorize(privileges=[Privileges.PROCESS_READ, "PROCESS_EDIT", Privileges.PROCESS_ADMIN])
+async def native_call_targets(data: CallTargetRequest) -> dict[str, Any]:
+    with domain_errors():
+        return await definitions.compatible_call_targets(await current_management_scope(), data, selected_code=data.selected_code)
 
 
 @routes.get("/agents")
@@ -180,15 +289,30 @@ async def native_create_definition(data: DefinitionCreate) -> dict[str, Any]:
         await definition_sharing.require_owner(scope, data.owner, principal)
         record = await definitions.create(actor_agent_id=principal if data.owner == "agent" else data.agent_id, title=data.title, graph=data.graph,
             xml=data.xml, code=data.code, owner_user_id=principal if data.owner == "user" else None,
-            description=data.description)
-        return await definitions.read(record.code or "", scope)
+            description=data.description, process_ref=data.process_ref,
+            imports=data.imports, location=data.location)
+        return await definitions.read(record.code or "", scope, include_imports=True)
 
 
 @routes.get("/definitions/{code}")
 @authorize(privileges=[Privileges.PROCESS_READ, "PROCESS_EDIT", Privileges.PROCESS_ADMIN])
 async def native_read_definition(code: str) -> dict[str, Any]:
     with domain_errors():
-        return await definitions.read(code, await current_management_scope())
+        return await definitions.read(code, await current_management_scope(), allow_uncompiled=True, include_imports=True)
+
+
+@routes.get("/definitions/{code}/collaborations")
+@authorize(privileges=[Privileges.PROCESS_READ, "PROCESS_EDIT", Privileges.PROCESS_ADMIN])
+async def native_read_collaborations(code: str) -> CollaborationDocument:
+    with domain_errors():
+        return await definitions.collaborations(code, await current_management_scope())
+
+
+@routes.patch("/definitions/{code}/collaborations/{identity}")
+@authorize(privileges=["PROCESS_EDIT", Privileges.PROCESS_ADMIN])
+async def native_update_collaboration(code: str, identity: str, data: CollaborationEdit) -> CollaborationDocument:
+    with domain_errors():
+        return await definitions.update_collaboration(code, await current_management_scope(), identity, data)
 
 
 @routes.patch("/definitions/{code}/owner")
@@ -230,7 +354,8 @@ async def native_resource_options(response: Response, query: str = Query(default
 async def native_update_definition(code: str, data: DefinitionUpdate) -> dict[str, Any]:
     with domain_errors():
         return await definitions.update(code, await current_management_scope(), expected_revision=data.expected_revision,
-            graph=data.graph, xml=data.xml, title=data.title, description=data.description)
+            graph=data.graph, xml=data.xml, title=data.title, description=data.description, process_ref=data.process_ref,
+            imports=data.imports, location=data.location, check_call_impact=True, call_impact_review=data.confirm_call_impact)
 
 
 @routes.get("/definitions/{code}/history")
@@ -251,7 +376,8 @@ async def native_history_detail(code: str, revision: int) -> dict[str, Any]:
 @authorize(privileges=["PROCESS_EDIT", Privileges.PROCESS_ADMIN])
 async def native_restore_definition(code: str, data: RestoreRequest) -> dict[str, Any]:
     with domain_errors():
-        return await definitions.restore(code, await current_management_scope(), data.revision, data.expected_revision)
+        return await definitions.restore(code, await current_management_scope(), data.revision, data.expected_revision,
+            check_call_impact=True, call_impact_review=data.confirm_call_impact)
 
 
 @routes.delete("/definitions/{code}/history/{revision}", status_code=204)
@@ -279,9 +405,11 @@ async def native_update_sharing(code: str, data: DocumentSharingLevelUpdate) -> 
 
 @routes.post("/definitions/{code}/archive")
 @authorize(privileges=["PROCESS_EDIT", Privileges.PROCESS_ADMIN])
-async def native_archive_definition(code: str, archived: bool = True) -> dict[str, Any]:
+async def native_archive_definition(code: str, archived: bool = True,
+                                    confirm_call_impact: str | None = Query(None, pattern=r"^[0-9a-f]{64}$")) -> dict[str, Any]:
     with domain_errors():
-        return await definitions.archive(code, await current_management_scope(), archived)
+        return await definitions.archive(code, await current_management_scope(), archived,
+            check_call_impact=True, call_impact_review=confirm_call_impact)
 
 
 @routes.post("/definitions/{code}/runs", status_code=202)
@@ -291,7 +419,9 @@ async def native_launch(code: str, data: LaunchRequest) -> dict[str, Any]:
         scope = await current_management_scope()
         scope.require(data.agent_id)
         return (await process_service.start_process(agent_id=data.agent_id, workflow_id=code, input_data=data.input,
-            files=data.files, idempotency_key=data.idempotency_key, requester_user_id=scope.user_id)).model_dump(mode="json")
+            files=data.files, idempotency_key=data.idempotency_key, requester_user_id=scope.user_id,
+            start_event_id=data.start_event_id, bpmn_participant=data.bpmn_participant,
+            actor_assignments=data.actor_assignments)).model_dump(mode="json")
 
 
 @routes.get("/runs")
@@ -311,7 +441,7 @@ async def native_inspect_run(identity: UUID, page: int = Query(1, ge=1), page_si
         if agent_id is not None:
             scope.require(agent_id)
         return await runs.inspect_run(identity, agent_id if agent_id is not None else scope,
-            page=page, page_size=page_size, after_event=after_event)
+            page=page, page_size=page_size, after_event=after_event, viewer_user_id=scope.user_id)
 
 
 @routes.get("/runs/{identity}/nodes/{node_identity}")
@@ -383,6 +513,15 @@ async def native_input_provenance(identity: UUID, name: str = Query(max_length=2
                 history=history, before=before, page_size=page_size)
         except ProvenanceUnavailable as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+@routes.get("/runs/{identity}/variables/history")
+@authorize(privileges=[Privileges.PROCESS_READ, Privileges.PROCESS_EDIT, Privileges.PROCESS_ADMIN])
+async def native_variable_history(identity: UUID, name: str = Query(min_length=1, max_length=200),
+    before: int | None = Query(default=None, ge=1), page_size: int = Query(default=50, ge=1, le=500),
+    agent_id: int | None = None) -> dict[str, Any]:
+    with domain_errors():
+        return await runs.variable_history(identity, await _preview_actor(agent_id), name, before=before, page_size=page_size)
 
 
 @routes.get("/runs/{identity}/variables/thumbnail")
@@ -466,18 +605,29 @@ async def native_cancel(identity: UUID) -> dict[str, Any]:
         return {"id": str(run.id), "status": run.status}
 
 
+class RetryRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["restart", "continue"] = "restart"
+    command_key: UUID | None = None
+    revision: int | None = Field(default=None, ge=1)
+
+
 @routes.post("/runs/{identity}/retry")
 @authorize(privileges=[Privileges.PROCESS_LAUNCH, Privileges.PROCESS_ADMIN])
-async def native_retry(identity: UUID) -> dict[str, Any]:
+async def native_retry(identity: UUID, data: RetryRunRequest | None = None) -> dict[str, Any]:
     with domain_errors():
-        run = await runs.require_run(identity, await current_management_scope(), control=True)
-        if run.status not in TERMINAL_STATUSES:
-            raise ValueError("Only a terminal run can be retried")
-        return (await process_service.start_process(agent_id=run.launcher_agent_id,
-            workflow_id=str(run.launch_snapshot["workflow_id"]), input_data=process_service.retry_input(run),
-            files=[ProcessFileInput(uri=str(item["uri"]), slot=item.get("slot"), description=str(item.get("description") or ""))
-                for item in run.launch_snapshot.get("files", [])],
-            requester_user_id=(await current_management_scope()).user_id)).model_dump(mode="json")
-
-
-from .process_service import TERMINAL_STATUSES
+        scope = await current_management_scope()
+        run = await runs.require_run(identity, scope, control=True)
+        key = f"retry:{identity}:{data.mode}:{data.command_key}" if data is not None and data.command_key is not None else None
+        checkpoint = None
+        if data is not None and data.mode == "continue":
+            from .retry_planning import retry_plan
+            if key is not None:
+                checkpoint = await process_service.admitted_retry_checkpoint(run, key)
+            if checkpoint is None:
+                _, checkpoint = await retry_plan(run, scope)
+            if checkpoint is None or checkpoint.revision != data.revision:
+                raise ValueError("This run no longer has a safe continuation on the reviewed revision")
+        return (await process_service.launch_retry(run, agent_id=run.launcher_agent_id,
+            workflow_id=str(run.launch_snapshot["workflow_id"]), requester_user_id=scope.user_id,
+            checkpoint=checkpoint, idempotency_key=key)).model_dump(mode="json")

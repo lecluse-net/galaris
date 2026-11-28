@@ -17,13 +17,16 @@
             :can-read-tasks="canReadTasks"
             @refresh="refreshCurrent"
             @analyze="analyzeCurrent"
-            @retry="retryCurrent"
+            @retry="requestRetry"
             @cancel="cancelCurrent"
             @delete="removeRun"
             @copy-id="copyRunId"
           />
         </div>
       </div>
+      <q-card-actions align="right" class="galaris-dialog-actions">
+        <ProcessDialogClose @close="runDetailDialog = false" />
+      </q-card-actions>
     </q-card>
   </q-dialog>
 </template>
@@ -33,6 +36,7 @@ import { copyToClipboard, useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { DialogHeader, defineAsyncView, showConfirmationDialog } from '@/core/util'
+import ProcessDialogClose from './ProcessDialogClose.vue'
 import { useProcessRunActions } from '../composables/useProcessRunActions'
 import { useProcessStore } from '../stores/processStore'
 import { websocket } from '@/core/websocket'
@@ -58,9 +62,21 @@ const { runDetailDialog, runDetailLoading, openRun, removeRun, reloadCurrent, re
   canAnalyze: () => canAnalyze.value,
   notify, errorDetail, translate: key => t(key),
   confirmRemoval: proceed => {
-    showConfirmationDialog({ title: t('common.confirm'), message: t('processes.confirmDeleteRun'), cancel: true }).onOk(proceed)
+    showConfirmationDialog({
+      title: t('common.confirm'), message: t('processes.confirmDeleteRun'), ok: { color: 'negative' },
+      cancel: { label: t('processes.closeWindow'), color: 'primary', outline: false },
+    }).onOk(proceed)
   },
 })
+function requestRetry(): void {
+  const identity = store.currentRun?.id
+  if (!identity) return
+  const label = t('nativeProcesses.retryRun.restart')
+  showConfirmationDialog({ title: label, message: t('nativeProcesses.retryRun.restartConfirm'),
+    ok: { label, color: 'primary', outline: false },
+    cancel: { label: t('processes.closeWindow'), color: 'primary', outline: false },
+  }).onOk(() => { if (runDetailDialog.value && store.currentRun?.id === identity) void retryCurrent() })
+}
 
 function errorDetail(error: unknown): string {
   const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail

@@ -8,7 +8,7 @@ from .contracts import (
 from .access import accessible_clause as dataset_accessible_clause, access as dataset_access
 from .query import DatasetQuery as DatasetQuery, query_dataset as query_dataset
 from .service import (
-    create as create_dataset, record as dataset_record, describe as describe_dataset,
+    create as create_dataset, record as dataset_record, describe as describe_dataset, linked_dataset_titles as linked_dataset_titles,
     replace as replace_dataset,
     metadata as update_dataset_metadata, history as dataset_history,
     revision as dataset_revision, restore as restore_dataset_revision,
@@ -36,7 +36,7 @@ __all__ = ["count_pending_topic_datasets", "claim_topic_dataset", "topic_dataset
     "dataset_topic_assignment", "change_dataset_topic",
     "DataActor", "DatasetAccess", "DatasetConflictError", "DatasetNotFoundError", "DatasetPermissionError",
     "DatasetWriteLimitError", "dataset_accessible_clause", "dataset_access", "create_dataset",
-    "dataset_record", "describe_dataset", "replace_dataset", "update_dataset_metadata",
+    "dataset_record", "describe_dataset", "linked_dataset_titles", "replace_dataset", "update_dataset_metadata",
     "dataset_history", "dataset_revision", "restore_dataset_revision", "set_dataset_grant", "reserve_dataset_write_budget",
     "TypedValue", "Variable", "ValueType", "normalize_variables", "validate_values", "add_dataset_staged", "dataset_attachments"]
 

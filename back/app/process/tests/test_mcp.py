@@ -28,6 +28,18 @@ async def test_process_resource_omits_workflow_outside_calling_agent_scope(
 
 
 @pytest.mark.asyncio
+async def test_graph_validation_ignores_bpmn_process_selection() -> None:
+    context = McpToolContext(agent_id=1, runtime="internal")
+    graph = {"nodes": [{"id": "start", "kind": "start"}, {"id": "end", "kind": "end"}],
+             "flows": [{"id": "flow", "source": "start", "target": "end"}]}
+
+    result = await mcp.process_validate(context, graph=graph, process_ref="stale-bpmn-selection")
+
+    assert result["valid"] is True
+    assert [node["id"] for node in result["graph"]["nodes"]] == ["start", "end"]
+
+
+@pytest.mark.asyncio
 async def test_process_start_forwards_calling_agent_and_task_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -70,6 +82,8 @@ async def test_process_start_forwards_calling_agent_and_task_context(
         runtime="hermes",
         external_input=True,
         typed_input=False,
+        start_event_id=None,
+        actor_assignments=None,
     )
 
 

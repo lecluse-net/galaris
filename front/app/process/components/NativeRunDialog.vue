@@ -38,6 +38,9 @@
         <q-btn flat round dense icon="close" class="self-start" :aria-label="t('processes.close')" @click="emit('close')" />
       </q-card-section>
       <q-card-section class="galaris-dialog-body q-pa-none"><NativeRunPanel :key="runId + ':' + agentId" :run-id="runId" :agent-id="agentId" embedded summary-in-header @loaded="loadedRun = $event" @metrics-loaded="loadedMetrics = $event" /></q-card-section>
+      <q-card-actions align="right" class="galaris-dialog-actions">
+        <ProcessDialogClose @close="emit('close')" />
+      </q-card-actions>
     </q-card>
   </q-dialog>
 </template>
@@ -46,6 +49,7 @@ import { computed, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatDollars } from '@/core/util/facade'
 import { defineAsyncView } from '@/core/util'
+import ProcessDialogClose from './ProcessDialogClose.vue'
 import ProcessRunStatusBadge from './ProcessRunStatusBadge.vue'
 import type { NativeRun, NativeMetrics } from '../services/nativeProcessService'
 const NativeRunPanel = defineAsyncView(() => import('./NativeRunPanel.vue'))

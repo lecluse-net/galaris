@@ -113,6 +113,8 @@ See [Testing behavior](testing.md).
 | `tests-harness-manager` | Harness manager tests in Docker. |
 | `tests-front-tooling` | Verify that the TypeScript gate rejects invalid code. |
 | `tests-front-components` | Real Vue/Quasar component interactions in an isolated browser. |
+| `tests-processes` | Qualification of the Process engine, Lab, launch flows and editor. |
+| `tests-processes-e2e` | Process workflows through the isolated application in Chromium, Firefox and WebKit. |
 | `tests-focus-gates` | Verify that Playwright configurations reject focused tests. |
 | `tests-e2e` | Browser workflows and PWA updates in an isolated stack. |
 | `tests-update` | Verify installation, preserved configuration, updates and failures with simulated Docker. |

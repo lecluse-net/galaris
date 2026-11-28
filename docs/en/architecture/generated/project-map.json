@@ -1243,7 +1243,7 @@
       },
       {
         "files": [
-          "back/app/conversation/mcp.py",
+          "back/app/conversation/process_inputs.py",
           "back/app/conversation/process_interactions.py"
         ],
         "source": "app.conversation",
@@ -4176,6 +4176,7 @@
           "back/app/process/events.py",
           "back/app/process/facade.py",
           "back/app/process/input_editing.py",
+          "back/app/process/input_preparation.py",
           "back/app/process/input_provenance.py",
           "back/app/process/mcp.py",
           "back/app/process/native_access.py",
@@ -4335,12 +4336,15 @@
           "back/app/process/input_provenance.py",
           "back/app/process/interface.py",
           "back/app/process/llm_decisions.py",
+          "back/app/process/message_dispatch.py",
           "back/app/process/models.py",
           "back/app/process/native_actors.py",
+          "back/app/process/native_compensation.py",
           "back/app/process/native_definitions.py",
           "back/app/process/native_engine.py",
           "back/app/process/native_runs.py",
           "back/app/process/native_sharing.py",
+          "back/app/process/parallel_starts.py",
           "back/app/process/process_service.py",
           "back/app/process/progress.py",
           "back/app/process/query_policy.py",
@@ -4348,9 +4352,11 @@
           "back/app/process/resource_facade.py",
           "back/app/process/resource_previews.py",
           "back/app/process/retention.py",
+          "back/app/process/retry_planning.py",
           "back/app/process/run_data.py",
           "back/app/process/run_observation.py",
           "back/app/process/run_resources.py",
+          "back/app/process/signal_dispatch.py",
           "back/app/process/wait_events.py",
           "back/app/process/workers.py"
         ],
@@ -4368,6 +4374,7 @@
       },
       {
         "files": [
+          "back/app/process/activity_controls.py",
           "back/app/process/fake_engine.py",
           "back/app/process/mcp.py",
           "back/app/process/process_service.py",
@@ -4420,16 +4427,19 @@
           "back/app/process/dataset_usage.py",
           "back/app/process/events.py",
           "back/app/process/facade.py",
+          "back/app/process/input_preparation.py",
           "back/app/process/native_access.py",
           "back/app/process/native_actors.py",
           "back/app/process/native_definitions.py",
-          "back/app/process/process_service.py"
+          "back/app/process/process_service.py",
+          "back/app/process/run_observation.py"
         ],
         "source": "app.process",
         "target": "core.user"
       },
       {
         "files": [
+          "back/app/process/bpmn.py",
           "back/app/process/input_editing.py",
           "back/app/process/native_router.py",
           "back/app/process/process_service.py",
@@ -8955,7 +8965,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "chat_choice_resolve",
-        "line": 937,
+        "line": 938,
         "module": "app.conversation",
         "name": "chat_choice_resolve",
         "namespace": "chat"
@@ -8963,7 +8973,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "chat_repository_show",
-        "line": 128,
+        "line": 129,
         "module": "app.conversation",
         "name": "chat_repository_show",
         "namespace": "chat"
@@ -8971,7 +8981,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "chat_round_get",
-        "line": 253,
+        "line": 254,
         "module": "app.conversation",
         "name": "chat_round_get",
         "namespace": "chat"
@@ -9163,7 +9173,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "document_show",
-        "line": 113,
+        "line": 114,
         "module": "app.conversation",
         "name": "document_show",
         "namespace": "document"
@@ -10139,7 +10149,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_activity_complete",
-        "line": 90,
+        "line": 92,
         "module": "app.process",
         "name": "process_activity_complete",
         "namespace": "process"
@@ -10147,7 +10157,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_activity_question",
-        "line": 105,
+        "line": 107,
         "module": "app.process",
         "name": "process_activity_question",
         "namespace": "process"
@@ -10155,7 +10165,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_analyze_run",
-        "line": 614,
+        "line": 627,
         "module": "app.process",
         "name": "process_admin_analyze_run",
         "namespace": "process"
@@ -10163,7 +10173,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_cancel_run",
-        "line": 586,
+        "line": 599,
         "module": "app.process",
         "name": "process_admin_cancel_run",
         "namespace": "process"
@@ -10171,7 +10181,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_create",
-        "line": 377,
+        "line": 386,
         "module": "app.process",
         "name": "process_admin_create",
         "namespace": "process"
@@ -10179,7 +10189,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_delete",
-        "line": 460,
+        "line": 469,
         "module": "app.process",
         "name": "process_admin_delete",
         "namespace": "process"
@@ -10187,7 +10197,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_delete_run",
-        "line": 628,
+        "line": 641,
         "module": "app.process",
         "name": "process_admin_delete_run",
         "namespace": "process"
@@ -10195,7 +10205,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_engines",
-        "line": 289,
+        "line": 298,
         "module": "app.process",
         "name": "process_admin_engines",
         "namespace": "process"
@@ -10203,7 +10213,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_get",
-        "line": 357,
+        "line": 366,
         "module": "app.process",
         "name": "process_admin_get",
         "namespace": "process"
@@ -10211,7 +10221,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_get_run",
-        "line": 552,
+        "line": 565,
         "module": "app.process",
         "name": "process_admin_get_run",
         "namespace": "process"
@@ -10219,7 +10229,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_list",
-        "line": 326,
+        "line": 335,
         "module": "app.process",
         "name": "process_admin_list",
         "namespace": "process"
@@ -10227,7 +10237,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_list_runs",
-        "line": 521,
+        "line": 534,
         "module": "app.process",
         "name": "process_admin_list_runs",
         "namespace": "process"
@@ -10235,7 +10245,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_refresh_run",
-        "line": 572,
+        "line": 585,
         "module": "app.process",
         "name": "process_admin_refresh_run",
         "namespace": "process"
@@ -10243,7 +10253,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_retry_run",
-        "line": 600,
+        "line": 613,
         "module": "app.process",
         "name": "process_admin_retry_run",
         "namespace": "process"
@@ -10251,7 +10261,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_start",
-        "line": 482,
+        "line": 491,
         "module": "app.process",
         "name": "process_admin_start",
         "namespace": "process"
@@ -10259,7 +10269,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_sync",
-        "line": 309,
+        "line": 318,
         "module": "app.process",
         "name": "process_admin_sync",
         "namespace": "process"
@@ -10267,7 +10277,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_update",
-        "line": 408,
+        "line": 417,
         "module": "app.process",
         "name": "process_admin_update",
         "namespace": "process"
@@ -10275,7 +10285,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_analyze_run",
-        "line": 275,
+        "line": 284,
         "module": "app.process",
         "name": "process_analyze_run",
         "namespace": "process"
@@ -10283,7 +10293,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_archive",
-        "line": 151,
+        "line": 157,
         "module": "app.process",
         "name": "process_archive",
         "namespace": "process"
@@ -10291,7 +10301,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_create",
-        "line": 113,
+        "line": 115,
         "module": "app.process",
         "name": "process_create",
         "namespace": "process"
@@ -10299,7 +10309,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_history",
-        "line": 137,
+        "line": 143,
         "module": "app.process",
         "name": "process_history",
         "namespace": "process"
@@ -10307,7 +10317,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_pending",
-        "line": 996,
+        "line": 997,
         "module": "app.conversation",
         "name": "process_pending",
         "namespace": "process"
@@ -10315,7 +10325,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_prepare",
-        "line": 1084,
+        "line": 1087,
         "module": "app.conversation",
         "name": "process_prepare",
         "namespace": "process"
@@ -10323,7 +10333,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_respond",
-        "line": 987,
+        "line": 988,
         "module": "app.conversation",
         "name": "process_respond",
         "namespace": "process"
@@ -10331,7 +10341,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_restore",
-        "line": 145,
+        "line": 151,
         "module": "app.process",
         "name": "process_restore",
         "namespace": "process"
@@ -10339,7 +10349,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_cancel",
-        "line": 195,
+        "line": 201,
         "module": "app.process",
         "name": "process_run_cancel",
         "namespace": "process"
@@ -10347,7 +10357,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_children",
-        "line": 166,
+        "line": 172,
         "module": "app.process",
         "name": "process_run_children",
         "namespace": "process"
@@ -10355,7 +10365,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_control",
-        "line": 186,
+        "line": 192,
         "module": "app.process",
         "name": "process_run_control",
         "namespace": "process"
@@ -10363,7 +10373,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_metrics",
-        "line": 180,
+        "line": 186,
         "module": "app.process",
         "name": "process_run_metrics",
         "namespace": "process"
@@ -10371,7 +10381,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_occurrence",
-        "line": 174,
+        "line": 180,
         "module": "app.process",
         "name": "process_run_occurrence",
         "namespace": "process"
@@ -10379,7 +10389,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_retry",
-        "line": 212,
+        "line": 218,
         "module": "app.process",
         "name": "process_run_retry",
         "namespace": "process"
@@ -10387,7 +10397,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_signal",
-        "line": 203,
+        "line": 209,
         "module": "app.process",
         "name": "process_run_signal",
         "namespace": "process"
@@ -10395,7 +10405,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_share",
-        "line": 157,
+        "line": 163,
         "module": "app.process",
         "name": "process_share",
         "namespace": "process"
@@ -10403,7 +10413,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_start",
-        "line": 237,
+        "line": 242,
         "module": "app.process",
         "name": "process_start",
         "namespace": "process"
@@ -10411,7 +10421,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_start_conversation",
-        "line": 1112,
+        "line": 1120,
         "module": "app.conversation",
         "name": "process_start_conversation",
         "namespace": "process"
@@ -10419,7 +10429,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_update",
-        "line": 122,
+        "line": 124,
         "module": "app.process",
         "name": "process_update",
         "namespace": "process"
@@ -10427,7 +10437,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_validate",
-        "line": 130,
+        "line": 134,
         "module": "app.process",
         "name": "process_validate",
         "namespace": "process"
@@ -10691,7 +10701,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "task_cancel",
-        "line": 1069,
+        "line": 1070,
         "module": "app.conversation",
         "name": "task_cancel",
         "namespace": "task"
@@ -10699,7 +10709,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "task_get",
-        "line": 915,
+        "line": 916,
         "module": "app.conversation",
         "name": "task_get",
         "namespace": "task"
@@ -10707,7 +10717,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "task_list",
-        "line": 870,
+        "line": 871,
         "module": "app.conversation",
         "name": "task_list",
         "namespace": "task"
@@ -10715,7 +10725,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "task_pause",
-        "line": 1026,
+        "line": 1027,
         "module": "app.conversation",
         "name": "task_pause",
         "namespace": "task"
@@ -10723,7 +10733,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "task_resume",
-        "line": 1044,
+        "line": 1045,
         "module": "app.conversation",
         "name": "task_resume",
         "namespace": "task"
@@ -10731,7 +10741,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "task_run",
-        "line": 593,
+        "line": 594,
         "module": "app.conversation",
         "name": "task_run",
         "namespace": "task"
@@ -12130,7 +12140,7 @@
           "users.id"
         ],
         "history_mixin": true,
-        "line": 14,
+        "line": 24,
         "module": "app.lab",
         "table": "lab_process_campaigns"
       },
@@ -12142,9 +12152,21 @@
           "process_runs.id"
         ],
         "history_mixin": true,
-        "line": 34,
+        "line": 45,
         "module": "app.lab",
         "table": "lab_process_cases"
+      },
+      {
+        "class_name": "LabProcessTest",
+        "file": "back/app/lab/process_evaluation_models.py",
+        "foreign_keys": [
+          "documents.id",
+          "process_definitions.id"
+        ],
+        "history_mixin": false,
+        "line": 14,
+        "module": "app.lab",
+        "table": "lab_process_tests"
       },
       {
         "class_name": "LabTaskDiagnosis",
@@ -12817,7 +12839,7 @@
           "users.id"
         ],
         "history_mixin": false,
-        "line": 74,
+        "line": 76,
         "module": "app.process",
         "table": "process_definition_grants"
       },
@@ -12829,7 +12851,7 @@
           "process_definitions.id"
         ],
         "history_mixin": false,
-        "line": 89,
+        "line": 96,
         "module": "app.process",
         "table": "process_definition_revisions"
       },
@@ -12843,9 +12865,21 @@
           "users.id"
         ],
         "history_mixin": true,
-        "line": 29,
+        "line": 31,
         "module": "app.process",
         "table": "process_definitions"
+      },
+      {
+        "class_name": "ProcessMessageDispatch",
+        "file": "back/app/process/models.py",
+        "foreign_keys": [
+          "process_node_runs.id",
+          "process_runs.id"
+        ],
+        "history_mixin": false,
+        "line": 312,
+        "module": "app.process",
+        "table": "process_message_dispatches"
       },
       {
         "class_name": "ProcessNodeAttempt",
@@ -12856,7 +12890,7 @@
           "tasks.id"
         ],
         "history_mixin": false,
-        "line": 263,
+        "line": 376,
         "module": "app.process",
         "table": "process_node_attempts"
       },
@@ -12867,9 +12901,20 @@
           "process_runs.id"
         ],
         "history_mixin": false,
-        "line": 246,
+        "line": 276,
         "module": "app.process",
         "table": "process_node_runs"
+      },
+      {
+        "class_name": "ProcessParallelStartGroup",
+        "file": "back/app/process/models.py",
+        "foreign_keys": [
+          "process_definitions.id"
+        ],
+        "history_mixin": false,
+        "line": 114,
+        "module": "app.process",
+        "table": "process_parallel_start_groups"
       },
       {
         "class_name": "ProcessRunEvent",
@@ -12878,7 +12923,7 @@
           "process_runs.id"
         ],
         "history_mixin": false,
-        "line": 203,
+        "line": 233,
         "module": "app.process",
         "table": "process_run_events"
       },
@@ -12890,7 +12935,7 @@
           "process_runs.id"
         ],
         "history_mixin": true,
-        "line": 187,
+        "line": 217,
         "module": "app.process",
         "table": "process_run_files"
       },
@@ -12906,9 +12951,33 @@
           "users.id"
         ],
         "history_mixin": true,
-        "line": 100,
+        "line": 130,
         "module": "app.process",
         "table": "process_runs"
+      },
+      {
+        "class_name": "ProcessSignalDelivery",
+        "file": "back/app/process/models.py",
+        "foreign_keys": [
+          "process_node_runs.id"
+        ],
+        "history_mixin": false,
+        "line": 335,
+        "module": "app.process",
+        "table": "process_signal_deliveries"
+      },
+      {
+        "class_name": "ProcessSignalStartDelivery",
+        "file": "back/app/process/models.py",
+        "foreign_keys": [
+          "process_definitions.id",
+          "process_node_runs.id",
+          "process_runs.id"
+        ],
+        "history_mixin": false,
+        "line": 356,
+        "module": "app.process",
+        "table": "process_signal_start_deliveries"
       },
       {
         "class_name": "ProcessStartJob",
@@ -12917,9 +12986,21 @@
           "process_runs.id"
         ],
         "history_mixin": false,
-        "line": 225,
+        "line": 255,
         "module": "app.process",
         "table": "process_start_jobs"
+      },
+      {
+        "class_name": "ProcessVariableChange",
+        "file": "back/app/process/models.py",
+        "foreign_keys": [
+          "process_node_runs.id",
+          "process_runs.id"
+        ],
+        "history_mixin": false,
+        "line": 297,
+        "module": "app.process",
+        "table": "process_variable_changes"
       },
       {
         "class_name": "ResourceIndexContent",
@@ -16580,7 +16661,7 @@
         "declared_path": "/catalogue",
         "file": "back/app/process/router.py",
         "handler": "read_catalogue",
-        "line": 94,
+        "line": 104,
         "method": "GET",
         "module": "app.process"
       },
@@ -18011,7 +18092,7 @@
         "declared_path": "/definitions",
         "file": "back/app/process/router.py",
         "handler": "read_definitions",
-        "line": 156,
+        "line": 164,
         "method": "GET",
         "module": "app.process"
       },
@@ -18020,7 +18101,7 @@
         "declared_path": "/definitions",
         "file": "back/app/process/router.py",
         "handler": "create_definition",
-        "line": 170,
+        "line": 178,
         "method": "POST",
         "module": "app.process"
       },
@@ -18029,7 +18110,7 @@
         "declared_path": "/definitions/sync",
         "file": "back/app/process/router.py",
         "handler": "sync_definitions",
-        "line": 181,
+        "line": 189,
         "method": "POST",
         "module": "app.process"
       },
@@ -18038,7 +18119,7 @@
         "declared_path": "/definitions/{process_id}",
         "file": "back/app/process/router.py",
         "handler": "delete_definition",
-        "line": 215,
+        "line": 223,
         "method": "DELETE",
         "module": "app.process"
       },
@@ -18047,7 +18128,7 @@
         "declared_path": "/definitions/{process_id}",
         "file": "back/app/process/router.py",
         "handler": "read_definition",
-        "line": 193,
+        "line": 201,
         "method": "GET",
         "module": "app.process"
       },
@@ -18056,7 +18137,7 @@
         "declared_path": "/definitions/{process_id}",
         "file": "back/app/process/router.py",
         "handler": "update_definition",
-        "line": 199,
+        "line": 207,
         "method": "PUT",
         "module": "app.process"
       },
@@ -20108,8 +20189,17 @@
         "declared_path": "/internal/agents",
         "file": "back/app/process/native_router.py",
         "handler": "native_execution_agents",
-        "line": 161,
+        "line": 270,
         "method": "GET",
+        "module": "app.process"
+      },
+      {
+        "authorized": true,
+        "declared_path": "/internal/call-targets",
+        "file": "back/app/process/native_router.py",
+        "handler": "native_call_targets",
+        "line": 263,
+        "method": "POST",
         "module": "app.process"
       },
       {
@@ -20117,7 +20207,7 @@
         "declared_path": "/internal/decision-models",
         "file": "back/app/process/native_router.py",
         "handler": "native_decision_models",
-        "line": 120,
+        "line": 165,
         "method": "GET",
         "module": "app.process"
       },
@@ -20126,7 +20216,7 @@
         "declared_path": "/internal/definitions",
         "file": "back/app/process/native_router.py",
         "handler": "native_list_definitions",
-        "line": 168,
+        "line": 277,
         "method": "GET",
         "module": "app.process"
       },
@@ -20135,7 +20225,7 @@
         "declared_path": "/internal/definitions",
         "file": "back/app/process/native_router.py",
         "handler": "native_create_definition",
-        "line": 175,
+        "line": 284,
         "method": "POST",
         "module": "app.process"
       },
@@ -20144,7 +20234,7 @@
         "declared_path": "/internal/definitions/{code}",
         "file": "back/app/process/native_router.py",
         "handler": "native_read_definition",
-        "line": 189,
+        "line": 299,
         "method": "GET",
         "module": "app.process"
       },
@@ -20153,7 +20243,7 @@
         "declared_path": "/internal/definitions/{code}",
         "file": "back/app/process/native_router.py",
         "handler": "native_update_definition",
-        "line": 230,
+        "line": 354,
         "method": "PUT",
         "module": "app.process"
       },
@@ -20162,8 +20252,26 @@
         "declared_path": "/internal/definitions/{code}/archive",
         "file": "back/app/process/native_router.py",
         "handler": "native_archive_definition",
-        "line": 282,
+        "line": 408,
         "method": "POST",
+        "module": "app.process"
+      },
+      {
+        "authorized": true,
+        "declared_path": "/internal/definitions/{code}/collaborations",
+        "file": "back/app/process/native_router.py",
+        "handler": "native_read_collaborations",
+        "line": 306,
+        "method": "GET",
+        "module": "app.process"
+      },
+      {
+        "authorized": true,
+        "declared_path": "/internal/definitions/{code}/collaborations/{identity}",
+        "file": "back/app/process/native_router.py",
+        "handler": "native_update_collaboration",
+        "line": 313,
+        "method": "PATCH",
         "module": "app.process"
       },
       {
@@ -20171,7 +20279,7 @@
         "declared_path": "/internal/definitions/{code}/history",
         "file": "back/app/process/native_router.py",
         "handler": "native_definition_history",
-        "line": 238,
+        "line": 363,
         "method": "GET",
         "module": "app.process"
       },
@@ -20180,7 +20288,7 @@
         "declared_path": "/internal/definitions/{code}/history/{revision}",
         "file": "back/app/process/native_router.py",
         "handler": "native_delete_revision",
-        "line": 259,
+        "line": 385,
         "method": "DELETE",
         "module": "app.process"
       },
@@ -20189,7 +20297,7 @@
         "declared_path": "/internal/definitions/{code}/history/{revision}",
         "file": "back/app/process/native_router.py",
         "handler": "native_history_detail",
-        "line": 245,
+        "line": 370,
         "method": "GET",
         "module": "app.process"
       },
@@ -20198,7 +20306,7 @@
         "declared_path": "/internal/definitions/{code}/owner",
         "file": "back/app/process/native_router.py",
         "handler": "native_transfer_owner",
-        "line": 196,
+        "line": 320,
         "method": "PATCH",
         "module": "app.process"
       },
@@ -20207,7 +20315,7 @@
         "declared_path": "/internal/definitions/{code}/restore",
         "file": "back/app/process/native_router.py",
         "handler": "native_restore_definition",
-        "line": 252,
+        "line": 377,
         "method": "POST",
         "module": "app.process"
       },
@@ -20216,7 +20324,7 @@
         "declared_path": "/internal/definitions/{code}/runs",
         "file": "back/app/process/native_router.py",
         "handler": "native_launch",
-        "line": 289,
+        "line": 417,
         "method": "POST",
         "module": "app.process"
       },
@@ -20225,7 +20333,7 @@
         "declared_path": "/internal/definitions/{code}/sharing",
         "file": "back/app/process/native_router.py",
         "handler": "native_sharing",
-        "line": 266,
+        "line": 392,
         "method": "GET",
         "module": "app.process"
       },
@@ -20234,7 +20342,7 @@
         "declared_path": "/internal/definitions/{code}/sharing",
         "file": "back/app/process/native_router.py",
         "handler": "native_update_sharing",
-        "line": 274,
+        "line": 400,
         "method": "PUT",
         "module": "app.process"
       },
@@ -20243,7 +20351,7 @@
         "declared_path": "/internal/humans",
         "file": "back/app/process/native_router.py",
         "handler": "native_human_options",
-        "line": 111,
+        "line": 156,
         "method": "GET",
         "module": "app.process"
       },
@@ -20252,7 +20360,7 @@
         "declared_path": "/internal/llm-profiles",
         "file": "back/app/process/native_router.py",
         "handler": "native_llm_profiles",
-        "line": 127,
+        "line": 172,
         "method": "GET",
         "module": "app.process"
       },
@@ -20261,7 +20369,7 @@
         "declared_path": "/internal/owner-options",
         "file": "back/app/process/native_router.py",
         "handler": "native_owner_options",
-        "line": 144,
+        "line": 189,
         "method": "GET",
         "module": "app.process"
       },
@@ -20270,7 +20378,7 @@
         "declared_path": "/internal/resource-options",
         "file": "back/app/process/native_router.py",
         "handler": "native_resource_options",
-        "line": 217,
+        "line": 341,
         "method": "GET",
         "module": "app.process"
       },
@@ -20279,7 +20387,7 @@
         "declared_path": "/internal/resource-preview",
         "file": "back/app/process/native_router.py",
         "handler": "native_resource_preview",
-        "line": 204,
+        "line": 328,
         "method": "GET",
         "module": "app.process"
       },
@@ -20288,7 +20396,7 @@
         "declared_path": "/internal/runs",
         "file": "back/app/process/native_router.py",
         "handler": "native_run_list",
-        "line": 299,
+        "line": 429,
         "method": "GET",
         "module": "app.process"
       },
@@ -20297,7 +20405,7 @@
         "declared_path": "/internal/runs/{identity}",
         "file": "back/app/process/native_router.py",
         "handler": "native_inspect_run",
-        "line": 307,
+        "line": 437,
         "method": "GET",
         "module": "app.process"
       },
@@ -20306,7 +20414,7 @@
         "declared_path": "/internal/runs/{identity}/activities/{node_key}",
         "file": "back/app/process/native_router.py",
         "handler": "native_activity_occurrences",
-        "line": 425,
+        "line": 564,
         "method": "GET",
         "module": "app.process"
       },
@@ -20315,7 +20423,7 @@
         "declared_path": "/internal/runs/{identity}/cancel",
         "file": "back/app/process/native_router.py",
         "handler": "native_cancel",
-        "line": 462,
+        "line": 601,
         "method": "POST",
         "module": "app.process"
       },
@@ -20324,7 +20432,7 @@
         "declared_path": "/internal/runs/{identity}/children",
         "file": "back/app/process/native_router.py",
         "handler": "native_run_children",
-        "line": 433,
+        "line": 572,
         "method": "GET",
         "module": "app.process"
       },
@@ -20333,7 +20441,7 @@
         "declared_path": "/internal/runs/{identity}/control",
         "file": "back/app/process/native_router.py",
         "handler": "native_control",
-        "line": 447,
+        "line": 586,
         "method": "POST",
         "module": "app.process"
       },
@@ -20342,7 +20450,7 @@
         "declared_path": "/internal/runs/{identity}/events",
         "file": "back/app/process/native_router.py",
         "handler": "native_signal",
-        "line": 455,
+        "line": 594,
         "method": "POST",
         "module": "app.process"
       },
@@ -20351,7 +20459,7 @@
         "declared_path": "/internal/runs/{identity}/files/{file_id}",
         "file": "back/app/process/native_router.py",
         "handler": "native_run_file",
-        "line": 352,
+        "line": 482,
         "method": "GET",
         "module": "app.process"
       },
@@ -20360,7 +20468,7 @@
         "declared_path": "/internal/runs/{identity}/files/{file_id}",
         "file": "back/app/process/native_router.py",
         "handler": "native_rename_run_file",
-        "line": 344,
+        "line": 474,
         "method": "PATCH",
         "module": "app.process"
       },
@@ -20369,7 +20477,7 @@
         "declared_path": "/internal/runs/{identity}/inputs",
         "file": "back/app/process/native_router.py",
         "handler": "native_contribute_inputs",
-        "line": 326,
+        "line": 456,
         "method": "PATCH",
         "module": "app.process"
       },
@@ -20378,7 +20486,7 @@
         "declared_path": "/internal/runs/{identity}/inputs/provenance",
         "file": "back/app/process/native_router.py",
         "handler": "native_input_provenance",
-        "line": 377,
+        "line": 507,
         "method": "GET",
         "module": "app.process"
       },
@@ -20387,7 +20495,7 @@
         "declared_path": "/internal/runs/{identity}/inputs/{name}/file",
         "file": "back/app/process/native_router.py",
         "handler": "native_upload_input",
-        "line": 335,
+        "line": 465,
         "method": "POST",
         "module": "app.process"
       },
@@ -20396,7 +20504,7 @@
         "declared_path": "/internal/runs/{identity}/metrics",
         "file": "back/app/process/native_router.py",
         "handler": "native_metrics",
-        "line": 440,
+        "line": 579,
         "method": "GET",
         "module": "app.process"
       },
@@ -20405,7 +20513,7 @@
         "declared_path": "/internal/runs/{identity}/nodes/{node_identity}",
         "file": "back/app/process/native_router.py",
         "handler": "native_inspect_node",
-        "line": 319,
+        "line": 449,
         "method": "GET",
         "module": "app.process"
       },
@@ -20414,7 +20522,7 @@
         "declared_path": "/internal/runs/{identity}/retry",
         "file": "back/app/process/native_router.py",
         "handler": "native_retry",
-        "line": 471,
+        "line": 617,
         "method": "POST",
         "module": "app.process"
       },
@@ -20423,7 +20531,16 @@
         "declared_path": "/internal/runs/{identity}/variables/content",
         "file": "back/app/process/native_router.py",
         "handler": "native_variable_content",
-        "line": 404,
+        "line": 543,
+        "method": "GET",
+        "module": "app.process"
+      },
+      {
+        "authorized": true,
+        "declared_path": "/internal/runs/{identity}/variables/history",
+        "file": "back/app/process/native_router.py",
+        "handler": "native_variable_history",
+        "line": 520,
         "method": "GET",
         "module": "app.process"
       },
@@ -20432,7 +20549,7 @@
         "declared_path": "/internal/runs/{identity}/variables/resource",
         "file": "back/app/process/native_router.py",
         "handler": "native_variable_resource",
-        "line": 365,
+        "line": 495,
         "method": "GET",
         "module": "app.process"
       },
@@ -20441,7 +20558,7 @@
         "declared_path": "/internal/runs/{identity}/variables/thumbnail",
         "file": "back/app/process/native_router.py",
         "handler": "native_variable_thumbnail",
-        "line": 390,
+        "line": 529,
         "method": "GET",
         "module": "app.process"
       },
@@ -20450,8 +20567,17 @@
         "declared_path": "/internal/sharing-options",
         "file": "back/app/process/native_router.py",
         "handler": "native_sharing_options",
-        "line": 133,
+        "line": 178,
         "method": "GET",
+        "module": "app.process"
+      },
+      {
+        "authorized": true,
+        "declared_path": "/internal/simulate",
+        "file": "back/app/process/native_router.py",
+        "handler": "native_simulate_definition",
+        "line": 237,
+        "method": "POST",
         "module": "app.process"
       },
       {
@@ -20459,7 +20585,7 @@
         "declared_path": "/internal/validate",
         "file": "back/app/process/native_router.py",
         "handler": "native_validate_definition",
-        "line": 153,
+        "line": 198,
         "method": "POST",
         "module": "app.process"
       },
@@ -21494,7 +21620,7 @@
         "declared_path": "/metrics",
         "file": "back/app/process/router.py",
         "handler": "read_metrics",
-        "line": 470,
+        "line": 481,
         "method": "GET",
         "module": "app.process"
       },
@@ -21557,7 +21683,7 @@
         "declared_path": "/operations",
         "file": "back/app/process/router.py",
         "handler": "read_process_operations",
-        "line": 145,
+        "line": 155,
         "method": "GET",
         "module": "app.process"
       },
@@ -21701,7 +21827,7 @@
         "declared_path": "/process-campaigns",
         "file": "back/app/lab/process_evaluation_router.py",
         "handler": "lab_process_campaign_start",
-        "line": 85,
+        "line": 120,
         "method": "POST",
         "module": "app.lab"
       },
@@ -21710,7 +21836,7 @@
         "declared_path": "/process-campaigns/datasets",
         "file": "back/app/lab/process_evaluation_router.py",
         "handler": "lab_process_dataset_create",
-        "line": 65,
+        "line": 72,
         "method": "POST",
         "module": "app.lab"
       },
@@ -21719,7 +21845,34 @@
         "declared_path": "/process-campaigns/datasets/generate",
         "file": "back/app/lab/process_evaluation_router.py",
         "handler": "lab_process_dataset_generate",
-        "line": 74,
+        "line": 81,
+        "method": "POST",
+        "module": "app.lab"
+      },
+      {
+        "authorized": true,
+        "declared_path": "/process-campaigns/datasets/{identity}",
+        "file": "back/app/lab/process_evaluation_router.py",
+        "handler": "lab_process_dataset_read",
+        "line": 92,
+        "method": "GET",
+        "module": "app.lab"
+      },
+      {
+        "authorized": true,
+        "declared_path": "/process-campaigns/tests",
+        "file": "back/app/lab/process_evaluation_router.py",
+        "handler": "lab_process_editor_tests",
+        "line": 101,
+        "method": "GET",
+        "module": "app.lab"
+      },
+      {
+        "authorized": true,
+        "declared_path": "/process-campaigns/tests",
+        "file": "back/app/lab/process_evaluation_router.py",
+        "handler": "lab_process_link_test",
+        "line": 111,
         "method": "POST",
         "module": "app.lab"
       },
@@ -21728,7 +21881,7 @@
         "declared_path": "/process-campaigns/{identity}",
         "file": "back/app/lab/process_evaluation_router.py",
         "handler": "lab_process_campaign_get",
-        "line": 95,
+        "line": 130,
         "method": "GET",
         "module": "app.lab"
       },
@@ -21737,7 +21890,7 @@
         "declared_path": "/process-campaigns/{identity}/cancel",
         "file": "back/app/lab/process_evaluation_router.py",
         "handler": "lab_process_campaign_cancel",
-        "line": 104,
+        "line": 139,
         "method": "POST",
         "module": "app.lab"
       },
@@ -21836,7 +21989,7 @@
         "declared_path": "/retention/preview",
         "file": "back/app/process/router.py",
         "handler": "preview_retention",
-        "line": 110,
+        "line": 120,
         "method": "GET",
         "module": "app.process"
       },
@@ -21845,7 +21998,7 @@
         "declared_path": "/runs",
         "file": "back/app/process/router.py",
         "handler": "read_runs",
-        "line": 275,
+        "line": 286,
         "method": "GET",
         "module": "app.process"
       },
@@ -21854,7 +22007,7 @@
         "declared_path": "/runs",
         "file": "back/app/process/router.py",
         "handler": "create_run",
-        "line": 229,
+        "line": 237,
         "method": "POST",
         "module": "app.process"
       },
@@ -21863,7 +22016,7 @@
         "declared_path": "/runs/{run_id}",
         "file": "back/app/process/router.py",
         "handler": "delete_run",
-        "line": 330,
+        "line": 341,
         "method": "DELETE",
         "module": "app.process"
       },
@@ -21872,7 +22025,7 @@
         "declared_path": "/runs/{run_id}",
         "file": "back/app/process/router.py",
         "handler": "read_run",
-        "line": 320,
+        "line": 331,
         "method": "GET",
         "module": "app.process"
       },
@@ -21881,7 +22034,7 @@
         "declared_path": "/runs/{run_id}/analyze",
         "file": "back/app/process/router.py",
         "handler": "analyze_run",
-        "line": 357,
+        "line": 368,
         "method": "POST",
         "module": "app.process"
       },
@@ -21890,7 +22043,7 @@
         "declared_path": "/runs/{run_id}/cancel",
         "file": "back/app/process/router.py",
         "handler": "cancel_run",
-        "line": 367,
+        "line": 378,
         "method": "POST",
         "module": "app.process"
       },
@@ -21899,7 +22052,7 @@
         "declared_path": "/runs/{run_id}/events",
         "file": "back/app/process/router.py",
         "handler": "receive_event",
-        "line": 400,
+        "line": 411,
         "method": "POST",
         "module": "app.process"
       },
@@ -21908,7 +22061,7 @@
         "declared_path": "/runs/{run_id}/export",
         "file": "back/app/process/router.py",
         "handler": "export_process_run",
-        "line": 117,
+        "line": 127,
         "method": "GET",
         "module": "app.process"
       },
@@ -21917,7 +22070,7 @@
         "declared_path": "/runs/{run_id}/files/{file_id}",
         "file": "back/app/process/router.py",
         "handler": "download_run_file",
-        "line": 414,
+        "line": 425,
         "method": "GET",
         "module": "app.process"
       },
@@ -21926,7 +22079,7 @@
         "declared_path": "/runs/{run_id}/refresh",
         "file": "back/app/process/router.py",
         "handler": "refresh_run",
-        "line": 342,
+        "line": 353,
         "method": "POST",
         "module": "app.process"
       },
@@ -21935,7 +22088,7 @@
         "declared_path": "/runs/{run_id}/retry",
         "file": "back/app/process/router.py",
         "handler": "retry_run",
-        "line": 380,
+        "line": 391,
         "method": "POST",
         "module": "app.process"
       },
@@ -21989,7 +22142,7 @@
         "declared_path": "/services",
         "file": "back/app/process/router.py",
         "handler": "read_process_tools",
-        "line": 130,
+        "line": 140,
         "method": "GET",
         "module": "app.process"
       },
@@ -22097,7 +22250,7 @@
         "declared_path": "/services/{service_code}/health",
         "file": "back/app/process/router.py",
         "handler": "read_process_tool_health",
-        "line": 136,
+        "line": 146,
         "method": "GET",
         "module": "app.process"
       },
@@ -23096,7 +23249,7 @@
         "declared_path": "/workflows/{workflow_id}/runs/{engine_run_id}/sync",
         "file": "back/app/process/router.py",
         "handler": "sync_engine_run",
-        "line": 254,
+        "line": 265,
         "method": "POST",
         "module": "app.process"
       },
@@ -24672,10 +24825,8 @@
           "front/app/process/components/ExternalProcessEditor.vue",
           "front/app/process/components/NativeProcessEditor.vue",
           "front/app/process/components/ProcessAgentSelect.vue",
-          "front/app/process/components/ProcessLaneHeader.vue",
           "front/app/process/components/ProcessRunsPanel.vue",
           "front/app/process/components/ProcessSharingDraft.vue",
-          "front/app/process/pages/index.vue",
           "front/app/process/services/processService.ts"
         ],
         "source": "app/process",
@@ -24722,6 +24873,7 @@
           "front/app/process/components/NativeActivityDetails.vue",
           "front/app/process/components/NativeProcessEditor.vue",
           "front/app/process/components/NativeRunPanel.vue",
+          "front/app/process/components/ProcessSimulationFixtures.vue",
           "front/app/process/navigation.ts",
           "front/app/process/pages/index.vue"
         ],
@@ -24748,20 +24900,27 @@
           "front/app/process/components/NativeRunDialog.vue",
           "front/app/process/components/NativeRunPanel.vue",
           "front/app/process/components/NativeRunsTable.vue",
+          "front/app/process/components/ProcessActors.vue",
+          "front/app/process/components/ProcessCompletionRulesDialog.vue",
           "front/app/process/components/ProcessInputEditor.vue",
           "front/app/process/components/ProcessPreview.vue",
+          "front/app/process/components/ProcessRegressionDialog.vue",
           "front/app/process/components/ProcessRunDetailContent.vue",
           "front/app/process/components/ProcessRunStatusBadge.vue",
           "front/app/process/components/ProcessRunVariables.vue",
           "front/app/process/components/ProcessRunsPanel.vue",
+          "front/app/process/components/ProcessSettingsDialog.vue",
           "front/app/process/components/ProcessSharingDraft.vue",
+          "front/app/process/components/ProcessSimulationDialog.vue",
           "front/app/process/components/ProcessThumbnail.vue",
           "front/app/process/components/ProcessVariableDeclarations.vue",
+          "front/app/process/components/ProcessVariableHistory.vue",
           "front/app/process/composables/useProcessRunHistory.ts",
           "front/app/process/contracts.ts",
           "front/app/process/index.ts",
           "front/app/process/pages/index.vue",
-          "front/app/process/richContent.ts"
+          "front/app/process/richContent.ts",
+          "front/app/process/services/nativeProcessService.ts"
         ],
         "source": "app/process",
         "target": "core/util"

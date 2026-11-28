@@ -12,7 +12,7 @@ from .human_directory import ProcessHumanRequest, deliver_process_human_request,
 from .models import ProcessNodeAttempt, ProcessNodeRun, ProcessRun
 from .native_engine import local_graph
 from .process_service import TERMINAL_STATUSES
-from .bpmn import decision_activity, activity_variables
+from .bpmn import decision_activity, human_activity_variables
 
 
 async def deliver_human_requests() -> int:
@@ -43,8 +43,9 @@ async def deliver_human_requests() -> int:
             agent_id=run.launcher_agent_id,
             user_id=occurrence.context["human_user_id"], title=occurrence.context["human_title"],
             instructions=question["question"] if question.get("status") == "pending" else
-                str(occurrence.context.get("human_question_text", node.config.get("prompt", ""))), input=attempt.input,
-            outputs=question["outputs"] if question.get("status") == "pending" else [item.model_dump(mode="json") for item in activity_variables(graph, node)] if graph.typed else None,
+                str(occurrence.context.get("human_question_text", node.human_instructions)), input={} if node.direct_call else attempt.input,
+            outputs=question["outputs"] if question.get("status") == "pending" else [item.model_dump(mode="json")
+                for item in human_activity_variables(graph, node)] if graph.typed else None,
             files=occurrence.context.get("input_files", []), decision=original.kind == "if" and not question,
             partial=graph.typed and question.get("status") != "pending",
             question_id=UUID(question["id"]) if question.get("status") == "pending" else None))
@@ -53,10 +54,12 @@ async def deliver_human_requests() -> int:
     await get_db().commit()
     for request in requests:
         try:
-            await deliver_process_human_request(request)
+            receipt = await deliver_process_human_request(request)
         except Exception:
             await get_db().rollback()
             logger.warning("Messaging delivery deferred for process human activity {}", request.attempt_id)
+            continue
+        if receipt is None:
             continue
         attempt = await get_db().get(ProcessNodeAttempt, request.attempt_id)
         occurrence = await get_db().scalar(select(ProcessNodeRun).where(
@@ -64,7 +67,9 @@ async def deliver_human_requests() -> int:
             .execution_options(populate_existing=True)) if attempt else None
         if occurrence is not None and (request.question_id is None or
                 occurrence.context.get("activity_question", {}).get("id") == str(request.question_id)):
-            occurrence.context = {**occurrence.context, "human_request_sent": str(request.attempt_id)}
+            occurrence.context = {**occurrence.context, "human_request_sent": str(request.attempt_id), "human_request_delivery": {
+                "sent_at": datetime.now(timezone.utc).isoformat(), "room_id": str(receipt.room_id) if receipt.room_id else None,
+            }}
             await get_db().commit()
     await withdraw_finished_requests()
     return len(requests)
@@ -78,6 +83,7 @@ async def withdraw_finished_requests() -> None:
             ProcessNodeRun.context["human_request_closed"].as_string().is_(None),
             ((ProcessNodeAttempt.status != "human_waiting") &
                 (ProcessNodeRun.context["activity_question"]["status"].as_string().is_distinct_from("pending")))
+                | ProcessNodeRun.status.in_(("cancelling", "cancelled"))
                 | ProcessRun.status.in_(TERMINAL_STATUSES)
                 | ProcessRun.engine_metadata["native"]["cancel_requested"].as_boolean().is_(True),
         ).order_by(ProcessNodeAttempt.created_at, ProcessNodeAttempt.id).limit(20))).all()

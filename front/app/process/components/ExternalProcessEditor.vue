@@ -172,7 +172,10 @@ function removeDefinition(): void {
   if (!canAdmin.value || props.id === undefined || saving.value) return
   const id = props.id, token = generation
   confirmation?.hide()
-  confirmation = showConfirmationDialog({ title: t('common.confirm'), message: t('processes.confirmDelete'), cancel: true }).onOk(async () => {
+  confirmation = showConfirmationDialog({
+    title: t('common.confirm'), message: t('processes.confirmDelete'), ok: { color: 'negative' },
+    cancel: { label: t('processes.closeWindow'), color: 'primary', outline: false },
+  }).onOk(async () => {
     if (!canAdmin.value || token !== generation) return
     saving.value = true
     try {

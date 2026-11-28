@@ -115,9 +115,10 @@ async def test_dossier_reuses_known_values_collects_documents_and_launches_once_
         Variable(name="confirmed", type="bool", nullable=False, default={"type": "bool", "value": False})]
     definition = await workflow(owner, variables)
     expected = {"portrait": portrait.uri, "permit": permit.uri, "age": 0, "first_name": "Synthetic",
-        "last_name": "Example", "birth_date": "2000-02-29", "confirmed": False}
+        "last_name": "Example", "birth_date": "2000-02-29", "confirmed": False, "new_requirement": "S-42"}
     requests = inference(monkeypatch, [assessment({"age": 0, "first_name": "Synthetic"}, question="Please provide permit, last name and birth date."),
-        assessment({"permit": permit.uri, "last_name": "Example", "birth_date": "2000-02-29"}, question="")],
+        assessment({"permit": permit.uri, "last_name": "Example", "birth_date": "2000-02-29"}, question=""),
+        assessment({"new_requirement": "S-42"}, question="")],
         [[{"workflow_id": definition.code, "input": expected}]])
     first, room = await human_turn(db, owner, "Launch my synthetic dossier. My first name is Synthetic and age is 0.", user, files=[portrait.uri])
     result = await process_start_conversation(context(first), workflow_id=definition.code, input={"portrait": portrait.uri})
@@ -137,7 +138,7 @@ async def test_dossier_reuses_known_values_collects_documents_and_launches_once_
     from app.process.native_runs import control_run
     with pytest.raises(ValueError, match="awaits its selected inputs"):
         await control_run(waiting.id, owner.id, "resume")
-    # Editing the definition cannot change inputs already frozen on the waiting run.
+    # Existing answers remain useful when a new revision adds a required input.
     from app.process.native_definitions import read, update
     saved = await read(definition.code, owner.id)
     edited = Workflow.model_validate(saved["graph"])
@@ -148,21 +149,25 @@ async def test_dossier_reuses_known_values_collects_documents_and_launches_once_
     second, _ = await human_turn(db, owner, "My last name is Example, born 2000-02-29. Here is the permit.", user, room=room, files=[permit.uri])
     pending = await pending_process_preparations(second)
     assert len(pending) == 1 and pending[0]["kind"] == "process_input_preparation"
-    ready = await process_prepare(context(second), workflow_id=definition.code)
-    assert ready["status"] == "ready" and not ready["missing"]
-    launched = await process_start_conversation(context(second), workflow_id=definition.code)
+    more = await process_prepare(context(second), workflow_id=definition.code)
+    assert more["status"] == "collecting" and more["missing"] == ["new_requirement"]
+    assert more["input"]["permit"]["value"] == permit.uri and more["input"]["portrait"]["value"] == portrait.uri
+    assert await db.scalar(select(func.count()).select_from(ProcessStartJob)) == 0
+    third, _ = await human_turn(db, owner, "The new reference is S-42.", user, room=room)
+    launched = await process_start_conversation(context(third), workflow_id=definition.code)
     assert launched["started"] is True and launched["run_id"] == result["run_id"]
     assert await db.scalar(select(func.count()).select_from(ProcessStartJob)) == 1
-    replay = await process_start_conversation(context(replace(second, attempt=2)), workflow_id=definition.code)
+    replay = await process_start_conversation(context(replace(third, attempt=2)), workflow_id=definition.code)
     assert replay["created"] is False and replay["run_id"] == launched["run_id"]
-    assert not (await process_start_conversation(context(second), workflow_id=definition.code, input=expected))["created"]
+    assert not (await process_start_conversation(context(third), workflow_id=definition.code, input=expected))["created"]
     assert await db.scalar(select(func.count()).select_from(ProcessRun)) == 1
-    assert len(requests) == 3 and "original_request" in requests[-1]["messages"]
+    assert len(requests) == 4 and "original_request" in requests[-1]["messages"]
     await process_service.process_start_jobs(engine_code="galaris")
     from uuid import UUID
     run = await finish_run(db, UUID(launched["run_id"]))
     assert run.status == "success" and run.output["permit"]["value"] == permit.uri
-    assert await pending_process_preparations(second) == ()
+    assert run.launch_snapshot["definition"]["revision"] == 2
+    assert await pending_process_preparations(third) == ()
 
 
 @pytest.mark.asyncio

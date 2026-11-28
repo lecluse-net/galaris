@@ -46,6 +46,36 @@ async def require_run(identity: UUID, actor: int | AgentManagementScope, *, cont
     return run
 
 
+async def variable_history(identity: UUID, actor: int | AgentManagementScope, name: str, *,
+                           before: int | None, page_size: int) -> dict[str, Any]:
+    from .models import ProcessVariableChange
+
+    run = await require_run(identity, actor)
+    graph: dict[str, Any] = run.launch_snapshot.get("definition", {}).get("graph", {})
+    if not any(variable.get("name") == name for variable in graph.get("variables", [])):
+        raise LookupError("Process variable not found")
+    statement = select(ProcessVariableChange, ProcessNodeRun.node_key, ProcessNodeRun.context["body_path"],
+        ProcessNodeRun.context["scope_iteration"], ProcessNodeRun.context["foreach_index"], ProcessNodeRun.context["loop"]["index"]
+    ).outerjoin(ProcessNodeRun, ProcessNodeRun.id == ProcessVariableChange.occurrence_id).where(
+        ProcessVariableChange.run_id == identity, ProcessVariableChange.name == name)
+    if before is not None:
+        statement = statement.where(ProcessVariableChange.id < before)
+    rows = (await get_db().execute(statement.order_by(ProcessVariableChange.id.desc()).limit(page_size + 1))).all()
+    items: list[dict[str, Any]] = []
+    empty_scope: dict[str, Any] = {}
+    for change, key, raw_path, scope_iteration, foreach_index, loop_index in rows[:page_size]:
+        path: list[str] = raw_path or []
+        scope = graph
+        for parent in path:
+            scope = next((node.get("body") or empty_scope for node in scope.get("nodes", []) if node.get("id") == parent), empty_scope)
+        title = next((node.get("title") or key for node in scope.get("nodes", []) if node.get("id") == key), key)
+        iteration = next((value for value in (scope_iteration, foreach_index, loop_index) if isinstance(value, int)), None)
+        items.append({"id": change.id, "origin": change.origin, "at": change.at, "previous": change.previous,
+            "value": change.value, "node_key": key, "title": title, "body_path": path, "iteration": iteration,
+            "occurrence_id": change.occurrence_id})
+    return {"items": items, "before": rows[page_size - 1][0].id if len(rows) > page_size else None}
+
+
 async def control_run(identity: UUID, actor: int | AgentManagementScope,
                       action: Literal["pause", "resume", "step", "breakpoints"], nodes: list[str] | None = None,
                       *, command_key: UUID | None = None, expected_revision: int | None = None) -> dict[str, Any]:
@@ -110,11 +140,11 @@ def _occurrence_payload(node: ProcessNodeRun) -> dict[str, Any]:
     return {"id": str(node.id), "node_key": node.node_key, "status": node.status,
         "started_at": node.started_at.isoformat() if node.started_at else None,
         "finished_at": node.finished_at.isoformat() if node.finished_at else None, "output": node.output,
-        "body_path": node.context.get("body_path", []), "iteration": node.context.get("loop", {}).get("index")}
+        "body_path": node.context.get("body_path", []), "iteration": node.context.get("loop", {}).get("index", node.context.get("foreach_index"))}
 
 
 async def inspect_run(identity: UUID, actor: int | AgentManagementScope, *, page: int = 1, page_size: int = 50,
-                      after_event: int = 0) -> dict[str, Any]:
+                      after_event: int = 0, viewer_user_id: int | None = None) -> dict[str, Any]:
     run = await require_run(identity, actor)
     nodes = list(await get_db().scalars(select(ProcessNodeRun).where(ProcessNodeRun.run_id == identity)
         .order_by(ProcessNodeRun.admission_order, ProcessNodeRun.id).offset((page - 1) * page_size).limit(page_size)))
@@ -129,19 +159,32 @@ async def inspect_run(identity: UUID, actor: int | AgentManagementScope, *, page
         can_control = True
     latest = select(ProcessNodeRun.node_key, ProcessNodeRun.status,
         func.row_number().over(partition_by=ProcessNodeRun.node_key, order_by=(ProcessNodeRun.admission_order.desc(), ProcessNodeRun.id.desc())).label("rank")
-    ).where(ProcessNodeRun.run_id == identity).subquery()
+    ).where(ProcessNodeRun.run_id == identity, ~ProcessNodeRun.context.has_key("multi_instance_child")).subquery()
     statuses = {str(key): str(status) for key, status in (await get_db().execute(select(latest.c.node_key, latest.c.status).where(latest.c.rank == 1))).all()}
     from .run_observation import observe_run
     visible_children = set(str(value) for value in await get_db().scalars(select(ProcessRun.id).where(
         ProcessRun.parent_run_id == identity, readable_run_clause(actor,
             administrative=await administrative_run_clause(actor)))))
-    operational = await observe_run(run, can_control=can_control, visible_children=visible_children)
+    operational = await observe_run(run, can_control=can_control, visible_children=visible_children,
+        viewer_user_id=viewer_user_id)
+    retry_options = None
+    if can_control and run.status in {"error", "cancelled"}:
+        from .retry_planning import retry_plan
+        repeated, checkpoint = await retry_plan(run, actor)
+        retry_options = {"repeated": repeated, "checkpoint": {"node": checkpoint.node_key, "revision": checkpoint.revision}
+            if checkpoint is not None else None}
     visible_parent = await get_db().scalar(select(ProcessRun.id).where(ProcessRun.id == run.parent_run_id,
         readable_run_clause(actor, administrative=await administrative_run_clause(actor)))) if run.parent_run_id else None
-    return {"id": str(run.id), "status": run.status, "graph": run.launch_snapshot.get("definition", {}).get("graph"),
+    from .bpmn import RELATIVE_ACTORS
+
+    graph: dict[str, Any] | None = run.launch_snapshot.get("definition", {}).get("graph")
+    if graph is not None and any(role["id"] in RELATIVE_ACTORS for role in graph.get("actors", [])):
+        graph = {**graph, "actors": [role for role in graph["actors"] if role["id"] not in RELATIVE_ACTORS]}
+    return {"id": str(run.id), "status": run.status, "graph": graph,
         "label": run.launch_snapshot.get("process_label", ""), "workflow_id": run.launch_snapshot.get("workflow_id"),
+        "start_event_id": run.launch_snapshot.get("start_event_id"),
         "operational": operational,
-        "can_control": can_control, "node_statuses": statuses,
+        "can_control": can_control, "node_statuses": statuses, "retry_options": retry_options,
         "definition_revision": run.launch_snapshot.get("definition", {}).get("revision"),
         "data": deepcopy(run.data), "data_revision": run.data_revision,
         "data_uri": f"galaris://processes/runs/{run.id}/data",

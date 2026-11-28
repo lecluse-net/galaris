@@ -62,6 +62,9 @@ When input_preparation is supplied by the server, its original_request is the or
 human launch request for this pending dossier. A current answer completing that same dossier
 may finish this authorized launch; it is not an answer to an already running Process.
 Respect cancellation, unrelated messages and launch_requested=false. Never switch workflow.
+For a process with alternative Start Events, keep the exact start_event_id requested by
+the human. Use Start Event titles or the actual prior run when the request refers to an
+entry. If the entry is ambiguous, leave the launch out of the plan.
 A single 'relaunch it' can refer unambiguously to a recent real run in the supplied history;
 the human need not repeat its title or parameter names. occurrence counts launches requested
 within this current message, not historical runs. One new relaunch is one invocation.
@@ -73,6 +76,7 @@ class ProcessLaunch(BaseModel):
     workflow_id: str = Field(min_length=1, max_length=255)
     input: dict[str, JsonValue] = Field(default_factory=dict)
     typed_values: bool = False
+    start_event_id: str | None = Field(default=None, min_length=1, max_length=255, exclude_if=lambda value: value is None)
 
 
 class ProcessLaunchPlan(BaseModel):
@@ -116,8 +120,14 @@ async def _infer_plan(turn: ConversationTurn, proposed: ProcessLaunch) -> Proces
         .where(ConversationProcessLink.round_id == turn.round_id,
             or_(ProcessRun.engine_metadata["input_preparation"]["status"].as_string().is_(None),
                 ProcessRun.engine_metadata["input_preparation"]["status"].as_string() == "completed")))).all()
+    start_events: list[dict[str, Any]] = []
+    if proposed.start_event_id is not None:
+        from app.process.facade import current_definition
+        definition = await current_definition(proposed.workflow_id, turn.agent_id)
+        start_events = [{"id": node["id"], "title": node["title"]} for node in definition["graph"]["nodes"]
+            if node["kind"] == "start" and node.get("start_event") is None]
     prompt = _canonical({
-        "input_preparation": await _input_preparation(turn, proposed.workflow_id),
+        "input_preparation": await _input_preparation(turn, proposed.workflow_id, proposed.start_event_id),
         "recent_actual_runs": await _recent_launches(turn),
         "current_admitted_message": turn.source_request if turn.source_request is not None else turn.objective,
         "history": [{"role": "assistant" if direction == "outbound" or is_ai else "user",
@@ -126,8 +136,10 @@ async def _infer_plan(turn: ConversationTurn, proposed: ProcessLaunch) -> Proces
         "pending_questions": list(turn.pending_interactions),
         "active_work": list(turn.active_work or ()),
         "assigned_processes": catalog,
-        "already_launched_in_this_round": [{"workflow_id": snapshot.get("workflow_id"), "input": values}
+        "already_launched_in_this_round": [{"workflow_id": snapshot.get("workflow_id"), "input": values,
+            **({"start_event_id": entry} if (entry := snapshot.get("start_event_id")) is not None else {})}
             for snapshot, values in existing],
+        "start_events_of_proposed_process": start_events,
         "proposed_call": proposed.model_dump(mode="json"),
     })
     if len(prompt) > 100_000:
@@ -153,9 +165,10 @@ async def _infer_plan(turn: ConversationTurn, proposed: ProcessLaunch) -> Proces
     return inference.output
 
 
-async def _input_preparation(turn: ConversationTurn, workflow_id: str) -> dict[str, Any] | None:
+async def _input_preparation(turn: ConversationTurn, workflow_id: str,
+                             start_event_id: str | None) -> dict[str, Any] | None:
     from .process_inputs import launch_preparation_context
-    return await launch_preparation_context(turn, workflow_id)
+    return await launch_preparation_context(turn, workflow_id, start_event_id=start_event_id)
 
 
 async def _recent_launches(turn: ConversationTurn) -> list[dict[str, Any]]:
@@ -164,7 +177,8 @@ async def _recent_launches(turn: ConversationTurn) -> list[dict[str, Any]]:
 
 
 async def admit_process_launch(turn: ConversationTurn, workflow_id: str, values: dict[str, Any],
-                               *, occurrence: int = 1, typed_values: bool = False) -> str:
+                               *, occurrence: int = 1, typed_values: bool = False,
+                               start_event_id: str | None = None) -> str:
     """Return a stable invocation slot only for a frozen, exactly matching permission.
 
     Interpreting natural language is model-assisted. Once frozen, the workflow,
@@ -175,7 +189,7 @@ async def admit_process_launch(turn: ConversationTurn, workflow_id: str, values:
         raise RecoverableToolError("This conversation turn cannot authorize a new process launch.")
     if isinstance(occurrence, bool) or occurrence < 1 or occurrence > 20:
         raise RecoverableToolError("occurrence must identify an explicitly requested execution from 1 to 20.")
-    proposed = ProcessLaunch(workflow_id=workflow_id, input=values, typed_values=typed_values)
+    proposed = ProcessLaunch(workflow_id=workflow_id, input=values, typed_values=typed_values, start_event_id=start_event_id)
     query = (select(ConversationRound.process_launch_admission)
         .join(Room, Room.id == ConversationRound.room_id)
         .join(Connection, Connection.id == Room.connection_id)
@@ -191,7 +205,8 @@ async def admit_process_launch(turn: ConversationTurn, workflow_id: str, values:
         try:
             async with asyncio.timeout(_ADMISSION_TIMEOUT_SECONDS):
                 from .process_inputs import prepared_launch_permission
-                preparation = await prepared_launch_permission(turn, workflow_id, values, typed_values=typed_values)
+                preparation = await prepared_launch_permission(turn, workflow_id, values, typed_values=typed_values,
+                    start_event_id=start_event_id)
                 plan = ProcessLaunchPlan(launches=[proposed]) if preparation else await run_preparation(turn, lambda: _infer_plan(turn, proposed))
         except RecoverableToolError:
             raise

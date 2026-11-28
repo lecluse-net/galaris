@@ -114,12 +114,18 @@ async def read_process_resource(
                     "inputs": node.inputs, "outputs": node.outputs})
             if node.body is not None:
                 bodies.append(node.body)
+    starts = [node for node in graph.nodes if node.kind == "start" and node.start_event is None]
+    from .native_actors import human_options, unresolved_actors
+    roles = unresolved_actors(graph)
     launch_schema = {"variables": detail["graph"]["variables"], "inputs": graph.inputs,
                      "outputs": graph.outputs} if graph.typed else {}
     return {
         **payload,
         "schema_version": graph.schema_version,
         "activities": activities,
+        "start_events": [{"id": node.id, "title": node.title, "inputs": node.inputs} for node in starts],
+        "roles_to_assign": [{"id": actor.id, "name": actor.name, "kind": actor.kind} for actor in roles],
+        **({"human_actor_candidates": await human_options(actor_agent_id)} if any(actor.kind == "human" for actor in roles) else {}),
         **launch_schema,
         **detail,
     }

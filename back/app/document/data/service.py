@@ -11,7 +11,7 @@ import json
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select, update, inspect
+from sqlalchemy import Select, func, select, update, inspect
 from sqlalchemy.orm import defer
 
 from app.agent import AgentManagementScope
@@ -306,6 +306,15 @@ async def metadata(identity: UUID, actor: DataActor, *, expected_lock_version: i
     from .projection import changed
     await changed(dataset)
     return dataset
+
+
+async def linked_dataset_titles(actor: DataActor, identities: Select[tuple[UUID]], *,
+                                page: int, page_size: int) -> dict[str, Any]:
+    statement = select(Dataset.id, Dataset.title).where(Dataset.id.in_(identities), accessible_clause(actor))
+    total = await get_db().scalar(select(func.count()).select_from(statement.subquery())) or 0
+    rows = await get_db().execute(statement.order_by(func.lower(Dataset.title), Dataset.id)
+        .offset((page - 1) * page_size).limit(page_size))
+    return {"total": total, "items": [{"id": str(identity), "title": title} for identity, title in rows]}
 
 
 async def list_datasets(actor: DataActor, *, page: int = 1, page_size: int = 50,

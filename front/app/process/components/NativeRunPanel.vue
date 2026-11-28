@@ -30,9 +30,18 @@
               <div v-if="activity.wake_received" class="q-mt-xs">{{ t('nativeProcesses.wait.received') }}</div>
               <div v-for="wait in activity.waits" :key="wait.node_key" class="q-mt-xs">
                 {{ wait.due_at ? t('nativeProcesses.wait.due', { date: formatDate(wait.due_at) })
-                  : t('nativeProcesses.wait.event', { name: wait.name, correlation: wait.correlation }) }}
+                  : wait.correlation ? t('nativeProcesses.wait.event', { name: wait.message_ref?.id ?? wait.name, correlation: wait.correlation })
+                  : wait.signal_ref?.id ?? wait.message_ref?.id ?? wait.name }}
               </div>
               <div v-if="activity.question" class="q-mt-xs">{{ activity.question }}</div>
+              <div v-if="activity.kind === 'human_reply' && activity.user_id" class="q-mt-xs">
+                {{ t('nativeProcesses.humanWait.recipient', { name: activity.assignee || `#${activity.user_id}` }) }}
+                <div>{{ activity.sent_at ? t('nativeProcesses.humanWait.sent', { date: formatDate(activity.sent_at) })
+                  : t(activity.delivered ? 'nativeProcesses.humanWait.confirmed' : 'nativeProcesses.humanWait.unconfirmed') }}</div>
+                <q-btn v-if="activity.conversation_room_id && privileges.hasPrivilege('CHAT_ACCESS')" color="primary" class="q-mt-xs"
+                  :label="t('nativeProcesses.humanWait.open')" :to="{ path: '/chat', query: { room: activity.conversation_room_id } }"
+                  @click.stop />
+              </div>
               <div v-for="(wait, index) in activity.task?.waits.filter(wait => wait.question)" :key="index" class="q-mt-xs">{{ wait.question }}</div>
               <div v-if="activity.task?.last_error" class="q-mt-xs">{{ t('nativeProcesses.lastTaskError', { error: activity.task.last_error }) }}</div>
             </q-item-section>
@@ -45,6 +54,12 @@
         <q-btn v-if="available('resume')" color="positive" icon="play_arrow" :label="t('nativeProcesses.resume')" :disable="mutating" @click="command('resume')" />
         <q-btn v-if="available('step')" outline color="primary" icon="skip_next" :label="t('nativeProcesses.step')" :disable="mutating" @click="command('step')" />
         <q-btn v-if="available('cancel')" color="negative" icon="stop" :label="t('nativeProcesses.cancel')" :disable="mutating" @click="requestCancel" />
+      </div>
+      <div v-if="canControl && run.retry_options" class="row q-gutter-sm">
+        <q-btn v-if="run.retry_options.checkpoint" color="primary" icon="play_arrow" :label="t('nativeProcesses.retryRun.continue')"
+          :disable="mutating" @click="requestRetry('continue')" />
+        <q-btn color="primary" icon="replay" :label="t('nativeProcesses.retryRun.restart')"
+          :disable="mutating" @click="requestRetry('restart')" />
       </div>
       <q-breadcrumbs v-if="bodyPath.length"><q-breadcrumbs-el :label="t('nativeProcesses.root')" @click="bodyPath = []" />
         <q-breadcrumbs-el v-for="(key, index) in bodyPath" :key="key" :label="key" @click="bodyPath = bodyPath.slice(0, index + 1)" /></q-breadcrumbs>
@@ -83,8 +98,8 @@
           :label="t('nativeProcesses.inputs.start')" @click="startPrepared" />
       </q-banner>
       <ProcessRunVariables :key="runId" :class="{ 'q-px-md q-pb-md': summaryInHeader }" :run-id="runId" :agent-id="agentId" :variables="run.graph?.variables ?? []" :data="run.data"
-        :editable-names="canControl && run.operational?.input_preparation ? run.graph?.nodes.find(node => node.kind === 'start')?.inputs ?? [] : []"
-        @edit="editingInput = $event" />
+        :editable-names="canControl && run.operational?.input_preparation ? run.operational.input_preparation.names ?? run.graph?.nodes.find(node => node.kind === 'start')?.inputs ?? [] : []"
+        @edit="editingInput = $event" @open-step="viewVariableOccurrence" />
       <ProcessInputEditor v-if="editingVariable" :key="`${runId}:${editingVariable.name}`" :run-id="runId" :variable="editingVariable"
         :value="run.data[editingVariable.name]" :revision="run.data_revision" @close="editingInput = null" @saved="inputSaved" />
       <q-banner v-if="run.error || run.error_code" role="alert"><strong v-if="run.error_code">{{ run.error_code }}</strong><div v-if="run.error">{{ run.error }}</div></q-banner>
@@ -108,6 +123,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { formatDollars } from '@/core/util/facade'
 import { isAxiosError } from 'axios'
 import { copyToClipboard, useQuasar, type QTableColumn } from 'quasar'
@@ -119,10 +135,12 @@ import ProcessRunVariables from './ProcessRunVariables.vue'
 import ProcessInputEditor from './ProcessInputEditor.vue'
 import NativeActivityDetails from './NativeActivityDetails.vue'
 import ProcessRunReference from './ProcessRunReference.vue'
-import { nativeProcessService as service, type NativeRun, type NativeMetrics, type NativeChildren, type NodeOccurrence, type NodeExecutionDetail, type NodeOccurrencePage, type RunActivity } from '../services/nativeProcessService'
+import { nodeKindLabelKey, scopedProcessActors } from '../graphEditing'
+import { nativeProcessService as service, type NativeRun, type NativeMetrics, type NativeChildren, type NodeOccurrence, type NodeExecutionDetail, type NodeOccurrencePage, type RunActivity, type ProcessVariableChange } from '../services/nativeProcessService'
 const props = defineProps<{ runId: string; embedded?: boolean; summaryInHeader?: boolean; agentId?: number | null }>()
 const emit = defineEmits<{ loaded: [run: NativeRun]; metricsLoaded: [metrics: NativeMetrics] }>()
 const { t, locale } = useI18n()
+const router = useRouter()
 const $q = useQuasar()
 const runUrl = computed(() => service.runUrl(props.runId))
 const privileges = usePrivilegeStore()
@@ -139,6 +157,7 @@ let generation = 0, timer: ReturnType<typeof setTimeout> | undefined, nodeGenera
 let eventTimer: ReturnType<typeof setTimeout> | undefined, refreshPending = false, inspectionRefreshPending = false
 let metricsLoading = false, metricsPending = false
 const pendingCommands = new Map<string, { key: string; revision: number }>()
+const retryKeys = new Map<string, string>()
 const canControl = computed(() => Boolean(run.value?.can_control) && (privileges.hasPrivilege('PROCESS_LAUNCH') || privileges.hasPrivilege('PROCESS_ADMIN')))
 const editingInput = ref<string | null>(null)
 const editingVariable = computed(() => canControl.value && run.value?.operational?.input_preparation
@@ -154,9 +173,9 @@ async function startPrepared(): Promise<void> {
 }
 const terminal = computed(() => ['success', 'error', 'cancelled'].includes(run.value?.status ?? ''))
 const statuses = computed(() => Object.fromEntries(Object.entries(run.value?.node_statuses ?? {}).map(([key, value]) => [key, value === 'ready' ? 'queued' : value])))
-const displayGraph = computed(() => { let graph = run.value?.graph; for (const key of bodyPath.value) { const body = graph?.nodes.find(node => node.id === key)?.body; if (!body) break; graph = body }; return graph })
+const displayGraph = computed(() => run.value?.graph ? scopedProcessActors(run.value.graph, bodyPath.value) : undefined)
 const selectedBody = computed(() => displayGraph.value?.nodes.find(node => node.id === selectedNode.value)?.body)
-const selectedTitle = computed(() => { const node = displayGraph.value?.nodes.find(node => node.id === selectedNode.value); return node?.title || (node ? t('nativeProcesses.kinds.' + node.kind) : '') })
+const selectedTitle = computed(() => { const node = displayGraph.value?.nodes.find(node => node.id === selectedNode.value); return node?.title || (node ? t(nodeKindLabelKey(node)) : '') })
 const overlays = computed(() => Object.fromEntries((displayGraph.value?.nodes ?? [])
   .filter(node => node.kind !== 'start' && node.kind !== 'end' && statuses.value[node.id])
   .map(node => [node.id, `${metrics.value?.nodes[node.id]?.duration_seconds?.toFixed(1) ?? '…'} s · ${cost(metrics.value?.nodes[node.id]?.cost)}`])))
@@ -257,10 +276,39 @@ function requestCancel(): void {
   const token = generation
   showConfirmationDialog({ title: t('nativeProcesses.cancel'), message: t('nativeProcesses.confirmStop'),
     ok: { label: t('nativeProcesses.cancel'), color: 'negative', flat: false },
-    cancel: { label: t('common.cancel'), color: 'primary', flat: false, outline: true },
+    cancel: { label: t('processes.closeWindow'), color: 'primary', outline: false },
   }).onOk(() => { if (token === generation && canControl.value && !terminal.value) void cancel() })
 }
 async function cancel(): Promise<void> { const token = generation, id = props.runId; mutating.value = true; try { await service.cancel(id); if (token === generation) await refresh() } catch (cause) { if (token === generation) error.value = message(cause) } finally { if (token === generation) mutating.value = false } }
+function requestRetry(mode: 'restart' | 'continue'): void {
+  const options = run.value?.retry_options
+  if (!canControl.value || mutating.value || !options || mode === 'continue' && !options.checkpoint) return
+  const token = generation
+  const label = t(`nativeProcesses.retryRun.${mode}`)
+  const details = mode === 'continue' && options.checkpoint
+    ? t('nativeProcesses.retryRun.continueConfirm', { node: run.value?.graph?.nodes.find(node => node.id === options.checkpoint?.node)?.title || options.checkpoint.node,
+      revision: options.checkpoint.revision })
+    : [t('nativeProcesses.retryRun.restartConfirm'), ...options.repeated.map(name => `• ${name}`)].join('\n')
+  showConfirmationDialog({ title: label, message: details, ok: { label, color: 'primary', outline: false },
+    cancel: { label: t('processes.closeWindow'), color: 'primary', outline: false },
+  }).onOk(() => {
+    if (token === generation && canControl.value) void retry(mode, mode === 'continue' ? options.checkpoint?.revision : undefined)
+  })
+}
+async function retry(mode: 'restart' | 'continue', revision?: number): Promise<void> {
+  if (mutating.value) return
+  const token = generation
+  const signature = `${mode}:${revision ?? ''}`
+  const key = retryKeys.get(signature) ?? crypto.randomUUID()
+  retryKeys.set(signature, key)
+  mutating.value = true
+  error.value = ''
+  try {
+    const result = await service.retry(props.runId, mode, key, revision)
+    if (token === generation) await router.push(`/process/internal/run/${result.run_id}`)
+  } catch (cause) { if (token === generation) error.value = message(cause) }
+  finally { if (token === generation) mutating.value = false }
+}
 async function toggleBreakpoint(value: unknown): Promise<void> {
   if (!selectedNode.value || !run.value) return
   const token = generation, id = props.runId
@@ -283,6 +331,13 @@ function selectOccurrence(_event: Event, node: NodeOccurrence): void {
   bodyPath.value = [...(node.body_path ?? [])]
   selectNode(node.node_key, node.id)
   void nextTick(() => canvas.value?.focusNode(node.node_key))
+}
+function viewVariableOccurrence(entry: ProcessVariableChange): void {
+  if (!entry.node_key || !entry.occurrence_id) return
+  bodyPath.value = [...entry.body_path]
+  selectNode(entry.node_key, entry.occurrence_id)
+  const key = entry.node_key
+  void nextTick(() => canvas.value?.focusNode(key))
 }
 async function loadActivity(page: number, preferred: string | null = null, background = false): Promise<void> {
   if (!selectedNode.value) return
@@ -325,6 +380,7 @@ watch(bodyPath, clearInspection, { flush: 'sync' })
 watch([activityPending, nodeLoading], refreshInspection)
 watch(() => [props.runId, props.agentId], () => { generation++; clearInspection(); clearTimeout(timer); clearTimeout(eventTimer); eventTimer = undefined; refreshPending = false; loading.value = false; mutating.value = false; run.value = null; bodyPath.value = []; childSize.value = 50;
   pendingCommands.clear();
+  retryKeys.clear();
   metricsLoading = false; metricsPending = false; metricsError.value = '';
   metrics.value = null; childPage.value = null; nodeDetail.value = null; selectedNode.value = null; selectedOccurrence.value = null;
   pagination.value = { page: 1, rowsPerPage: 50, rowsNumber: 0 }; childNumber.value = 1; void refresh() }, { immediate: true })

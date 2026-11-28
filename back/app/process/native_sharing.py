@@ -56,7 +56,7 @@ async def transfer_owner(code: str, actor: AgentManagementScope, *, kind: Litera
         await set_grant(record.share_id, kind, principal, None)
         record.lock_version += 1
         await get_db().commit()
-    return await read(code, actor)
+    return await read(code, actor, allow_uncompiled=True)
 
 
 async def state(record: ProcessDefinition, actor: ProcessActor) -> SharingState:

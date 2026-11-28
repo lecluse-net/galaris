@@ -20,6 +20,7 @@ font foi ; les plans décrivent les extensions encore ouvertes.
 | Déclarer les modes Lien, Carte et Intégré | [Références documentaires](document-references.md) |
 | Manipuler du JSON et le codec typé | [Documents Données](datasets.md) |
 | Exécuter un workflow interne | [Profil BPMN natif](native-processes.md) |
+| Qualifier un processus, du diagramme à l’exécution | [Protocole de test des processus](process-qualification.md) |
 | Attribuer les coûts d’inférence à un compte | [Attribution des appels LLM](llm-attribution.md) |
 | Configurer et vérifier les limites d’utilisation de l’inférence | [Limites d’utilisation](inference-budgets.md) |
 | Partager des ressources | [Contrats et migration des ACL](sharing.md) |

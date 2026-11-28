@@ -20,9 +20,11 @@ from .dataset_usage import find_dataset_run_usages as find_dataset_run_usages
 from .dataset_usage import find_dataset_definition_usages as find_dataset_definition_usages
 from .values import ValueContractError as ValueContractError
 from .input_provenance import read_input_provenance as read_input_provenance
+from .simulation_contracts import SimulationEvent as SimulationEvent
 from .wait_events import ProcessSignal as ProcessSignal, signal_run as signal_run
 from .input_preparation import (input_run as input_run, sync_input_run as sync_input_run,
-    start_input_run as start_input_run, validate_input_run_replay as validate_input_run_replay)
+    start_input_run as start_input_run, validate_input_run_replay as validate_input_run_replay,
+    current_input_definition, waiting_for_inputs)
 
 
 async def active_work_for_agent(agent_id: int, *, reader: AgentManagementScope | None = None) -> tuple[dict[str, object], ...]:
@@ -117,29 +119,60 @@ async def current_definition(code: str, actor: int | AgentManagementScope) -> di
     return await native_definitions.read(code, actor)
 
 
+async def simulate_current(code: str, actor: int | AgentManagementScope, inputs: dict[str, Any],
+                           responses: dict[str, dict[str, Any]], *, start_event: str | None = None,
+                           ordinary_values: bool = False, events: dict[str, SimulationEvent] | None = None,
+                           expected: dict[str, Any] | None = None, expected_error: str | None = None) -> dict[str, Any]:
+    from .simulation import current_call_graphs, matches_expectation, simulate
+
+    record, graph, executable = await native_definitions.compile_saved(code, actor)
+    if record.archived or executable is False:
+        raise ValueError(f"Process {code} is not available for a campaign")
+    revision = record.revision
+    dependencies = await current_call_graphs(code, actor, [graph])
+    result = simulate(code, {**dependencies, code: graph}, inputs, responses,
+        start_event=start_event, ordinary_values=ordinary_values, events=events)
+    return {**result, "exact_check": matches_expectation(result, expected, expected_error)
+        if expected is not None or expected_error is not None else None,
+        "definition_revision": revision, "simulation": True}
+
+
 async def prepare_launch_inputs(agent_id: int, workflow_id: str, values: dict[str, Any], *,
                                 typed_values: bool = False, run_id: UUID | None = None,
+                                start_event_id: str | None = None,
                                 validate_defaults: bool = True) -> dict[str, Any] | None:
     """Read the live assigned input contract and validate a partial preparation, without a run."""
     from .bpmn import Workflow, selected_variables
+    from .native_actors import unresolved_actors
+    actor_assignments: dict[str, Any] = {}
     if run_id is not None:
         run = await input_run(agent_id, run_id)
         if run.launch_snapshot.get("workflow_id") != workflow_id:
             raise PermissionError("Input run belongs to a different workflow")
+        if run.launch_snapshot.get("start_event_id") != start_event_id:
+            raise ValueError("Input run belongs to a different Start Event")
         current = run.launch_snapshot["definition"]
+        graph = Workflow.model_validate(current["graph"])
+        actor_assignments = run.launch_snapshot.get("actor_assignments", {})
         label = str(run.launch_snapshot["process_label"])
+        if waiting_for_inputs(run):
+            saved, live_graph = await current_input_definition(workflow_id, agent_id)
+            if saved["revision"] != current["revision"]:
+                graph, label = live_graph, saved["title"]
     else:
         definition = await process_service.get_for_agent(agent_id, workflow_id)
         if definition is None:
             raise PermissionError("This process is not assigned or readable")
         if definition.code is None:
+            if start_event_id is not None:
+                raise ValueError("Start Event selection requires a native BPMN process")
             return None
-        current = await native_definitions.read(workflow_id, agent_id)
+        _, graph, _ = await native_definitions.compile_saved(workflow_id, agent_id)
         label = definition.label
-    graph = Workflow.model_validate(current["graph"])
+    start = graph.select_start_event(start_event_id)
     if not graph.typed:
         return None
-    variables = selected_variables(graph, graph.inputs)
+    variables = selected_variables(graph, start.inputs if start is not None else [])
     prepared = {variable.name: variable.default.model_dump(mode="json") for variable in variables if variable.default is not None}
     declarations = [variable.model_dump(mode="json") for variable in variables]
     if values:
@@ -147,7 +180,10 @@ async def prepare_launch_inputs(agent_id: int, workflow_id: str, values: dict[st
     if validate_defaults:
         await validate_launch_input_patch(agent_id, declarations, prepared, typed_values=True)
     return {"workflow_id": workflow_id, "label": label,
+        **({"start_event_id": start.id, "start_event_title": start.title} if start_event_id is not None and start is not None else {}),
         "declarations": declarations, "values": prepared,
+        "roles_to_assign": [{"id": actor.id, "name": actor.name, "kind": actor.kind} for actor in unresolved_actors(graph)],
+        "actor_assignments": actor_assignments,
         "missing": [variable.name for variable in variables if variable.name not in prepared]}
 
 
@@ -347,8 +383,10 @@ async def resolve_agent_scheduled_process(agent_id: int, process_code: str) -> i
     return identity
 
 
-async def stage_scheduled_process(agent_id: int, definition_id: int, *, cycle_id: UUID) -> ProcessStartResponse:
-    return await _stage_scheduled_process(agent_id, definition_id, source="goal-cycle", trigger_id=cycle_id)
+async def stage_scheduled_process(agent_id: int, definition_id: int, *, cycle_id: UUID,
+                                   conversation_user_id: int | None = None) -> ProcessStartResponse:
+    return await _stage_scheduled_process(agent_id, definition_id, source="goal-cycle", trigger_id=cycle_id,
+                                          conversation_user_id=conversation_user_id)
 
 
 async def stage_calendar_process(agent_id: int, definition_id: int, *, trigger_id: UUID,
@@ -360,11 +398,12 @@ async def stage_calendar_process(agent_id: int, definition_id: int, *, trigger_i
 
 
 async def _stage_scheduled_process(agent_id: int, definition_id: int, *, source: Literal["goal-cycle", "calendar-trigger"],
-                                   trigger_id: UUID, scheduled_by_agent: bool = False) -> ProcessStartResponse:
+                                   trigger_id: UUID, scheduled_by_agent: bool = False,
+                                   conversation_user_id: int | None = None) -> ProcessStartResponse:
     """Stage a run and its outbox job in the scheduler's transaction."""
     workflow_id = await _scheduled_workflow(agent_id, definition_id)
     return await process_service.start_process(
-        agent_id=agent_id, workflow_id=workflow_id, input_data={},
+        agent_id=agent_id, workflow_id=workflow_id, input_data={}, conversation_user_id=conversation_user_id,
         idempotency_key=f"{source}:{trigger_id}", _scheduled_definition_id=definition_id,
         _calendar_trigger=source == "calendar-trigger", _scheduled_by_agent=scheduled_by_agent,
     )

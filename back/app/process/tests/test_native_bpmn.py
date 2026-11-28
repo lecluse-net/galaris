@@ -68,6 +68,12 @@ def test_bpmn_roundtrip_preserves_instructions_conditions_and_layout():
     definition.nodes[1].x = 123
     definition.nodes[1].title = "Synthetic activity"
     assert compile_bpmn(to_bpmn(definition)).model_dump() == definition.model_dump()
+    markup = '<p>Review <strong>both</strong> items at <a href="https://example.org/review">the link</a>.</p>'
+    definition.nodes[1].config.update(prompt=markup, prompt_media_type="text/html")
+    reopened = compile_bpmn(to_bpmn(definition)).node("work")
+    assert "<strong>both</strong>" in reopened.config["prompt"]
+    assert reopened.human_instructions == "Review both items at the link (https://example.org/review)."
+    assert graph("Keep <tag> literal").node("work").human_instructions == "Keep <tag> literal"
     body = graph()
     loop = Workflow(nodes=[Node(id="begin", kind="start"), Node(id="loop", kind="for", body=body, config={"items": "input.values"}),
         Node(id="finish", kind="end")], flows=[Flow(id="a", source="begin", target="loop"), Flow(id="b", source="loop", target="finish")])
@@ -147,6 +153,68 @@ def test_named_actor_assignments_roundtrip_and_reject_task_type_inversion():
     value.nodes[1].config.pop("actor")
     with pytest.raises(ValueError, match="requires a human actor"):
         validate_graph(value)
+
+
+@pytest.mark.asyncio
+async def test_launch_freezes_shared_and_relative_roles_without_lane_layout(db, native, monkeypatch):
+    from app.process import native_actors
+    from app.process.bpmn import LAUNCHER_ACTOR, MANAGER_ACTOR
+    from app.process.native_engine import local_graph
+    from core.user import UserModel
+
+    launcher, other_agent = native
+    reviewer = UserModel(email=f"reviewer-{uuid4().hex}@example.invalid", hashed_password="synthetic", is_active=True)
+    db.add(reviewer)
+    await db.flush()
+
+    async def contacts(agent_id):
+        assert agent_id == launcher.id
+        return [{"id": reviewer.id, "label": "Synthetic reviewer"}]
+
+    monkeypatch.setattr(native_actors, "human_options", contacts)
+    body = graph()
+    body.nodes[0].id = "body_start"
+    body.nodes[-1].id = "body_end"
+    body.nodes[1].kind = "human_task"
+    body.nodes[1].config["actor"] = "reviewer"
+    body.flows[0].source = "body_start"
+    body.flows[1].target = "body_end"
+    value = Workflow(actors=[Actor(id="reviewer", name="Reviewer", kind="human", color="cyan"),
+        Actor(id="executor", name="Executor", kind="agent", color="orange")],
+        nodes=[Node(id="begin", kind="start", config={"actor": LAUNCHER_ACTOR}),
+            Node(id="run", kind="task", config={"actor": "executor", "prompt": "Synthetic task"}),
+            Node(id="loop", kind="for", body=body, config={"items": "input.values"}),
+            Node(id="confirm", kind="human_task", config={"actor": MANAGER_ACTOR, "prompt": "Confirm the synthetic case"}),
+            Node(id="finish", kind="end")],
+        flows=[Flow(id="start_run", source="begin", target="run"), Flow(id="run_loop", source="run", target="loop"),
+            Flow(id="loop_confirm", source="loop", target="confirm"), Flow(id="confirm_end", source="confirm", target="finish")])
+    xml = to_bpmn(value)
+    assert "laneSet" not in xml
+    assert compile_bpmn(xml).actors == value.actors
+    definition = await create(actor_agent_id=launcher.id, title="Synthetic process roles", graph=value)
+
+    async def start(assignments):
+        return await process_service.start_process(agent_id=launcher.id, workflow_id=definition.code,
+            input_data={}, actor_assignments=assignments, idempotency_key="synthetic-roles")
+
+    with pytest.raises(ValueError, match="process roles: reviewer"):
+        await start({})
+    with pytest.raises(PermissionError, match="active contact"):
+        await start({"reviewer": launcher.user_id, "executor": launcher.id})
+    with pytest.raises(PermissionError, match="cannot assign another agent"):
+        await start({"reviewer": reviewer.id, "executor": other_agent.id})
+    receipt = await start({"reviewer": reviewer.id})
+    assert (await start({"reviewer": reviewer.id})).run_id == receipt.run_id
+    with pytest.raises(ValueError, match="different actor assignments"):
+        await start({"reviewer": reviewer.id, "executor": other_agent.id})
+    run = await db.get(ProcessRun, receipt.run_id)
+    assert run is not None
+    root = Workflow.model_validate(run.launch_snapshot["definition"]["graph"])
+    assert {actor.id: actor.agent_id for actor in root.actors}["executor"] == launcher.id
+    assert await native_actors.human_assignee(root, root.node("confirm"), {}) == launcher.user_id
+    occurrence = ProcessNodeRun(node_key="work", context={"body_path": ["loop"]})
+    nested = local_graph(run, occurrence)
+    assert await native_actors.human_assignee(nested, nested.node("work"), {}) == reviewer.id
 
 
 @pytest.mark.asyncio
@@ -562,7 +630,12 @@ async def test_recursive_current_calls_finish_after_restart_with_distinct_datase
 
 
 @pytest.mark.asyncio
-async def test_nonterminating_recursive_process_remains_cancellable_without_a_depth_budget(db, native):
+@pytest.mark.parametrize("depth_limit", [None, 4])
+async def test_nonterminating_recursive_process_can_be_cancelled_or_stops_at_the_depth_limit(db, native, monkeypatch, depth_limit):
+    from app.process import bpmn_calls
+
+    if depth_limit is not None:
+        monkeypatch.setattr(bpmn_calls, "MAX_CALL_DEPTH", depth_limit)
     owner, _ = native
     owner_id = owner.id
     code = "synthetic_unbounded_" + uuid4().hex
@@ -571,11 +644,16 @@ async def test_nonterminating_recursive_process_remains_cancellable_without_a_de
         flows=[Flow(id="a", source="begin", target="recurse"), Flow(id="b", source="recurse", target="finish")])
     await create(actor_agent_id=owner_id, title="Synthetic unbounded process", code=code, graph=value)
     launched = await process_service.start_process(agent_id=owner_id, workflow_id=code, input_data={})
-    for _ in range(8):
+    for _ in range(8 if depth_limit is None else 32):
         await process_service.process_start_jobs(engine_code="galaris")
         for run in list(await db.scalars(select(ProcessRun))):
             await process_service.refresh_run(run.id)
     runs = list(await db.scalars(select(ProcessRun)))
+    if depth_limit is not None:
+        assert len(runs) == depth_limit
+        assert all(run.status == "error" for run in runs)
+        assert any(f"Process call depth exceeds {depth_limit}" in (run.error_message or "") for run in runs)
+        return
     assert len(runs) > 2 and all(run.status not in process_service.TERMINAL_STATUSES for run in runs)
     count = len(runs)
     await process_service.cancel_run(launched.run_id)
@@ -764,7 +842,7 @@ async def test_task_admission_restart_reattaches_and_shared_dataset_preserves_re
     assert (await process_service.get_run(run.id)).status == "cancelled"
 
 
-async def tick_run(db, run_id, *, result=None, fail_first=False, fail_always=False, workspace_update=None):
+async def tick_run(db, run_id, *, result=None, fail_first=False, fail_always=False, workspace_update=None, complete_attempt=None):
     """Simulate only the external agent boundary, retaining real Task persistence."""
     attempts = list(await db.scalars(select(ProcessNodeAttempt).join(ProcessNodeRun).where(ProcessNodeRun.run_id == run_id)))
     for attempt in attempts:
@@ -772,7 +850,7 @@ async def tick_run(db, run_id, *, result=None, fail_first=False, fail_always=Fal
             from app.process.activity_jobs import execute_external_activity
             await execute_external_activity(attempt.id)
             await db.refresh(attempt)
-        if attempt.task_id is None:
+        if attempt.task_id is None or complete_attempt is not None and not complete_attempt(attempt):
             continue
         task = await task_service.get_by_id(attempt.task_id)
         if task.status == TaskStatus.DISPATCH and task.ai:
@@ -979,7 +1057,6 @@ async def test_bpmn_activity_uses_real_claude_harness(inference_db, committed_na
     attempt, = activity_work
     assert attempt.input == inputs
     task = await db.get(Task, attempt.task_id)
-    assert task.status == (TaskStatus.ERROR if cancelled else TaskStatus.SUCCESS), task.execution_result
     assert task.data["process_run_id"] == str(run_id)
     task_attempts = list(await db.scalars(select(TaskAttempt).where(TaskAttempt.task_id == task.id)
         .order_by(TaskAttempt.attempt_number)))
@@ -992,6 +1069,9 @@ async def test_bpmn_activity_uses_real_claude_harness(inference_db, committed_na
         result = await client.get(f"/v1/galaris/runs/{checkpoint['runtime_run_id']}", headers={"Authorization": f"Bearer {token}"})
         result.raise_for_status()
         runtime_status = result.json()
+        metadata = runtime_status.get("metadata") or {}
+        diagnostic = metadata.get("error") or metadata.get("errors") or runtime_status.get("error")
+        assert task.status == (TaskStatus.ERROR if cancelled else TaskStatus.SUCCESS), diagnostic or runtime_status
         # A poll can observe revoked MCP authority before the stop command reaches Claude.
         expected_statuses = {"cancelled", "outcome_unknown"} if cancelled else {"completed"}
         assert runtime_status["status"] in expected_statuses, runtime_status
@@ -1608,13 +1688,25 @@ async def test_typed_rest_activity_uses_the_live_connection_and_retains_remote_d
     await process_service.process_start_jobs(engine_code="galaris")
     run = await finish_run(db, launched.run_id)
     if error_code:
+        from app.process.retry_planning import retry_plan
+        _, checkpoint = await retry_plan(run, owner.id)
         assert run.status == "error" and run.error_code == error_code
         if error_code == "node_failed":
             assert requests == []
             assert "relative path" in run.error_message
+            assert checkpoint is not None and checkpoint.node_key == "api"
+            value.node("api").config["request"]["path"] = "synthetic"
+            await update(definition.code, owner.id, expected_revision=1, graph=value)
+            _, current = await retry_plan(run, owner.id)
+            assert current is not None and current.revision == 2
+            retry = await process_service.launch_retry(run, agent_id=owner.id, workflow_id=definition.code, checkpoint=current)
+            await process_service.process_start_jobs(engine_code="galaris")
+            resumed = await finish_run(db, retry.run_id)
+            assert resumed.output == {"method": {"type": "string", "value": "POST"}} and len(requests) == 1
         else:
             assert len(requests) == 1
             assert "403" in run.error_message
+            assert checkpoint is None
     else:
         assert len(requests) == 1
         assert run.status == "success", run.error_message
@@ -3679,7 +3771,7 @@ async def test_human_ownership_readonly_sharing_run_dataset_and_orphans(db, nati
 
 
 @pytest.mark.asyncio
-async def test_lab_real_campaign_idempotency_exact_evidence_and_private_inputs(db, native):
+async def test_lab_real_campaign_uses_current_process_and_child_revisions_with_idempotent_launches(db, native):
     from app.lab import process_evaluation as lab
     from app.connection import Connection
     from app.services import ServiceModel
@@ -3693,9 +3785,14 @@ async def test_lab_real_campaign_idempotency_exact_evidence_and_private_inputs(d
     from app.connection.facade import set_connection_function_state
     await set_connection_function_state(connection.id, "process_start", "enabled")
     await db.commit()
-    definition = await create(actor_agent_id=owner.id, title="Synthetic benchmark workflow", graph=Workflow(
+    child = await create(actor_agent_id=owner.id, title="Synthetic benchmark subprocess", graph=Workflow(
         nodes=[Node(id="start", kind="start"), Node(id="end", kind="end", config={"output": {"$expr": "input"}})],
         flows=[Flow(id="f1", source="start", target="end")]))
+    parent_graph = Workflow(
+        nodes=[Node(id="start", kind="start"), Node(id="child", kind="call", config={"process_code": child.code}),
+            Node(id="end", kind="end", config={"output": {"$expr": "results.child"}})],
+        flows=[Flow(id="begin_child", source="start", target="child"), Flow(id="complete_child", source="child", target="end")])
+    definition = await create(actor_agent_id=owner.id, title="Synthetic benchmark workflow", graph=parent_graph)
     from app.document import Document
     from app.dataset.facade import dataset_record, DatasetNotFoundError, DatasetConflictError
     documents_before = await db.scalar(select(func.count()).select_from(Document))
@@ -3717,16 +3814,36 @@ async def test_lab_real_campaign_idempotency_exact_evidence_and_private_inputs(d
         dataset_id=UUID(dataset["dataset_id"]), title="Real synthetic benchmark", invocation_key="one-campaign")).id == campaign.id
     with pytest.raises(PermissionError):
         await lab.inspect_campaign(campaign.id, stranger.id)
+    from app.process.native_definitions import delete_revision, update
+    old_pins = {definition.code: 1, child.code: 1}
+    campaign.execution_profile = {"mode": "live", "revisions": old_pins}
+    parent_graph.nodes[-1].title = "Updated synthetic parent"
+    await update(definition.code, owner.id, expected_revision=1, graph=parent_graph)
+    await delete_revision(definition.code, owner.id, 1)
     await lab.tick()
     case = await db.scalar(select(LabProcessCase).where(LabProcessCase.campaign_id == campaign.id))
     run_id = case.run_id
+    parent = await db.get(ProcessRun, run_id)
+    assert parent.launch_snapshot["definition"]["revision"] == 2
+    parent.launch_snapshot = {**parent.launch_snapshot, "definition_revisions": old_pins}
+    await update(child.code, owner.id, expected_revision=1, graph=Workflow(
+        nodes=[Node(id="start", kind="start"), Node(id="end", kind="end", title="Updated synthetic child")],
+        flows=[Flow(id="f1", source="start", target="end")]))
+    await delete_revision(child.code, owner.id, 1)
     await lab.tick()  # a replay must not launch another run
     assert case.run_id == run_id
     await process_service.process_start_jobs(engine_code="galaris")
+    for _ in range(4):
+        await tick_run(db, run_id)
+    nested = await db.scalar(select(ProcessRun).where(ProcessRun.parent_run_id == run_id))
+    assert nested is not None and nested.launch_snapshot["definition"]["revision"] == 2
+    await process_service.process_start_jobs(engine_code="galaris")
+    await finish_run(db, nested.id)
     await finish_run(db, run_id)
     await lab.tick()
     evidence = await lab.inspect_campaign(campaign.id, owner.id)
     assert evidence["status"] == "completed"
+    assert evidence["definition_revision"] == evidence["items"][0]["evidence"]["definition_revision"] == 2
     assert evidence["items"][0]["evidence"]["exact_check"] is True
     assert evidence["items"][0]["evidence"]["metrics"]["direct"]["cost"] is None
 

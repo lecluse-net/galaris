@@ -33,9 +33,15 @@ class ProcessHumanRequest:
     partial: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class ProcessHumanDelivery:
+    room_id: UUID | None
+
+
 class ProcessHumanMessenger(Protocol):
     async def requester(self, run_id: UUID, agent_id: int) -> int | None: ...
-    async def deliver(self, request: ProcessHumanRequest, contact: ProcessHumanContact | None) -> None: ...
+    async def deliver(self, request: ProcessHumanRequest, contact: ProcessHumanContact | None) -> ProcessHumanDelivery | None: ...
+    async def accessible_conversations(self, room_ids: set[UUID], user_id: int) -> set[UUID]: ...
     async def withdraw(self, *, agent_id: int, attempt_id: UUID, question_id: UUID | None = None) -> None: ...
 
 
@@ -51,12 +57,16 @@ def register_process_human_messenger(messenger: ProcessHumanMessenger) -> None:
     _messenger = messenger
 
 
-async def deliver_process_human_request(request: ProcessHumanRequest) -> None:
+async def deliver_process_human_request(request: ProcessHumanRequest) -> ProcessHumanDelivery | None:
     if _messenger is None:
         raise RuntimeError("The process messaging port is not configured")
     contacts = await list_process_humans(request.agent_id)
     contact = next((item for item in contacts if item.user_id == request.user_id), None)
-    await _messenger.deliver(request, contact)
+    return await _messenger.deliver(request, contact)
+
+
+async def accessible_process_conversations(room_ids: set[UUID], user_id: int) -> set[UUID]:
+    return await _messenger.accessible_conversations(room_ids, user_id) if room_ids and _messenger is not None else set()
 
 
 async def withdraw_process_human_request(*, agent_id: int, attempt_id: UUID,

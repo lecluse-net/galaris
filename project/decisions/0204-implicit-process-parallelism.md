@@ -26,3 +26,12 @@ The existing convergence integration scenario covers ordinary nested activities,
 every completion order, duplicate completion receipts and one execution of the successor.
 Legacy gateways retain a compatibility case. The browser journey constructs a split and
 join using ordinary activities and verifies the resulting graph without a gateway.
+
+## Configurable synchronization in BPMN processes
+
+The editor offers one explicit synchronization node when a process needs a waiting rule.
+It starts its successor on the first arrival, after a chosen number of distinct predecessors,
+or after all predecessors arrive. Multiple incoming flows from one predecessor count once.
+The BPMN complex gateway records this rule in its activation condition and emits its
+outgoing flow once per activation. Existing per-link synchronization rules, exclusive
+decisions and event races keep their saved semantics.

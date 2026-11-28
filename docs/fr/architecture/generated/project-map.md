@@ -17,8 +17,8 @@ tests restent l’autorité sur le comportement.
 - 30 paires de domaines directement bidirectionnelles ;
 - 1 composantes fortement connexes ;
 - 0 paires frontend directement bidirectionnelles ;
-- 861 handlers HTTP/WebSocket détectés ;
-- 217 tables SQLAlchemy détectées ;
+- 869 handlers HTTP/WebSocket détectés ;
+- 223 tables SQLAlchemy détectées ;
 - 290 outils MCP natifs détectés ;
 - 61 pages Vue détectées.
 
@@ -273,7 +273,7 @@ tests restent l’autorité sur le comportement.
 | `app.conversation` | `core.i18n` | `back/app/conversation/contact_authorization.py`, `back/app/conversation/deep.py`, `back/app/conversation/process_inputs.py`, `back/app/conversation/process_interactions.py`, `back/app/conversation/process_outputs.py`, `back/app/conversation/router.py`, `back/app/conversation/service.py`, `back/app/conversation/task_objective.py` |
 | `app.conversation` | `core.params` | `back/app/conversation/deep.py`, `back/app/conversation/service.py`, `back/app/conversation/task_objective.py` |
 | `app.conversation` | `core.settings` | `back/app/conversation/mcp.py` |
-| `app.conversation` | `core.user` | `back/app/conversation/mcp.py`, `back/app/conversation/process_interactions.py` |
+| `app.conversation` | `core.user` | `back/app/conversation/process_inputs.py`, `back/app/conversation/process_interactions.py` |
 | `app.conversation` | `core.util` | `back/app/conversation/checkpoint_journal.py`, `back/app/conversation/deep.py`, `back/app/conversation/service.py`, `back/app/conversation/task_objective.py` |
 | `app.dashboard` | `app.agent` | `back/app/dashboard/dashboard_service.py`, `back/app/dashboard/router.py` |
 | `app.dashboard` | `app.llm` | `back/app/dashboard/dashboard_service.py` |
@@ -517,7 +517,7 @@ tests restent l’autorité sur le comportement.
 | `app.plugin` | `core.update_diagnostics` | `back/app/plugin/service.py` |
 | `app.plugin` | `core.user` | `back/app/plugin/service.py` |
 | `app.plugin` | `core.util` | `back/app/plugin/runtime.py` |
-| `app.process` | `app.agent` | `back/app/process/catalogue.py`, `back/app/process/dataset_usage.py`, `back/app/process/events.py`, `back/app/process/facade.py`, `back/app/process/input_editing.py`, `back/app/process/input_provenance.py`, `back/app/process/mcp.py`, `back/app/process/native_access.py`, `back/app/process/native_actors.py`, `back/app/process/native_definitions.py`, `back/app/process/native_router.py`, `back/app/process/native_runs.py`, `back/app/process/native_sharing.py`, `back/app/process/process_service.py`, `back/app/process/resource_facade.py`, `back/app/process/resource_previews.py`, `back/app/process/router.py`, `back/app/process/run_resources.py`, `back/app/process/wait_events.py` |
+| `app.process` | `app.agent` | `back/app/process/catalogue.py`, `back/app/process/dataset_usage.py`, `back/app/process/events.py`, `back/app/process/facade.py`, `back/app/process/input_editing.py`, `back/app/process/input_preparation.py`, `back/app/process/input_provenance.py`, `back/app/process/mcp.py`, `back/app/process/native_access.py`, `back/app/process/native_actors.py`, `back/app/process/native_definitions.py`, `back/app/process/native_router.py`, `back/app/process/native_runs.py`, `back/app/process/native_sharing.py`, `back/app/process/process_service.py`, `back/app/process/resource_facade.py`, `back/app/process/resource_previews.py`, `back/app/process/router.py`, `back/app/process/run_resources.py`, `back/app/process/wait_events.py` |
 | `app.process` | `app.console` | `back/app/process/native_engine.py`, `back/app/process/process_service.py`, `back/app/process/router.py` |
 | `app.process` | `app.dataset` | `back/app/process/values.py` |
 | `app.process` | `app.document` | `back/app/process/definition_migration.py`, `back/app/process/facade.py`, `back/app/process/run_data.py`, `back/app/process/run_resources.py` |
@@ -528,15 +528,15 @@ tests restent l’autorité sur le comportement.
 | `app.process` | `app.share` | `back/app/process/definition_migration.py`, `back/app/process/models.py`, `back/app/process/native_access.py`, `back/app/process/native_router.py`, `back/app/process/native_sharing.py` |
 | `app.process` | `app.task` | `back/app/process/activity_controls.py`, `back/app/process/activity_jobs.py`, `back/app/process/code_broker.py`, `back/app/process/native_engine.py`, `back/app/process/process_service.py`, `back/app/process/retention.py`, `back/app/process/run_observation.py`, `back/app/process/run_resources.py` |
 | `app.process` | `core.authorize` | `back/app/process/dataset_usage.py`, `back/app/process/facade.py`, `back/app/process/native_access.py`, `back/app/process/native_router.py`, `back/app/process/native_sharing.py`, `back/app/process/router.py` |
-| `app.process` | `core.database` | `back/app/process/activity_controls.py`, `back/app/process/activity_jobs.py`, `back/app/process/catalogue.py`, `back/app/process/code_broker.py`, `back/app/process/dataset_usage.py`, `back/app/process/events.py`, `back/app/process/export.py`, `back/app/process/facade.py`, `back/app/process/human_requests.py`, `back/app/process/input_editing.py`, `back/app/process/input_preparation.py`, `back/app/process/input_provenance.py`, `back/app/process/interface.py`, `back/app/process/llm_decisions.py`, `back/app/process/models.py`, `back/app/process/native_actors.py`, `back/app/process/native_definitions.py`, `back/app/process/native_engine.py`, `back/app/process/native_runs.py`, `back/app/process/native_sharing.py`, `back/app/process/process_service.py`, `back/app/process/progress.py`, `back/app/process/query_policy.py`, `back/app/process/replacement.py`, `back/app/process/resource_facade.py`, `back/app/process/resource_previews.py`, `back/app/process/retention.py`, `back/app/process/run_data.py`, `back/app/process/run_observation.py`, `back/app/process/run_resources.py`, `back/app/process/wait_events.py`, `back/app/process/workers.py` |
+| `app.process` | `core.database` | `back/app/process/activity_controls.py`, `back/app/process/activity_jobs.py`, `back/app/process/catalogue.py`, `back/app/process/code_broker.py`, `back/app/process/dataset_usage.py`, `back/app/process/events.py`, `back/app/process/export.py`, `back/app/process/facade.py`, `back/app/process/human_requests.py`, `back/app/process/input_editing.py`, `back/app/process/input_preparation.py`, `back/app/process/input_provenance.py`, `back/app/process/interface.py`, `back/app/process/llm_decisions.py`, `back/app/process/message_dispatch.py`, `back/app/process/models.py`, `back/app/process/native_actors.py`, `back/app/process/native_compensation.py`, `back/app/process/native_definitions.py`, `back/app/process/native_engine.py`, `back/app/process/native_runs.py`, `back/app/process/native_sharing.py`, `back/app/process/parallel_starts.py`, `back/app/process/process_service.py`, `back/app/process/progress.py`, `back/app/process/query_policy.py`, `back/app/process/replacement.py`, `back/app/process/resource_facade.py`, `back/app/process/resource_previews.py`, `back/app/process/retention.py`, `back/app/process/retry_planning.py`, `back/app/process/run_data.py`, `back/app/process/run_observation.py`, `back/app/process/run_resources.py`, `back/app/process/signal_dispatch.py`, `back/app/process/wait_events.py`, `back/app/process/workers.py` |
 | `app.process` | `core.dbadmin` | `back/app/process/dbadmin.py`, `back/app/process/definition_migration.py`, `back/app/process/document_format_migration.py` |
-| `app.process` | `core.i18n` | `back/app/process/fake_engine.py`, `back/app/process/mcp.py`, `back/app/process/process_service.py`, `back/app/process/registry.py`, `back/app/process/router.py` |
+| `app.process` | `core.i18n` | `back/app/process/activity_controls.py`, `back/app/process/fake_engine.py`, `back/app/process/mcp.py`, `back/app/process/process_service.py`, `back/app/process/registry.py`, `back/app/process/router.py` |
 | `app.process` | `core.params` | `back/app/process/__init__.py`, `back/app/process/input_editing.py`, `back/app/process/process_service.py`, `back/app/process/retention.py`, `back/app/process/router.py`, `back/app/process/run_data.py`, `back/app/process/workers.py` |
 | `app.process` | `core.scheduling` | `back/app/process/__init__.py` |
 | `app.process` | `core.settings` | `back/app/process/remote_python.py` |
 | `app.process` | `core.storage` | `back/app/process/native_router.py`, `back/app/process/process_service.py`, `back/app/process/run_data.py`, `back/app/process/run_resources.py` |
-| `app.process` | `core.user` | `back/app/process/activity_controls.py`, `back/app/process/dataset_usage.py`, `back/app/process/events.py`, `back/app/process/facade.py`, `back/app/process/native_access.py`, `back/app/process/native_actors.py`, `back/app/process/native_definitions.py`, `back/app/process/process_service.py` |
-| `app.process` | `core.util` | `back/app/process/input_editing.py`, `back/app/process/native_router.py`, `back/app/process/process_service.py`, `back/app/process/run_data.py`, `back/app/process/run_resources.py` |
+| `app.process` | `core.user` | `back/app/process/activity_controls.py`, `back/app/process/dataset_usage.py`, `back/app/process/events.py`, `back/app/process/facade.py`, `back/app/process/input_preparation.py`, `back/app/process/native_access.py`, `back/app/process/native_actors.py`, `back/app/process/native_definitions.py`, `back/app/process/process_service.py`, `back/app/process/run_observation.py` |
+| `app.process` | `core.util` | `back/app/process/bpmn.py`, `back/app/process/input_editing.py`, `back/app/process/native_router.py`, `back/app/process/process_service.py`, `back/app/process/run_data.py`, `back/app/process/run_resources.py` |
 | `app.services` | `app.agent` | `back/app/services/admin_service.py`, `back/app/services/agent_registry.py`, `back/app/services/authorization.py`, `back/app/services/authorization_notifications.py`, `back/app/services/authorization_presentation.py`, `back/app/services/authorization_router.py`, `back/app/services/builtin_merge.py`, `back/app/services/catalog.py`, `back/app/services/catalog_refresh_service.py`, `back/app/services/connection_functions.py`, `back/app/services/conversation_catalog.py`, `back/app/services/dbadmin.py`, `back/app/services/management_scope.py`, `back/app/services/mcp_loader.py`, `back/app/services/permission_catalog.py`, `back/app/services/resource_effects.py`, `back/app/services/router.py`, `back/app/services/runtime_authorization.py`, `back/app/services/runtime_permissions.py`, `back/app/services/skill_generation.py` |
 | `app.services` | `app.connection` | `back/app/services/admin_access.py`, `back/app/services/admin_candidates.py`, `back/app/services/admin_contracts.py`, `back/app/services/admin_service.py`, `back/app/services/agent_registry.py`, `back/app/services/authorization.py`, `back/app/services/builtin_merge.py`, `back/app/services/connection_diagnostics.py`, `back/app/services/connection_functions.py`, `back/app/services/conversation_catalog.py`, `back/app/services/dbadmin.py`, `back/app/services/documentation_service.py`, `back/app/services/facade.py`, `back/app/services/management_scope.py`, `back/app/services/mandatory_services.py`, `back/app/services/mcp.py`, `back/app/services/mcp_authorization.py`, `back/app/services/mcp_loader.py`, `back/app/services/permission_catalog.py`, `back/app/services/protocols.py`, `back/app/services/rest.py`, `back/app/services/router.py`, `back/app/services/service.py`, `back/app/services/tool_inventory.py` |
 | `app.services` | `app.console` | `back/app/services/mcp_loader.py` |
@@ -961,14 +961,14 @@ tests restent l’autorité sur le comportement.
 | `app/plugin` | `core/authorize` | `front/app/plugin/navigation.ts`, `front/app/plugin/pages/index.vue` |
 | `app/plugin` | `core/navigation` | `front/app/plugin/navigation.ts`, `front/app/plugin/pages/index.vue` |
 | `app/plugin` | `core/util` | `front/app/plugin/components/PluginCard.vue`, `front/app/plugin/components/PluginImportDialog.vue`, `front/app/plugin/pages/index.vue` |
-| `app/process` | `app/agent` | `front/app/process/components/ExternalProcessEditor.vue`, `front/app/process/components/NativeProcessEditor.vue`, `front/app/process/components/ProcessAgentSelect.vue`, `front/app/process/components/ProcessLaneHeader.vue`, `front/app/process/components/ProcessRunsPanel.vue`, `front/app/process/components/ProcessSharingDraft.vue`, `front/app/process/pages/index.vue`, `front/app/process/services/processService.ts` |
+| `app/process` | `app/agent` | `front/app/process/components/ExternalProcessEditor.vue`, `front/app/process/components/NativeProcessEditor.vue`, `front/app/process/components/ProcessAgentSelect.vue`, `front/app/process/components/ProcessRunsPanel.vue`, `front/app/process/components/ProcessSharingDraft.vue`, `front/app/process/services/processService.ts` |
 | `app/process` | `app/dataset` | `front/app/process/services/nativeProcessService.ts` |
 | `app/process` | `app/share` | `front/app/process/components/NativeProcessEditor.vue`, `front/app/process/components/ProcessSharingDraft.vue`, `front/app/process/services/nativeProcessService.ts` |
 | `app/process` | `app/task` | `front/app/process/components/ProcessRunDetailContent.vue` |
 | `app/process` | `core/api` | `front/app/process/services/catalogueService.ts`, `front/app/process/services/nativeProcessService.ts`, `front/app/process/services/processResourceService.ts`, `front/app/process/services/processService.ts`, `front/app/process/stores/catalogueStore.ts` |
-| `app/process` | `core/authorize` | `front/app/process/components/ExternalProcessEditor.vue`, `front/app/process/components/ExternalRunDialog.vue`, `front/app/process/components/NativeActivityDetails.vue`, `front/app/process/components/NativeProcessEditor.vue`, `front/app/process/components/NativeRunPanel.vue`, `front/app/process/navigation.ts`, `front/app/process/pages/index.vue` |
+| `app/process` | `core/authorize` | `front/app/process/components/ExternalProcessEditor.vue`, `front/app/process/components/ExternalRunDialog.vue`, `front/app/process/components/NativeActivityDetails.vue`, `front/app/process/components/NativeProcessEditor.vue`, `front/app/process/components/NativeRunPanel.vue`, `front/app/process/components/ProcessSimulationFixtures.vue`, `front/app/process/navigation.ts`, `front/app/process/pages/index.vue` |
 | `app/process` | `core/navigation` | `front/app/process/components/ExternalProcessEditor.vue`, `front/app/process/components/NativeProcessEditor.vue`, `front/app/process/navigation.ts`, `front/app/process/pages/index.vue` |
-| `app/process` | `core/util` | `front/app/process/components/BpmnCanvas.vue`, `front/app/process/components/ExternalProcessEditor.vue`, `front/app/process/components/ExternalRunDialog.vue`, `front/app/process/components/NativeActivityDetails.vue`, `front/app/process/components/NativeProcessEditor.vue`, `front/app/process/components/NativeRunDialog.vue`, `front/app/process/components/NativeRunPanel.vue`, `front/app/process/components/NativeRunsTable.vue`, `front/app/process/components/ProcessInputEditor.vue`, `front/app/process/components/ProcessPreview.vue`, `front/app/process/components/ProcessRunDetailContent.vue`, `front/app/process/components/ProcessRunStatusBadge.vue`, `front/app/process/components/ProcessRunVariables.vue`, `front/app/process/components/ProcessRunsPanel.vue`, `front/app/process/components/ProcessSharingDraft.vue`, `front/app/process/components/ProcessThumbnail.vue`, `front/app/process/components/ProcessVariableDeclarations.vue`, `front/app/process/composables/useProcessRunHistory.ts`, `front/app/process/contracts.ts`, `front/app/process/index.ts`, `front/app/process/pages/index.vue`, `front/app/process/richContent.ts` |
+| `app/process` | `core/util` | `front/app/process/components/BpmnCanvas.vue`, `front/app/process/components/ExternalProcessEditor.vue`, `front/app/process/components/ExternalRunDialog.vue`, `front/app/process/components/NativeActivityDetails.vue`, `front/app/process/components/NativeProcessEditor.vue`, `front/app/process/components/NativeRunDialog.vue`, `front/app/process/components/NativeRunPanel.vue`, `front/app/process/components/NativeRunsTable.vue`, `front/app/process/components/ProcessActors.vue`, `front/app/process/components/ProcessCompletionRulesDialog.vue`, `front/app/process/components/ProcessInputEditor.vue`, `front/app/process/components/ProcessPreview.vue`, `front/app/process/components/ProcessRegressionDialog.vue`, `front/app/process/components/ProcessRunDetailContent.vue`, `front/app/process/components/ProcessRunStatusBadge.vue`, `front/app/process/components/ProcessRunVariables.vue`, `front/app/process/components/ProcessRunsPanel.vue`, `front/app/process/components/ProcessSettingsDialog.vue`, `front/app/process/components/ProcessSharingDraft.vue`, `front/app/process/components/ProcessSimulationDialog.vue`, `front/app/process/components/ProcessThumbnail.vue`, `front/app/process/components/ProcessVariableDeclarations.vue`, `front/app/process/components/ProcessVariableHistory.vue`, `front/app/process/composables/useProcessRunHistory.ts`, `front/app/process/contracts.ts`, `front/app/process/index.ts`, `front/app/process/pages/index.vue`, `front/app/process/richContent.ts`, `front/app/process/services/nativeProcessService.ts` |
 | `app/process` | `core/websocket` | `front/app/process/components/ExternalRunDialog.vue`, `front/app/process/components/NativeRunPanel.vue`, `front/app/process/components/ProcessRunsPanel.vue`, `front/app/process/composables/useProcessRunRefresh.ts` |
 | `app/services` | `app/agent` | `front/app/services/components/ServiceMcpDiagnosticDialog.vue` |
 | `app/services` | `core/api` | `front/app/services/components/ServiceGlobalParameters.vue`, `front/app/services/components/ServiceImportDialog.vue`, `front/app/services/components/ServiceMcpDiagnosticDialog.vue`, `front/app/services/components/ServicesList.vue`, `front/app/services/services/serviceApi.ts`, `front/app/services/stores/serviceStore.ts` |
@@ -1411,7 +1411,7 @@ Aucune composante cyclique détectée.
 | GET | `/calendars/{calendar_id}/process-options` | `app.calendar` | `read_event_process_options` | oui | `back/app/calendar/router.py:185` |
 | GET | `/calendars/{calendar_id}/sync-runs` | `app.calendar` | `sync_runs` | oui | `back/app/calendar/router.py:240` |
 | POST | `/calendars/{calendar_id}/test` | `app.calendar` | `test_calendar` | oui | `back/app/calendar/router.py:331` |
-| GET | `/catalogue` | `app.process` | `read_catalogue` | oui | `back/app/process/router.py:94` |
+| GET | `/catalogue` | `app.process` | `read_catalogue` | oui | `back/app/process/router.py:104` |
 | GET | `/chat/agents/{agent_id}/avatar` | `app.chat` | `read_agent_avatar` | oui | `back/app/chat/router.py:562` |
 | GET | `/chat/agents/{agent_id}/profile` | `app.chat` | `read_agent_profile` | oui | `back/app/chat/router.py:582` |
 | DELETE | `/chat/desktop-screen` | `app.chat` | `disconnect_desktop_screen` | oui | `back/app/chat/router.py:241` |
@@ -1570,12 +1570,12 @@ Aucune composante cyclique détectée.
 | PUT | `/datasets/{identity}/sharing` | `app.document` | `set_grant` | oui | `back/app/document/data/router.py:327` |
 | PUT | `/datasets/{identity}/sharing-level` | `app.document` | `sharing_level` | oui | `back/app/document/data/router.py:309` |
 | GET | `/datasets/{identity}/usages` | `app.document` | `usages` | oui | `back/app/document/data/router.py:318` |
-| GET | `/definitions` | `app.process` | `read_definitions` | oui | `back/app/process/router.py:156` |
-| POST | `/definitions` | `app.process` | `create_definition` | oui | `back/app/process/router.py:170` |
-| POST | `/definitions/sync` | `app.process` | `sync_definitions` | oui | `back/app/process/router.py:181` |
-| DELETE | `/definitions/{process_id}` | `app.process` | `delete_definition` | oui | `back/app/process/router.py:215` |
-| GET | `/definitions/{process_id}` | `app.process` | `read_definition` | oui | `back/app/process/router.py:193` |
-| PUT | `/definitions/{process_id}` | `app.process` | `update_definition` | oui | `back/app/process/router.py:199` |
+| GET | `/definitions` | `app.process` | `read_definitions` | oui | `back/app/process/router.py:164` |
+| POST | `/definitions` | `app.process` | `create_definition` | oui | `back/app/process/router.py:178` |
+| POST | `/definitions/sync` | `app.process` | `sync_definitions` | oui | `back/app/process/router.py:189` |
+| DELETE | `/definitions/{process_id}` | `app.process` | `delete_definition` | oui | `back/app/process/router.py:223` |
+| GET | `/definitions/{process_id}` | `app.process` | `read_definition` | oui | `back/app/process/router.py:201` |
+| PUT | `/definitions/{process_id}` | `app.process` | `update_definition` | oui | `back/app/process/router.py:207` |
 | POST | `/desktop-mcp` | `app.services` | `register_desktop_relay` | oui | `back/app/services/desktop_relay_router.py:30` |
 | POST | `/desktop-mcp/{identifier}/complete` | `app.services` | `complete_desktop_relay` | non | `back/app/services/desktop_relay_router.py:55` |
 | POST | `/desktop-mcp/{identifier}/poll` | `app.services` | `poll_desktop_relay` | non | `back/app/services/desktop_relay_router.py:42` |
@@ -1803,46 +1803,51 @@ Aucune composante cyclique détectée.
 | PATCH | `/incidents/patterns/{pattern_id}` | `app.incident` | `patch_pattern` | oui | `back/app/incident/router.py:124` |
 | GET | `/incidents/recent` | `app.incident` | `read_recent_incidents` | oui | `back/app/incident/router.py:90` |
 | GET | `/incidents/{incident_id}` | `app.incident` | `read_incident` | oui | `back/app/incident/router.py:115` |
-| GET | `/internal/agents` | `app.process` | `native_execution_agents` | oui | `back/app/process/native_router.py:161` |
-| GET | `/internal/decision-models` | `app.process` | `native_decision_models` | oui | `back/app/process/native_router.py:120` |
-| GET | `/internal/definitions` | `app.process` | `native_list_definitions` | oui | `back/app/process/native_router.py:168` |
-| POST | `/internal/definitions` | `app.process` | `native_create_definition` | oui | `back/app/process/native_router.py:175` |
-| GET | `/internal/definitions/{code}` | `app.process` | `native_read_definition` | oui | `back/app/process/native_router.py:189` |
-| PUT | `/internal/definitions/{code}` | `app.process` | `native_update_definition` | oui | `back/app/process/native_router.py:230` |
-| POST | `/internal/definitions/{code}/archive` | `app.process` | `native_archive_definition` | oui | `back/app/process/native_router.py:282` |
-| GET | `/internal/definitions/{code}/history` | `app.process` | `native_definition_history` | oui | `back/app/process/native_router.py:238` |
-| DELETE | `/internal/definitions/{code}/history/{revision}` | `app.process` | `native_delete_revision` | oui | `back/app/process/native_router.py:259` |
-| GET | `/internal/definitions/{code}/history/{revision}` | `app.process` | `native_history_detail` | oui | `back/app/process/native_router.py:245` |
-| PATCH | `/internal/definitions/{code}/owner` | `app.process` | `native_transfer_owner` | oui | `back/app/process/native_router.py:196` |
-| POST | `/internal/definitions/{code}/restore` | `app.process` | `native_restore_definition` | oui | `back/app/process/native_router.py:252` |
-| POST | `/internal/definitions/{code}/runs` | `app.process` | `native_launch` | oui | `back/app/process/native_router.py:289` |
-| GET | `/internal/definitions/{code}/sharing` | `app.process` | `native_sharing` | oui | `back/app/process/native_router.py:266` |
-| PUT | `/internal/definitions/{code}/sharing` | `app.process` | `native_update_sharing` | oui | `back/app/process/native_router.py:274` |
-| GET | `/internal/humans` | `app.process` | `native_human_options` | oui | `back/app/process/native_router.py:111` |
-| GET | `/internal/llm-profiles` | `app.process` | `native_llm_profiles` | oui | `back/app/process/native_router.py:127` |
-| GET | `/internal/owner-options` | `app.process` | `native_owner_options` | oui | `back/app/process/native_router.py:144` |
-| GET | `/internal/resource-options` | `app.process` | `native_resource_options` | oui | `back/app/process/native_router.py:217` |
-| GET | `/internal/resource-preview` | `app.process` | `native_resource_preview` | oui | `back/app/process/native_router.py:204` |
-| GET | `/internal/runs` | `app.process` | `native_run_list` | oui | `back/app/process/native_router.py:299` |
-| GET | `/internal/runs/{identity}` | `app.process` | `native_inspect_run` | oui | `back/app/process/native_router.py:307` |
-| GET | `/internal/runs/{identity}/activities/{node_key}` | `app.process` | `native_activity_occurrences` | oui | `back/app/process/native_router.py:425` |
-| POST | `/internal/runs/{identity}/cancel` | `app.process` | `native_cancel` | oui | `back/app/process/native_router.py:462` |
-| GET | `/internal/runs/{identity}/children` | `app.process` | `native_run_children` | oui | `back/app/process/native_router.py:433` |
-| POST | `/internal/runs/{identity}/control` | `app.process` | `native_control` | oui | `back/app/process/native_router.py:447` |
-| POST | `/internal/runs/{identity}/events` | `app.process` | `native_signal` | oui | `back/app/process/native_router.py:455` |
-| GET | `/internal/runs/{identity}/files/{file_id}` | `app.process` | `native_run_file` | oui | `back/app/process/native_router.py:352` |
-| PATCH | `/internal/runs/{identity}/files/{file_id}` | `app.process` | `native_rename_run_file` | oui | `back/app/process/native_router.py:344` |
-| PATCH | `/internal/runs/{identity}/inputs` | `app.process` | `native_contribute_inputs` | oui | `back/app/process/native_router.py:326` |
-| GET | `/internal/runs/{identity}/inputs/provenance` | `app.process` | `native_input_provenance` | oui | `back/app/process/native_router.py:377` |
-| POST | `/internal/runs/{identity}/inputs/{name}/file` | `app.process` | `native_upload_input` | oui | `back/app/process/native_router.py:335` |
-| GET | `/internal/runs/{identity}/metrics` | `app.process` | `native_metrics` | oui | `back/app/process/native_router.py:440` |
-| GET | `/internal/runs/{identity}/nodes/{node_identity}` | `app.process` | `native_inspect_node` | oui | `back/app/process/native_router.py:319` |
-| POST | `/internal/runs/{identity}/retry` | `app.process` | `native_retry` | oui | `back/app/process/native_router.py:471` |
-| GET | `/internal/runs/{identity}/variables/content` | `app.process` | `native_variable_content` | oui | `back/app/process/native_router.py:404` |
-| GET | `/internal/runs/{identity}/variables/resource` | `app.process` | `native_variable_resource` | oui | `back/app/process/native_router.py:365` |
-| GET | `/internal/runs/{identity}/variables/thumbnail` | `app.process` | `native_variable_thumbnail` | oui | `back/app/process/native_router.py:390` |
-| GET | `/internal/sharing-options` | `app.process` | `native_sharing_options` | oui | `back/app/process/native_router.py:133` |
-| POST | `/internal/validate` | `app.process` | `native_validate_definition` | oui | `back/app/process/native_router.py:153` |
+| GET | `/internal/agents` | `app.process` | `native_execution_agents` | oui | `back/app/process/native_router.py:270` |
+| POST | `/internal/call-targets` | `app.process` | `native_call_targets` | oui | `back/app/process/native_router.py:263` |
+| GET | `/internal/decision-models` | `app.process` | `native_decision_models` | oui | `back/app/process/native_router.py:165` |
+| GET | `/internal/definitions` | `app.process` | `native_list_definitions` | oui | `back/app/process/native_router.py:277` |
+| POST | `/internal/definitions` | `app.process` | `native_create_definition` | oui | `back/app/process/native_router.py:284` |
+| GET | `/internal/definitions/{code}` | `app.process` | `native_read_definition` | oui | `back/app/process/native_router.py:299` |
+| PUT | `/internal/definitions/{code}` | `app.process` | `native_update_definition` | oui | `back/app/process/native_router.py:354` |
+| POST | `/internal/definitions/{code}/archive` | `app.process` | `native_archive_definition` | oui | `back/app/process/native_router.py:408` |
+| GET | `/internal/definitions/{code}/collaborations` | `app.process` | `native_read_collaborations` | oui | `back/app/process/native_router.py:306` |
+| PATCH | `/internal/definitions/{code}/collaborations/{identity}` | `app.process` | `native_update_collaboration` | oui | `back/app/process/native_router.py:313` |
+| GET | `/internal/definitions/{code}/history` | `app.process` | `native_definition_history` | oui | `back/app/process/native_router.py:363` |
+| DELETE | `/internal/definitions/{code}/history/{revision}` | `app.process` | `native_delete_revision` | oui | `back/app/process/native_router.py:385` |
+| GET | `/internal/definitions/{code}/history/{revision}` | `app.process` | `native_history_detail` | oui | `back/app/process/native_router.py:370` |
+| PATCH | `/internal/definitions/{code}/owner` | `app.process` | `native_transfer_owner` | oui | `back/app/process/native_router.py:320` |
+| POST | `/internal/definitions/{code}/restore` | `app.process` | `native_restore_definition` | oui | `back/app/process/native_router.py:377` |
+| POST | `/internal/definitions/{code}/runs` | `app.process` | `native_launch` | oui | `back/app/process/native_router.py:417` |
+| GET | `/internal/definitions/{code}/sharing` | `app.process` | `native_sharing` | oui | `back/app/process/native_router.py:392` |
+| PUT | `/internal/definitions/{code}/sharing` | `app.process` | `native_update_sharing` | oui | `back/app/process/native_router.py:400` |
+| GET | `/internal/humans` | `app.process` | `native_human_options` | oui | `back/app/process/native_router.py:156` |
+| GET | `/internal/llm-profiles` | `app.process` | `native_llm_profiles` | oui | `back/app/process/native_router.py:172` |
+| GET | `/internal/owner-options` | `app.process` | `native_owner_options` | oui | `back/app/process/native_router.py:189` |
+| GET | `/internal/resource-options` | `app.process` | `native_resource_options` | oui | `back/app/process/native_router.py:341` |
+| GET | `/internal/resource-preview` | `app.process` | `native_resource_preview` | oui | `back/app/process/native_router.py:328` |
+| GET | `/internal/runs` | `app.process` | `native_run_list` | oui | `back/app/process/native_router.py:429` |
+| GET | `/internal/runs/{identity}` | `app.process` | `native_inspect_run` | oui | `back/app/process/native_router.py:437` |
+| GET | `/internal/runs/{identity}/activities/{node_key}` | `app.process` | `native_activity_occurrences` | oui | `back/app/process/native_router.py:564` |
+| POST | `/internal/runs/{identity}/cancel` | `app.process` | `native_cancel` | oui | `back/app/process/native_router.py:601` |
+| GET | `/internal/runs/{identity}/children` | `app.process` | `native_run_children` | oui | `back/app/process/native_router.py:572` |
+| POST | `/internal/runs/{identity}/control` | `app.process` | `native_control` | oui | `back/app/process/native_router.py:586` |
+| POST | `/internal/runs/{identity}/events` | `app.process` | `native_signal` | oui | `back/app/process/native_router.py:594` |
+| GET | `/internal/runs/{identity}/files/{file_id}` | `app.process` | `native_run_file` | oui | `back/app/process/native_router.py:482` |
+| PATCH | `/internal/runs/{identity}/files/{file_id}` | `app.process` | `native_rename_run_file` | oui | `back/app/process/native_router.py:474` |
+| PATCH | `/internal/runs/{identity}/inputs` | `app.process` | `native_contribute_inputs` | oui | `back/app/process/native_router.py:456` |
+| GET | `/internal/runs/{identity}/inputs/provenance` | `app.process` | `native_input_provenance` | oui | `back/app/process/native_router.py:507` |
+| POST | `/internal/runs/{identity}/inputs/{name}/file` | `app.process` | `native_upload_input` | oui | `back/app/process/native_router.py:465` |
+| GET | `/internal/runs/{identity}/metrics` | `app.process` | `native_metrics` | oui | `back/app/process/native_router.py:579` |
+| GET | `/internal/runs/{identity}/nodes/{node_identity}` | `app.process` | `native_inspect_node` | oui | `back/app/process/native_router.py:449` |
+| POST | `/internal/runs/{identity}/retry` | `app.process` | `native_retry` | oui | `back/app/process/native_router.py:617` |
+| GET | `/internal/runs/{identity}/variables/content` | `app.process` | `native_variable_content` | oui | `back/app/process/native_router.py:543` |
+| GET | `/internal/runs/{identity}/variables/history` | `app.process` | `native_variable_history` | oui | `back/app/process/native_router.py:520` |
+| GET | `/internal/runs/{identity}/variables/resource` | `app.process` | `native_variable_resource` | oui | `back/app/process/native_router.py:495` |
+| GET | `/internal/runs/{identity}/variables/thumbnail` | `app.process` | `native_variable_thumbnail` | oui | `back/app/process/native_router.py:529` |
+| GET | `/internal/sharing-options` | `app.process` | `native_sharing_options` | oui | `back/app/process/native_router.py:178` |
+| POST | `/internal/simulate` | `app.process` | `native_simulate_definition` | oui | `back/app/process/native_router.py:237` |
+| POST | `/internal/validate` | `app.process` | `native_validate_definition` | oui | `back/app/process/native_router.py:198` |
 | POST | `/janus/openai/chat/completions` | `app.agent` | `janus_chat_completions` | oui | `back/app/agent/openai_router.py:179` |
 | GET | `/janus/openai/models` | `app.agent` | `get_janus_models` | oui | `back/app/agent/openai_router.py:163` |
 | POST | `/llm-budget/grants/{user_id}` | `app.llm` | `grant_credit` | oui | `back/app/llm/budget_router.py:227` |
@@ -1957,14 +1962,14 @@ Aucune composante cyclique détectée.
 | GET | `/messenger/channels` | `app.messenger` | `list_enabled_messenger_channels` | oui | `back/app/messenger/router.py:73` |
 | POST | `/messenger/configuration/test` | `app.messenger` | `test_messenger_configuration` | oui | `back/app/messenger/router.py:34` |
 | GET | `/messenger/users` | `app.messenger` | `search_messenger_users` | oui | `back/app/messenger/router.py:46` |
-| GET | `/metrics` | `app.process` | `read_metrics` | oui | `back/app/process/router.py:470` |
+| GET | `/metrics` | `app.process` | `read_metrics` | oui | `back/app/process/router.py:481` |
 | POST | `/multimedia/callback/{run_id}/{token}` | `app.multimedia` | `acknowledge_callback` | non | `back/app/multimedia/router.py:57` |
 | GET | `/multimedia/runs/{run_id}/deliveries` | `app.multimedia` | `list_deliveries` | oui | `back/app/multimedia/router.py:32` |
 | POST | `/multimedia/runs/{run_id}/deliveries/{receipt_id}/resolve` | `app.multimedia` | `resolve_delivery` | oui | `back/app/multimedia/router.py:44` |
 | GET | `/n8n/settings` | `bridge.n8n` | `read_settings` | oui | `back/bridge/n8n/router.py:14` |
 | POST | `/n8n/test` | `bridge.n8n` | `check_connection` | oui | `back/bridge/n8n/router.py:20` |
 | GET | `/onboarding/overview` | `app.onboarding` | `get_onboarding_overview` | oui | `back/app/onboarding/router.py:26` |
-| GET | `/operations` | `app.process` | `read_process_operations` | oui | `back/app/process/router.py:145` |
+| GET | `/operations` | `app.process` | `read_process_operations` | oui | `back/app/process/router.py:155` |
 | GET | `/params` | `core.params` | `read_params` | oui | `back/core/params/router.py:49` |
 | PUT | `/params/{name}` | `core.params` | `update_param` | oui | `back/core/params/router.py:94` |
 | GET | `/permissions` | `app.messenger` | `list_permissions` | oui | `back/app/messenger/permission_router.py:18` |
@@ -1980,11 +1985,14 @@ Aucune composante cyclique détectée.
 | GET | `/plugins/{code}` | `app.plugin` | `get_plugin` | oui | `back/app/plugin/router.py:78` |
 | GET | `/plugins/{code}/templates/{template_code}` | `app.plugin` | `download_plugin_data_template` | oui | `back/app/plugin/router.py:96` |
 | POST | `/plugins/{code}/{version}/{operation}` | `app.plugin` | `change_plugin_state` | oui | `back/app/plugin/router.py:110` |
-| POST | `/process-campaigns` | `app.lab` | `lab_process_campaign_start` | oui | `back/app/lab/process_evaluation_router.py:85` |
-| POST | `/process-campaigns/datasets` | `app.lab` | `lab_process_dataset_create` | oui | `back/app/lab/process_evaluation_router.py:65` |
-| POST | `/process-campaigns/datasets/generate` | `app.lab` | `lab_process_dataset_generate` | oui | `back/app/lab/process_evaluation_router.py:74` |
-| GET | `/process-campaigns/{identity}` | `app.lab` | `lab_process_campaign_get` | oui | `back/app/lab/process_evaluation_router.py:95` |
-| POST | `/process-campaigns/{identity}/cancel` | `app.lab` | `lab_process_campaign_cancel` | oui | `back/app/lab/process_evaluation_router.py:104` |
+| POST | `/process-campaigns` | `app.lab` | `lab_process_campaign_start` | oui | `back/app/lab/process_evaluation_router.py:120` |
+| POST | `/process-campaigns/datasets` | `app.lab` | `lab_process_dataset_create` | oui | `back/app/lab/process_evaluation_router.py:72` |
+| POST | `/process-campaigns/datasets/generate` | `app.lab` | `lab_process_dataset_generate` | oui | `back/app/lab/process_evaluation_router.py:81` |
+| GET | `/process-campaigns/datasets/{identity}` | `app.lab` | `lab_process_dataset_read` | oui | `back/app/lab/process_evaluation_router.py:92` |
+| GET | `/process-campaigns/tests` | `app.lab` | `lab_process_editor_tests` | oui | `back/app/lab/process_evaluation_router.py:101` |
+| POST | `/process-campaigns/tests` | `app.lab` | `lab_process_link_test` | oui | `back/app/lab/process_evaluation_router.py:111` |
+| GET | `/process-campaigns/{identity}` | `app.lab` | `lab_process_campaign_get` | oui | `back/app/lab/process_evaluation_router.py:130` |
+| POST | `/process-campaigns/{identity}/cancel` | `app.lab` | `lab_process_campaign_cancel` | oui | `back/app/lab/process_evaluation_router.py:139` |
 | POST | `/profile/anthropic/v1/messages` | `app.llm` | `anthropic_messages` | non | `back/app/llm/anthropic_router.py:286` |
 | POST | `/profile/anthropic/v1/messages/count_tokens` | `app.llm` | `anthropic_count_tokens` | non | `back/app/llm/anthropic_router.py:249` |
 | GET | `/profile/anthropic/v1/models` | `app.llm` | `anthropic_models` | non | `back/app/llm/anthropic_router.py:207` |
@@ -1995,24 +2003,24 @@ Aucune composante cyclique détectée.
 | GET | `/profile/openai/models` | `app.llm` | `llm_models` | non | `back/app/llm/call_router.py:191` |
 | POST | `/profile/openai/responses` | `app.llm` | `llm_responses` | non | `back/app/llm/call_router.py:358` |
 | POST | `/profile/openai/responses/compact` | `app.llm` | `llm_responses` | non | `back/app/llm/call_router.py:358` |
-| GET | `/retention/preview` | `app.process` | `preview_retention` | oui | `back/app/process/router.py:110` |
-| GET | `/runs` | `app.process` | `read_runs` | oui | `back/app/process/router.py:275` |
-| POST | `/runs` | `app.process` | `create_run` | oui | `back/app/process/router.py:229` |
-| DELETE | `/runs/{run_id}` | `app.process` | `delete_run` | oui | `back/app/process/router.py:330` |
-| GET | `/runs/{run_id}` | `app.process` | `read_run` | oui | `back/app/process/router.py:320` |
-| POST | `/runs/{run_id}/analyze` | `app.process` | `analyze_run` | oui | `back/app/process/router.py:357` |
-| POST | `/runs/{run_id}/cancel` | `app.process` | `cancel_run` | oui | `back/app/process/router.py:367` |
-| POST | `/runs/{run_id}/events` | `app.process` | `receive_event` | non | `back/app/process/router.py:400` |
-| GET | `/runs/{run_id}/export` | `app.process` | `export_process_run` | oui | `back/app/process/router.py:117` |
-| GET | `/runs/{run_id}/files/{file_id}` | `app.process` | `download_run_file` | non | `back/app/process/router.py:414` |
-| POST | `/runs/{run_id}/refresh` | `app.process` | `refresh_run` | oui | `back/app/process/router.py:342` |
-| POST | `/runs/{run_id}/retry` | `app.process` | `retry_run` | oui | `back/app/process/router.py:380` |
+| GET | `/retention/preview` | `app.process` | `preview_retention` | oui | `back/app/process/router.py:120` |
+| GET | `/runs` | `app.process` | `read_runs` | oui | `back/app/process/router.py:286` |
+| POST | `/runs` | `app.process` | `create_run` | oui | `back/app/process/router.py:237` |
+| DELETE | `/runs/{run_id}` | `app.process` | `delete_run` | oui | `back/app/process/router.py:341` |
+| GET | `/runs/{run_id}` | `app.process` | `read_run` | oui | `back/app/process/router.py:331` |
+| POST | `/runs/{run_id}/analyze` | `app.process` | `analyze_run` | oui | `back/app/process/router.py:368` |
+| POST | `/runs/{run_id}/cancel` | `app.process` | `cancel_run` | oui | `back/app/process/router.py:378` |
+| POST | `/runs/{run_id}/events` | `app.process` | `receive_event` | non | `back/app/process/router.py:411` |
+| GET | `/runs/{run_id}/export` | `app.process` | `export_process_run` | oui | `back/app/process/router.py:127` |
+| GET | `/runs/{run_id}/files/{file_id}` | `app.process` | `download_run_file` | non | `back/app/process/router.py:425` |
+| POST | `/runs/{run_id}/refresh` | `app.process` | `refresh_run` | oui | `back/app/process/router.py:353` |
+| POST | `/runs/{run_id}/retry` | `app.process` | `retry_run` | oui | `back/app/process/router.py:391` |
 | POST | `/runtime-agents/{id}/sync-skills` | `app.harness` | `sync_harness_skills` | oui | `back/app/harness/router.py:99` |
 | POST | `/runtime-authorizations` | `app.services` | `request_action` | non | `back/app/services/runtime_authorization_router.py:47` |
 | GET | `/runtime-authorizations/context` | `app.services` | `context_status` | non | `back/app/services/runtime_authorization_router.py:75` |
 | POST | `/runtime-authorizations/receipt` | `app.services` | `action_receipt` | non | `back/app/services/runtime_authorization_router.py:96` |
 | GET | `/runtime-authorizations/{identifier}` | `app.services` | `action_status` | non | `back/app/services/runtime_authorization_router.py:84` |
-| GET | `/services` | `app.process` | `read_process_tools` | oui | `back/app/process/router.py:130` |
+| GET | `/services` | `app.process` | `read_process_tools` | oui | `back/app/process/router.py:140` |
 | GET | `/services` | `app.services` | `list_services` | oui | `back/app/services/router.py:110` |
 | POST | `/services` | `app.services` | `create_service` | oui | `back/app/services/router.py:226` |
 | GET | `/services/agents/{agent_id}/mcp-tools` | `app.services` | `list_agent_mcp_tools` | oui | `back/app/services/router.py:132` |
@@ -2024,7 +2032,7 @@ Aucune composante cyclique détectée.
 | POST | `/services/mcp-candidates` | `app.services` | `prepare_mcp_candidate` | oui | `back/app/services/router.py:72` |
 | POST | `/services/test-mcp` | `app.services` | `test_mcp_connection` | oui | `back/app/services/router.py:154` |
 | GET | `/services/tool-inventory` | `app.services` | `list_tool_inventory` | oui | `back/app/services/router.py:121` |
-| GET | `/services/{service_code}/health` | `app.process` | `read_process_tool_health` | oui | `back/app/process/router.py:136` |
+| GET | `/services/{service_code}/health` | `app.process` | `read_process_tool_health` | oui | `back/app/process/router.py:146` |
 | DELETE | `/services/{service_id}` | `app.services` | `delete_service` | oui | `back/app/services/router.py:344` |
 | GET | `/services/{service_id}` | `app.services` | `get_service` | oui | `back/app/services/router.py:174` |
 | PUT | `/services/{service_id}` | `app.services` | `update_service` | oui | `back/app/services/router.py:242` |
@@ -2135,7 +2143,7 @@ Aucune composante cyclique détectée.
 | POST | `/whatsapp/webhook` | `bridge.whatsapp` | `receive_webhook` | non | `back/bridge/whatsapp/router.py:254` |
 | GET | `/whatsapp/webhook/{service_id}` | `bridge.whatsapp` | `verify_tool_webhook` | non | `back/bridge/whatsapp/router.py:100` |
 | POST | `/whatsapp/webhook/{service_id}` | `bridge.whatsapp` | `receive_tool_webhook` | non | `back/bridge/whatsapp/router.py:262` |
-| POST | `/workflows/{workflow_id}/runs/{engine_run_id}/sync` | `app.process` | `sync_engine_run` | oui | `back/app/process/router.py:254` |
+| POST | `/workflows/{workflow_id}/runs/{engine_run_id}/sync` | `app.process` | `sync_engine_run` | oui | `back/app/process/router.py:265` |
 | WEBSOCKET | `/ws/onebot/{platform}/{user_id}` | `bridge.one_bot` | `onebot_endpoint` | non | `back/bridge/one_bot/router.py:161` |
 
 ## Modèles SQLAlchemy
@@ -2257,8 +2265,9 @@ Aucune composante cyclique détectée.
 | `lab_judgment_results` | `LabJudgmentResult` | `app.lab` | oui | `lab_evaluation_run_cases.id`, `lab_judgment_campaigns.id` | `back/app/lab/models.py:367` |
 | `lab_operation_results` | `LabOperationResult` | `app.lab` | oui | `lab_operations.id` | `back/app/lab/models.py:443` |
 | `lab_operations` | `LabOperation` | `app.lab` | non | `agents.id`, `tasks.id` | `back/app/lab/operation_models.py:10` |
-| `lab_process_campaigns` | `LabProcessCampaign` | `app.lab` | oui | `agents.id`, `datasets.id`, `documents.id`, `users.id` | `back/app/lab/process_evaluation_models.py:14` |
-| `lab_process_cases` | `LabProcessCase` | `app.lab` | oui | `lab_process_campaigns.id`, `process_runs.id` | `back/app/lab/process_evaluation_models.py:34` |
+| `lab_process_campaigns` | `LabProcessCampaign` | `app.lab` | oui | `agents.id`, `datasets.id`, `documents.id`, `users.id` | `back/app/lab/process_evaluation_models.py:24` |
+| `lab_process_cases` | `LabProcessCase` | `app.lab` | oui | `lab_process_campaigns.id`, `process_runs.id` | `back/app/lab/process_evaluation_models.py:45` |
+| `lab_process_tests` | `LabProcessTest` | `app.lab` | non | `documents.id`, `process_definitions.id` | `back/app/lab/process_evaluation_models.py:14` |
 | `lab_task_diagnoses` | `LabTaskDiagnosis` | `app.lab` | oui | `tasks.id` | `back/app/lab/models.py:46` |
 | `lab_tasks` | `LabTask` | `app.lab` | non | `tasks.id` | `back/app/lab/models.py:30` |
 | `llm_call_events` | `LLMCallEvent` | `app.llm` | non | `llm_calls.id`, `llm_inferences.id` | `back/app/llm/models.py:95` |
@@ -2315,15 +2324,20 @@ Aucune composante cyclique détectée.
 | `privilege_list_defaults` | `PrivilegeListDefault` | `core.authorize` | non | — | `back/core/authorize/models.py:55` |
 | `privilege_lists` | `PrivilegeList` | `core.authorize` | non | — | `back/core/authorize/models.py:42` |
 | `privileges` | `Privilege` | `core.authorize` | non | `privilege_lists.id` | `back/core/authorize/models.py:23` |
-| `process_definition_grants` | `ProcessDefinitionGrant` | `app.process` | non | `agent_groups.id`, `agents.id`, `process_definitions.id`, `users.id` | `back/app/process/models.py:74` |
-| `process_definition_revisions` | `ProcessDefinitionRevision` | `app.process` | non | `agents.id`, `process_definitions.id` | `back/app/process/models.py:89` |
-| `process_definitions` | `ProcessDefinition` | `app.process` | oui | `agents.id`, `documents.id`, `services.id`, `users.id` | `back/app/process/models.py:29` |
-| `process_node_attempts` | `ProcessNodeAttempt` | `app.process` | non | `process_node_runs.id`, `process_runs.id`, `tasks.id` | `back/app/process/models.py:263` |
-| `process_node_runs` | `ProcessNodeRun` | `app.process` | non | `process_runs.id` | `back/app/process/models.py:246` |
-| `process_run_events` | `ProcessRunEvent` | `app.process` | non | `process_runs.id` | `back/app/process/models.py:203` |
-| `process_run_files` | `ProcessRunFile` | `app.process` | oui | `files.id`, `process_runs.id` | `back/app/process/models.py:187` |
-| `process_runs` | `ProcessRun` | `app.process` | oui | `agents.id`, `process_definitions.id`, `process_node_attempts.id`, `process_runs.id`, `tasks.id`, `users.id` | `back/app/process/models.py:100` |
-| `process_start_jobs` | `ProcessStartJob` | `app.process` | non | `process_runs.id` | `back/app/process/models.py:225` |
+| `process_definition_grants` | `ProcessDefinitionGrant` | `app.process` | non | `agent_groups.id`, `agents.id`, `process_definitions.id`, `users.id` | `back/app/process/models.py:76` |
+| `process_definition_revisions` | `ProcessDefinitionRevision` | `app.process` | non | `agents.id`, `process_definitions.id` | `back/app/process/models.py:96` |
+| `process_definitions` | `ProcessDefinition` | `app.process` | oui | `agents.id`, `documents.id`, `services.id`, `users.id` | `back/app/process/models.py:31` |
+| `process_message_dispatches` | `ProcessMessageDispatch` | `app.process` | non | `process_node_runs.id`, `process_runs.id` | `back/app/process/models.py:312` |
+| `process_node_attempts` | `ProcessNodeAttempt` | `app.process` | non | `process_node_runs.id`, `process_runs.id`, `tasks.id` | `back/app/process/models.py:376` |
+| `process_node_runs` | `ProcessNodeRun` | `app.process` | non | `process_runs.id` | `back/app/process/models.py:276` |
+| `process_parallel_start_groups` | `ProcessParallelStartGroup` | `app.process` | non | `process_definitions.id` | `back/app/process/models.py:114` |
+| `process_run_events` | `ProcessRunEvent` | `app.process` | non | `process_runs.id` | `back/app/process/models.py:233` |
+| `process_run_files` | `ProcessRunFile` | `app.process` | oui | `files.id`, `process_runs.id` | `back/app/process/models.py:217` |
+| `process_runs` | `ProcessRun` | `app.process` | oui | `agents.id`, `process_definitions.id`, `process_node_attempts.id`, `process_runs.id`, `tasks.id`, `users.id` | `back/app/process/models.py:130` |
+| `process_signal_deliveries` | `ProcessSignalDelivery` | `app.process` | non | `process_node_runs.id` | `back/app/process/models.py:335` |
+| `process_signal_start_deliveries` | `ProcessSignalStartDelivery` | `app.process` | non | `process_definitions.id`, `process_node_runs.id`, `process_runs.id` | `back/app/process/models.py:356` |
+| `process_start_jobs` | `ProcessStartJob` | `app.process` | non | `process_runs.id` | `back/app/process/models.py:255` |
+| `process_variable_changes` | `ProcessVariableChange` | `app.process` | non | `process_node_runs.id`, `process_runs.id` | `back/app/process/models.py:297` |
 | `resource_index_contents` | `ResourceIndexContent` | `app.file_share` | non | `topics.id` | `back/app/file_share/models.py:19` |
 | `resource_index_links` | `ResourceIndexLink` | `app.file_share` | non | `resource_index_sources.id` | `back/app/file_share/models.py:75` |
 | `resource_index_passages` | `ResourceIndexPassage` | `app.file_share` | non | `resource_index_contents.id` | `back/app/file_share/models.py:55` |
@@ -2430,9 +2444,9 @@ Aucune composante cyclique détectée.
 | `calendar_is_available` | `calendar` | `app.calendar` | `calendar_is_available` | `back/app/calendar/mcp.py:111` |
 | `calendar_list` | `calendar` | `app.calendar` | `calendar_list` | `back/app/calendar/mcp.py:53` |
 | `calendar_update_event` | `calendar` | `app.calendar` | `calendar_update_event` | `back/app/calendar/mcp.py:229` |
-| `chat_choice_resolve` | `chat` | `app.conversation` | `chat_choice_resolve` | `back/app/conversation/mcp.py:937` |
-| `chat_repository_show` | `chat` | `app.conversation` | `chat_repository_show` | `back/app/conversation/mcp.py:128` |
-| `chat_round_get` | `chat` | `app.conversation` | `chat_round_get` | `back/app/conversation/mcp.py:253` |
+| `chat_choice_resolve` | `chat` | `app.conversation` | `chat_choice_resolve` | `back/app/conversation/mcp.py:938` |
+| `chat_repository_show` | `chat` | `app.conversation` | `chat_repository_show` | `back/app/conversation/mcp.py:129` |
+| `chat_round_get` | `chat` | `app.conversation` | `chat_round_get` | `back/app/conversation/mcp.py:254` |
 | `chat_screenshot` | `chat` | `app.chat` | `chat_screenshot` | `back/app/chat/mcp.py:40` |
 | `voice_call_list` | `chat` | `app.voice` | `mcp_list_voice_calls` | `back/app/voice/mcp.py:373` |
 | `voice_call_start` | `chat` | `app.voice` | `mcp_start_voice_call` | `back/app/voice/mcp.py:315` |
@@ -2456,7 +2470,7 @@ Aucune composante cyclique détectée.
 | `document_revision_list` | `document` | `app.document` | `document_revision_list` | `back/app/document/mcp.py:61` |
 | `document_share` | `document` | `app.document` | `document_share` | `back/app/document/mcp.py:157` |
 | `document_sharing` | `document` | `app.document` | `document_sharing` | `back/app/document/mcp.py:90` |
-| `document_show` | `document` | `app.conversation` | `document_show` | `back/app/conversation/mcp.py:113` |
+| `document_show` | `document` | `app.conversation` | `document_show` | `back/app/conversation/mcp.py:114` |
 | `dataset_query` | `file_sharing` | `app.document` | `dataset_query` | `back/app/document/data/mcp.py:23` |
 | `file_append` | `file_sharing` | `app.file_share` | `append_file` | `back/app/file_share/mcp.py:545` |
 | `file_copy` | `file_sharing` | `app.file_share` | `copy_file` | `back/app/file_share/mcp.py:640` |
@@ -2578,43 +2592,43 @@ Aucune composante cyclique détectée.
 | `sound_generate` | `multimedia` | `app.multimedia` | `sound_generate` | `back/app/multimedia/mcp.py:36` |
 | `video_generate` | `multimedia` | `app.multimedia` | `video_generate` | `back/app/multimedia/mcp.py:52` |
 | `video_read` | `multimedia` | `app.multimedia` | `video_read` | `back/app/multimedia/mcp.py:19` |
-| `process_activity_complete` | `process` | `app.process` | `process_activity_complete` | `back/app/process/mcp.py:90` |
-| `process_activity_question` | `process` | `app.process` | `process_activity_question` | `back/app/process/mcp.py:105` |
-| `process_admin_analyze_run` | `process` | `app.process` | `process_admin_analyze_run` | `back/app/process/mcp.py:614` |
-| `process_admin_cancel_run` | `process` | `app.process` | `process_admin_cancel_run` | `back/app/process/mcp.py:586` |
-| `process_admin_create` | `process` | `app.process` | `process_admin_create` | `back/app/process/mcp.py:377` |
-| `process_admin_delete` | `process` | `app.process` | `process_admin_delete` | `back/app/process/mcp.py:460` |
-| `process_admin_delete_run` | `process` | `app.process` | `process_admin_delete_run` | `back/app/process/mcp.py:628` |
-| `process_admin_engines` | `process` | `app.process` | `process_admin_engines` | `back/app/process/mcp.py:289` |
-| `process_admin_get` | `process` | `app.process` | `process_admin_get` | `back/app/process/mcp.py:357` |
-| `process_admin_get_run` | `process` | `app.process` | `process_admin_get_run` | `back/app/process/mcp.py:552` |
-| `process_admin_list` | `process` | `app.process` | `process_admin_list` | `back/app/process/mcp.py:326` |
-| `process_admin_list_runs` | `process` | `app.process` | `process_admin_list_runs` | `back/app/process/mcp.py:521` |
-| `process_admin_refresh_run` | `process` | `app.process` | `process_admin_refresh_run` | `back/app/process/mcp.py:572` |
-| `process_admin_retry_run` | `process` | `app.process` | `process_admin_retry_run` | `back/app/process/mcp.py:600` |
-| `process_admin_start` | `process` | `app.process` | `process_admin_start` | `back/app/process/mcp.py:482` |
-| `process_admin_sync` | `process` | `app.process` | `process_admin_sync` | `back/app/process/mcp.py:309` |
-| `process_admin_update` | `process` | `app.process` | `process_admin_update` | `back/app/process/mcp.py:408` |
-| `process_analyze_run` | `process` | `app.process` | `process_analyze_run` | `back/app/process/mcp.py:275` |
-| `process_archive` | `process` | `app.process` | `process_archive` | `back/app/process/mcp.py:151` |
-| `process_create` | `process` | `app.process` | `process_create` | `back/app/process/mcp.py:113` |
-| `process_history` | `process` | `app.process` | `process_history` | `back/app/process/mcp.py:137` |
-| `process_pending` | `process` | `app.conversation` | `process_pending` | `back/app/conversation/mcp.py:996` |
-| `process_prepare` | `process` | `app.conversation` | `process_prepare` | `back/app/conversation/mcp.py:1084` |
-| `process_respond` | `process` | `app.conversation` | `process_respond` | `back/app/conversation/mcp.py:987` |
-| `process_restore` | `process` | `app.process` | `process_restore` | `back/app/process/mcp.py:145` |
-| `process_run_cancel` | `process` | `app.process` | `process_run_cancel` | `back/app/process/mcp.py:195` |
-| `process_run_children` | `process` | `app.process` | `process_run_children` | `back/app/process/mcp.py:166` |
-| `process_run_control` | `process` | `app.process` | `process_run_control` | `back/app/process/mcp.py:186` |
-| `process_run_metrics` | `process` | `app.process` | `process_run_metrics` | `back/app/process/mcp.py:180` |
-| `process_run_occurrence` | `process` | `app.process` | `process_run_occurrence` | `back/app/process/mcp.py:174` |
-| `process_run_retry` | `process` | `app.process` | `process_run_retry` | `back/app/process/mcp.py:212` |
-| `process_run_signal` | `process` | `app.process` | `process_run_signal` | `back/app/process/mcp.py:203` |
-| `process_share` | `process` | `app.process` | `process_share` | `back/app/process/mcp.py:157` |
-| `process_start` | `process` | `app.process` | `process_start` | `back/app/process/mcp.py:237` |
-| `process_start_conversation` | `process` | `app.conversation` | `process_start_conversation` | `back/app/conversation/mcp.py:1112` |
-| `process_update` | `process` | `app.process` | `process_update` | `back/app/process/mcp.py:122` |
-| `process_validate` | `process` | `app.process` | `process_validate` | `back/app/process/mcp.py:130` |
+| `process_activity_complete` | `process` | `app.process` | `process_activity_complete` | `back/app/process/mcp.py:92` |
+| `process_activity_question` | `process` | `app.process` | `process_activity_question` | `back/app/process/mcp.py:107` |
+| `process_admin_analyze_run` | `process` | `app.process` | `process_admin_analyze_run` | `back/app/process/mcp.py:627` |
+| `process_admin_cancel_run` | `process` | `app.process` | `process_admin_cancel_run` | `back/app/process/mcp.py:599` |
+| `process_admin_create` | `process` | `app.process` | `process_admin_create` | `back/app/process/mcp.py:386` |
+| `process_admin_delete` | `process` | `app.process` | `process_admin_delete` | `back/app/process/mcp.py:469` |
+| `process_admin_delete_run` | `process` | `app.process` | `process_admin_delete_run` | `back/app/process/mcp.py:641` |
+| `process_admin_engines` | `process` | `app.process` | `process_admin_engines` | `back/app/process/mcp.py:298` |
+| `process_admin_get` | `process` | `app.process` | `process_admin_get` | `back/app/process/mcp.py:366` |
+| `process_admin_get_run` | `process` | `app.process` | `process_admin_get_run` | `back/app/process/mcp.py:565` |
+| `process_admin_list` | `process` | `app.process` | `process_admin_list` | `back/app/process/mcp.py:335` |
+| `process_admin_list_runs` | `process` | `app.process` | `process_admin_list_runs` | `back/app/process/mcp.py:534` |
+| `process_admin_refresh_run` | `process` | `app.process` | `process_admin_refresh_run` | `back/app/process/mcp.py:585` |
+| `process_admin_retry_run` | `process` | `app.process` | `process_admin_retry_run` | `back/app/process/mcp.py:613` |
+| `process_admin_start` | `process` | `app.process` | `process_admin_start` | `back/app/process/mcp.py:491` |
+| `process_admin_sync` | `process` | `app.process` | `process_admin_sync` | `back/app/process/mcp.py:318` |
+| `process_admin_update` | `process` | `app.process` | `process_admin_update` | `back/app/process/mcp.py:417` |
+| `process_analyze_run` | `process` | `app.process` | `process_analyze_run` | `back/app/process/mcp.py:284` |
+| `process_archive` | `process` | `app.process` | `process_archive` | `back/app/process/mcp.py:157` |
+| `process_create` | `process` | `app.process` | `process_create` | `back/app/process/mcp.py:115` |
+| `process_history` | `process` | `app.process` | `process_history` | `back/app/process/mcp.py:143` |
+| `process_pending` | `process` | `app.conversation` | `process_pending` | `back/app/conversation/mcp.py:997` |
+| `process_prepare` | `process` | `app.conversation` | `process_prepare` | `back/app/conversation/mcp.py:1087` |
+| `process_respond` | `process` | `app.conversation` | `process_respond` | `back/app/conversation/mcp.py:988` |
+| `process_restore` | `process` | `app.process` | `process_restore` | `back/app/process/mcp.py:151` |
+| `process_run_cancel` | `process` | `app.process` | `process_run_cancel` | `back/app/process/mcp.py:201` |
+| `process_run_children` | `process` | `app.process` | `process_run_children` | `back/app/process/mcp.py:172` |
+| `process_run_control` | `process` | `app.process` | `process_run_control` | `back/app/process/mcp.py:192` |
+| `process_run_metrics` | `process` | `app.process` | `process_run_metrics` | `back/app/process/mcp.py:186` |
+| `process_run_occurrence` | `process` | `app.process` | `process_run_occurrence` | `back/app/process/mcp.py:180` |
+| `process_run_retry` | `process` | `app.process` | `process_run_retry` | `back/app/process/mcp.py:218` |
+| `process_run_signal` | `process` | `app.process` | `process_run_signal` | `back/app/process/mcp.py:209` |
+| `process_share` | `process` | `app.process` | `process_share` | `back/app/process/mcp.py:163` |
+| `process_start` | `process` | `app.process` | `process_start` | `back/app/process/mcp.py:242` |
+| `process_start_conversation` | `process` | `app.conversation` | `process_start_conversation` | `back/app/conversation/mcp.py:1120` |
+| `process_update` | `process` | `app.process` | `process_update` | `back/app/process/mcp.py:124` |
+| `process_validate` | `process` | `app.process` | `process_validate` | `back/app/process/mcp.py:134` |
 | `rest_request` | `rest` | `app.services` | `rest_request` | `back/app/services/mcp.py:43` |
 | `service_catalog_refresh` | `service` | `app.services` | `service_catalog_refresh` | `back/app/services/mcp.py:420` |
 | `service_connection_create` | `service` | `app.connection` | `service_connection_create` | `back/app/connection/mcp.py:20` |
@@ -2647,12 +2661,12 @@ Aucune composante cyclique détectée.
 | `skill_set_enabled` | `skills` | `app.skill` | `mcp_skill_set_enabled` | `back/app/skill/mcp.py:54` |
 | `skill_update` | `skills` | `app.skill` | `mcp_skill_update` | `back/app/skill/mcp.py:46` |
 | `skills_list` | `skills` | `app.skill` | `mcp_skills_list` | `back/app/skill/mcp.py:13` |
-| `task_cancel` | `task` | `app.conversation` | `task_cancel` | `back/app/conversation/mcp.py:1069` |
-| `task_get` | `task` | `app.conversation` | `task_get` | `back/app/conversation/mcp.py:915` |
-| `task_list` | `task` | `app.conversation` | `task_list` | `back/app/conversation/mcp.py:870` |
-| `task_pause` | `task` | `app.conversation` | `task_pause` | `back/app/conversation/mcp.py:1026` |
-| `task_resume` | `task` | `app.conversation` | `task_resume` | `back/app/conversation/mcp.py:1044` |
-| `task_run` | `task` | `app.conversation` | `task_run` | `back/app/conversation/mcp.py:593` |
+| `task_cancel` | `task` | `app.conversation` | `task_cancel` | `back/app/conversation/mcp.py:1070` |
+| `task_get` | `task` | `app.conversation` | `task_get` | `back/app/conversation/mcp.py:916` |
+| `task_list` | `task` | `app.conversation` | `task_list` | `back/app/conversation/mcp.py:871` |
+| `task_pause` | `task` | `app.conversation` | `task_pause` | `back/app/conversation/mcp.py:1027` |
+| `task_resume` | `task` | `app.conversation` | `task_resume` | `back/app/conversation/mcp.py:1045` |
+| `task_run` | `task` | `app.conversation` | `task_run` | `back/app/conversation/mcp.py:594` |
 | `task_update` | `task` | `app.task` | `mcp_work_update` | `back/app/task/mcp.py:111` |
 
 ## Privilèges déclarés

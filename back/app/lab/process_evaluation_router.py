@@ -1,6 +1,6 @@
 """Human Lab campaigns use real current process launches and resource assertions."""
 
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
@@ -33,6 +33,12 @@ class SyntheticInputs(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     invocation_key: str = Field(min_length=1, max_length=200)
     cases: list[service.ProcessCaseInput] = Field(min_length=1)
+    process_code: str | None = Field(default=None, min_length=1, max_length=255)
+
+
+class EditorTestLink(BaseModel):
+    code: str = Field(min_length=1, max_length=255)
+    dataset_id: UUID
 
 
 class SyntheticGenerate(BaseModel):
@@ -52,6 +58,7 @@ class CampaignStart(BaseModel):
     dataset_id: UUID = Field(validation_alias=AliasChoices("dataset_id", "dataset_document_id"))
     title: str = Field(min_length=1, max_length=300)
     invocation_key: str = Field(min_length=1, max_length=200)
+    mode: Literal["live", "simulation"] = "live"
 
 
 def domain_error(error: Exception) -> HTTPException:
@@ -77,6 +84,34 @@ async def lab_process_dataset_generate(data: SyntheticGenerate) -> dict[str, Any
         scope.require(data.agent_id)
         return await service.generate_synthetic_dataset(scope, **data.model_dump())
     except (ValueError, PermissionError, LookupError, DatasetNotFoundError, DatasetConflictError) as error:
+        raise domain_error(error) from error
+
+
+@routes.get("/datasets/{identity}")
+@authorize(privileges=["PROCESS_EVALUATION_ACCESS", "PROCESS_EVALUATION_EDIT"], assertion=ProcessLabAssertion)
+async def lab_process_dataset_read(identity: UUID) -> list[service.ProcessCaseInput]:
+    try:
+        return await service.read_editor_cases(await current_management_scope(), identity)
+    except (ValueError, PermissionError, LookupError, DatasetNotFoundError, DatasetPermissionError) as error:
+        raise domain_error(error) from error
+
+
+@routes.get("/tests")
+@authorize(privileges=["PROCESS_EVALUATION_ACCESS", "PROCESS_EVALUATION_EDIT"], assertion=ProcessLabAssertion)
+async def lab_process_editor_tests(code: str, page: int = Query(default=1, ge=1),
+                                   page_size: int = Query(default=50, ge=1, le=500)) -> dict[str, Any]:
+    try:
+        return await service.editor_tests(await current_management_scope(), code, page=page, page_size=page_size)
+    except (ValueError, PermissionError, LookupError) as error:
+        raise domain_error(error) from error
+
+
+@routes.post("/tests", status_code=204)
+@authorize(privileges="PROCESS_EVALUATION_EDIT", assertion=ProcessLabAssertion)
+async def lab_process_link_test(data: EditorTestLink) -> None:
+    try:
+        await service.link_editor_test(await current_management_scope(), data.code, data.dataset_id)
+    except (ValueError, PermissionError, LookupError, DatasetNotFoundError, DatasetPermissionError) as error:
         raise domain_error(error) from error
 
 

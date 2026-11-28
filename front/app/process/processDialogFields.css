@@ -1,0 +1,18 @@
+.process-dialog-fields {
+  --process-field-gap: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--process-field-gap);
+}
+
+.process-dialog-fields > :is(.q-btn, .q-toggle, .q-checkbox) {
+  justify-self: start;
+}
+
+.process-dialog-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}

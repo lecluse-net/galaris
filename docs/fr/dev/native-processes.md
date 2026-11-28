@@ -19,6 +19,228 @@ historique de migration, sans écriture métier. Créer, modifier, partager ou r
 ne crée ni ne modifie de Document. Les Documents sont du HTML et les Datasets du JSON.
 Les lancements figent le BPMN, le graphe et la révision sans référence documentaire.
 
+<a id="bpmn-model-projection"></a>
+
+### Import et conservation du XML BPMN
+
+L’éditeur de processus affiche le diagramme du processus sélectionné.
+**Télécharger le BPMN** fournit le fichier enregistré en entier, y compris
+lorsqu’un fichier historique ne peut pas être affiché.
+
+L’API `/api/processes/internal` accepte un graphe ou le champ `xml` sur
+`POST /validate`, `POST /definitions` et `PUT /definitions/{code}`. Le processus
+sélectionné dans le fichier doit pouvoir être exécuté. Le document enregistré
+conserve les processus voisins, les collaborations, les diagrammes et les
+extensions. `process_ref` sélectionne un processus lorsque le fichier en
+contient plusieurs. Les révisions historiques restent téléchargeables et la
+restauration exige un processus exécutable.
+
+Le backend valide le document BPMN avec les schémas officiels BPMN 2.0.2
+et BPMN DI. Une erreur de schéma indique le fichier et la ligne. L’image
+backend contient les cinq schémas vérifiés par empreinte à sa construction.
+[Schémas officiels de l’OMG](https://www.omg.org/spec/BPMN/2.0.2)
+
+L’édition d’une collaboration contrôle aussi le document
+complet avant de créer une révision. Si un document historique déclenche un
+diagnostic de schéma, le fichier reste téléchargeable pour être corrigé puis soumis à l’API.
+
+Les flux de séquence relient des nœuds du même processus ou sous-processus.
+Le contrôle exclut notamment les messages et les
+sous-processus événementiels comme extrémités. Un flux du niveau parent
+peut atteindre le début ou partir de la fin d’un sous-processus ordinaire.
+Lorsque les deux formes figurent sur le même plan BPMN DI, le sous-processus
+doit être déplié et les dimensions de l’événement doivent toucher sa bordure.
+Un document sans ces formes reste vérifié sur sa structure. Une modification
+du document principal peut conserver une violation historique de ces règles
+tant qu’elle n’en crée pas de nouvelle. Les fichiers BPMN fournis avec un
+nouveau modèle sont aussi vérifiés.
+
+Un chemin par défaut doit désigner une sortie du nœud qui le déclare. Une
+activité dont une sortie est conditionnelle doit avoir au moins une autre
+sortie. Une expression portée par le chemin par défaut est conservée dans
+le XML importé et ignorée lors du routage. Les sorties d’un événement de
+début et des passerelles parallèles ou événementielles ne peuvent pas porter
+de condition.
+[BPMN 2.0.2, § 8.4.13, § 10.5.2 et § 10.6.6](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=125)
+
+### Projection d’exécution
+
+Le XML issu d’un graphe exécutable est contrôlé à sa génération. Lorsque
+l’éditeur remplace le graphe dans un document existant, il contrôle aussi
+le résultat complet avant l’enregistrement. Les imports XML directs dans
+cette projection passent les schémas BPMN 2.0.2 et BPMN DI avant la
+compilation. Le contrôle porte sur le document complet, y compris les
+processus voisins. Les révisions historiques
+peuvent toujours être restaurées et exécutées si elles compilent.
+
+Un document peut contenir plusieurs processus et leurs collaborations. À
+l’import, `process_ref` désigne l’identifiant XML du processus à éditer et à
+exécuter. Si le document contient plusieurs processus dont un seul avec
+`isExecutable="true"`, ce dernier est choisi par défaut. Pour un document
+ambigu, l’API demande un choix explicite. L’identifiant est conservé dans
+`galaris:processRef` à la racine de la version enregistrée.
+
+La lecture de la projection d’exécution expose aussi `declared_executable`
+pour le processus sélectionné. La valeur `false` couvre un processus déclaré
+non exécutable et un processus public. L’éditeur ouvre alors le modèle BPMN.
+Le moteur les écarte des nouveaux lancements, y compris des admissions
+par Message. Une exécution déjà créée continue avec son instantané.
+Pour un processus privé sans déclaration, la valeur est `null` et le
+lancement manuel historique reste disponible. Les débuts Signal
+exigent une déclaration exécutable. [BPMN 2.0.2, tableau 10.1](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=175)
+
+L’enregistrement du graphe conserve les autres processus et leurs éléments
+partagés. Les positions du processus sélectionné proviennent en priorité de
+son propre diagramme. Ses annotations et les diagrammes de collaboration
+restent dans le XML. La suppression d’un élément encore référencé par une
+collaboration est refusée. Le moteur exécute le processus sélectionné.
+
+`GET /api/processes/internal/definitions/{code}/collaborations` liste la révision,
+les processus et messages locaux, ainsi que les collaborations, leurs participants
+et leurs flux de message. `PATCH …/collaborations/{id}` crée ou modifie une
+collaboration avec `expected_revision`, `participants` et `message_flows`. Les
+éléments omis sont conservés. Un participant peut référencer un processus
+via `process_ref` ou représenter un participant externe sans processus visible.
+Les références `source_ref` et `target_ref` d’un flux doivent désigner deux
+participants différents ou des éléments admissibles qui leur appartiennent.
+L’édition résout les activités et événements importés depuis les fichiers de
+la révision. Deux participants peuvent référencer le même processus. Quand un
+flux vise une activité de ce processus partagé, ses deux extrémités doivent
+permettre d’identifier une seule paire de pools différents.
+La validation et l’enregistrement d’un modèle XML appliquent aussi ces règles
+aux collaborations. Un événement intermédiaire avec une seule définition Message
+peut avoir un flux dans le sens correspondant à sa déclaration. Un événement
+émetteur Multiple peut utiliser plusieurs flux de message. Un nouveau document est
+contrôlé dans son ensemble. L’enregistrement d’une révision conserve les
+connexions historiques invalides qui n’ont pas changé. Les références
+qualifiées par un import BPMN restent dans le document. Si un outil a omis le
+participant principal dans le XML, la validation accepte un seul processus dessiné
+hors des pools explicites dans le diagramme de la collaboration.
+[BPMN 2.0.2, § 7.6.2, § 9.3 et § 10.5](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=71)
+
+Pour joindre des fichiers BPMN, fournissez `imports` lors de la validation,
+de la création ou de la mise à jour du processus via l’API. Les clés de `imports` sont les emplacements des
+fichiers et leurs valeurs contiennent le XML. `location` désigne le fichier
+principal et vaut `process.bpmn` par défaut. Les chemins relatifs sont résolus
+depuis le fichier qui déclare chaque import. Le schéma exige un attribut
+`location`. Il peut contenir une URI d’espace de noms si la même URI sert de
+clé dans `imports`. La recherche suit les imports directs
+et indirects. Elle contrôle les types des cibles et les connexions des
+collaborations, dont les participants des événements et activités importés.
+La révision conserve l’emplacement principal et le contenu des fichiers
+atteints par les imports. Une mise à jour qui omet `imports` reprend les
+fichiers de la révision courante. Si elle omet `location`, elle reprend son
+emplacement. Modifier un fichier importé suffit à créer une nouvelle
+révision. La lecture du processus et le détail d’une révision
+exposent les sources enregistrées. Le détail indique aussi les fichiers
+ajoutés, retirés ou modifiés depuis cette révision. La restauration et
+l’instantané de lancement reprennent les sources de la révision concernée.
+Le moteur résout les définitions d’événements, les messages, les signaux,
+les erreurs et les `ItemDefinition` depuis ces sources. Une collaboration
+peut relier des processus provenant de fichiers différents. Les deux
+révisions doivent pouvoir résoudre la collaboration via leurs imports.
+Le moteur reprend ou démarre le destinataire désigné par la référence
+qualifiée. Les tâches Send et Receive peuvent déduire le Message d’un
+flux importé si sa déclaration est unique. Lorsqu’un processus déclare
+`definitionalCollaborationRef`, le moteur utilise les flux de cette
+collaboration. La corrélation distingue les
+clés homonymes de collaborations importées. Les signaux utilisent
+l’espace de noms de leur déclaration et les expressions des minuteurs
+référencés utilisent le langage de leur fichier.
+L’éditeur multifichier et les imports WSDL et XSD restent à qualifier.
+[BPMN 2.0.2, § 8.2.2 et § 15.3](https://www.omg.org/spec/BPMN/2.0.2/PDF/)
+
+Un flux peut se raccorder à la bordure d’un pool. Pour une réception
+dans une exécution existante, le moteur cherche les attentes actives
+du Message du flux, y compris sur les bordures et dans les sous-processus
+événementiels. Il livre le message si une seule attente correspond à
+son type et à sa corrélation. Si aucune ou plusieurs attentes correspondent,
+il conserve le message pour une tentative ultérieure. Si plusieurs réceptions
+peuvent recevoir le même Message dont au moins une peut démarrer le processus,
+le moteur utilise les flux reliés directement à ces réceptions pour écarter
+celles qui attendent ce Message d’autres participants. Le démarrage automatique
+requiert une seule réception instanciante après ce filtrage.
+L’extrémité d’un flux peut désigner le pool destinataire même si
+deux pools référencent le même processus. Le démarrage automatique
+mémorise alors le participant. Une exécution en attente doit avoir
+sélectionné ce participant pour recevoir le message.
+[BPMN 2.0.2, § 10.5.2](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=269)
+
+Si l’émetteur déclare une `operationRef`, le moteur compare sa référence
+qualifiée à celle des réceptions possibles. Deux opérations peuvent donc
+utiliser le même Message et le même participant émetteur. L’opération doit
+déclarer le Message dans son interface BPMN locale ou importée. La livraison
+conserve cette référence et vérifie sa présence dans le modèle destinataire.
+L’édition du graphe préserve la référence et sa déclaration dans le document
+XML. La livraison suit le flux de la collaboration interne.
+[BPMN 2.0.2, définition des événements Message](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=300)
+
+`POST /api/processes/internal/definitions/{code}/runs` accepte
+`bpmn_participant` avec `namespace`, `collaboration` et `id` pour choisir
+le participant au lancement. Le participant doit référencer le processus
+de la révision et appartenir à sa collaboration de définition si elle est
+déclarée. La relance conserve le participant. Une même clé d’idempotence
+ne peut pas désigner deux participants différents.
+
+Les listes `remove_participants` et `remove_message_flows` retirent les éléments
+désignés et leurs objets BPMN DI. Une même requête peut retirer les éléments
+qui se référencent entre eux. Une référence conservée bloque l’enregistrement.
+Les modifications suivent les droits et l’historique de la définition.
+Un flux dessiné dans l’éditeur est enregistré avec son tracé BPMN DI.
+Le placement graphique des éléments créés par l’API seule reste à qualifier.
+
+La projection expose les conversations, sous-conversations et appels dans
+`conversation_nodes`, ainsi que `conversation_links` et `conversation_associations`.
+Un appel renvoie `called_collaboration_ref` et ses associations de participants.
+Une association doit relier un participant de la collaboration ou de la conversation
+globale appelée à un participant référencé par l’appel. Ce contrôle tient compte
+des espaces de noms et s’applique aussi aux modèles importés.
+Les clés déclarées sur un nœud restent dans le XML et la projection les signale
+par `correlation_key_ids`. Une conversation globale figure parmi les
+collaborations avec `kind: "globalConversation"`.
+[BPMN 2.0.2, § 9.3.1 et 9.5.4](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=147)
+
+Le même `PATCH` crée ou modifie les nœuds via `conversation_nodes` et les liens via
+`conversation_links`. Renseignez `parent_ref` avec l’identifiant local d’une
+sous-conversation lors de la création d’un enfant. Le regroupement se règle
+avec `participant_refs` et `message_flow_refs`. Une liste vide efface les
+références correspondantes. Un champ omis conserve son contenu. Un lien relie
+exactement un nœud de conversation à un participant,
+une activité ou un événement de la collaboration. `remove_conversation_nodes`
+et `remove_conversation_links` retirent les éléments et leurs objets BPMN DI
+après vérification des références conservées. La validation multifichier
+contrôle les cibles des appels, des liens et des associations de participants
+dans le XML. La création visuelle des hexagones et l’édition structurée
+des associations restent à qualifier.
+[BPMN 2.0.2, § 9.5](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=153)
+
+Le champ `correlation` de la lecture expose les propriétés de corrélation,
+leurs expressions `messagePath`, les clés et leurs conteneurs, ainsi que les
+abonnements par processus et leurs expressions `dataPath`. Les références
+indiquent l’identifiant et l’espace de noms. Une expression hérite du langage
+du document si elle omet son propre langage. Une modification du graphe
+conserve ces déclarations dans le XML et laisse les abonnements à la fin du
+processus, après les flux. Le moteur résout les clés locales de la
+collaboration et des conversations qui couvrent le flux. Le contenu est
+exposé au `messagePath` XPath 1.0 sous la racine `message` et dans
+`$payload`. Les objets utilisent des éléments `field` identifiés par
+l’attribut `name`, et les listes des éléments `item`. L’expression peut
+lire un champ imbriqué, par exemple `string($payload/field[@name="order"]/field[@name="number"])`.
+Un message doit renseigner tous les champs d’au moins une clé.
+L’émetteur et le destinataire conservent les valeurs lors du premier échange.
+Un message ultérieur peut compléter la conversation avec une autre clé.
+Lorsqu’un participant déclare un abonnement, ses `dataPath` XPath 1.0
+lient les valeurs aux données courantes de son processus.
+Le moteur privilégie une attente avec une clé déjà renseignée et revérifie
+la correspondance sous verrou. La livraison reste en attente si le destinataire
+est absent ou ambigu. Un début Message, une tâche Receive instanciante ou
+une passerelle événementielle peut enregistrer la clé dès l’admission.
+Une relance restaure les clés des messages acceptés si les flux et leurs
+déclarations sont compatibles avec la révision courante. La projection
+des données XML selon le schéma importé et les collaborations appelées
+restent à qualifier.
+Voir [BPMN 2.0.2, § 8.4.2](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=101).
+
 L'action DbAdmin `app.process.native_definition_storage` transfère les anciennes
 définitions, leurs révisions et leurs droits par lots transactionnels. Elle détache
 l'ancien FK documentaire et archive les sources uniquement après copie. Un échec
@@ -192,7 +414,7 @@ La réponse et le reçu Messenger sont atomiques, y compris pour les doublons et
 arrivées avant la fin du tour IA. Une pause utilisateur reste prioritaire. Chaque
 question est corrélée et idempotente. L'activité termine après la reprise et la remise
 des résultats. Le contexte en lecture seule contient aussi les données du run.
-Les couloirs d'acteurs inutilisés ne bloquent pas le lancement.
+Les rôles inutilisés ne bloquent pas le lancement.
 Les anciennes tâches d'attente inertes sont retirées lors de l'observation du run ou de la
 réponse ; la question et sa référence restent conservées, sans nouvelle exécution.
 
@@ -224,15 +446,953 @@ après des splits imbriqués ; une branche IF non choisie ne bloque pas la conve
 Les fichiers conservent leur URI source : aucun transfert automatique n'accompagne le
 passage entre tâches. Un lien ne confère aucun droit sur la ressource.
 
-Le profil v2 compile les `intermediateCatchEvent` de type timer ou message,
-`eventBasedGateway` et `boundaryEvent` d’erreur. Un timer accepte un délai
-de 1 à 31 536 000 secondes, une date ISO 8601 avec fuseau ou une entrée `datetime`.
-Un message attend `event_name` et une `correlation_variable` parmi ses entrées
-`string`. Les valeurs et l’échéance absolue sont figées dans l’occurrence à son
-admission. La passerelle arme au moins deux attentes distinctes simultanément, puis seule
-l’attente gagnante se poursuit. Un délai déjà écoulé prime sur un signal reçu ensuite.
+Une passerelle parallèle explicite (`parallelGateway`) consomme le plus ancien
+jeton de chaque flux entrant, puis émet un jeton sur chaque sortie. Le moteur
+conserve les arrivées excédentaires pour les prochains franchissements. Une
+passerelle peut synchroniser et diviser le flux au même franchissement.
+L’import BPMN sans extension Galaris applique cette sémantique. Les passerelles
+Galaris historiques sans direction de convergence explicite conservent la
+sémantique enregistrée. [BPMN 2.0.2, §13.4.1](https://www.omg.org/spec/BPMN/2.0.2/PDF/)
+
+Une passerelle exclusive BPMN traite chaque arrivée indépendamment. Elle évalue
+les expressions formelles XPath 1.0 dans l’ordre des références `outgoing`,
+ou dans celui des `sequenceFlow` si ces références sont absentes. Elle suit
+le premier flux dont la condition est vraie. Le flux désigné par `default`
+sert de repli et sa condition éventuelle est ignorée. Le run signale une
+erreur si aucune condition ne correspond et qu’aucun repli n’est défini.
+Les expressions lisent les variables courantes du processus. La passerelle
+doit avoir plusieurs entrées ou plusieurs sorties, et une direction
+explicite doit correspondre à ces flux. Les IF historiques gardent leurs
+expressions et leur comportement.
+[BPMN 2.0.2, §13.4.2](https://www.omg.org/spec/BPMN/2.0.2/PDF/)
+
+Une passerelle inclusive BPMN évalue chaque condition XPath et ouvre tous
+les flux dont la condition est vraie. Le flux par défaut couvre le cas
+où aucune condition ne correspond. En convergence, elle attend si un
+jeton actif peut atteindre une entrée vide sans pouvoir atteindre une entrée
+déjà alimentée, le tout sans traverser la passerelle et dans la même
+occurrence de portée. Lorsqu’elle peut avancer, elle consomme le plus ancien
+jeton de chaque entrée alimentée. La même passerelle peut synchroniser puis
+bifurquer. [BPMN 2.0.2, §13.4.3](https://www.omg.org/spec/BPMN/2.0.2/PDF/)
+
+Les activités avec plusieurs sorties peuvent porter des conditions XPath
+sur leurs `sequenceFlow` et déclarer un flux de repli par l’attribut BPMN
+`default`. Le moteur évalue les conditions après l’intégration des
+sorties, y compris après l’achèvement du dernier passage d’une activité
+multi-instance. Toutes les sorties sans condition et celles dont la
+condition est vraie reçoivent un jeton. Le flux par défaut s’applique
+seulement quand aucune autre sortie ne correspond. Sa condition éventuelle
+est ignorée. Un échec d’évaluation ou l’absence de sortie applicable
+fait échouer le routage avant toute admission de branche.
+[BPMN 2.0.2, §8.4.13 et §13.3.1](https://www.omg.org/spec/BPMN/2.0.2/PDF/)
+
+Les nouvelles définitions de l’éditeur et les imports BPMN ordinaires utilisent
+la sémantique de jetons BPMN. Chaque arrivée sur une activité l’active.
+Les flux qui reviennent vers l’amont restent des `sequenceFlow` ordinaires et
+peuvent former un cycle dans leur portée. Utilisez un événement intermédiaire
+Timer pour attendre avant le passage suivant. Les définitions historiques
+conservent les convergences implicites et le réglage de pause du retour au IF.
+La sémantique de la portée est figée dans l’instantané d’exécution.
+[BPMN 2.0.2, tableau 7.2 et §13.3.1](https://www.omg.org/spec/BPMN/2.0.2/PDF/)
+
+Un événement intermédiaire None termine immédiatement son occurrence et suit
+ses flux de séquence. Un événement Link émetteur transmet son jeton à l’unique
+Link récepteur de même nom dans sa portée. Plusieurs Link émetteurs peuvent
+viser ce récepteur. Le moteur conserve les données et la portée du jeton et
+tient compte du lien lors d’une convergence inclusive. Le XML conserve les
+références à des définitions Link locales ou partagées. Le saut reste implicite
+dans le diagramme et dans le BPMN exporté.
+[BPMN 2.0.2, §10.5.4](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=296)
+
+La validation BPMN vérifie le sens des flux de séquence aux deux
+événements Link, leur nom commun et l’unicité du récepteur dans la portée.
+Le modèle et le moteur résolvent une définition fournie par un import BPMN
+dans son document. La projection exécutable distingue deux définitions qui
+ont le même identifiant et des espaces de noms différents. L’éditeur préserve
+les références et les fichiers importés à l’enregistrement, et **Valider**
+utilise les dépendances de la révision ouverte sans enregistrer le brouillon.
+Ses références explicites doivent correspondre aux définitions des événements
+du rôle opposé dans la même portée de processus. Le contrôle
+s’appuie sur ces rôles et sur le schéma XML. La description des champs
+`sources` et `target` du tableau 10.98 fait l’objet d’une demande de correction.
+[BPMN 2.0.2, §10.5.4, §10.5.5 et §11.6.2](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=288)
+[Signalement OMG BPMN21-232](https://issues.omg.org/issues/BPMN21-232)
+
+Les `intermediateCatchEvent` Timer et Message peuvent être importés depuis du
+XML BPMN sans extension Galaris. Le moteur accepte une passerelle événementielle
+exclusive qui attend deux événements ou plus dans ce XML. Le profil v2 prend
+aussi en charge les signaux nommés historiques et les bordures Error.
+Un timer accepte une durée, une date ou un cycle ISO 8601. Le profil v2 peut
+utiliser une entrée `datetime` comme échéance.
+Un `tFormalExpression` XPath 1.0 peut aussi calculer l’un de ces trois
+résultats. L’expression retourne une chaîne ISO 8601. Les variables XPath
+reçoivent les valeurs de la portée au moment de l’armement. Le moteur fige
+l’échéance ou le curseur du cycle dans l’attente ou l’abonnement de la portée.
+Une reprise utilise ce résultat enregistré. L’éditeur écrit l’expression dans
+le `timeDate`, `timeDuration` ou `timeCycle` BPMN correspondant.
+[BPMN 2.0.2, table 10.101](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=303)
+
+Un événement Message référence la déclaration BPMN par son espace de noms et
+son identifiant XML, y compris lorsque sa définition d’événement est partagée.
+L’API `POST /api/processes/internal/runs/{id}/events` accepte un `event_id` et
+un `message_ref` contenant `namespace` et `id`. Les signaux historiques utilisent
+`name` et `correlation`. Une attente peut fixer la corrélation à partir d’une
+entrée `string` dans `correlation_variable`. Les valeurs et l’échéance absolue
+sont figées dans l’occurrence. La passerelle arme ses attentes simultanément,
+puis seule l’attente gagnante se poursuit. Un délai écoulé prime sur un signal
+reçu ensuite.
+
+Les événements intermédiaires Signal et les fins Signal utilisent le QName de
+leur déclaration `<signal>`. À la fin de l’occurrence émettrice, la transaction
+enregistre une livraison pour chaque occurrence déjà en attente de ce QName.
+Les occurrences de la même exécution et d’autres exécutions sont éligibles
+dans le périmètre du propriétaire de la définition, de l’agent de lancement et
+du demandeur. Une livraison est réglée avec son reçu sous le verrou de l’exécution
+destinataire. Un signal enregistré avant l’échéance peut gagner contre un Timer
+dans une passerelle événementielle, même s’il est consommé après l’échéance.
+Les attentes armées après l’émission ne reçoivent pas le signal. Un Signal de
+bordure s’abonne pendant l’activité et un début Signal de sous-processus
+événementiel s’abonne pendant sa portée englobante. Un Signal déjà enregistré
+retarde la fermeture de sa portée jusqu’au traitement de la livraison. Le mode
+interruptif arrête l’activité ou la portée, tandis que le mode non interruptif
+ouvre une branche indépendante. Un début Signal à la racine crée une exécution
+par début correspondant dans chaque définition active et déclarée exécutable. Le moteur
+enregistre les destinations lors de l’émission et revérifie le propriétaire,
+les droits et le déclencheur de la révision courante lors de l’admission. La
+création, le reçu de livraison et le démarrage en file partagent la même
+transaction. Un début manuel peut coexister avec ces déclencheurs. Une
+relance conserve le Signal d’origine si le début l’accepte encore. Un Signal
+associé par `structureRef` à un `itemDefinition` peut transporter une valeur
+par une association directe entre le port de l’événement et une `property`
+du processus. La valeur
+est enregistrée avec la livraison. Un type incompatible n’active pas l’attente
+liée à la variable et n’admet pas un début lié. L’éditeur crée ces événements
+avec une déclaration sans données, nouvelle ou déjà présente dans le document.
+Les associations de données Signal sont configurées à l’import XML. Elles
+partagent le contrat typé des Messages et suivent les mêmes règles pour les
+transformations et affectations XPath.
+[BPMN 2.0.2, définition de l’événement Signal](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=301)
+
+Un événement de début Multiple à la racine accepte les Messages et les Signaux. Chaque réception admissible démarre une exécution et écrit la donnée dans la propriété associée à la sortie correspondante.
+
+Avec `parallelMultiple="true"`, le moteur attend tous les déclencheurs du même
+début avant de créer l’exécution. Chaque reçu est conservé en base. Une
+nouvelle arrivée rejoint le plus ancien groupe compatible de la même révision,
+du même début et de la même identité de lancement, y compris le participant
+quand il est déterminé par le flux. Un groupe reçoit au plus un événement par
+déclencheur. Les valeurs de corrélation communes aux Messages doivent
+coïncider. Une révision ou un archivage efface les groupes incomplets.
+L’exécution terminée peut être relancée avec
+l’ensemble des déclencheurs sauvegardés tant que sa révision est courante.
+Il reste à couvrir l’association de ce début avec un groupe de démarrage
+d’une Conversation.
+[BPMN 2.0.2, § 10.5.2](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=270)
+
+Un `intermediateThrowEvent` Message ou un `sendTask` peut reprendre
+automatiquement un `intermediateCatchEvent` ou un `receiveTask` relié par un
+`messageFlow`. Les types se combinent dans la même collaboration. Une tâche
+peut déclarer `messageRef` ou le déduire d’un flux qui désigne un message unique.
+Chaque participant exécute son processus sélectionné dans sa copie de la même
+collaboration BPMN. Le moteur fige les références dans les deux exécutions.
+La livraison exige le même propriétaire, le même agent de lancement et le
+même demandeur. Si les deux événements utilisent `correlation_variable`, leurs
+valeurs doivent correspondre. Le moteur conserve le message si l’attente n’est
+pas encore armée ou si le destinataire reste ambigu. Le moteur enregistre la
+livraison avec la reprise de l’attente. Une passerelle événementielle exclusive
+peut arbitrer entre une tâche Receive et un minuteur. Une tâche multi-instance
+émet ou attend un message par instance. Une tâche Receive de premier niveau
+avec `instantiate="true"` et sans flux de séquence entrant crée son exécution
+à la réception du message. Elle consomme ce message dès son démarrage et rend
+la donnée associée disponible pour l’activité suivante. Les opérations externes
+restent à implémenter.
+[BPMN 2.0.2, § 10.3.3](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=187)
+
+Une passerelle événementielle exclusive de premier niveau avec
+`instantiate="true"` et sans flux de séquence entrant peut démarrer le
+processus sur un Message ou un Signal. Elle a au moins deux
+branches. Une branche commence par une tâche Receive, une attente Message ou une attente Signal. Une seule branche s’exécute et sa donnée est disponible
+avant la suite du flux. Si plusieurs branches acceptent le même Signal, la
+première dans l’ordre des flux sortants dont la donnée est compatible démarre.
+Avec `eventGatewayType="Parallel"`, le premier message crée l’exécution et
+les autres branches restent en attente. Selon BPMN, ces branches sont exclusivement
+des réceptions de messages de la même Conversation. Les flux peuvent déclarer des clés
+BPMN ou utiliser la valeur de corrélation configurée sur leurs émetteurs.
+Avec les clés BPMN, l’admission et la reprise des branches d’une même
+passerelle se font sous un verrou commun. Une clé partagée déjà renseignée
+doit correspondre et aucune autre valeur partagée ne doit contredire
+l’exécution. Les messages peuvent compléter l’exécution avec d’autres clés.
+Une relance rejoue les messages acceptés avec leurs règles de corrélation
+si la dernière version peut les accepter.
+[BPMN 2.0.2, § 13.4.4](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=467)
+
+Lorsque plusieurs événements de début Message d’un même processus participent
+à une Conversation déclarée avec ses `messageFlowRef` et ses clés, le premier
+message lance une exécution. Les suivants ouvrent leurs flux dans cette même
+exécution tant qu’elle est active et que leur clé de Conversation concorde.
+Un flux peut pointer vers le début ou vers la bordure de son pool. Dans ce
+dernier cas, le moteur utilise le Message déclaré sur le flux ou sur
+l’émetteur pour trouver une réception unique. Le regroupement se fait par
+pool destinataire. Deux pools qui partagent le même processus démarrent
+des exécutions distinctes, même si la clé de Conversation est identique.
+Le moteur enregistre aussi les messages reçus avant l’initialisation du run et
+ouvre leurs flux après le premier début.
+Le routage vérifie aussi les autres clés déjà renseignées et le modèle figé.
+Une relance rejoue les messages de début déjà acceptés si la révision courante
+les accepte. Les groupes de passerelles instanciantes dans une seule Conversation restent à traiter.
+[BPMN 2.0.2, § 13.2](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=456)
+
+Un `messageFlow` vers un `startEvent` Message de premier niveau utilise le même
+mécanisme d’admission. Le destinataire doit être une définition active de la même collaboration
+et du même propriétaire. L’agent et le demandeur de l’émetteur doivent pouvoir la
+lancer. Le message attend si la définition est absente ou si plusieurs copies
+actives correspondent. La création du run, la demande de démarrage et le reçu de
+livraison sont enregistrés ensemble. Une entrée déclenchée par message peut coexister avec un
+début manuel. Une définition qui propose uniquement des débuts Message attend
+une livraison avant de démarrer.
+[BPMN 2.0.2, § 10.5.2](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=268)
+
+Un début Message dans un sous-processus événementiel s’abonne pendant
+l’activité de sa portée englobante. La livraison et l’admission du
+sous-processus partagent la même transaction. En mode interruptif, le moteur
+arrête les activités de cette portée avant de lancer le traitement du message.
+En mode non interruptif, chaque nouveau message correspondant peut ouvrir
+une instance tant que la portée reste active. La donnée scalaire reçue peut
+être liée à une propriété BPMN.
+[BPMN 2.0.2, sous-processus événementiels](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=204)
+
+Un début Multiple dans un sous-processus événementiel arme les Messages,
+Signaux et échéances Timer dans chaque portée englobante.
+Un déclencheur suffit en mode Multiple. En mode Parallel Multiple, le moteur
+conserve les reçus dans l’exécution et attend un reçu de chaque déclencheur.
+Le dernier reçu admet une seule occurrence du sous-processus. En mode
+interruptif, l’arrêt de la portée commence à cette admission. En mode non
+interruptif, les reçus excédentaires peuvent former un nouveau jeu tant que
+la portée reste active. La sortie de la portée efface les reçus incomplets.
+Un Message accepté avant le déclenchement renvoie `pending_scope_start: true`
+avec l’identifiant de l’occurrence qui a armé l’abonnement. Le début
+enregistre les déclencheurs qui l’ont activé et applique leurs données.
+L’édition structurée des déclencheurs, les combinaisons avec Error,
+Escalation ou Compensation restent ouverts.
+[BPMN 2.0.2, § 10.5.2, tableau 10.86](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=274)
+
+Dans le flux normal, un événement intermédiaire Multiple reçoit un Message,
+un Signal ou une échéance Timer. Il laisse passer le jeton
+au premier déclencheur admissible. Avec `parallelMultiple="true"`, ses
+reçus restent associés au jeton jusqu’à l’arrivée de tous les déclencheurs.
+Le moteur applique les données reçues et reprend le
+flux une fois. Une passerelle événementielle exclusive d’un processus
+actif garde ses autres branches ouvertes tant que l’attente parallèle est
+incomplète. Si une autre branche gagne, les reçus partiels sont abandonnés.
+Les débuts par passerelle événementielle, l’édition structurée restent à couvrir pour ces réceptions.
+[BPMN 2.0.2, § 10.5.4 et § 10.6.6](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=279)
+
+Un événement intermédiaire émetteur Multiple peut combiner Message, Signal,
+Escalation et Compensation. Chaque jeton publie les résultats de son
+occurrence. Les livraisons, les demandes de compensation et les reçus
+d’escalade sont persistés avec l’état de l’occurrence. Un flux de message
+invalide empêche toute émission de cette occurrence. Le jeton poursuit le
+flux après les compensations synchrones et les accusés d’escalade attendus.
+Un gestionnaire d’escalade interruptif arrête la portée et ferme le chemin
+normal. Le résultat Link peut reprendre le flux au Link récepteur du même
+nom dans la portée courante. L’émetteur garde uniquement ses flux de
+séquence entrants. Le nom d’un groupe local peut être modifié depuis le
+récepteur. L’import et l’export conservent les résultats, leurs associations et
+les références de définition. Le diagramme affiche le pentagone plein dans
+le double cercle. Les réceptions combinées avec Link, les associations
+partielles et l’édition structurée des résultats
+restent à couvrir.
+[BPMN 2.0.2, tableau 10.89](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=282)
+
+Un `boundaryEvent` Message reçoit un message pendant l’activité désignée
+par `attachedToRef`. Avec `cancelActivity="true"`, le moteur arrête cette
+activité et ses descendants avant d’ouvrir la branche de bordure. Avec
+`cancelActivity="false"`, le flux de bordure et le flux normal peuvent
+progresser indépendamment dans le profil BPMN. L’attente disparaît à la fin
+de l’activité. Une association directe peut affecter la valeur scalaire reçue
+à une propriété du processus.
+[BPMN 2.0.2, événements de bordure](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=283)
+
+Une bordure Multiple peut combiner Message, Signal et Timer.
+Un déclencheur suffit en mode Multiple. En mode Parallel Multiple, chaque
+occurrence de l’activité conserve ses propres reçus jusqu’à l’arrivée de
+tous ses déclencheurs. Avec `cancelActivity="true"`, le dernier reçu
+déclenche l’arrêt de cette occurrence et de ses descendants. En mode non
+interruptif, le flux normal continue et la bordure peut s’activer de
+nouveau tant que l’activité reste active. L’achèvement de l’activité
+désarme la bordure et retire ses reçus incomplets. Le diagramme distingue
+les deux marqueurs et l’inspecteur permet de modifier l’interruption.
+La composition avec Error, Escalation, Cancel et Compensation, l’édition
+structurée des déclencheurs restent à couvrir.
+[BPMN 2.0.2, tableau 10.90](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=286)
+
+Une fin Message émet le message pour chaque jeton qui l’atteint. Le processus
+continue tant qu’un jeton reste actif. La fin Message simple accepte un flux de
+message sortant par collaboration. Une fin Multiple peut émettre plusieurs
+Messages pour un même jeton. Chaque port d’entrée correspond au
+résultat occupant la même position dans le XML. Les associations continuent
+à référencer les ports par identifiant. Un flux sans `messageRef` peut déduire
+le Message de son destinataire si la déclaration est unique. Plusieurs résultats
+peuvent utiliser le même Message et le même flux. Chaque résultat a sa propre
+livraison et conserve ses données. Si les résultats utilisent des opérations
+différentes ou mêlent une opération déclarée et une opération absente, chaque
+flux doit identifier un seul cas à la réception. La livraison vérifie cette
+sélection dans le modèle destinataire.
+Le moteur valide tous les flux avant d’enregistrer les émissions. Une fin
+Multiple peut aussi émettre des Signaux et des Escalades, chacun avec ses
+propres données. Le moteur enregistre ces résultats dans la même transaction.
+Un Signal destiné à un sous-processus de la portée courante retarde la
+fermeture jusqu’à sa livraison. Une Escalade peut déclencher un gestionnaire
+local interruptif ou non, ou remonter à l’appelant. Le moteur attend alors
+son acquittement avant de terminer le jeton. Une fin Multiple peut associer
+une Erreur à des Messages ou Signaux. Elle enregistre les émissions et le
+détail typé de l’Erreur ensemble, puis interrompt la portée selon les règles
+habituelles. Le gestionnaire ou l’appelant reçoit le détail dans le reçu
+d’erreur. Un résultat Terminate peut accompagner des Messages ou Signaux. Il
+n’a pas de port de données. Le moteur enregistre les émissions, interrompt
+la portée courante et attend la confirmation de l’arrêt des activités. Un
+sous-processus ainsi terminé rend la main à son parent. Un résultat Cancel
+peut accompagner des Messages ou des Signaux à la fin d’une transaction à
+compensation locale. Les émissions sont enregistrées avant l’interruption.
+La bordure Cancel prend le relais quand les activités ont confirmé leur arrêt
+et que les compensations sont terminées. La reprise conserve les résultats
+déjà émis. Une fin Multiple peut aussi combiner Messages ou Signaux avec une
+Compensation ciblée ou diffusée aux activités achevées dans la portée. Les
+émissions et l’admission des gestionnaires sont enregistrées ensemble. La
+fin attend les gestionnaires des demandes avec `waitForCompletion` et peut
+terminer son jeton pendant une compensation asynchrone. Une Escalade locale
+non interruptive peut être traitée pendant cette compensation. Lorsque
+l’Escalade peut interrompre la portée ou remonte à l’appelant, le moteur la
+conserve et attend les compensations engagées avant de la transmettre. Les
+fins qui combinent Compensation avec Error, Cancel ou Terminate arrêtent
+d’abord les activités actives. Le moteur réunit les compensations demandées
+et celles que l’interruption déclenche, élimine les doublons et attend les
+gestionnaires avant de poursuivre. Terminate ne déclenche que les demandes
+explicites. Lorsque Terminate accompagne Cancel dans une transaction, le
+moteur confirme une seule fois l’arrêt des activités, exécute la compensation
+prévue par Cancel et ouvre la bordure d’annulation. Lorsque Terminate
+accompagne une Erreur, l’interruption arrête aussi la portée de Terminate et
+l’Erreur poursuit sa propagation avec ses données. Les combinaisons avec
+plusieurs Erreurs, avec Cancel et Error ou avec une Escalade et un autre
+résultat interruptif restent à traiter.
+[BPMN 2.0.2, § 10.5.3](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=275)
+
+Une tâche Send ou un événement Message émetteur peut lire une propriété du
+processus par `dataInputAssociation`. Une tâche Receive, un événement Message
+intermédiaire récepteur ou un début Message peut écrire une propriété par
+`dataOutputAssociation`. La propriété, le port et la déclaration `Message` référencent le même
+`itemDefinition`. Le moteur déduit la variable de la propriété. Il accepte
+`xs:string`, `xs:boolean`, `xs:integer`, `xs:double` et les objets dont le
+`structureRef` qualifié référence un espace de noms d’un import XSD.
+Un `itemDefinition` et un port avec `isCollection="true"` utilisent
+une variable tableau. Chaque élément est contrôlé selon le type déclaré.
+L’import et la référence qualifiée restent dans le BPMN. Le moteur valide
+la forme des valeurs typées et vérifie le type déclaré entre les participants.
+L’émetteur doit avoir une valeur avant l’envoi. Le moteur la conserve avec le
+message et écrit la variable destinataire avant la suite de la séquence. L’API
+de signal accepte aussi une `payload` typée pour un message adressé à un run.
+Une `transformation` XPath 1.0 peut relier des définitions de types
+différentes. En entrée, zéro, une ou plusieurs propriétés peuvent servir de
+sources. Une tâche Send attend les sources déclarées qui manquent. Un
+événement émetteur traite l’association au moment du déclenchement.
+En sortie, l’expression lit le port du message ou les propriétés accessibles.
+`getProcessProperty('nom')` lit une propriété locale, `getDataInput('nom')`
+accède au port émetteur et `getDataOutput('nom')` lit le port récepteur.
+Les `assignment` XPath 1.0 s’exécutent dans l’ordre après la transformation
+éventuelle. Chaque expression `to` sélectionne la destination de l’association
+ou un seul de ses champs ou éléments existants. Une affectation peut
+initialiser toute la destination pour permettre aux suivantes d’en modifier
+des champs. Les objets imbriqués suivent la représentation `field` et `item`
+décrite pour la corrélation. Le résultat doit correspondre au type déclaré.
+Le XML conserve les expressions, préfixes et identifiants après édition.
+Les autres cibles XPath en portée, la validation des champs par un schéma
+externe et les autres accesseurs de contexte restent à implémenter.
+[BPMN 2.0.2, § 10.4.2 et § 10.4.3](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=250)
 Quand toutes les occurrences actives sont en attente d’événement, le prochain passage
 du planificateur est fixé à la première échéance ou réactivé par un signal reçu.
+
+Un `sequenceFlow` v2 peut déclarer `galaris:loopReturn` dans `extensionElements`.
+Son équivalent JSON est `loop_return: {amount, unit}`. Il constitue l’unique sortie
+de la dernière étape du traitement et revient vers un IF à deux branches. La branche
+Vrai est l’unique entrée du traitement et toutes ses branches convergent avant le
+retour. La convergence ordinaire et le placement automatique ignorent le retour.
+
+`amount` est un entier positif ou nul. `unit` accepte `seconds`, `minutes`, `hours`,
+`days`, `weeks` et `months`. Les mois utilisent le calendrier UTC avec report au
+dernier jour du mois si nécessaire. Le moteur enregistre l’échéance sur la prochaine
+occurrence du IF dans la transaction qui termine le traitement. Le planificateur
+réutilise les attentes persistées et le IF relit les variables au prochain test.
+Voir la [décision 0321](../../../project/decisions/0321-process-if-loop-returns.md).
+
+### Événement de fin Terminate
+
+Un `endEvent` avec `terminateEventDefinition` agit dès le premier jeton reçu.
+L’import accepte la définition locale et la référence à une définition globale
+du même document. L’export écrit une définition locale. Le moteur enregistre
+les occurrences à arrêter en bloquant leurs nouvelles admissions et leurs
+résultats tardifs, puis attend la confirmation de l’arrêt des effets actifs.
+Cette attente reprend après un redémarrage du moteur.
+
+À la racine, cet événement termine l’exécution. Dans un sous-processus, il
+arrête le corps courant et rend la main à son parent. Une instance parallèle
+d’une activité multi-instance constitue sa propre portée. Une instance arrêtée
+par Terminate ne contribue ni au seuil des instances achevées ni au tableau de
+sortie. Les autres portées continuent. L’événement ne déclenche aucune
+compensation et ne sélectionne aucune donnée de sortie.
+
+### Débuts et fins implicites
+
+Dans le profil à jetons BPMN, une portée dépourvue d’événement de début émet un
+jeton sur chaque élément de flux sans séquence entrante. Si la portée ne
+contient aucun événement de fin, les éléments sans sortie consomment leur
+jeton à leur achèvement. La portée se termine lorsque tous les chemins et
+gestionnaires actifs se sont terminés. Si une portée contient un début ou une
+fin explicite, elle doit contenir au moins un événement de chaque type.
+
+À la racine, un processus peut déclarer plusieurs débuts sans déclencheur.
+Le lancement direct fournit alors `start_event_id`. L’API valide uniquement les
+entrées du début choisi. L’identifiant est conservé avec la révision du run et
+réutilisé à la relance. Chaque run émet des jetons sur les sorties de son seul
+début. Depuis le Chat, l’événement choisi fait partie du dossier persistant,
+du contrôle d’autorisation et du lancement du run. Deux débuts du même
+processus peuvent avoir des dossiers distincts dans un même échange.
+
+Une activité d’appel peut sélectionner le début sur chacun de ses flux
+entrants. Le moteur utilise le flux qui a apporté le jeton et fige ce choix
+dans le run enfant. L’export conserve le `targetRef` BPMN vers l’activité
+d’appel et représente cette sélection dans `galaris:calledStartEvent`, une
+extension du flux. Une référence `calledElement` conserve son nom et son
+espace de noms à l’export. Le moteur résout un Process dans le document de
+l’appelant ou ses imports directs et indirects. Le run enfant hérite de la
+révision de l’appelant et conserve le XML du processus choisi. Un fichier
+importé résout ses propres dépendances depuis son emplacement. Les appels
+imbriqués suivent ces mêmes règles après modification du modèle ou reprise du
+moteur. Les erreurs et les annulations suivent la relation entre l’activité
+et son run enfant. Les codes explicites historiques et les références de la forme
+`galaris:Process_<code>` désignent une définition enregistrée et accessible.
+
+Dans l’éditeur, un appel direct sélectionne une définition native typée par son titre.
+Le sélecteur, la validation de l’appelant et l’admission de l’enfant vérifient
+le nom, le type, la nullabilité et les contraintes de ressources des sorties sélectionnées.
+À l’admission, seules les valeurs d’entrée dont le nom et la valeur sont acceptés
+par le processus appelé sont transmises. Ses valeurs par défaut complètent les données.
+Si des entrées requises manquent encore, l’activité attend une réponse du demandeur
+authentifié via le canal habituel des questions de processus. Une réponse valide
+reprend la même tentative et le moteur revérifie la révision courante avant l’admission.
+Sans demandeur authentifié, une entrée requise manquante met l’activité en erreur.
+Les sorties supplémentaires restent dans le run enfant. Les appels à plusieurs débuts
+manuels ou avec des ensembles d’E/S alternatifs utilisent les réglages BPMN explicites.
+Le mode direct transmet uniquement les variables sélectionnées.
+La validation signale les sorties attendues dont certaines fins atteignables omettent
+la déclaration. Les branches parallèles certaines peuvent fournir leurs sorties ensemble.
+L’API de l’éditeur demande confirmation avant d’enregistrer une rupture de contrat ou
+d’archiver une cible utilisée. Le détail 409 liste les appels directs affectés des
+définitions actives et lisibles. La révision attendue reste requise à l’enregistrement.
+
+L’`ioSpecification` d’une activité d’appel déclare des ports nommés. Le
+moteur vérifie les noms, les types et les ensembles avant de démarrer le
+processus appelé. Une `dataInputAssociation` directe copie la valeur d’un
+port du processus appelant ou d’une `Property` vers le port d’entrée de
+l’appel. Une `dataOutputAssociation` copie la valeur retournée vers le port
+ou la propriété de destination. Le nom de cette donnée peut différer du nom
+du port. L’appel attend ses sources et une sortie requise absente met
+l’activité en erreur avant l’intégration du résultat. L’éditeur conserve les
+associations dans le XML et utilise les entrées du processus pour le lancement.
+
+Une association d’entrée ou de sortie peut calculer sa destination avec une
+`transformation` XPath 1.0. Elle peut déclarer plusieurs sources, y compris
+des ports dont les types diffèrent de celui de la destination. Les
+`assignment` s’appliquent dans leur ordre XML, après la transformation si
+elle est présente. Chacune peut écrire la destination ou un de ses éléments
+existants. Un échec empêche la publication des sorties de l’appel. Les valeurs
+du processus appelant utilisées pour préparer l’appel sont conservées pour
+évaluer les associations de sortie après une reprise.
+
+Les `InputSet` sont examinés dans leur ordre XML. L’appel utilise le premier
+ensemble dont les entrées requises sont disponibles. Si aucun n’est prêt,
+l’activité attend. Un port facultatif est transmis quand sa valeur est
+disponible. Le moteur vérifie la correspondance des ensembles, des types et
+des règles de liaison avec le processus appelé avant le lancement, puis conserve
+le choix avec l’exécution. Les `OutputSet` et leurs liaisons avec les ensembles
+d’entrée déterminent quels résultats le processus peut retourner. Seules les
+associations dont les ports de sortie ont produit une valeur sont appliquées.
+
+Les ports évalués pendant l’exécution et la sélection d’un ensemble d’entrée
+lors d’un démarrage par événement ou par collecte conversationnelle restent à
+qualifier. Il reste aussi les affectations au-delà de la destination déclarée,
+et les transformations des associations de collection externes.
+[BPMN 2.0.2, § 10.3.6 et § 10.4](https://www.omg.org/spec/BPMN/2.0.2/PDF/)
+
+### Tâches globales BPMN
+
+Une activité d’appel peut référencer un `globalScriptTask`, un
+`globalUserTask`, un `globalBusinessRuleTask`, un `globalManualTask` ou un
+`globalTask` du fichier courant ou des imports. Le moteur vérifie les ports
+et ensembles de la définition référencée. Une tâche
+globale s’exécute dans l’occurrence de l’appel, dans l’exécution courante.
+Les tâches manuelles et abstraites sont traversées comme éléments
+non opérationnels.
+
+Pour un script déclaré avec `scriptLanguage="text/x-python"` ou
+`application/x-python-code`, le moteur utilise son exécuteur Python isolé.
+Le script lit les valeurs typées par nom de port dans `input` et écrit les
+sorties typées dans `output`. La révision admise conserve la définition
+référencée et ses ports après modification ou redémarrage. Le résultat n’est
+appliqué qu’après validation des sorties.
+
+Une tâche globale utilisateur attend la réponse de la personne désignée.
+Le `humanPerformer` peut contenir une affectation XPath 1.0 qui sélectionne
+un acteur humain déclaré dans le processus appelant. L’expression peut lire
+les entrées préparées pour la tâche. Le rôle sur l’activité d’appel prime
+sur celui de la définition. Le moteur accepte également l’acteur configuré
+sur l’appel. La demande présente les ports BPMN du travail demandé, et seuls
+les résultats validés du répondant assigné alimentent les associations de
+sortie. Une réponse identique peut être rejouée après reprise.
+
+Une tâche globale de règles métier peut utiliser une opération de Service
+déclarée avec `implementation="urn:galaris:workflow-tool:<opération>"`.
+Les noms des ports d’entrée deviennent les arguments JSON de l’opération.
+Les clés du résultat doivent correspondre aux ports de sortie. Le moteur
+applique les droits de la connexion et les demandes d’approbation du Service.
+Le résultat reçu est conservé avant son intégration et reste disponible après
+redémarrage. Une implémentation indisponible interrompt l’appel avant
+d’admettre une opération.
+
+Les liaisons de règles métier par service Web BPMN, les autres formes
+d’affectation et de rendu des tâches utilisateur et les autres langages de
+script restent à qualifier.
+[BPMN 2.0.2, § 10.3.7 et § 13.1](https://www.omg.org/spec/BPMN/2.0.2/PDF/)
+
+### Sous-processus incorporés
+
+Un `subProcess` simple est une activité du processus parent. À l’entrée, le
+moteur crée les occurrences du corps dans la même exécution et l’activité
+reste en attente. Un corps peut comporter un événement de début sans type et
+plusieurs événements de fin sans type. Un corps dépourvu de ces événements
+démarre chaque chemin dépourvu de flux entrant. Les nœuds sans flux sortant
+terminent leur chemin. Le moteur poursuit après la fin de tous les chemins,
+y compris ceux des sous-processus imbriqués. Un corps vide se termine aussitôt.
+
+L’import et l’export conservent les entrées et fins implicites du modèle. L’éditeur
+représente le sous-processus replié et permet d’ouvrir son corps. Les activités
+du corps utilisent le registre de variables du processus. Les associations de
+données propres au sous-processus, les autres types de bordure et les autres
+types d’événements de fin restent à traiter dans le profil BPMN.
+
+### Événement de fin Error
+
+Une **Fin par erreur** publie un code déclaré dans un `error` BPMN par
+`errorEventDefinition`. Une bordure Error sur un sous-processus incorporé ou
+sur un appel peut capturer ce code. Le moteur cherche de l’intérieur vers
+l’extérieur. Dans une portée qui dispose d’une bordure compatible, le code
+exact prime sur la bordure générique. Quand une bordure capture l’erreur, le
+moteur arrête les descendants de l’activité avant d’activer la bordure. Le
+flux normal de cette activité est fermé. Une erreur BPMN non capturée remonte
+également par l’appel d’un autre processus. À la racine du run, elle termine
+l’exécution en échec avec son code.
+
+Le profil transporte le code de l’erreur. Les données d’erreur structurées
+restent à traiter.
+
+### Sous-processus événementiel Error
+
+Un `subProcess triggeredByEvent="true"` peut avoir un seul début Error, avec
+`isInterrupting="true"`. Son enveloppe ne reçoit aucun flux de séquence.
+Il attend une erreur dans sa portée et la capture avant la bordure de
+l’activité qui contient cette portée. Un code exact prime sur le début
+générique. Après confirmation de l’arrêt des activités de la portée, le
+moteur ouvre le corps du gestionnaire. Ce corps termine la portée dans le même
+run et peut produire ses sorties, y compris à la racine. Une erreur levée
+dans ce corps peut remonter à une portée extérieure.
+
+### Sous-processus événementiel Timer
+
+Le début Timer d’un sous-processus événementiel accepte une durée
+`timeDuration`, une date ISO 8601 avec fuseau, une variable de date du
+profil typé ou un cycle `timeCycle`. Une durée peut combiner des unités
+calendaires et des unités fixes. Les années et mois entiers conservent le
+jour de l’ancre quand le calendrier le permet.
+
+Avec `isInterrupting="true"`, le gestionnaire attend l’arrêt des activités
+de la portée avant d’ouvrir son corps. Avec `isInterrupting="false"`, son
+corps s’exécute en parallèle du flux courant et participe à la fin de la
+portée. Le contour du début Timer est alors en tirets.
+
+Un cycle relatif tel que `R3/PT10S` déclenche jusqu’à trois traitements
+à dix secondes d’intervalle. Un cycle peut aussi combiner une date de début
+et une durée, une durée et une date de fin, ou deux dates. Les dates sont
+assorties d’un fuseau. La portée ignore les échéances antérieures à son
+ouverture. Après une reprise, les échéances déjà armées gardent leur date
+prévue. Chaque déclenchement enregistre l’échéance suivante dans la même
+transaction que l’admission du gestionnaire. Le mode interruptif consomme
+au plus une échéance. Lorsque le flux principal se termine, la portée
+attend les gestionnaires actifs et cesse d’en admettre.
+
+Un événement Timer intermédiaire qui utilise un cycle consomme la première
+échéance disponible pour son jeton. Les minuteurs littéraux fonctionnent
+aussi à l’import d’un XML sans extension Galaris. Utilisez l’agenda de l’agent
+pour programmer le lancement d’un processus.
+
+### Minuteur de bordure BPMN
+
+Un `boundaryEvent` Timer s’attache à une activité par `attachedToRef`. Le
+diagramme affiche un double cercle sur la bordure et le XML conserve
+`cancelActivity`. Une durée, une date ou un cycle ISO 8601 est armé au
+démarrage de l’activité. En v2, une variable de date peut fournir l’échéance.
+
+En mode interruptif, le moteur attend l’arrêt de l’activité et de ses
+instances avant d’ouvrir la sortie du minuteur. En mode non interruptif,
+chaque échéance admise ouvre sa propre branche et l’activité poursuit
+son travail. Quand ce travail finit, le minuteur est désarmé. La sortie
+normale attend les branches déjà admises jusqu’à leur fin ou leur arrivée
+sur une partie commune du flux.
+
+### Boucle standard BPMN
+
+`standardLoopCharacteristics` s’applique aux tâches, aux appels de processus
+et aux sous-processus incorporés pris en charge. `testBefore="true"` évalue
+`loopCondition` avant le premier passage. Par défaut, l’activité effectue
+un passage avant de tester la condition. `loopMaximum` borne le nombre de
+passages et `0` rejoint directement la suite. Le compteur est persisté entre
+deux passages. Le moteur attend la fin de toutes les branches d’un passage avant
+le test suivant.
+
+Ce profil exécutable demande une condition formelle XPath 1.0 qui renvoie un
+booléen. Les variables du contexte sont accessibles par nom, par exemple
+`$remaining > 0`. `$loopCounter` donne le nombre de passages terminés. Les
+tableaux sont exposés comme des ensembles de nœuds XPath et les objets comme
+des nœuds qui contiennent leurs champs, par exemple
+`count($items[field[@name='status']='ready']) > 0`. Le document de contexte
+expose aussi ces données sous `/data/variable[@name='items']`. Le profil
+exécutable reste limité aux boucles dotées d’une condition formelle reconnue et
+aux activités qui ne portent pas d’événement de bordure.
+
+### Activités multi-instances
+
+L’import et l’export utilisent `multiInstanceLoopCharacteristics` sur les tâches,
+les appels de processus et les sous-processus incorporés pris en charge.
+En XML, `isSequential="true"` sélectionne le mode
+séquentiel et la valeur par défaut est le mode parallèle. Le profil exécutable
+accepte une cardinalité entière littérale, une référence à une variable entière,
+une expression XPath 1.0 qui calcule le nombre d’instances ou un objet de données
+local de type collection. Pour un sous-processus,
+`loopDataInputRef` référence directement la collection visible. Pour une tâche
+ou un appel, cette référence désigne son `dataInput` de type collection, lié à
+l’objet de données par une `dataInputAssociation`.
+Dans le profil typé, le nom de la collection et celui de `inputDataItem`
+référencent deux variables distinctes du processus. Le tableau est figé au
+premier passage et l’élément courant est en lecture seule dans le corps.
+Une cardinalité nulle ou un tableau vide conduit directement à la suite.
+
+Une activité d’appel multi-instance typée sépare les ports de collection des
+ports de chaque invocation. Une association directe alimente
+`loopDataInputRef` depuis une collection de l’appelant. Chaque
+`inputDataItem` peut alimenter une entrée du processus appelé. Les ports
+et ensembles de chaque invocation doivent correspondre à ceux du processus
+appelé. Une valeur scalaire retournée peut alimenter `outputDataItem`.
+Le moteur agrège les valeurs dans l’ordre des instances et publie le résultat
+via `loopDataOutputRef` à la fin de l’activité. Les associations directes
+utilisent des ports de processus, des propriétés ou des objets de données
+de type collection visibles dans la portée.
+
+`loopCardinality` accepte une référence XPath à une variable entière, comme
+`$instance_count` ou `number($instance_count)`, et les calculs comme
+`$instance_count + 1`. L’expression peut lire les propriétés déclarées du
+processus et les ports d’entrée BPMN. Par exemple,
+`count(bpmn:getDataInput('BatchPort')/item)` compte les éléments d’un port
+collection. L’export BPMN conserve l’expression formelle, son identifiant
+et ses espaces de noms. Le moteur fixe le nombre à l’entrée de l’activité et
+le réutilise après une reprise, y compris entre lots parallèles. Une valeur
+manquante ou un résultat qui n’est pas un entier compris entre 0 et
+9 007 199 254 740 991 fait échouer l’activité avant de lancer une instance.
+
+`completionCondition` accepte une expression XPath 1.0 qui retourne un
+booléen. Le moteur l’évalue après chaque instance achevée. L’expression peut
+lire les données du processus, le compteur de l’instance et les nombres
+d’instances prévues, actives, achevées et terminées par interruption. Elle peut
+aussi lire l’élément courant et, si une sortie est définie, les résultats déjà
+collectés dans leur ordre d’admission. `getActivityInstanceAttribute` donne
+accès aux compteurs par le nom ou l’identifiant de l’activité.
+
+Si la condition devient vraie, le moteur arrête les instances restantes et
+attend la confirmation de l’arrêt de leurs effets avant de poursuivre.
+Les résultats intermédiaires de la collection restent locaux à la boucle.
+Le seuil entier sur `$numberOfCompletedInstances` reste utilisable dans
+l’éditeur.
+
+En XML, `behavior="One"` avec `oneBehaviorEventRef` émet un Signal
+à la première instance achevée. `behavior="None"` avec
+`noneBehaviorEventRef` l’émet à chaque instance achevée. La référence
+désigne une `signalEventDefinition` déclarée à la racine. Le Signal
+transporte le compteur de l’instance et les nombres d’instances prévues,
+actives, achevées et terminées. L’émission et l’achèvement sont enregistrés
+ensemble. Une bordure Signal non interruptive lance son traitement
+pendant que la boucle continue. Une bordure interruptive arrête les
+instances restantes avant de poursuivre par la bordure.
+
+Avec `behavior="Complex"`, chaque `complexBehaviorDefinition` peut
+associer une condition XPath à un événement implicite qui émet un Signal
+déclaré. La condition voit les compteurs et les données multi-instances.
+Une association d’entrée peut calculer le contenu du Signal avec ce même
+contexte. Toutes les règles vraies émettent, dans leur ordre XML, y compris
+quand plusieurs ciblent le même Signal. Le moteur enregistre les émissions
+distinctes avec l’achèvement. La boucle peut s’arrêter sur sa
+`completionCondition` ou sur une bordure interruptive.
+
+Le moteur enregistre la progression et reprend sans réadmettre une instance déjà
+créée. En parallèle, chaque instance a une portée de convergence distincte et
+elles peuvent se terminer dans n’importe quel ordre. Les écritures métier
+explicites passent par l’intégration habituelle du processus et ses règles de
+conflit.
+Une tâche multi-instance garde ses sélections d’entrées et de sorties. Chaque
+instance a son propre reçu d’activité. L’inspection agrège l’état sur la tâche et
+donne accès aux occurrences d’exécution. Sur une tâche ou un appel, le profil
+typé prend aussi en charge `loopDataOutputRef` et `outputDataItem`. Le premier
+référence un `dataOutput` de type collection lié au tableau de résultats par
+`dataOutputAssociation`. Le second désigne une sortie scalaire sélectionnée sur
+l’activité. Cette sortie est conservée avec l’occurrence. Le tableau est publié
+dans la même transaction que l’activation du flux suivant. Il contient les
+valeurs des instances terminées, dans l’ordre d’admission, et reste vide pour
+zéro instance. Une sortie manquante ou une écriture concurrente incompatible
+fait échouer l’activité.
+
+Sur un sous-processus incorporé, `loopDataOutputRef` référence directement un
+objet de données de type collection visible depuis le sous-processus.
+`outputDataItem` désigne une variable scalaire que les activités du corps écrivent
+et relisent dans la portée de chaque instance. Cette variable démarre sans valeur.
+Les branches d’une même instance voient les écritures déjà intégrées et les
+écritures concurrentes incompatibles provoquent une erreur. Dans un sous-processus
+imbriqué, le même nom peut désigner une autre sortie scalaire locale. Le moteur
+collecte la valeur lorsque toutes les branches de l’instance sont terminées. Il
+publie ensuite les seules valeurs des instances terminées, dans l’ordre d’admission.
+
+Le mode `One` signale le premier achèvement et le mode `None` chaque
+achèvement. En l’absence de référence à un événement explicite, le signal
+par défaut est destiné à la bordure Signal sans `signalRef` de l’occurrence
+multi-instance. La bordure peut copier les compteurs dans une propriété BPMN
+ou les lire dans une transformation XPath. L’édition du graphe conserve la
+définition importée, qu’elle soit intégrée à la bordure ou référencée. Le
+moteur reprend la livraison après un redémarrage et applique le caractère
+interruptif de la bordure à toutes les instances restantes de l’activité.
+[BPMN 2.0.2, § 10.3.8](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=222)
+
+L’éditeur permet de choisir `All`, `One`, `None` ou `Complex`. Pour `One` et `None`,
+il propose le signal par défaut et les signaux nommés compatibles. Une
+nouvelle bordure Signal prend ce signal. Lorsqu’une bordure par défaut perd
+son émetteur, l’éditeur signale l’erreur et conserve les liens de la bordure.
+Le mode `Complex` dispose d’un éditeur de conditions XPath et de signaux nommés.
+La modification d’une condition conserve ses espaces de noms et réutilise
+les associations de données importées. Une liste de règles vide est valide
+et n’émet aucun signal. [BPMN 2.0.2, tableau 10.29](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=222)
+
+Une règle `Complex` peut également émettre un Message. Son événement implicite
+est la source d’un flux de message vers un autre participant de la collaboration.
+Une association d’entrée XPath peut construire le contenu à partir des compteurs
+et des données de l’activité. Le moteur enregistre chaque livraison avec
+l’achèvement qui l’a produite. Il réutilise la livraison des Messages et les clés
+de corrélation de la collaboration. L’éditeur permet de modifier la condition
+d’une règle Message importée et conserve son événement et ses associations.
+
+Une règle `Complex` peut émettre une Erreur BPMN déclarée par son code. La
+bordure compatible de l’activité multi-instance la reçoit en priorité. À défaut,
+le moteur propage l’erreur vers le gestionnaire englobant. Il enregistre l’erreur
+dans la transaction qui bloque les instances restantes, puis attend la
+confirmation de leur arrêt avant d’ouvrir le chemin de traitement. L’éditeur
+conserve la déclaration et permet de modifier la condition importée. Les données
+d’erreur et l’arbitrage de plusieurs erreurs au même achèvement restent à qualifier.
+[BPMN 2.0.2, § 13.3.7](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=463)
+
+Les signaux et les expressions d’achèvement utilisent la même valeur de
+`numberOfInstances`. Elle compte les instances déjà créées dans la portée
+multi-instance, qu’elles soient actives, achevées ou terminées. En séquentiel,
+elle augmente à chaque création. Le moteur conserve séparément la cardinalité
+calculée au départ. [BPMN 2.0.2, tableau 10.30](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=223)
+
+Les langages de cardinalité et d’achèvement autres que XPath, les autres
+familles d’événements `Complex` et les autres combinaisons de bordures
+multi-instances restent à couvrir. La correspondance `forEach` du § 14.2.2
+couvre le comportement `All`. [BPMN 2.0.2, § 14.2.2](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=485)
+
+### Événements d’escalade BPMN
+
+Une fin ou un événement intermédiaire émet une escalade par son code BPMN.
+Le moteur cherche un sous-processus événementiel compatible dans la portée
+courante, puis une bordure compatible sur l’activité englobante. Il répète
+cette recherche en remontant la hiérarchie des sous-processus incorporés.
+Dans une même portée, le code exact prime sur un gestionnaire générique.
+Une escalade sans gestionnaire laisse le processus suivre son cours.
+
+L’admission du gestionnaire et l’émission sont enregistrées ensemble. Une
+bordure ou un début interruptif attend l’arrêt des autres activités de la
+portée avant de lancer le traitement. En mode non interruptif, une branche
+est ouverte parallèlement au flux courant. L’éditeur crée les quatre formes
+d’événement et conserve les déclarations XML intégrées ou référencées.
+
+L’escalade peut déclarer un `ItemDefinition` via `structureRef`. Un port
+et une association BPMN à une propriété de processus déterminent les données
+émises ou reçues. Les identifiants des déclarations peuvent différer si leurs
+types sont équivalents. L’association copie la valeur ou applique une
+transformation XPath. L’admission du gestionnaire conserve la valeur
+émise, que le gestionnaire peut transformer à son tour. Quand l’émission ne
+fournit aucune donnée, la propriété du gestionnaire conserve sa valeur.
+L’éditeur préserve les associations importées et affiche leurs variables.
+
+Une escalade sans gestionnaire local remonte par les activités d’appel BPMN.
+Chaque appelant examine d’abord sa bordure, puis ses portées englobantes.
+L’émission reste en attente tant que la décision de l’appelant n’est pas
+enregistrée. Un gestionnaire non interruptif et l’absence de gestionnaire
+libèrent la suite de l’exécution appelée. Un gestionnaire interruptif attend
+la confirmation de l’arrêt. Sur la bordure d’un appel multi-instance,
+l’interruption arrête toutes les instances de cet appel. L’identité de
+l’émission et le traitement de chaque appel sont conservés après reprise.
+[BPMN 2.0.2, § 10.3.6](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=214)
+
+Les règles d’achèvement multi-instances `Complex` peuvent émettre une
+escalade. Une condition XPath s’évalue à chaque achèvement. Une association
+peut calculer les données à transmettre à partir des variables et des
+compteurs de cette instance. Le moteur enregistre chaque émission et résout
+d’abord la bordure de l’activité multi-instance. Si plusieurs règles vraies
+déclenchent une interruption au même achèvement, Galaris retient la première
+dans l’ordre du document. Une escalade qui remonte par un appel attend la
+décision de l’appelant avant d’admettre la suite de la boucle. L’éditeur crée
+ces règles et préserve les associations de données importées.
+[BPMN 2.0.2, § 13.3.7](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=463)
+
+La création graphique des associations reste à couvrir.
+
+### Compensation BPMN
+
+Un événement intermédiaire ou de fin de type Compensation peut demander le
+traitement d’une activité nommée par `activityRef`, ou des activités achevées
+dans sa portée. Une bordure intercepte cette demande après l’achèvement de
+l’activité. L’association BPMN relie la bordure à la tâche ou au sous-processus
+marqué `isForCompensation`. L’activité associée reste hors du flux de séquence.
+L’import et l’export conservent les définitions intégrées et les références
+partagées du document, ainsi que les extrémités de l’association.
+
+Le moteur persiste une admission par occurrence d’activité achevée et reprend
+son exécution après redémarrage. Avec `waitForCompletion`, le jeton reste dans
+l’événement émetteur jusqu’à la fin des gestionnaires. En mode asynchrone, le
+flux normal peut continuer pendant le traitement. Le processus attend tous
+ses jetons avant de terminer. Pour une association sur une activité
+multi-instance, le gestionnaire reçoit une demande pour l’activité achevée.
+Le moteur conserve les prédécesseurs de chaque jeton. Dans le profil typé,
+il enregistre l’occurrence qui écrit la valeur d’une variable du processus
+ou d’une propriété locale. Une entrée lue par une activité associe cet auteur
+à l’occurrence qui consomme la valeur, y compris entre sous-processus. Une
+demande générale compense dans l’ordre inverse des chemins parcourus et
+des dépendances enregistrées. Les gestionnaires indépendants peuvent tourner
+en parallèle. Quand une bordure non interruptive a ouvert un chemin, le
+gestionnaire de ce chemin termine avant celui de l’activité qui porte la
+bordure, même si cette activité finit plus tard. Une demande générale tient
+compte des gestionnaires déjà lancés par une demande ciblée. Les exécutions
+historiques dépourvues de ces informations et les portées non typées
+qui utilisent des données suivent l’ordre inverse des achèvements.
+
+Un sous-processus incorporé peut définir un gestionnaire événementiel sur
+Compensation. Le moteur conserve un instantané de ses `Property` locales et
+des données d’itération à chaque achèvement. Chaque gestionnaire restaure son
+instantané dans une portée propre. Ses écritures locales restent dans cette
+portée, tandis que les propriétés du processus parent gardent leur valeur
+courante. Les instances séquentielles sont compensées dans l’ordre inverse de
+leur achèvement. Les instances parallèles du même sous-processus peuvent être
+compensées en parallèle. Un gestionnaire peut demander la compensation des
+activités internes achevées de son instance d’origine.
+
+Un processus appelé peut aussi déclarer un sous-processus événementiel de
+compensation à la racine. Quand l’appelant compense une activité d’appel
+sans gestionnaire de bordure, Galaris crée une exécution de compensation
+liée à l’appelant, avec la révision figée du processus appelé et les données
+à sa fin. Le gestionnaire peut compenser les étapes achevées de cette
+exécution d’origine. Chaque instance d’un appel multiple conserve ses données
+et suit l’ordre du mode séquentiel ou parallèle. La demande respecte
+`waitForCompletion`, et une nouvelle demande réutilise l’admission existante.
+
+L’import conserve les `Property` locales typées et leurs identifiants. Les
+alias de variables doivent être distincts dans le document. Les activités
+du modeleur proposent les variables visibles dans leur portée.
+
+Lorsqu’une erreur BPMN remonte, le moteur arrête les activités en cours et
+attend la confirmation de leur arrêt. Il compense ensuite les activités déjà
+achevées dans les portées abandonnées. La bordure d’erreur ou l’état d’échec
+n’intervient qu’après ces compensations. Les admissions sont persistées avec
+l’erreur en attente, ce qui permet la reprise sans lancer deux fois le même
+gestionnaire.
+
+Un sous-processus événementiel qui intercepte le code d’erreur prend en
+charge la compensation de sa propre portée. Les portées internes abandonnées
+sont compensées avant son admission. Un événement Compensation placé dans
+ce sous-processus peut viser une activité achevée dans la portée englobante.
+
+Les lectures implicites des expressions et les dépendances via des données
+externes restent à qualifier.
+[BPMN 2.0.2, § 13.5.5](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=471)
+
+### Transactions BPMN
+
+Un sous-processus `transaction` utilise la méthode de compensation par défaut.
+Une fin normale active sa continuation. Une fin Cancel doit appartenir
+directement à la transaction. Elle interrompt les activités restantes, attend
+leur arrêt et la compensation des activités achevées, puis active l’unique
+événement Cancel interruptif attaché à la transaction. Une erreur qui remonte
+hors de la transaction est traitée comme un incident. Elle suit la bordure
+d’erreur applicable après l’arrêt des activités. Les compensations internes sont
+écartées dans ce cas.
+
+Les définitions Cancel intégrées ou référencées et la méthode de transaction
+sont conservées dans le XML. Le moteur rejette une méthode externe avant le
+début de l’exécution. Le raccordement aux coordinateurs externes, leurs messages
+d’annulation restent ouverts.
+[BPMN 2.0.2, § 10.2.5](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=208)
+
+### Synchronisation dans l’éditeur
+
+Un nouveau nœud **Synchronisation** possède au moins un antécédent et une sortie
+inconditionnelle. Le mode `predecessors` utilise une passerelle complexe. Sa condition
+d’activation regroupe les liens entrants par nœud source. Le seuil vaut un pour
+**La première arrivée**, le nombre choisi pour **Au moins…** et le nombre d’antécédents
+distincts si le seuil est omis. Les modes historiques `all`, `active` et `minimum`
+conservent leur comptage par lien et leur représentation BPMN. Le BPMN exporté contient
+la condition d’activation correspondante et réserve la sortie à l’activation.
+Dans Galaris, le réarmement absorbe les arrivées de la même portée pendant
+qu’un chemin encore actif peut alimenter une entrée restante. Il ne réémet
+pas le lien de sortie. Les passages suivants utilisent un nouvel état d’attente.
+
+### Passerelle complexe BPMN
+
+L’éditeur et le XML conservent `complexGateway`, sa `activationCondition` XPath 1.0
+et son flux par défaut. La condition est évaluée dès qu’un flux entrant a un
+jeton. Une variable `$identifiant_du_flux` fournit le nombre de jetons en attente
+sur ce flux. Une condition omise autorise l’activation à la première arrivée.
+
+À l’activation, la passerelle consomme le jeton le plus ancien de chaque entrée
+occupée et persiste la phase de réarmement dans la transaction qui crée les
+sorties. Elle réévalue les chemins encore possibles dans la même portée, puis
+consomme un jeton sur chaque entrée restante occupée. Les jetons excédentaires
+restent en attente pour la prochaine activation. Les conditions de sortie voient
+`$waitingForStart` à `true` pendant l’activation et à `false` pendant le
+réarmement. Le flux par défaut s’applique dans les deux phases. Sans sortie
+applicable ni défaut, l’activation échoue et le réarmement peut terminer sans
+émettre de jeton.
+[BPMN 2.0.2, sections 10.6.5 et 13.4.5](https://www.omg.org/spec/BPMN/2.0.2/PDF/)
+
+### Passerelle FOREACH
+
+Le profil v2 propose **FOREACH** dans le menu **Boucles** des points de connexion.
+Sa configuration nomme
+`array_variable` (type `array`) et `item_variable` dans le registre du processus.
+Ses deux liens inconditionnels portent `foreach_branch: each` ou `foreach_branch: done`.
+L’export BPMN représente la passerelle avec les extensions Galaris
+`activity_kind: foreach` et `galaris:foreachBranch`.
+La branche `each` possède sa propre entrée, termine à ses feuilles et ne rejoint
+pas `done`. Un événement Fin dans cette branche termine un passage sans déclarer
+de sortie du processus.
+
+Le moteur vérifie le type de chaque élément avant d’exécuter le traitement et conserve
+un instantané du tableau. La valeur en lecture seule de `item_variable` est liée à
+l’occurrence du traitement et accessible dans `data` suivant les sélections d’entrée
+usuelles. Le lien `done` est pris après le dernier élément ou immédiatement si le
+tableau est vide. Les définitions FOR historiques utilisent toujours leur sous-processus.
+Voir la [décision 0322](../../../project/decisions/0322-process-foreach.md).
 
 Utiliser `POST /api/processes/internal/runs/{run_id}/events` ou `process_run_signal`
 avec `event_id` (UUID source), `name` et `correlation`. Il faut le droit de
@@ -320,7 +1480,7 @@ Le nœud peut déclarer jusqu'à seize capacités sous `config.capabilities`.
 }
 ```
 
-`call_service("lookup", {"process_code": "synthetic"})` rend la sortie MCP.
+`call_service("lookup", {"uri": "galaris://processes/synthetic"})` rend la sortie MCP.
 `call_service("items", {"method": "GET", "path": "items"})` rend le statut HTTP,
 les en-têtes filtrés et le corps REST. Galaris vérifie les droits de l'agent exécutant
 et les autorisations MCP en vigueur. Chaque appel possède une intention et un reçu liés
@@ -433,7 +1593,7 @@ brut. Les cycles métier utilisent FOR/WHILE structurés.
 |---|---|
 | `task` / `human_task` | `prompt`, acteur facultatif pour l'agent ; accès automatique au pool du run. |
 | `if` | Conditions sur les flows, exactement une sortie par défaut sans condition. |
-| `parallel` | Compatibilité des passerelles existantes ; non proposé à l'ajout. Les sorties multiples et la convergence des activités expriment le parallélisme du profil v2. |
+| `parallel` | Passerelle parallèle BPMN. Elle attend un jeton de chaque flux entrant et émet un jeton sur chaque sortie. |
 | `for` | Expression de tableau `items`, `body` séquentiel. |
 | `while` | `condition` testée avant chaque passage du `body`. |
 | `call` | `process_code` ; données et fichiers actuels copiés vers le run enfant, dernière sauvegarde à l'admission. |
@@ -477,7 +1637,7 @@ la même tentative, tandis qu'un refus connu ferme proprement tâche et tentativ
 Les routes `/api/processes/internal` exposent définitions, validation, histoire,
 restauration, partage, lancement, runs, occurrences, enfants, métriques et debugger.
 PROCESS_READ/EDIT/LAUNCH/ADMIN se combinent avec les ACL. Les MCP personnels `galaris`
-exposent ces opérations, dont `file_read` pour l'audit.
+exposent les commandes et outils spécialisés. `file_read` fournit le BPMN et son graphe.
 Les commandes de debugger acceptent `command_key` (UUID) et `expected_revision`.
 La projection `operational` de l'inspection est partagée avec `file_read` sur l’URI de l’exécution : phases,
 compteurs d'occurrences, attentes documentées, dernière activité et actions disponibles.
@@ -529,16 +1689,25 @@ Les corps de boucle héritent de ce défaut ; chaque processus appelé applique 
 définition. Le XML et le snapshot du run conservent ce champ. L'agent lance le processus
 depuis le Chat ; les pages Process ne proposent pas de lancement manuel.
 
-`actors` contient des rôles locaux au graphe : `id`, `name`, `kind: agent/human`,
-`agent_id` ou `user_id`. `config.actor` référence le rôle. `task` exige un acteur agent
-si renseigné, sauf en mode LLM ; `human_task` exige un acteur humain. Le XML conserve ces affectations
-et exporte des `laneSet/lane/flowNodeRef` ainsi que `userTask`. Dans le profil typé, les tâches
-agentiques restent sur les lignes IA, et les tâches humaines sur les lignes humaines.
-Les tâches LLM, Code et IF LLM/code acceptent toute ligne sans conversion implicite.
-Les anciens graphes sans acteurs restent valides.
-L'admission vérifie le périmètre des agents et l'activité des utilisateurs ; le moteur
-revérifie ces droits avant un nouvel effet. Les droits de données et fichiers sont ceux du processus parent ; l'affectation ne crée
-aucun grant supplémentaire.
+`actors` déclare au niveau du processus les rôles partagés avec ses corps intégrés. Chaque rôle
+a un `id`, un `name`, un `kind` agent ou human, une couleur Solaire facultative et,
+lorsque le titulaire est prédéfini, un `agent_id` ou un `user_id`. Le nœud référence
+le rôle par `config.actor`. Les références réservées `_launching_agent` et `_agent_manager`
+sont résolues côté serveur et figées dans le run.
+Le rôle `_conversation_participant` provient de l’expéditeur humain identifié dans
+le tour de conversation qui lance ou prépare le processus. Dans un objectif, il
+désigne le responsable humain identifié, y compris lorsque l’agent lance le processus
+pendant un cycle de l’objectif. Cette affectation n’accorde aucun droit de gestion sur l’agent.
+
+Les rôles agent à déterminer prennent par défaut l’agent lanceur. Les rôles humains
+à déterminer prennent l’interlocuteur identifié lorsqu’il existe. Les outils de lancement
+acceptent `actor_assignments` pour préciser une autre affectation ou fournir un titulaire
+humain lorsque le contexte n’en fournit pas. La lecture de la définition expose
+`roles_to_assign` et les contacts humains éligibles. L’admission vérifie le périmètre
+de gestion et l’activité des utilisateurs avant de conserver les affectations dans le run.
+Les appels API et MCP, le code et les décisions en mode code sont automatiques.
+Le BPMN produit par l’éditeur représente les acteurs dans les extensions Galaris. Les
+couloirs d’acteurs historiques ne sont plus générés.
 
 Une tentative humaine persiste `human_waiting`, ses instructions, entrées et son utilisateur
 affecté avant toute réponse. L'outbox Process appelle un port de messagerie enregistré au

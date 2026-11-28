@@ -58,15 +58,63 @@ Agent runtime
 
 ## Agent Discovery
 
+The MCP server discards arguments that have no effect in the call context before
+validation. Chat calls `task_run` without delegation options, and `file_create`
+gets its filename from an exact file URI. Scope and authorization use the applicable
+arguments. Required parameters, ambiguous targets, and write preconditions still
+undergo validation. A rejection before the tool runs lets the agent continue. On
+retry, Claude compares applicable arguments and defaults. A call rejected before
+it took effect can be submitted again under current permissions. In a Pydantic AI
+or Claude task, the MCP server records a durable acknowledgement for non-idempotent
+operations, including external MCP calls. It binds the record to the agent, task,
+tool, and operation ID. The server commits it with the tool transaction when it
+controls that transaction, or after receiving an MCP response without a protocol
+error and before forwarding it. After an interruption, the harness checks the live
+attempt authorization and looks for the acknowledgement before inference. The
+acknowledgement confirms the response. The agent uses authorized reads to check
+resource state. For calls authorized at the shared boundary, dispatch is recorded
+in the transaction that checks the Task lease and consumes any human approval.
+After the lease is replaced, the harness resumes the original tracked call whose
+dispatch was never admitted. It reuses the operation ID and arguments, checks current
+authorization, and finds any existing approval request before making another model request.
+Tools that prepare
+authorization within their domain follow their own recovery contract. Interrupted
+reads and idempotent calls can be issued again. A
+non-idempotent effect without evidence remains unresolved and blocks writes.
+During the attempt, an already enabled `file_info` can read
+metadata for the exact target of an uncertain `file_create`. The observation does
+not establish a creation receipt.
+When an MCP acknowledgement is missing, both harnesses can consult evidence supplied
+by the connector. For Mail send, reply, and forward, the existing delivery journal
+binds the operation to its account. A locally confirmed delivery is sufficient.
+An uncertain delivery can be confirmed by its Message-ID in the same account's Sent
+folder. Recovery verifies the account binding and current rights, then returns a
+technical receipt. The normal send path adds the binding to an existing write with
+zero extra SQL or network requests.
+If a worker stops after creating a native Document or Dataset, Pydantic AI and Claude
+look up the receipt for the first revision using the key committed with the resource.
+Both harnesses compare applicable arguments and defaults if the model proposes that creation
+again. The key binds the agent, task, and MCP operation. Recovery checks `file_create` and
+current read access before returning the receipt and restoring a missing Task resource link.
+A missing or inaccessible creation remains unresolved.
+If a creation call reports an error while the worker is still active, the MCP server
+checks the same receipt before responding. It returns the verified URI and retries the
+Task resource link. A missing or inaccessible receipt leaves the creation unresolved
+and the harness blocks another write.
+The native creation and its pending Task link are committed together. If linking
+keeps failing, the Task scheduler retries it under current access rights, even after
+the Task finishes. Repair keeps the original URI and respects removed or replaced links.
+
 For native v2 workflows, `process_prepare` keeps collected inputs in
 `ConversationRound.process_preparations`, scoped to room/agent/participant. A
 `conversation.process_inputs` inference proposes values, searches and questions; the controller
 consults authorized Memory/files before asking for missing information. Types, dates, access
 and MIME constraints are checked against the current definition. Every selected Start input
 must be supplied or defaulted, regardless of `nullable`. Once execution is requested, a
-`waiting` ProcessRun freezes the contract, without a start job or business activity. Its
-operational state and the agent's active work expose the missing inputs. A complete dossier
-releases this same run to `queued` after launch permission.
+`waiting` ProcessRun is created without a start job or business activity. Input collection
+revalidates existing answers against the current definition. Operational state and the
+agent's active work expose missing inputs. A complete dossier releases this same run to
+`queued` after launch permission and a final check against the current definition.
 Assessment is bound to the canonical message and participant: reads, type checks and verified
 patches in that context are deterministic. URI metadata is shared within a batch and checked
 again on the next call. An unambiguous single launch assessed with all final values freezes

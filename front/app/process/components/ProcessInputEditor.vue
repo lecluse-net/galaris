@@ -3,21 +3,21 @@
     <q-card class="galaris-dialog-card input-editor">
       <DialogHeader :title="t('nativeProcesses.inputs.edit', { name: variable.label || variable.name })" :close-label="t('common.close')" :close-popup="false" @close="emit('close')" />
       <q-form class="galaris-dialog-form" @submit="save">
-        <q-card-section class="galaris-dialog-body q-gutter-y-md">
-          <div>{{ variable.description }}</div>
+        <q-card-section class="galaris-dialog-body process-dialog-fields">
+          <div v-if="variable.description">{{ variable.description }}</div>
           <q-banner v-if="error" role="alert">{{ error }}</q-banner>
           <q-checkbox v-if="variable.nullable" v-model="explicitNull" :disable="busy" :label="t('nativeProcesses.inputs.explicitNull')" />
           <template v-if="!explicitNull">
             <q-select v-if="variable.type === 'bool'" v-model="booleanValue" outlined emit-value map-options :options="booleanOptions"
               :disable="busy" :label="variable.label || variable.name" />
             <q-input v-else v-model="text" outlined :type="inputType" :stack-label="variable.type === 'date'" :disable="busy || Boolean(file)"
-              :label="variable.label || variable.name" :hint="hint" :autogrow="['array', 'object', 'string'].includes(variable.type)" />
+              :label="variable.label || variable.name" :hint="hint || undefined" :autogrow="['array', 'object', 'string'].includes(variable.type)" />
             <q-file v-if="variable.type === 'File'" v-model="file" outlined clearable :disable="busy" :accept="variable.mime_type"
               :label="t('nativeProcesses.inputs.upload')"><template #prepend><q-icon name="attach_file" /></template></q-file>
           </template>
         </q-card-section>
         <q-card-actions align="right" class="galaris-dialog-actions">
-          <q-btn outline color="primary" :label="t('common.cancel')" @click="emit('close')" />
+          <ProcessDialogClose @close="emit('close')" />
           <q-btn type="submit" color="primary" :loading="busy" :label="t('nativeProcesses.inputs.save')" />
         </q-card-actions>
       </q-form>
@@ -25,7 +25,9 @@
   </q-dialog>
 </template>
 <script setup lang="ts">
+import '../processDialogFields.css'
 import { DialogHeader } from '@/core/util'
+import ProcessDialogClose from './ProcessDialogClose.vue'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { nativeProcessService as service, type ProcessVariable } from '../services/nativeProcessService'

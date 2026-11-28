@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any, Literal, Optional
 from uuid import UUID
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictInt
 
 
 ProcessStatus = Literal[
@@ -163,6 +163,8 @@ class ProcessStartRequest(BaseModel):
     files: list[ProcessFileInput] = Field(default_factory=lambda: [])
     wait_for_completion: bool = False
     idempotency_key: Optional[str] = Field(default=None, max_length=255)
+    start_event_id: str | None = Field(default=None, min_length=1, max_length=255)
+    actor_assignments: dict[str, StrictInt] | None = None
 
 
 class AdminProcessStartRequest(ProcessStartRequest):

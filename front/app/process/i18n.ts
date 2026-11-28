@@ -3,19 +3,20 @@ export default {
   fr: {
     nativeProcesses: nativeProcessFrenchMessages,
     contextHelpPages: {
-      "processes": "Un processus est une automatisation réutilisable que l’agent peut lancer pour accomplir une opération connue, par exemple traiter un formulaire ou synchroniser des données. Le déroulement est défini à l’avance dans un moteur externe tel que n8n ; l’agent choisit quand l’utiliser et avec quelles données. Cela permet de confier les opérations répétitives à un workflow établi et de réserver le raisonnement de l’agent à la demande et à ses résultats. Associez une définition de processus à l’agent qui doit pouvoir l’utiliser. Les exécutions enregistrent ensuite les entrées, la progression et la sortie, ce qui permet de suivre une opération longue sans perdre son résultat."
+      "processes": "Un processus est une automatisation réutilisable que l’agent peut lancer pour accomplir une opération connue, par exemple traiter un formulaire ou synchroniser des données. Le diagramme BPMN définit les étapes du processus. L’agent choisit quand l’utiliser et avec quelles données. Cela permet de confier les opérations répétitives à un workflow établi et de réserver le raisonnement de l’agent à la demande et à ses résultats. Associez une définition de processus à l’agent qui doit pouvoir l’utiliser. Les exécutions enregistrent ensuite les entrées, la progression et la sortie, ce qui permet de suivre une opération longue sans perdre son résultat."
     },
-    nav: { processes: 'Processus', processes_desc: 'Processus métier et exécutions externes' },
+    nav: { processes: 'Processus', processes_desc: 'Processus métier internes' },
     processes: {
       catalogue: {
-        kind: 'Moteur', allKinds: 'Tous les moteurs', external: 'Externes', archive: 'Archivage',
-        active: 'Non archivés', archived: 'Archivés', allArchives: 'Tous les processus', integrations: 'Intégrations',
+        archive: 'Archivage',
+        active: 'Non archivés', archived: 'Archivés', allArchives: 'Tous les processus',
         monitoring: 'Suivi', latestRun: 'Dernière exécution', neverRun: 'Aucune exécution',
         activeRuns: '{count} en cours', humanWaiting: '{count} en attente de réponse humaine',
         empty: 'Aucun processus non archivé. Créez un processus ou consultez les archives.',
         noMatches: 'Aucun processus ne correspond à ces filtres.', clearFilters: 'Effacer les filtres',
       },
       backToList: 'Retour à la liste',
+      closeWindow: 'Fermer la fenêtre',
       title: 'Processus métier', definitions: 'Définitions', runs: 'Exécutions',
       tracking: {
         title: 'Vue d’ensemble des processus',
@@ -42,7 +43,7 @@ export default {
           clear: 'Effacer la période',
         },
       },
-      newDefinition: 'Nouveau processus', importExternal: 'Ajouter un processus externe', externalAgentFilter: 'Agent des processus externes', syncN8n: 'Synchroniser n8n', noDiscovery: 'Aucun workflow découvert', import: 'Importer',
+      newDefinition: 'Nouveau processus', importExternal: 'Ajouter un processus externe', syncN8n: 'Synchroniser n8n', noDiscovery: 'Aucun workflow découvert', import: 'Importer',
       engineProcessId: 'Identifiant du workflow n8n', label: 'Libellé', description: 'Description', tool: 'Outil', actions: 'Actions', filter: 'Filtrer les processus…',
       workflow: 'Processus disponible', workflowHint: 'Choisissez un processus récupéré depuis l’outil.', noWorkflow: 'Aucun processus synchronisé pour cet outil.',
       creationNotice: 'L’outil, le processus et l’agent sont fixés à la création. Seule la description pourra ensuite être modifiée.',
@@ -64,19 +65,20 @@ export default {
   en: {
     nativeProcesses: nativeProcessEnglishMessages,
     contextHelpPages: {
-      "processes": "A process is reusable automation an agent can launch for a known operation, such as handling a form or synchronizing data. Its steps are defined in advance in an external engine such as n8n; the agent decides when to use it and with which data. This assigns repeatable operations to an established workflow while the agent reasons about the request and its results. Link a process definition to the agent that should use it. Runs then record inputs, progress and output, allowing you to track a long operation without losing its result."
+      "processes": "A process is reusable automation an agent can launch for a known operation, such as handling a form or synchronizing data. The BPMN diagram defines the process steps. The agent decides when to use it and with which data. This assigns repeatable operations to an established workflow while the agent reasons about the request and its results. Link a process definition to the agent that should use it. Runs then record inputs, progress and output, allowing you to track a long operation without losing its result."
     },
-    nav: { processes: 'Processes', processes_desc: 'Business processes and external runs' },
+    nav: { processes: 'Processes', processes_desc: 'Internal business processes' },
     processes: {
       catalogue: {
-        kind: 'Engine', allKinds: 'All engines', external: 'External', archive: 'Archive',
-        active: 'Not archived', archived: 'Archived', allArchives: 'All processes', integrations: 'Integrations',
+        archive: 'Archive',
+        active: 'Not archived', archived: 'Archived', allArchives: 'All processes',
         monitoring: 'Monitoring', latestRun: 'Latest run', neverRun: 'No runs yet',
         activeRuns: '{count} active', humanWaiting: '{count} awaiting a human reply',
         empty: 'No unarchived processes. Create a process or view the archives.',
         noMatches: 'No processes match these filters.', clearFilters: 'Clear filters',
       },
       backToList: 'Back to list',
+      closeWindow: 'Close window',
       title: 'Business processes', definitions: 'Definitions', runs: 'Runs',
       tracking: {
         title: 'Process overview',
@@ -103,7 +105,7 @@ export default {
           clear: 'Clear date range',
         },
       },
-      newDefinition: 'New process', importExternal: 'Add an external process', externalAgentFilter: 'External process agent', syncN8n: 'Sync n8n', noDiscovery: 'No workflow discovered', import: 'Import',
+      newDefinition: 'New process', importExternal: 'Add an external process', syncN8n: 'Sync n8n', noDiscovery: 'No workflow discovered', import: 'Import',
       engineProcessId: 'n8n workflow ID', label: 'Label', description: 'Description', tool: 'Tool', actions: 'Actions', filter: 'Filter processes…',
       workflow: 'Available process', workflowHint: 'Choose a process retrieved from the tool.', noWorkflow: 'No process synchronized for this tool.',
       creationNotice: 'The tool, process and agent are fixed on creation. Only the description can be changed afterwards.',
@@ -125,19 +127,20 @@ export default {
   zh: {
     nativeProcesses: nativeProcessChineseMessages,
     contextHelpPages: {
-      "processes": "流程是智能体可以启动的可复用自动化，用于处理已知操作，例如表单处理或数据同步。具体步骤预先在 n8n 等外部引擎中定义，智能体决定何时使用以及传入哪些数据。这样可将重复操作交给既定工作流，由智能体负责理解请求和分析结果。请将流程定义关联到需要使用它的智能体。每次执行会记录输入、进度和输出，便于跟踪耗时操作并保留结果。"
+      "processes": "流程是智能体可以启动的可复用自动化，用于处理已知操作，例如表单处理或数据同步。BPMN 图定义流程步骤。智能体决定何时使用以及传入哪些数据。这样可将重复操作交给既定工作流，由智能体负责理解请求和分析结果。请将流程定义关联到需要使用它的智能体。每次执行会记录输入、进度和输出，便于跟踪耗时操作并保留结果。"
     },
-    nav: { processes: '流程', processes_desc: '业务流程和外部运行记录' },
+    nav: { processes: '流程', processes_desc: '内部业务流程' },
     processes: {
       catalogue: {
-        kind: '引擎', allKinds: '所有引擎', external: '外部', archive: '归档',
-        active: '未归档', archived: '已归档', allArchives: '所有流程', integrations: '集成',
+        archive: '归档',
+        active: '未归档', archived: '已归档', allArchives: '所有流程',
         monitoring: '监控', latestRun: '最近运行', neverRun: '尚未运行',
         activeRuns: '{count} 个运行中', humanWaiting: '{count} 个等待人工回复',
         empty: '没有未归档的流程。请创建流程或查看归档。',
         noMatches: '没有符合筛选条件的流程。', clearFilters: '清除筛选',
       },
       backToList: '返回列表',
+      closeWindow: '关闭窗口',
       title: '业务流程', definitions: '定义', runs: '运行记录',
       tracking: {
         title: '流程概览', subtitle: '所有流程启动记录，实时更新', live: '实时', recentActivity: '最近启动', search: '搜索',
@@ -145,7 +148,7 @@ export default {
         metrics: { active: '运行中', completed: '已完成', cancelled: '已取消', errors: '错误' },
         period: { fromLabel: '开始日期', toLabel: '结束日期', between: '显示从 {from} 到 {to} 的记录', since: '显示自 {date} 起的记录', until: '显示截至 {date} 的记录', clear: '清除日期范围' },
       },
-      newDefinition: '新建流程', importExternal: '添加外部流程', externalAgentFilter: '外部流程智能体', syncN8n: '同步 n8n', noDiscovery: '未发现工作流', import: '导入',
+      newDefinition: '新建流程', importExternal: '添加外部流程', syncN8n: '同步 n8n', noDiscovery: '未发现工作流', import: '导入',
       engineProcessId: 'n8n 工作流 ID', label: '标签', description: '描述', tool: '工具', actions: '操作', filter: '筛选流程…',
       workflow: '可用流程', workflowHint: '选择从工具获取的流程。', noWorkflow: '此工具没有已同步的流程。',
       creationNotice: '工具、流程和智能体在创建时固定，之后只能修改描述。', sectionGeneral: '常规信息', sectionTool: '执行工具',

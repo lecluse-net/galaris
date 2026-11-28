@@ -96,6 +96,8 @@ async def execute_code_capability(attempt_id: UUID) -> None:
     async def lock() -> tuple[ProcessRun | None, ProcessNodeAttempt | None]:
         run = await db.get(ProcessRun, run_id, with_for_update=True, populate_existing=True)
         locked = await db.get(ProcessNodeAttempt, attempt_id, with_for_update=True, populate_existing=True)
+        if run is not None and locked is not None:
+            await db.refresh(occurrence)
         return run, locked
 
     async def settle(saved: ProcessNodeAttempt) -> None:
@@ -124,7 +126,7 @@ async def execute_code_capability(attempt_id: UUID) -> None:
     if attempt.status == "broker_settling":
         await settle(attempt)
         return
-    if attempt.status == "started" and run.engine_metadata["native"].get("cancel_requested"):
+    if attempt.status == "started" and (occurrence.stopping or run.engine_metadata["native"].get("cancel_requested")):
         receipt = dict(attempt.receipt)
         if (run.status in TERMINAL_STATUSES or "rest_effect" not in receipt
                 or datetime.fromisoformat(receipt["rest_effect_retry_at"]) > _now()):
@@ -142,7 +144,8 @@ async def execute_code_capability(attempt_id: UUID) -> None:
         if row_id is None:
             return
         run, attempt = await lock()
-        if (run is None or run.status in TERMINAL_STATUSES or not run.engine_metadata["native"].get("cancel_requested")
+        if (run is None or run.status in TERMINAL_STATUSES
+                or not (occurrence.stopping or run.engine_metadata["native"].get("cancel_requested"))
                 or attempt is None or attempt.status != "started"
                 or (attempt.receipt or {}).get("call") != receipt["call"]
                 or (attempt.receipt or {}).get("rest_effect") != receipt["rest_effect"]):
@@ -156,7 +159,7 @@ async def execute_code_capability(attempt_id: UUID) -> None:
         return
     if attempt.status != "broker_ready":
         return
-    if run.status in TERMINAL_STATUSES or run.engine_metadata["native"].get("cancel_requested"):
+    if run.status in TERMINAL_STATUSES or occurrence.stopping or run.engine_metadata["native"].get("cancel_requested"):
         return
     graph = local_graph(run, occurrence)
     node = graph.node(occurrence.node_key)
@@ -210,7 +213,7 @@ async def execute_code_capability(attempt_id: UUID) -> None:
     async def admit_rest_effect(effect: RestEffectIntent) -> bool:
         current, pending = await lock()
         admitted = (current is not None and current.status not in TERMINAL_STATUSES
-            and not current.engine_metadata["native"].get("cancel_requested")
+            and not occurrence.stopping and not current.engine_metadata["native"].get("cancel_requested")
             and pending is not None and pending.status == "started" and (pending.receipt or {}).get("call") == receipt["call"])
         if admitted and pending is not None:
             pending.receipt = {**(pending.receipt or {}), "rest_effect": effect.model_dump(mode="json"),
@@ -234,7 +237,7 @@ async def execute_code_capability(attempt_id: UUID) -> None:
                 return None
             # Recheck cancellation after task admission and before invoking the Service.
             current, pending = await lock()
-            stopped = (current is None or pending is None or current.status in TERMINAL_STATUSES
+            stopped = (current is None or pending is None or current.status in TERMINAL_STATUSES or occurrence.stopping
                 or bool(current.engine_metadata["native"].get("cancel_requested")))
             await db.commit()
             if stopped:
@@ -278,7 +281,7 @@ async def reconcile_stopping_file_creation(run_id: UUID, attempt_id: UUID) -> No
 
     db = get_db()
     run = await db.get(ProcessRun, run_id, with_for_update=True, populate_existing=True)
-    if run is None or run.status in TERMINAL_STATUSES or not run.engine_metadata["native"].get("cancel_requested"):
+    if run is None or run.status in TERMINAL_STATUSES:
         return
     attempt = await db.get(ProcessNodeAttempt, attempt_id, with_for_update=True, populate_existing=True)
     if attempt is None or attempt.status != "started" or attempt.task_id is None or not attempt.receipt:
@@ -287,8 +290,10 @@ async def reconcile_stopping_file_creation(run_id: UUID, attempt_id: UUID) -> No
     authorization = receipt.get("authorization", {})
     if not authorization.get("request_id") or receipt.get("arguments", {}).get("path") != "file://":
         return
-    occurrence = await db.get(ProcessNodeRun, attempt.node_run_id)
+    occurrence = await db.get(ProcessNodeRun, attempt.node_run_id, populate_existing=True)
     if occurrence is None or occurrence.run_id != run.id:
+        return
+    if not (occurrence.stopping or run.engine_metadata["native"].get("cancel_requested")):
         return
     graph = local_graph(run, occurrence)
     node = graph.node(occurrence.node_key)
@@ -312,10 +317,11 @@ async def reconcile_stopping_file_creation(run_id: UUID, attempt_id: UUID) -> No
 
 async def discover_code_capability_calls(limit: int, exclude: Collection[UUID]) -> list[UUID]:
     cancelled = ProcessRun.engine_metadata["native"]["cancel_requested"].as_boolean()
+    stopping = ProcessNodeRun.status.in_(("cancelling", "cancelled"))
     next_lookup = cast(ProcessNodeAttempt.receipt["rest_effect_retry_at"].as_string(), DateTime(timezone=True))
     return list(await get_db().scalars(select(ProcessNodeAttempt.id).join(ProcessNodeRun).join(ProcessRun).where(
         ProcessNodeAttempt.id.not_in(exclude),
         or_(ProcessNodeAttempt.status == "broker_settling", and_(ProcessRun.status.not_in(TERMINAL_STATUSES), or_(
-            and_(ProcessNodeAttempt.status == "broker_ready", cancelled.is_not(True)),
-            and_(ProcessNodeAttempt.status == "started", cancelled.is_(True), next_lookup <= _now())))))
+            and_(ProcessNodeAttempt.status == "broker_ready", cancelled.is_not(True), ~stopping),
+            and_(ProcessNodeAttempt.status == "started", or_(cancelled.is_(True), stopping), next_lookup <= _now())))))
         .order_by(func.coalesce(next_lookup, ProcessNodeAttempt.created_at), ProcessNodeAttempt.id).limit(limit)))

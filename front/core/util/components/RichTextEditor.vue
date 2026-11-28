@@ -3,10 +3,10 @@
     <div class="editorial-toolbars">
       <Teleport :to="toolbarTarget ?? 'body'" :disabled="!toolbarTarget">
       <EditorialToolbar v-if="editor" :editor="editor" :revision="revision" :mode="toolbarMode" :document="profile === 'document'" :source="sourceMode" :find-open="findOpen" :outline-open="outlineOpen" :full-width="effectiveLayout === 'full'" :fullscreen="fullscreen" :fits="fits" :disabled-actions="disabledActions" :hidden-actions="hiddenActions"
-        :document-navigation="Boolean(managedFullscreen) || toolbarDocumentNavigation" :fullscreen-exit="surface === 'embedded'"
+        :compact="compactToolbar" :document-navigation="Boolean(managedFullscreen) || toolbarDocumentNavigation" :fullscreen-exit="surface === 'embedded'"
         @pointerdown.capture="syncKeyboardSelection()" @action="action">
         <template v-if="$slots['toolbar-leading']" #leading><slot name="toolbar-leading" /></template>
-        <template v-if="personalVoice" #voice>
+        <template v-if="personalVoice && !compactToolbar" #voice>
           <EditorialToolButton flat dense :color="voice?.dictating || voice?.dictationPending ? 'negative' : 'primary'" :icon="voice?.dictating || voice?.dictationPending ? 'stop' : 'mic'" :label="voice?.dictating ? voice.labels.finishDictation : voice?.dictationPending ? voice.labels.processing : voice?.labels.dictate ?? ''" :disable="readonly || sourceMode || voice?.reading" @click="voice?.toggleDictation()" />
           <EditorialToolButton flat dense color="primary" :icon="voice?.reading && !voice.paused ? 'pause' : 'play_arrow'" :label="voice?.reading ? voice.paused ? voice.labels.paused : voice.labels.reading : voice?.labels.read ?? ''" :disable="voice?.dictating || voice?.dictationPending" @click="action('read')" />
           <EditorialToolButton flat dense icon="expand_more" :label="voice?.labels.readingControls ?? ''">
@@ -190,9 +190,9 @@ import { createEditorialMatcher } from '../editorialSearch'
 import type { RenderedDocumentCapture, RenderedDocumentResolver } from '../renderedDocument'
 import '../editorialTheme.css'
 const EquationDialog = defineAsyncComponent(() => import('./EquationDialog.vue'))
-const { modelValue, mediaType = 'text/html', profile = 'rich-text', toolbarMode = 'full', surface = 'page', toolbarTarget, contextToolbarTarget, toolbarDocumentNavigation = false, readonly = false, minHeight = '240px', maxHeight = '70vh', autoGrow = false, ariaLabel = '', documentTitle = '', documentUrl = '', exportPdf, exportBundle, uploadImage, uploadFile, importImage, resolveImage, resolveResourceImage, imageWidthUnit, allowImageBorder = true, allowParagraphInsertion = true, attachments = [], createLinkCard, resourceAgentId = null, pickResources, renderMedia = true, previewActions, contextFocusWithin } = defineProps<{
+const { modelValue, mediaType = 'text/html', profile = 'rich-text', toolbarMode = 'full', compactToolbar = false, surface = 'page', toolbarTarget, contextToolbarTarget, toolbarDocumentNavigation = false, readonly = false, minHeight = '240px', maxHeight = '70vh', autoGrow = false, ariaLabel = '', documentTitle = '', documentUrl = '', exportPdf, exportBundle, uploadImage, uploadFile, importImage, resolveImage, resolveResourceImage, imageWidthUnit, allowImageBorder = true, allowParagraphInsertion = true, attachments = [], createLinkCard, resourceAgentId = null, pickResources, renderMedia = true, previewActions, contextFocusWithin } = defineProps<{
   renderMedia?: boolean; previewActions?: readonly DocumentReferenceAction[]; contextFocusWithin?: (target: Node) => boolean
-  resourceAgentId?: number | null; modelValue: string; mediaType?: string; profile?: ContentProfile; toolbarMode?: 'full' | 'simple'; readonly?: boolean; minHeight?: string; maxHeight?: string; autoGrow?: boolean; ariaLabel?: string; attachments?: DocumentResource[]
+  resourceAgentId?: number | null; modelValue: string; mediaType?: string; profile?: ContentProfile; toolbarMode?: 'full' | 'simple'; compactToolbar?: boolean; readonly?: boolean; minHeight?: string; maxHeight?: string; autoGrow?: boolean; ariaLabel?: string; attachments?: DocumentResource[]
   surface?: 'page' | 'embedded'
   toolbarTarget?: HTMLElement
   contextToolbarTarget?: HTMLElement

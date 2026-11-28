@@ -235,8 +235,8 @@
       "route": "/process",
       "href": null,
       "description": {
-        "fr": "Processus métier et exécutions externes",
-        "en": "Business processes and external runs"
+        "fr": "Processus métier internes",
+        "en": "Internal business processes"
       },
       "privilege_groups": [
         [

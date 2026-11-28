@@ -265,6 +265,467 @@ independent run values, frozen contracts after definition edits and partial upda
 reapplying defaults. They cover typing, human replies, loops, child processes, conflicts,
 receipts and access denials. The `native-processes.spec.mjs` journey checks registry saving,
 invalid drafts and ordering, plus absent, null, scalar and nested values in run inspection.
+`test_wait_events.py` verifies importing and exporting a BPMN Message wait,
+QName persistence, and rejection of a same-named reference or an unauthorized
+caller. Chromium checks the inspector, rejection of the wrong signal ID, and
+resumption with the matching message.
+`test_bpmn_message_dispatch.py` checks durable emission, late receivers, message
+correlation, and isolation by collaboration and owner. Chromium launches both
+participants and verifies resumption without a manual signal, with intermediate
+events and with Send and Receive Tasks. Backend tests also cover the race
+between receipt and a timer, and emission once per task instance.
+`test_bpmn_message_data.py` checks association XML round-trips, incompatible
+types, durable payload recovery, and publication to the receiving variable.
+Chromium displays that variable and verifies the final value after automatic delivery.
+Structured payload cases cover preserving qualified types on export, nested
+objects, collections, and rejection of incompatible elements. Chromium also
+checks delivery of a nested object.
+Transformation tests cover a constant, combining properties, waiting for a
+missing source, and writing a result of a different type. Chromium verifies
+order number extraction.
+Assignment tests cover execution order, targeted updates within objects and
+arrays, ambiguous targets, and resumption. Chromium verifies that an imported
+assignment writes the order number from the received message.
+The BPMN correlation scenario checks both fields of a composite key, deferral
+of ambiguous delivery, and resumption after one receiver's data changes.
+An invalid extraction on one flow prevents queueing every flow of that send.
+The structured case reads a nested field and distinguishes messages with two
+different qualified XSD types.
+`test_bpmn_message_start.py` covers Message Start selection, coexistence with a
+manual start, missing or ambiguous destinations, and rollback on admission
+failure. Chromium verifies rejection of a manual launch and creation of one
+receiver run after sending the message.
+The correlated scenario starts two orders via a Message event, a Receive
+Task, or an exclusive Event-Based Gateway. It checks replay of the first
+message on compatible revisions, rejection of an incompatible revision, and
+routing out-of-order replies that add a key to the conversation.
+Several Starts in an explicit Conversation join the same queued or waiting run,
+including concurrent deliveries. The scenario checks replay of accepted Starts
+and isolation for different keys and Starts outside that Conversation.
+The same scenarios cover flows to a pool, mixed flow endpoints, and
+two pools sharing a process definition. They check Message inference
+from the sender, concurrency, pool isolation, and replay in the
+original pool. Chromium verifies that two Starts open in a single run
+when both flows address that pool.
+Scenarios with two pools sharing a process check automatic start in the addressed
+pool, participant retention on retry, and rejection of an invalid selection.
+Chromium starts two waiting runs through the API and checks that only the
+addressed pool resumes.
+`test_bpmn_message_dispatch.py` also covers several possible receivers of the
+same Message in a pool. Delivery waits until a single intermediate or boundary
+event is active. The message stays pending if several receivers are active in
+one run or in two runs. Chromium checks that a flow addressed to the pool wakes
+its sole active Receive Task.
+`test_bpmn_message_start.py` checks how a flow addressed to a pool selects a
+start when two participants use the same Message. A direct flow to the other
+entry identifies its sender, including a pool without a modeled process.
+Chromium verifies import and execution of the selected start path.
+The same suite checks two operations for one Message and sender, start by an
+event or a Receive Task, qualified operations from imports, and reference
+preservation after graph edits. A changed operation in the receiver's model
+makes the delivery incompatible. Chromium verifies that only the branch for
+the sent operation starts.
+`test_bpmn_receive_start.py` checks the BPMN `instantiate` attribute, coexistence
+with a manual start, saving the graph, and consumption of the first Message.
+Chromium checks rejection of a manual launch and automatic execution with the received value.
+`test_bpmn_event_gateway_start.py` covers XML round-trips for an instantiating
+Event-Based Gateway, rejection of invalid connections, and independent
+execution of the selected branch for each Message. Chromium checks the
+displayed gateway and its execution path.
+The parallel case checks concurrent admission, isolation between correlation
+values, and branch resumption after recreating the engine. With BPMN keys it
+covers keys specific to each branch, contradictory shared values, and replay of
+the correlation rules. Chromium verifies
+that both correlated Messages reach one run.
+Retry scenarios cover partial delivery, replay of accepted Messages,
+incompatible revisions, and access control. Chromium retries a run cancelled
+after receiving both Messages.
+`test_bpmn_message_subprocess.py` covers delivery to a nested scope,
+interrupting handling, and repeated non-interrupting starts. Chromium edits
+the Message Start mode and verifies interruption and the received value.
+`test_bpmn_message_boundary.py` covers the XML attachment, interruption
+limited to the attached activity, independent normal flow, and closing the
+wait after activity completion. Chromium saves the mode and checks the
+boundary path and received value.
+`test_bpmn_message_events.py` checks Message Start and End XML associations,
+reference preservation after graph edits, and delivery for each arriving token.
+Chromium checks the bound variables in the inspector and verifies typed
+delivery from a Message End to a Message Start.
+Multiple and Parallel Multiple event subprocess cases in
+`test_bpmn_message_subprocess.py` cover three trigger families, received data,
+resuming partial groups, and an interruption limited to the scope after the
+last trigger. Chromium imports the diagram, sends two Messages, and checks
+the pending receipt and single subprocess activation.
+`test_bpmn_multiple_catch.py` covers three trigger families in normal flow
+and after an Event-Based Gateway. It checks payloads, resumption, and a competing branch winning while
+the aggregate is incomplete. Chromium imports the diagram and sends two
+Messages to verify that one path continues after the second delivery.
+Intermediate throw cases in `test_bpmn_message_events.py` and
+`test_bpmn_compensation.py` verify associations, operations on the same
+Message, rollback of all emissions on error, resumption, and continuation
+after Message, Signal, Escalation, or Compensation. An interrupting
+Escalation prevents the normal continuation. Chromium opens the diagram and
+checks both receiving runs and continuation of the sender.
+Cases combining emissions and a Link verify one continuation per occurrence,
+qualified references in a multifile revision, and local renaming that keeps
+the other results.
+`test_bpmn_multiple_boundary.py` covers all three triggers, received data,
+interrupting and non-interrupting modes, activity completion, and receipt
+isolation across two concurrent occurrences. Chromium changes the
+interruption mode, reopens the diagram, and checks cancellation after the
+second Message.
+The Multiple Start Event checks inline and referenced definitions. Message
+and Signal deliveries start separate runs after resumption and write to
+the property associated with each trigger. Chromium opens the receiving
+diagram and checks both triggers at the same Start Event.
+The Multiple End test covers port and result order, shared definitions,
+XML editing, and one emission per Message and token. A failed flow leaves
+no dispatches for the token. Chromium renders the end in the process editor and
+checks both receiving runs.
+A Multiple End Event with a Message and a Signal checks both payloads, an
+event subprocess in the emitting scope, a separate process started by the
+Signal, and suppression of both emissions when Message routing fails.
+Results sharing a Message check operation references after XML edits, correct
+payload delivery, rejection of an ambiguous pool, and receiver revision checks.
+Tests also cover repeated results with the same or absent Operation and a mix
+of exact and absent Operations, with independent deliveries after resumption.
+Chromium covers a Message plus a Signal, two operations sharing one Message,
+and two results that reach the same receiving start.
+The Multiple End Event with an Escalation checks typed data, interrupting and
+non-interrupting local handlers, resumption without a second emission, and
+acknowledgment by a caller. Invalid Message routing also prevents Escalation.
+Chromium verifies the Message recipient and the Escalation handler.
+The Multiple End Event with an Error checks inline and shared declarations,
+typed detail in the local handler or caller receipt, the unhandled case, and
+no effects when Message routing fails. Chromium checks that the handler and
+the Message recipient each complete once.
+The Multiple End Event with Terminate checks inline and shared declarations,
+the Message port, termination at the root or within a subprocess, and a single
+dispatch after resuming an interruption. An invalid Message Flow prevents
+termination. Chromium checks the Message and Signal recipients and the
+interruption of a parallel Timer branch.
+The Multiple End Event with Cancel checks the Message payload, inline and
+shared Cancel definitions, and rejection outside a transaction with a Cancel
+boundary. Resumption preserves one emission, and the engine waits for
+compensation before opening the Cancel branch. Chromium checks the Message
+and Signal recipients and the order of compensation and cancellation.
+The Multiple End Event with Compensation checks inline and shared
+definitions, rejection of an out-of-scope activity, synchronous and
+asynchronous requests, and absence of duplicate delivery or compensation
+after resumption. Chromium checks both recipients and parent continuation
+after the compensation handler.
+End Events combining Compensation and Escalation check both XML definitions,
+non-interrupting local handling, and resumption before an interrupting
+Escalation or propagation to the caller. Chromium checks compensation before
+subprocess interruption and both recipients.
+End Events combining Compensation with Error, Cancel, or Terminate check
+stopping active work, resumption during compensation, and deduplication when
+both an explicit request and Cancel target the same activity. Chromium also
+checks that a parent can continue after nested Terminate and compensation.
+End Events combining Terminate with Cancel or Error check XML round trips and
+stopping active work. After resumption, either the transaction takes the
+Cancel boundary once after compensation or the handler receives the Error and
+its payload. Chromium covers both interruptions and the associated deliveries.
+`test_bpmn_signal_events.py` covers XML references, durable broadcast to
+multiple active waits, namespace and owner isolation, late waiters and racing
+a Timer. It also checks stopping or continuing an activity and a scope, and
+emission from the final End Event. Chromium checks automatic resumption across
+runs and persistent interruption settings for a boundary and a Signal Start.
+Top-level Signal Start tests cover admission per subscription, removal by a
+definition edit, retry, and admission failure without a partial run. Chromium
+checks saving the start and automatic execution.
+`test_bpmn_signal_data.py` verifies direct associations, preserving type and
+value on pending deliveries, and rejection of incompatible types. The Signal
+Start Chromium journey checks the bound variable and transfers boolean `false`.
+The Signal authoring journey selects an unreferenced imported declaration,
+creates a second declaration and reuses it on an instantiating gateway branch.
+After reopening, one emission launches one run through the expected branch.
+`test_bpmn_event_gateway_start.py` also covers mixed Message, Signal and Timer
+branches, simultaneous Signal matches, payload compatibility, and retry.
+Chromium connects a Timer branch and observes separate runs for Signal and Timer.
+`test_bpmn_link_events.py` verifies None and Link XML round-trips, scoped Link
+references, multiple throws targeting one catch, and inclusive convergence
+through a Link after restart. Chromium edits and reopens the imported graph,
+then verifies the execution crosses both Link events. Model validation
+rejects reversed connections, missing names, duplicate catches, and
+references to a different level. A persistence test verifies that an
+incompatible imported definition leaves the revision and its dependencies
+intact. Another persistence test runs a pair whose definitions share an
+identifier in different namespaces after validating, editing, and saving
+the graph. It covers rejection of a stale revision, an actor without access,
+and a deletion that would leave a dangling dependency. Chromium validates,
+saves, reopens, and runs a Link pair that references an imported file.
+The Call Activity journey verifies that each incoming flow retains its chosen child entry through saving and execution.
+`test_bpmn_terminate.py` verifies inline and referenced BPMN definitions,
+termination on the first token, recovery while stopping a task, and isolation
+of the affected subprocess or instance. The Chromium journey saves the event
+and verifies that a parallel timer is stopped.
+`test_bpmn_error_end.py` verifies BPMN error references, exact-code priority,
+propagation through nested subprocesses and calls, stopping before delivery to
+the boundary, and the uncaught failure code. The Chromium journey saves an
+Error End and verifies the boundary path executed by the process.
+`test_bpmn_event_subprocess.py` verifies interrupting Error Start XML,
+precedence over a boundary, recovery while stopping a task, outward
+propagation of a new error, and the current instance's context. Chromium
+journeys cover saving, reopening, and triggering the event subprocess.
+`test_bpmn_event_timer.py` verifies Timer Start XML, recovery of its
+deadline, concurrent execution, confirmed shutdown, scope closure and
+independent deadlines per instance. It also covers anchored ISO intervals,
+calendar months, import without Galaris extensions, overdue occurrences
+after recovery, and the end of
+admission when the main flow finishes. Chromium verifies saving and running
+interrupting and recurring timers.
+XPath tests cover all three timer forms, invalid results, typed variables,
+and recovery of the armed deadline.
+`test_bpmn_timer_boundary.py` covers boundary XML and BPMN DI, cycle
+recovery, waiting for admitted branches, and convergence with the normal
+flow. It also verifies confirmed shutdown of an attached task and all
+instances of an attached subprocess. Chromium verifies creation,
+reopening, and interruption with an XPath duration computed from a process variable.
+The suite also checks that a parallel gateway consumes one arrival per input,
+retains excess arrivals across recovery, and waits for a missing input.
+It covers implicit convergence of repeated cycles and retains dependencies
+on all attached activities. Chromium creates and reopens a gateway, then
+imports, saves and exercises a mixed gateway that fires twice.
+`test_bpmn_exclusive_gateway.py` verifies flow ordering across an XML
+round-trip, first-match routing, fallback, routing errors and access to typed
+variables. A merge with two inputs forwards each arrival across recovery.
+Chromium verifies creation and reopening, then checks the actual execution
+order after editing an imported gateway.
+`test_bpmn_inclusive_gateway.py` covers multiple matching branches, fallback
+and routing errors. Across recovery, the merge distinguishes a reachable
+empty input, an occupied input reachable by the same token, and a branch
+that leaves the merge region. Chromium edits the default of an imported
+gateway and verifies that both matching branches run.
+`test_bpmn_complex_gateway.py` covers XML round trips, per-input token counts,
+one-token consumption per input, and scope-local reset across recovery. It
+checks late arrivals, paths that bypass an input, and reset with or without
+an outgoing flow. Chromium edits and reopens an imported gateway's activation
+condition and default flow.
+The **Synchronization** scenarios cover export and import of all three modes
+and task activation with two distinct links despite a duplicate and a late
+third arrival. Chromium saves and reopens all three modes from the same node.
+`test_bpmn_activity_flows.py` covers export of conditions and the BPMN
+default, flow reference validation and routing based on integrated results.
+It verifies mixed outputs, errors before admission and single routing after
+a multi-instance activity completes. Chromium edits the default and
+condition of an imported subprocess and runs the saved paths.
+`test_bpmn_sequence_cycles.py` covers an ordinary return flow, three distinct
+activity occurrences with recovery during the timer, and the conditional exit.
+It also checks that a BPMN activity with two inputs handles each arrival.
+Chromium creates and reopens a drawn return and runs an imported cycle until
+its Terminate End Event.
+`test_bpmn_implicit_events.py` covers implicit starts and ends in XML,
+completion across multiple paths after a restart, terminal merges, and
+multiple entries in repeating subprocesses. Chromium removes the events in
+the editor, reopens the saved diagram, runs the implicit model, and restores
+the explicit events.
+`test_bpmn_explicit_starts.py` covers alternative starts, selection across a
+restart, conflicting retries and inputs specific to each event. Chromium adds
+a second start, saves the diagram and verifies the path launched by the API.
+`test_bpmn_call_starts.py` checks round trips for the called reference and the
+start per incoming flow, child creation across a restart, multi-instance
+calls, and rejection of an unknown start. Chromium chooses two starts in the
+editor and checks the children’s paths.
+`test_bpmn_document.py` covers selecting one process from a collaboration,
+preservation of the other process and its diagrams during edits, revision
+restoration, and execution from a frozen revision. It also covers collaboration
+edit permissions, revision conflicts, and joint removal of a participant and
+its flow. Retained references block removal, related diagram objects are
+removed, and the preceding revision can be restored. Chromium adds and removes
+a participant and its flow through the API, saves the graph, and launches the process.
+The Chromium journey also opens an old editor link and checks the saved XML
+download.
+Validation tests reject flows inside one pool, events in the wrong direction and excess
+connections to single Message Events. They cover a Message Start with multiple
+inputs, Multiple Events, a main pool without a boundary, and preservation of
+legacy connections.
+`test_bpmn_conversations.py` covers nested groups, calls to a Global Conversation,
+links to pools and activities, preservation of keys and associations, and removal
+of their BPMN DI objects. It checks write permissions, revision conflicts and
+restoration.
+`test_bpmn_imports.py` covers direct, indirect and cyclic BPMN imports,
+shared identifiers across files, reference types and pool membership.
+An invalid edit to a dependency preserves the published revision and its sources.
+A message flow edit connects two pools sharing an imported process and checks
+qualified references, removal of the former BPMN DI anchor, and preservation
+of the imported files. A missing or ambiguous endpoint leaves the revision
+intact.
+Call Conversation validation tests cover a nested local call and an imported
+call. They reject an association with no called definition or with a participant
+outside the call or the called Collaboration.
+The HTTP scenario checks permissions, creation, rejection of invalid or stale
+revisions, and restoration of the files in a multi-file collaboration. It also
+checks a revision that changes only an imported file and preservation of the
+files during edits to the main model. Two runs retain their respective sources
+after deletion of an older revision.
+`test_bpmn_import_execution.py` sends an imported Message to a waiting process
+and to a Message Start Event. It checks duplicate process, activity, and
+flow identifiers across files. Tasks can infer a Message from an imported
+flow. The test checks flow selection when a process specifies its defining
+collaboration. Two equally named correlation keys each route the value to the
+corresponding instance. It also covers a Signal Start that receives typed
+data from a transitive import, an Error caught by its Boundary Event, and
+recalculation of a Timer Start when only its source changes.
+`test_bpmn_callable_imports.py` calls a local or imported Process and checks
+nested call paths with cyclic imports after revision, archival, and restart.
+It covers recovery from a lost admission receipt, catching an error,
+retrying the called process, rejecting a non-executable target,
+and cancelling the child run.
+`test_bpmn_call_data.py` covers XML round trips for ports, imported types, input
+available at launch or produced after a wait, output remapping, and restart
+recovery. It checks rejection of an incompatible interface before the called
+process starts and prevents applying an incomplete result.
+The XPath scenarios cover multiple sources, an input assigned without a declared
+source, assignment order on return, and atomic output integration. Graph edits
+preserve XML identifiers and expression namespaces.
+Port set cases cover XML precedence, waiting, optional inputs and outputs,
+links between sets, and recovery. An incompatible output set leaves the
+caller's data intact.
+`test_bpmn_global_tasks.py` covers local and imported Global Tasks, port
+contracts, non-operational elements, and script execution by the isolated
+runner. It verifies the admitted revision after edits and restart, and
+prevents integration of an incompatible output.
+`test_bpmn_global_user_tasks.py` checks call-level performer precedence,
+XPath assignment, inbox and delivery ports, rejection of unauthorized or
+invalid replies, and response replay after recovery.
+`test_bpmn_global_rule_tasks.py` checks the Service operation binding,
+permissions and approvals, result recovery after restart, rejection of
+incorrectly typed input collection items, and atomic failure when the result
+does not match the output ports.
+Process import tests verify import and restoration of the complete
+XML, revision conflicts, read and write access, and preservation of a timer
+schedule after a rejected update. They reject a missing target
+namespace, invalid or duplicate XML identifiers, and invalid execution
+declarations. The BPMN 2.0.2 schema also rejects unknown BPMN elements,
+sequence flows without a target, BPMN DI shapes without bounds, and imports
+without a location. Tests verify the diagnostic file and line, revision
+rejection with no saved changes, and restoration of a historical document.
+The historical revision test also checks rejection in the collaboration editor
+and a successful save after the BPMN is repaired. The execution projection
+rejects the same document on creation and update. A restored historical
+revision that compiles still completes a run. Chromium checks that a schema
+error in a neighboring process blocks validation and saving, then imports
+the repaired document.
+Sequence Flow tests reject cross-process flows,
+non-node endpoints, incoming flows to Start and Boundary Events, outgoing
+flows from End Events, and connections to an Event Sub-Process or a
+Compensation Activity. They cover an Event on an expanded Sub-Process
+boundary with and without diagram data, a diagnostic in an imported document,
+and rejection of another copy of an invalid historical flow. Routing tests
+reject a default that references an incoming flow, a condition on the only
+outgoing flow of an Activity, and a condition on an outgoing flow of a
+Start Event, Parallel Gateway, or Event-Based Gateway. They cover preservation
+of an expression on the default flow. Chromium checks the diagnostic for an
+invalid condition in a neighboring process. Graph tests check the generated
+XML against the schema. One scenario combines a Message typed by an imported
+schema with an Error End Event and recompiles the generated document to recover
+both declarations.
+A documentation model sharing an executable receiver's flow does not make
+Message admission ambiguous. The single-process graph edit test checks that
+an unrelated BPMN category remains in the XML. A separate check read 22 BPMN MIWG
+reference documents without changes. It renamed each of their 39
+processes while preserving the rest of the document. All 22 inputs
+and 39 results passed the BPMN 2.0.2 schema.
+[BPMN MIWG reference corpus](https://github.com/bpmn-miwg/bpmn-miwg-test-suite)
+`test_bpmn_subprocess.py` verifies embedded subprocess round-trips, implicit
+starts and ends, nesting and completion of all paths across a restart.
+Chromium exercises editing an imported empty body and executing a saved
+subprocess in its parent run.
+`test_bpmn_standard_loop.py` verifies standard loop XML round-trips, testing
+before and after the first iteration, iteration caps, XPath conditions,
+engine recovery and cancellation. Chromium scenarios verify saved settings
+and run a capped task.
+`test_foreach.py` verifies saving, BPMN import, restoration, and sequential
+traversal, including duplicates, empty arrays, and a type mismatch. Chromium
+checks insertion from connection handles and persistence of both branches and
+bindings after reopening.
+`test_bpmn_multi_instance.py` verifies BPMN round-trips, restart-safe parallel
+admission, isolated convergence and cancellation. The Chromium scenarios verify
+selecting, saving and reopening both modes and instance sources. The end-to-end
+journey executes the parallel subprocess saved in the editor.
+The same suites cover task collection associations, retained input and output
+selections, and the overall activity state before the final instance. The
+application journey executes a sequential task against an array and verifies
+the business output and the current item's scope.
+`test_bpmn_call_collections.py` covers outer collection associations and the
+ports of each invocation. Its sequential and parallel scenarios verify
+waiting for an array, recovery, output order, empty collections, and XML
+preservation after editing.
+Cardinality tests cover the expression language, preservation of the expression
+ID and namespaces after editing, reads from a BPMN collection input port, and
+rejection of invalid values before admitting any instance. The calculated count
+stays fixed after a data update and engine restart, including between parallel
+batches. The browser also runs a parallel subprocess with a count supplied at
+launch.
+The Chromium component test verifies entry, empty-field validation, saving,
+and reopening an XPath calculation.
+Completion-threshold tests cover BPMN round-trips, restart between instances,
+thresholds below and above the initial count, and a single outgoing
+continuation. The end-to-end journey saves the threshold in the editor
+and verifies the resulting execution.
+XPath conditions cover counters, current items, private collection results,
+recovery in both modes, and prevention of publication when the expression
+returns a non-Boolean value.
+Tests verify that `numberOfInstances` equals the sum of active, completed,
+and terminated instances, including after `Terminate`. The Chromium
+journey saves a cardinality of four and verifies that the second completion
+stops the loop.
+Multi-instance notifications cover the shared Signal Event Definition,
+single delivery on the first or every completion, counter payloads,
+restart between emission and delivery, and interruption of sequential and
+parallel loops.
+Default completion signals cover XSD validation, XML round-trips with inline
+or shared definitions, saving in the editor, isolation across concurrent
+occurrences, and binding the counters to a BPMN Property.
+Chromium journeys create a first-completion signal with an interrupting
+boundary and a named signal on every completion with a non-interrupting
+boundary. They save, reopen, and run the processes. The component test
+verifies that a default boundary stays in place while repairing invalid
+settings.
+In `Complex` mode, multiple rules can emit the same Signal on the same
+completion. Tests cover distinct payloads, Signal Starts, recovery, and
+transactional rollback when a later condition is invalid.
+The Chromium journey creates two rules that emit the same Signal after one
+completion and verifies both boundary activations. The component test covers
+cancelling a draft, removing a rule, and preserving imported data associations.
+The backend test covers a `Complex` mode without rules, its XML round-trip,
+and successful execution.
+Message rules cover inline and shared definitions. Two true rules on the
+same completion create distinct deliveries with their XPath payloads.
+Delivery resumes after restart. An invalid condition prevents all deliveries
+for that completion. A Chromium journey edits the condition and verifies
+that the receiving process starts.
+Parallel cases cover completion of all branches in an instance, recovery
+during cancellation, stopping Tasks and child processes, rejecting late
+admission, and preserving independent branches.
+Compensation cases exercise independent handlers after a parallel merge and a
+non-interrupting boundary whose downstream activity finishes before its host.
+The engine restarts while compensation is waiting and keeps each predecessor
+blocked until its dependent handlers complete.
+The data scenarios distinguish a consumed variable from an unused variable
+and cover local properties and activities inside separate Sub-Processes.
+A broadcast also waits for an asynchronous targeted request without starting
+its handler twice.
+Call Activity scenarios cover the frozen handler revision, data from the
+completed run, recursive compensation, restart, duplicate requests, and
+caller cancellation. Repeated calls compensate each sequential or parallel
+instance. The Chromium journey saves a root handler, reopens the model,
+and verifies invocation by a caller.
+Transaction tests verify XML round-trips with inline and shared Cancel
+definitions. They distinguish normal completion, cancellation that waits for
+active work to stop and compensation to complete, and Error hazards. They
+verify restart and rejection of an external method before activity admission.
+The Chromium journey configures the boundary and End Event, reopens the saved
+model, and runs the cancellation path.
+
+Output-collection tests verify BPMN associations, admission order despite
+out-of-order completion, an empty collection, early completion, incomplete
+outputs and conflicting writes. The application journey configures the array
+in the editor and verifies it in the run result.
+Subprocess cases verify local values across steps, nested scopes, conflicts
+between branches, and the BPMN binding after saving and reopening the model
+in the application.
 Input/output selections reference this registry, including inside loops: tests verify launch
 and result boundaries, rejection of unselected writes, technical IF decisions without business
 writes and frozen run selections. They reject Start/IF outputs and End inputs, and verify
@@ -1256,21 +1717,19 @@ downloading execution views or waiting for agents and n8n health. Runs load only
 process is expanded; sublists remain isolated and failed loads can be retried on desktop
 and mobile. Pagination preserves server totals and independent pages; the global refresh
 reloads open sublists without changing their page, as do run events and reconnections.
-Returning from the editor preserves search, agent, sorting, pagination and expanded processes
+Returning from the editor preserves search, sorting, pagination and expanded processes
 on desktop and mobile; switching users resets these preferences. Bursts during a slow load
 trigger a single follow-up, and collapsing a list removes its live subscriptions.
-Engine/archive filters, native descriptions and live counts work without opening run views;
+Search, archive filters, descriptions and live counts work without opening run views;
 late responses from earlier filters are ignored.
-n8n diagnostics stay in a dialog that
-can close during synchronization; the banner distinguishes a broken connection from an
-unconfigured integration. The row and edit icon open the process without expanding runs;
+The editor catalogue excludes external workflows. The row and edit icon open the process without expanding runs;
 the arrow area on the left expands runs without navigating, with keyboard access.
 The external editor preserves drafts after failed saves, respects read-only access and
 ignores late responses from another process. Delayed views can close and reopen on desktop/mobile.
 The measurement scenario attaches module requests, decoded bytes
 and display time without a fragile timing threshold. `e2e/specs/process-catalogue.spec.mjs`
 opens the list and editor with real APIs, expands five executions launched through the API,
-saves an external description and reads it after reloading, and prohibits loading full agent profiles.
+checks that the mobile catalogue excludes external workflows, and prohibits loading full agent profiles.
 `storeConcurrency.test.mjs` protects independent definition display and agent options surviving
 a filter change.
 
@@ -2395,6 +2854,10 @@ in `test_conversation_context.py` cover stream chunking and code blocks;
 turn. `test_runtime_instructions.py` inspects Chat and Responses payloads.
 `app/conversation/tests/test_process_admission.py` checks persisted Process permissions:
 replies without launches, exact inputs, multiplicity, recovery, concurrency and late decisions.
+`test_process_start_events.py` checks separate input preparation per Start
+Event, resuming a preparation in a later turn, and rejecting another start
+with the same values. Chromium run-panel tests edit the selected start’s
+inputs and start the same run.
 The `test_activity_controls.py` scenarios retain the complete question, human reply,
 resumption and next-activity journey.
 The following change adds each provider's capability matrix and distinct application of

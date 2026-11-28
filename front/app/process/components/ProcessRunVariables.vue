@@ -23,8 +23,14 @@
           <template #description><span class="run-variable-value">{{ display(row) }}</span></template>
         </ResourcePreviewBlock>
         <div v-if="row.description" class="text-caption q-mt-xs">{{ row.description }}</div>
-        <q-btn v-if="editableNames?.includes(row.name)" outline dense color="primary" icon="edit" class="q-mt-xs"
-          :label="t('nativeProcesses.inputs.editAction')" :aria-label="t('nativeProcesses.inputs.edit', { name: row.label || row.name })" @click="emit('edit', row.name)" />
+        <div v-if="runId || editableNames?.includes(row.name)" class="row items-center justify-end q-gutter-xs q-mt-xs">
+          <q-btn v-if="editableNames?.includes(row.name)" dense color="primary" icon="edit"
+            :label="t('nativeProcesses.inputs.editAction')" :aria-label="t('nativeProcesses.inputs.edit', { name: row.label || row.name })" @click="emit('edit', row.name)" />
+          <q-btn v-if="runId" flat round color="primary" icon="history"
+            :aria-label="t('nativeProcesses.variableHistory.title', { name: row.label || row.name })" @click="history = row">
+            <q-tooltip>{{ t('nativeProcesses.variableHistory.action') }}</q-tooltip>
+          </q-btn>
+        </div>
       </div>
     </div>
     <q-dialog :model-value="Boolean(selected)" @update:model-value="selected = null">
@@ -33,19 +39,26 @@
           <div class="text-h6 ellipsis">{{ selected?.name }} · {{ selected ? typeLabel(selected.type) : '' }}</div>
           <q-space /><q-btn flat round dense icon="close" :aria-label="t('common.close')" @click="selected = null" />
         </q-card-section>
-        <q-card-section><pre class="run-variable-full">{{ selected ? display(selected) : '' }}</pre></q-card-section>
+        <q-card-section class="galaris-dialog-body"><pre class="run-variable-full">{{ selected ? display(selected) : '' }}</pre></q-card-section>
+        <q-card-actions align="right" class="galaris-dialog-actions">
+          <ProcessDialogClose @close="selected = null" />
+        </q-card-actions>
       </q-card>
     </q-dialog>
+    <ProcessVariableHistory v-if="history && runId" :run-id="runId" :agent-id="agentId" :name="history.name" :label="history.label || history.name"
+      :format-value="formatHistoryValue" @close="history = null" @open-step="entry => { history = null; emit('openStep', entry) }" />
   </section>
 </template>
 <script setup lang="ts">
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ResourceAttachments, ResourcePreviewBlock, type ResourceAttachment } from '@/core/util'
-import { nativeProcessService as service, type ProcessVariable } from '../services/nativeProcessService'
+import ProcessDialogClose from './ProcessDialogClose.vue'
+import ProcessVariableHistory from './ProcessVariableHistory.vue'
+import { nativeProcessService as service, type ProcessVariable, type ProcessVariableChange } from '../services/nativeProcessService'
 
 const props = defineProps<{ variables: ProcessVariable[]; data: Record<string, unknown>; runId?: string; agentId?: number | null; editableNames?: string[] }>()
-const emit = defineEmits<{ edit: [name: string] }>()
+const emit = defineEmits<{ edit: [name: string]; openStep: [entry: ProcessVariableChange] }>()
 const { t } = useI18n()
 const rows = computed(() => props.variables.map(variable => ({ ...variable,
   initialized: Object.hasOwn(props.data, variable.name), value: plainValue(props.data[variable.name]),
@@ -55,6 +68,7 @@ function title(row: Row): string { return row.label ? `${row.label} · ${row.nam
 const resources = shallowRef<Record<string, ResourceAttachment>>({})
 const errors = shallowRef(new Set<string>())
 const selected = shallowRef<Row | null>(null)
+const history = shallowRef<Row | null>(null)
 let controller: AbortController | undefined
 function plainValue(envelope: unknown): unknown {
   if (!envelope || typeof envelope !== 'object' || !('value' in envelope)) return envelope
@@ -69,6 +83,10 @@ function display(row: Row): string {
   if (!row.initialized) return t('nativeProcesses.variables.unset')
   if (row.value === '') return '""'
   return typeof row.value === 'string' ? row.value : JSON.stringify(row.value, null, 2) ?? ''
+}
+function formatHistoryValue(envelope: unknown): string {
+  const value = plainValue(envelope)
+  return typeof value === 'string' && value ? value : JSON.stringify(value, null, 2) ?? ''
 }
 function icon(type: string): string { return ({ int: 'numbers', float: 'numbers', bool: 'toggle_on', date: 'event', datetime: 'event', string: 'text_fields' } as Record<string, string>)[type] ?? 'data_object' }
 function source(name: string) {

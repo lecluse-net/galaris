@@ -507,7 +507,7 @@ def parse_html(
     return parser.root
 
 
-def visible_text(content: str) -> str:
+def visible_text(content: str, *, include_link_targets: bool = False) -> str:
     # Archived experimental pages remain readable as literal code in history diffs.
     # parse_html/normalize_html still reject this former marker on every new write.
     if content.startswith('<pre data-html-page="true"><code class="language-html">'):
@@ -524,6 +524,8 @@ def visible_text(content: str) -> str:
             else (child if pre else re.sub(r"\s+", " ", child))
             for child in node.children
         )
+        if node.tag == "a" and include_link_targets and (href := node.attributes.get("href")) and href != text:
+            return f"{text} ({href})" if text else href
         if node.tag == "img":
             return node.attributes.get("alt", "")
         if node.tag == "br":

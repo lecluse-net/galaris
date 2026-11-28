@@ -427,6 +427,29 @@ tests: ## Run backend tests in an isolated, ephemeral PostgreSQL environment
 	@bash bin/test-back.sh $(TEST_ARGS_BACK) $(ARGS)
 .PHONY: tests
 
+PROCESS_TEST_PATHS := app/process/tests app/lab/tests bridge/n8n/tests \
+	app/chat/tests/test_attachment_http.py \
+	app/conversation/tests/test_direct_process_inputs.py \
+	app/conversation/tests/test_process_admission.py \
+	app/conversation/tests/test_process_input_performance.py \
+	app/conversation/tests/test_process_input_provenance.py \
+	app/conversation/tests/test_process_input_reliability.py \
+	app/conversation/tests/test_process_inputs.py \
+	app/conversation/tests/test_process_outputs.py \
+	app/conversation/tests/test_process_start_events.py \
+	app/conversation/tests/test_task_admission.py \
+	app/conversation/tests/test_task_objective.py \
+	app/goal/tests/test_goal_runner.py app/task/tests/test_operational_state.py
+
+tests-processes: ## Run the Process, Lab, launch and editor qualification suites
+	@$(MAKE) tests TEST_ARGS_BACK= ARGS='$(PROCESS_TEST_PATHS)'
+	@$(MAKE) tests-front-components ARGS='native-processes.spec.mjs process-loading.spec.mjs process-references.spec.mjs'
+.PHONY: tests-processes
+
+tests-processes-e2e: ## Run Process journeys against a full isolated application in all supported browsers
+	@$(MAKE) tests-e2e ARGS='native-processes.spec.mjs process-catalogue.spec.mjs process-document-references.spec.mjs $(ARGS)'
+.PHONY: tests-processes-e2e
+
 qualify-process-python: ## Qualify isolation, physical stop, the MCP/REST broker and endurance on a dedicated TLS runner
 	@bash -c 'test -n "$$PROCESS_PYTHON_RUNNER_URL" && test -n "$$PROCESS_PYTHON_RUNNER_TOKEN" || { echo "Set PROCESS_PYTHON_RUNNER_URL and PROCESS_PYTHON_RUNNER_TOKEN for the dedicated test VM" >&2; exit 2; }'
 	@QUALIFY_PROCESS_PYTHON=1 bash bin/test-back.sh app/process/tests/test_native_bpmn.py app/process/tests/test_python_runner_endurance.py -k 'dedicated'

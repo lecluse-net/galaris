@@ -81,6 +81,41 @@ async def test_direct_start_and_retry_create_one_job_without_any_model_call(db, 
 
 
 @pytest.mark.asyncio
+async def test_start_rechecks_the_current_definition_after_collecting_inputs(db, native, monkeypatch):
+    from app.process.facade import start_input_run
+    from app.process.native_definitions import read, update
+
+    owner, _, definition, _, run, scope, _ = await setup(db, native, monkeypatch, [Variable(name="birth", type="date", nullable=False)])
+    await update_inputs(run.id, scope, {"birth": "2000-02-29"}, expected_revision=run.data_revision)
+    graph = compile_bpmn((await read(definition.code, owner.id))["xml"])
+    graph.nodes[-1].title = "Current synthetic result"
+    await update(definition.code, owner.id, expected_revision=1, graph=graph)
+    assert run.launch_snapshot["definition"]["revision"] == 1
+    response = await start_input_run(owner.id, run.id, {"birth": "2000-02-29"}, expected_revision=run.data_revision)
+    assert response.run_id == run.id and run.status == "queued"
+    assert run.launch_snapshot["definition"]["revision"] == 2
+
+
+@pytest.mark.asyncio
+async def test_direct_start_preserves_answers_and_collects_newly_required_inputs(db, native, monkeypatch):
+    from app.process.native_definitions import read, update
+
+    owner, _, definition, _, run, scope, _ = await setup(db, native, monkeypatch, [Variable(name="birth", type="date", nullable=False)])
+    await update_inputs(run.id, scope, {"birth": "2000-02-29"}, expected_revision=run.data_revision)
+    graph = compile_bpmn((await read(definition.code, owner.id))["xml"])
+    graph.variables.append(Variable(name="reference", type="string", nullable=False))
+    graph.inputs = ["birth", "reference"]
+    await update(definition.code, owner.id, expected_revision=1, graph=graph)
+    waiting = await update_inputs(run.id, scope, {}, expected_revision=run.data_revision, start=True)
+    assert waiting["status"] == "waiting" and waiting["data"]["birth"]["value"] == "2000-02-29"
+    assert run.engine_metadata["input_preparation"]["missing"] == ["reference"]
+    assert await db.scalar(select(func.count()).select_from(ProcessStartJob)) == 0
+    started = await update_inputs(run.id, scope, {"reference": "example"}, expected_revision=waiting["revision"], start=True)
+    assert started["id"] == str(run.id) and started["status"] == "queued"
+    assert run.launch_snapshot["definition"]["revision"] == 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("values", [{"birth": "2001-02-29"}, {"birth": None}, {"undeclared": "Synthetic"}])
 async def test_invalid_direct_input_cannot_mutate_or_launch(db, native, monkeypatch, values):
     _, _, _, _, run, scope, calls = await setup(db, native, monkeypatch, [Variable(name="birth", type="date", nullable=False)])

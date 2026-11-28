@@ -41,7 +41,7 @@ async def governed_process(committed_database, monkeypatch):
                       first_name="Process", last_name="Approval")
         db.add(agent)
         await db.flush()
-        tool = await db.scalar(select(ServiceModel).where(ServiceModel.code == "galaris"))
+        tool = await db.scalar(select(ServiceModel).where(ServiceModel.code == "process"))
         connection = Connection(agent_id=agent.id, service_id=tool.id, active=True)
         task = Task(agent_id=agent.id, label="Synthetic workflow", status=TaskStatus.EXEC,
                     objective="<p>Prepare the approved result.</p>")
