@@ -641,10 +641,14 @@ la réponse conversationnelle ; les tâches et processus de fond ont leurs propr
 
 Dans un fil privé, envoyez `@deep` seul pour activer ou désactiver le mode. Vous
 pouvez aussi écrire `@deep` suivi de votre demande pour activer Deep et envoyer
-la demande directement au harnais. Il utilise sa session Deep, la personnalité
-et la fiche de poste de l’agent. La commande figure dans le menu de la saisie.
-L’en-tête affiche **Deep** uniquement quand le mode est actif. Le texte arrive
-dans la bulle de l’agent. Le badge **Deep** reste affiché juste après **Détails**
+la demande au harnais sélectionné. Il reçoit le texte tel que vous l’avez saisi,
+après retrait du préfixe d’activation éventuel. Si vous utilisez la dictée, Chat
+transcrit l’audio avant l’envoi. La commande figure dans le menu de la saisie.
+L’en-tête affiche **Deep** quand le mode est actif. Si un autre onglet change le mode
+avant l’envoi, Chat actualise le badge et garde le brouillon, y compris si vous avez
+envoyé `@deep` seul. Vérifiez le mode affiché avant de renvoyer. Pour choisir directement
+le harnais, envoyez `@deep` suivi de votre demande. Les fragments reçus
+s’affichent dans la bulle de l’agent, y compris pendant une pause du harnais. Le badge **Deep** reste affiché juste après **Détails**
 sur les réponses Deep, même après la désactivation du mode. La barre affiche les
 actions récentes.
 Déroulez la barre pour voir les autres actions et les autorisations disponibles.
@@ -863,8 +867,9 @@ L’onglet **Appels téléphoniques** montre les appels actifs ou terminés, leu
 réponses, appels LLM et erreurs. Un tour vocal peut aussi créer une tâche de fond ; celle-ci apparaît
 alors dans l’onglet **tâches** et continue après la fin de l’appel.
 
-Quand Claude Agent répond avec une voix OpenAI compatible, le détail du tour affiche la réponse
-de Claude et les appels modèle qui l’ont produite.
+La voix choisie dans la fiche agent détermine le mode de l’appel. Une voix temps réel ouvre une
+session audio native chez le fournisseur. Une ressource de synthèse utilise Pydantic AI entre la
+transcription et la synthèse.
 
 ### Composer un morceau avec Eleven Music
 
@@ -1358,7 +1363,7 @@ utilisateur et les commandes de vérification :
 Les URL restent communes à tous les profils ; le champ `model` porte le sélecteur complet.
 
 Le harnais **Claude Agent** est disponible dans la fiche de chaque agent. Il utilise le SDK
-embarqué avec les modèles, les compétences et les outils autorisés de l’agent dans Chat,
-en voix, dans les tâches et en mode `@deep`. Voir le [guide Claude Agent](../components/claude-agent.md).
+embarqué pour exécuter les tâches avec les modèles, les compétences et les outils autorisés de
+l’agent. Voir le [guide Claude Agent](../components/claude-agent.md).
 
 - [Écrire et relier des contenus riches](rich-content.md) : éditeur, liens, images documentaires et historique.

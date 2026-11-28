@@ -936,7 +936,7 @@ droits, tâches, mémoire et résultat durable restent sous le contrôle de la p
 |---|---|
 | **Interne Pydantic AI** | Boucle d’exécution native, outils chargés à la demande, modèles résolus par Galaris, streaming, annulation, historique et checkpoints d’effets. Aucun conteneur de harnais à provisionner. |
 | **Hermès** | Runtime autonome isolé par agent, modèles servis par la passerelle Galaris dans le mode géré actuel, configuration et fichiers dédiés, compétences projetées, mémoire commune et console. |
-| **Claude Agent** | SDK embarqué dans le backend. Le choix dans la fiche Agent s’applique aux nouveaux rounds Chat et voix, aux tâches et aux envois `@deep`. |
+| **Claude Agent** | SDK embarqué dans le backend. Le choix dans la fiche Agent s’applique aux tâches et aux échanges directs `@deep`. |
 | **Codex** | Runtime Codex géré par son bridge, relié aux contrats de modèles et d’outils Galaris ; exécution et télémétrie normalisées. |
 | **DeepSeek Harness** | Instance DSH par agent avec adaptation de son protocole vers l’exécution commune ; streaming des messages/outils et résultat terminal. |
 | **Serveur distant compatible Chat Completions** | Entrée configurable du catalogue : URL, modèle, authentification et test de découverte. Les capacités restent celles exposées par ce serveur. |
@@ -1168,10 +1168,9 @@ Le salon conserve ce choix entre les onglets et les réouvertures.
 Chaque salon conserve sa propre session Deep. Le harnais reprend son historique
 natif lorsqu’il est disponible. Les harnais qui reçoivent un historique de secours
 y retrouvent seulement les échanges Deep.
-Le prompt Deep transmet le message saisi et les liens de ses pièces jointes
-directement au harnais. La personnalité et la fiche de poste sont les seules
-instructions système ajoutées par Galaris. Si un dépôt est lié, le message précise
-le répertoire à utiliser avec les outils Console.
+Le harnais reçoit le texte saisi ou dicté, avec le préfixe d’activation éventuel
+retiré. Les instructions du profil de l’agent et le contexte Console sont fournis
+séparément du texte saisi. La prise en charge des pièces jointes dépend du harnais.
 
 Le texte apparaît au fil de sa réception dans la bulle habituelle de l’agent, avec
 son avatar. Chaque réponse porte un badge **Deep** juste après **Détails**, même

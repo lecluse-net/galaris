@@ -201,26 +201,68 @@ async def test_last_active_admin_guard_covers_users_and_assignments(db):
 
 @pytest.mark.asyncio
 async def test_admin_conflicts_are_explained_over_http(client):
+    async def login(credentials):
+        client.cookies.clear()
+        response = await client.post("/api/auth/login-json", json=credentials)
+        assert response.status_code == 200, response.text
+        return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
     credentials = {"email": "admin@example.com", "password": "Northern-maple-37"}
-    created = await client.post("/api/auth/register", json=credentials)
-    assert created.status_code == 201
-    login = await client.post("/api/auth/login-json", json=credentials)
-    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
-    roles = (await client.get("/api/authorize/roles", headers=headers)).json()
-    admin = next(role for role in roles if role["code"] == "admin")
-    assignments = (await client.get(f"/api/authorize/users/{created.json()['id']}/assignments", headers=headers)).json()
-    paths = ["/api/auth/me", f"/api/auth/users/{created.json()['id']}", f"/api/authorize/roles/{admin['id']}"]
-    for path in paths:
-        response = await client.delete(path, headers=headers)
+    created = await client.post("/api/auth/register", json={**credentials, "language": "fr"})
+    assert created.status_code == 201, created.text
+    user_id = created.json()["id"]
+    headers = await login(credentials)
+    assignments_url = f"/api/authorize/users/{user_id}/assignments"
+    assignments = await client.get(assignments_url, headers=headers)
+    assert assignments.status_code == 200, assignments.text
+    admin = next(assignment for assignment in assignments.json() if assignment["role"]["code"] == "admin")
+    role_id = admin["role_id"]
+    role_url = f"/api/authorize/roles/{role_id}"
+    assignment_url = f"/api/authorize/assignments/{admin['id']}"
+    user_url = f"/api/auth/users/{user_id}"
+    disabled = {"is_active": False}
+
+    backup_credentials = {"email": "backup-admin@example.com", "password": "Northern-maple-37"}
+    backup = await client.post("/api/auth/users", headers=headers, json={
+        **backup_credentials, "role_ids": [role_id], "default_role_id": role_id, **disabled,
+    })
+    assert backup.status_code == 201, backup.text
+    backup_url = f"/api/auth/users/{backup.json()['id']}"
+
+    for method, path, payload in (
+        ("DELETE", assignment_url, None),
+        ("DELETE", user_url, None),
+        ("DELETE", "/api/auth/me", None),
+        ("PUT", user_url, disabled),
+        ("PUT", "/api/auth/me", disabled),
+    ):
+        response = await client.request(method, path, headers=headers, json=payload)
         assert response.status_code == 409, response.text
-    response = await client.put("/api/auth/me", headers=headers, json={"is_active": False})
-    assert response.status_code == 409
-    response = await client.put(f"/api/authorize/roles/{admin['id']}", headers=headers, json={"code": "renamed"})
-    assert response.status_code == 409
-    for assignment in assignments:
-        if assignment["role_id"] == admin["id"]:
-            response = await client.delete(f"/api/authorize/assignments/{assignment['id']}", headers=headers)
-            assert response.status_code == 409
+        assert "administrateur actif" in response.json()["detail"]
+    assert (await client.get(assignments_url, headers=headers)).json() == assignments.json()
+    assert (await client.get(user_url, headers=headers)).json()["is_active"] is True
+
+    enabled = {"is_active": True}
+    assert (await client.put(backup_url, headers=headers, json=enabled)).status_code == 200
+    backup_headers = await login(backup_credentials)
+    assert (await client.delete(role_url, headers=backup_headers)).status_code == 409
+    assert (await client.put(role_url, headers=backup_headers, json={"code": "renamed"})).status_code == 409
+
+    assert (await client.delete(assignment_url, headers=backup_headers)).status_code == 204
+    assert (await client.get(assignments_url, headers=backup_headers)).json() == []
+    restored = await client.post("/api/authorize/assignments", headers=backup_headers, json={
+        "user_id": user_id, "role_id": role_id, "is_default": True,
+    })
+    assert restored.status_code == 201, restored.text
+    assert (await client.put(user_url, headers=backup_headers, json=disabled)).status_code == 200
+    assert (await client.put(user_url, headers=backup_headers, json=enabled)).status_code == 200
+
+    # Initial registration also provisions an agent owned by the first administrator.
+    headers = await login(credentials)
+    deleted = await client.delete(backup_url, headers=headers)
+    assert deleted.status_code == 204, deleted.text
+    assert (await client.get(backup_url, headers=headers)).status_code == 404
+    assert (await client.delete(user_url, headers=headers)).status_code == 409
 
 
 @pytest.mark.asyncio

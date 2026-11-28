@@ -698,7 +698,8 @@ async def list_tree(*, agent_ids: Collection[int] | None = None) -> GoalTreePage
         .options(
             load_only(Goal.id, Goal.parent_goal_id, Goal.title, Goal.agent_id, Goal.status,
                       Goal.cycle_delay_seconds, Goal.next_cycle_at, Goal.manual_run_requested_at,
-                      Goal.schedule_enabled, Goal.schedule, raiseload=True),
+                      Goal.schedule_enabled, Goal.schedule, Goal.is_weekly_retrospective,
+                      raiseload=True),
             joinedload(Goal.agent).load_only(*_AGENT_SUMMARY_FIELDS, raiseload=True).joinedload(Agent.title),
             raiseload(Goal.children),
         )

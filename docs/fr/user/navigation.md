@@ -275,8 +275,9 @@ le général, les modèles et le MCP selon les droits. Le choix du moteur des t�
 à la fiche de l’agent. Elle s’affiche dès l’ouverture ; les sélecteurs se chargent ensuite.
 Dans **Général**, le choix du harnais suit les champs d’identité.
 À la création, **Pydantic AI** est présélectionné. **Claude Agent** est toujours disponible.
-Ces deux choix utilisent le backend Galaris. Une affectation à Claude Agent couvre Chat,
-la voix, les tâches et `@deep`.
+Ces deux choix utilisent le backend Galaris. Le harnais sélectionné exécute les tâches
+et reçoit les échanges directs en mode `@deep`. Chat en mode standard et la voix par
+tours utilisent Pydantic AI.
 Sur une fiche existante, attendez la fin des tâches ouvertes pour changer de harnais.
 Pour créer ou remplacer le portrait, cliquez sur **Générer un avatar**, saisissez les
 consignes souhaitées dans la modale (apparence, style, cadrage), puis validez la génération.

@@ -5929,7 +5929,8 @@
           "back/bridge/mail/inbound.py",
           "back/bridge/mail/messenger.py",
           "back/bridge/mail/router.py",
-          "back/bridge/mail/search_index.py"
+          "back/bridge/mail/search_index.py",
+          "back/bridge/mail/service.py"
         ],
         "source": "bridge.mail",
         "target": "app.connection"
@@ -12359,7 +12360,7 @@
           "service_action_authorizations.id"
         ],
         "history_mixin": false,
-        "line": 137,
+        "line": 138,
         "module": "bridge.mail",
         "table": "mail_inbound_receipts"
       },

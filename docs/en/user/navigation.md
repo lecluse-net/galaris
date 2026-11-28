@@ -250,9 +250,9 @@ they include general settings, models and MCP according to permissions. Choose t
 engine in the agent's record. The form appears as soon as it opens; selectors load afterward.
 In **General**, the Harness selection follows the identity fields.
 **Pydantic AI** is selected by default when creating an agent. **Claude Agent** is always available.
-Both run in the Galaris backend. A Claude Agent assignment covers Chat, voice, Tasks and
-`@deep`. On an existing record,
-wait for open Tasks to finish before switching Harnesses.
+Both run in the Galaris backend. The selected harness executes Tasks and handles direct
+`@deep` sessions. Standard Chat and turn-based voice use Pydantic AI. On an existing record, wait for open Tasks to finish before
+switching Harnesses.
 To create or replace a portrait, click **Generate avatar**, enter instructions in the
 dialog (appearance, style, framing), then submit generation. You can request a realistic
 human portrait. A failure preserves the current avatar and the instructions for a retry.

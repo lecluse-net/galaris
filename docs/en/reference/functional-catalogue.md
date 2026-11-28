@@ -761,7 +761,7 @@ Harnesses are replaceable while Galaris retains identity, admission, rights, tas
 |---|---|
 | **Internal Pydantic AI** | Native loop, on-demand tools, Galaris model selection, streaming, cancellation, history and effect checkpoints; no harness container |
 | **Hermes** | Per-agent isolated runtime, managed Galaris models, dedicated config/files, projected skills, common memory and console |
-| **Claude Agent** | SDK embedded in the backend. Select it in the Agent record for new Chat and voice rounds, Tasks and `@deep` submissions. |
+| **Claude Agent** | SDK embedded in the backend. Select it in the Agent record for Tasks and direct `@deep` exchanges. |
 | **Codex** | Bridge-managed runtime using common model/tool contracts and normalized execution/telemetry |
 | **DeepSeek Harness** | Per-agent DSH with protocol adaptation, streamed messages/tools and terminal result |
 | **Remote Chat Completions-compatible server** | Configurable URL/model/authentication/discovery; only server-exposed capabilities |
@@ -955,10 +955,9 @@ messages go directly to the agent's harness. The room remembers the setting
 across tabs and visits. Each room keeps a separate Deep session. The harness resumes its native
 history when available. Harnesses that receive fallback history get only prior
 Deep exchanges.
-The Deep prompt sends the user's message and attachment links directly to the
-harness. The agent's personality and job description are the only system
-instructions Galaris adds. If a repository is linked, the message identifies its
-working directory for Console tools.
+The harness receives typed or dictated text with the optional activation prefix
+removed. The agent profile instructions and Console context are provided separately
+from the user's text. Attachment support depends on the harness.
 
 Text appears as it arrives in the usual agent bubble, with the agent's avatar.
 Each reply carries a **Deep** badge right after **Details**, even after the mode

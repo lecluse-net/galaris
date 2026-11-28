@@ -83,6 +83,31 @@ def test_disallowed_mailboxes_fail_before_opening_imap(monkeypatch, operation):
     session.assert_not_called()
 
 
+@pytest.mark.parametrize(("candidates", "header", "found"), [
+    (b"7", b"Message-ID: <synthetic@example.test>\r\n\r\n", True),
+    (b"7", b"Message-ID: <prefix-synthetic@example.test>\r\n\r\n", False),
+    (b"7 8", b"Message-ID: <synthetic@example.test>\r\n\r\n", False),
+])
+def test_recovery_requires_an_exact_message_id(monkeypatch, candidates, header, found):
+    client = _client()
+    session = Mock()
+    session.uid.side_effect = [("OK", [candidates]), ("OK", [(b"1 (UID 7", header), b")"])]
+
+    @contextmanager
+    def opened():
+        yield session
+
+    monkeypatch.setattr(client, "_session", opened)
+    monkeypatch.setattr(client, "_validate_mailbox", Mock())
+    select = Mock()
+    monkeypatch.setattr(client, "_select", select)
+    assert client.message_id_exists("Sent", "<synthetic@example.test>") is found
+    select.assert_called_once_with(session, "Sent", readonly=True)
+    assert session.uid.call_count == (2 if candidates == b"7" else 1)
+    if candidates == b"7":
+        session.uid.assert_called_with("FETCH", "7", "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]<0.2049>)")
+
+
 @pytest.mark.parametrize("allowed, expected", [((), ["INBOX", "Projects", "Sent"]), (("Projects",), ["Projects"])])
 def test_mailbox_discovery_filters_names_roles_and_count(monkeypatch, allowed, expected):
     client = _client()

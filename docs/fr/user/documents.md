@@ -417,6 +417,10 @@ indiqué à l'agent sans modifier ses droits d'accès. Si la sauvegarde échoue,
 reste dans le champ de saisie. Masquer le panneau sur ordinateur conserve la conversation
 et le message en cours. Sur mobile, l'icône ouvre une fenêtre de conversation.
 L'accès, la création et l'envoi respectent les mêmes privilèges que Discussion.
+Si vous avez le privilège d’édition des documents, vous pouvez demander à l’agent de
+modifier le document ouvert ou d’écrire dans des fichiers directement depuis ce bandeau.
+Les droits du document, ceux du fournisseur de fichiers et les approbations de l’agent
+s’appliquent à chaque opération.
 Une conversation affichée ne produit ni notification sonore, ni toast, ni notification
 système pour ses nouveaux messages. Les messages effectivement visibles sont marqués lus.
 Masquer le panneau ou l'onglet rétablit les notifications des nouveaux messages non consultés.

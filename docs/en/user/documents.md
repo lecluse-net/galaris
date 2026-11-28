@@ -376,6 +376,9 @@ The document is saved before sending a message. The open document is identified 
 agent without changing its access rights. A failed save keeps the message in the composer.
 Hiding the desktop panel preserves the conversation and its draft. On mobile, the button
 opens a conversation dialog from the same icon. Access, creation and sending use the same privileges as Chat.
+With permission to edit documents, you can ask the agent to edit the open document or
+write to files directly from this panel. Document and file-provider permissions and
+the agent's approval settings apply to each operation.
 A displayed conversation produces no sound, toast or system notification for its new
 messages. Messages actually visible on screen are marked as read. Hiding the panel or tab
 restores notifications for new messages that have not been viewed.

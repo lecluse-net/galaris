@@ -688,7 +688,7 @@ tests restent l’autorité sur le comportement.
 | `bridge.huggingface` | `app.llm` | `back/bridge/huggingface/__init__.py`, `back/bridge/huggingface/inference.py`, `back/bridge/huggingface/resources.py` |
 | `bridge.huggingface` | `core.util` | `back/bridge/huggingface/inference.py`, `back/bridge/huggingface/resources.py` |
 | `bridge.mail` | `app.agent` | `back/bridge/mail/approvals.py`, `back/bridge/mail/browser_service.py`, `back/bridge/mail/connection_service.py`, `back/bridge/mail/dbadmin.py`, `back/bridge/mail/router.py`, `back/bridge/mail/service.py` |
-| `bridge.mail` | `app.connection` | `back/bridge/mail/connection_service.py`, `back/bridge/mail/dbadmin.py`, `back/bridge/mail/inbound.py`, `back/bridge/mail/messenger.py`, `back/bridge/mail/router.py`, `back/bridge/mail/search_index.py` |
+| `bridge.mail` | `app.connection` | `back/bridge/mail/connection_service.py`, `back/bridge/mail/dbadmin.py`, `back/bridge/mail/inbound.py`, `back/bridge/mail/messenger.py`, `back/bridge/mail/router.py`, `back/bridge/mail/search_index.py`, `back/bridge/mail/service.py` |
 | `bridge.mail` | `app.contact` | `back/bridge/mail/inbound.py` |
 | `bridge.mail` | `app.file_share` | `back/bridge/mail/__init__.py`, `back/bridge/mail/file_transport.py`, `back/bridge/mail/search_index.py`, `back/bridge/mail/service.py` |
 | `bridge.mail` | `app.messenger` | `back/bridge/mail/__init__.py`, `back/bridge/mail/approvals.py`, `back/bridge/mail/inbound.py`, `back/bridge/mail/messenger.py`, `back/bridge/mail/service.py` |
@@ -2283,7 +2283,7 @@ Aucune composante cyclique détectée.
 | `llm_providers` | `LLMProvider` | `app.llm` | oui | `users.id` | `back/app/llm/provider_models.py:10` |
 | `llm_user_budgets` | `InferenceBudget` | `app.llm` | non | `users.id` | `back/app/llm/budget_models.py:13` |
 | `llms` | `LLM` | `app.llm` | oui | `llm_providers.id` | `back/app/llm/provider_models.py:124` |
-| `mail_inbound_receipts` | `MailInboundReceipt` | `bridge.mail` | non | `agents.id`, `connections.id`, `service_action_authorizations.id` | `back/bridge/mail/models.py:137` |
+| `mail_inbound_receipts` | `MailInboundReceipt` | `bridge.mail` | non | `agents.id`, `connections.id`, `service_action_authorizations.id` | `back/bridge/mail/models.py:138` |
 | `mail_outbound_deliveries` | `MailOutboundDelivery` | `bridge.mail` | non | `agents.id`, `connections.id`, `service_action_authorizations.id`, `users.id` | `back/bridge/mail/models.py:28` |
 | `memory_associations` | `MemoryAssociation` | `app.memory` | non | `memory_items.id` | `back/app/memory/models.py:980` |
 | `memory_automation_jobs` | `MemoryAutomationJob` | `app.memory` | non | — | `back/app/memory/models.py:1162` |

@@ -50,6 +50,9 @@ Resume missing evaluations with identical limits:
 
 ## Comparing embedded harnesses
 
+Chat cases check the same Pydantic AI engine under both assignments. Task cases compare the
+Pydantic AI and Claude Agent executors.
+
 On an isolated instance started with `APP_ENV=qualification`, create two test agents with identical instructions,
 manager, teams, explicit profile and effective permissions. Assign
 `internal` to one agent and `claude_embedded` to the other. Use synthetic data and test Services.

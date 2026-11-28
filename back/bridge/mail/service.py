@@ -17,13 +17,13 @@ from urllib.parse import unquote
 from uuid import UUID, uuid4
 
 from pydantic import EmailStr, TypeAdapter
-from sqlalchemy import Text, and_, cast as sql_cast, func, or_, select, union_all
+from sqlalchemy import Text, and_, cast as sql_cast, func, or_, select, union_all, update
 from sqlalchemy.dialects.postgresql import insert
 
 from app.agent.contracts import RuntimeName
-from app.services.facade import AuthorizationReview, authorization_reviews, pending_authorization_ids
+from app.services.facade import AuthorizationReview, TaskMcpEffect, authorization_reviews, pending_authorization_ids
 from app.file_share import ResourceContext, materialize_resource
-from core.database import get_db
+from core.database import get_db, get_db_session
 from core.user import UserModel
 from core.util import complete_io
 
@@ -72,6 +72,8 @@ _DELIVERY_STATUSES = {
     "uncertain",
     "error",
 }
+
+MAIL_EFFECT_TOOLS = {"mail_send": "send", "mail_reply": "reply", "mail_forward": "forward"}
 
 
 class MailDeliveryNotFoundError(LookupError):
@@ -368,6 +370,11 @@ async def _claim_delivery(
     from app.services.facade import current_prepared_authorization
     prepared = current_prepared_authorization()
     common_approval = prepared is not None and prepared.action.agent_id == config.agent_id and prepared.action.connection_id == config.connection_id
+    mcp_recovery_binding = None
+    if common_approval and prepared is not None:
+        action = prepared.action
+        if action.name in MAIL_EFFECT_TOOLS and action.context_key.startswith("task:"):
+            mcp_recovery_binding = _mcp_recovery_binding(config, action.context_key, action.name, action.callback_key)
     statement = (
         insert(MailOutboundDelivery)
         .values(
@@ -393,6 +400,7 @@ async def _claim_delivery(
             ],
             idempotency_key=idempotency_key,
             payload_fingerprint=fingerprint,
+            mcp_recovery_binding=mcp_recovery_binding,
             rfc_message_id=_message_id(delivery_id, str(config.email_address)),
             ai_disclosure_version=AI_DISCLOSURE_VERSION,
             status="pending_approval" if config.approval_required and not common_approval else "claimed",
@@ -451,21 +459,104 @@ def _receipt(delivery: MailOutboundDelivery, detail: str = "") -> MailSendReceip
     )
 
 
+def _mcp_recovery_binding(config: MailConnectionConfig, context: str, name: str, operation: str) -> str:
+    imap, smtp = config.imap, config.smtp
+    account = (config.connection_id, str(config.email_address), config.sent_mailbox,
+        imap.host, imap.port, imap.security, imap.username, smtp.host, smtp.port, smtp.security, smtp.username)
+    payload = json.dumps(("mail-mcp-recovery/v1", config.agent_id, context, name, operation, account))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+async def _sent_message_exists(config: MailConnectionConfig, message_id: str) -> bool | None:
+    sent = config.sent_mailbox
+    if sent is None:
+        mailboxes, _ = await _thread(ImapClient(config).status)
+        sent = _detect_mailbox(mailboxes, "sent", None)
+    if sent is None:
+        return None
+    return await _thread(lambda: ImapClient(config).message_id_exists(sent, message_id))
+
+
+async def _live_effect_mailbox(effect: TaskMcpEffect) -> MailConnectionConfig | None:
+    from app.connection import facade as connections
+    from app.messenger import inbound_task_connection
+    from app.services import resolve_protocol_connection
+
+    service_code, account_email = effect.arguments.get("service_code"), effect.arguments.get("account_email")
+    try:
+        requested = (await inbound_task_connection(effect.task_id, agent_id=effect.agent_id, platform="mail")
+                     if service_code is None else None)
+        selected = await resolve_protocol_connection(effect.agent_id, "mail", requested,
+            service_code=service_code if isinstance(service_code, str) else None,
+            account_email=account_email if isinstance(account_email, str) else None)
+        connection = await connections.get_connection(selected)
+        if connection is None or not connection.active or connection.agent_id != effect.agent_id:
+            return None
+        if (await connections.resolve_function(connection, effect.tool_name))["effective_state"] not in ("enabled", "ask"):
+            return None
+        return await resolve_connection(selected, require_active=True)
+    except (ValueError, PermissionError):
+        return None
+
+
+async def verify_mail_mcp_effect(effect: TaskMcpEffect) -> bool:
+    """Verify an exact journal entry and consult Sent only for unresolved delivery."""
+    key = effect.arguments.get("idempotency_key")
+    kind = MAIL_EFFECT_TOOLS.get(effect.tool_name)
+    if kind is None or not isinstance(key, str) or not _IDEMPOTENCY_PATTERN.fullmatch(key):
+        return False
+    context = f"task:{effect.task_id}"
+    async with get_db_session():
+        config = await _live_effect_mailbox(effect)
+        if config is None:
+            return False
+        binding = _mcp_recovery_binding(config, context, effect.tool_name, str(effect.operation_id))
+        delivery_match = (
+            MailOutboundDelivery.connection_id == config.connection_id, MailOutboundDelivery.idempotency_key == key,
+            MailOutboundDelivery.agent_id == effect.agent_id, MailOutboundDelivery.delivery_kind == kind,
+            MailOutboundDelivery.mcp_recovery_binding == binding,
+        )
+        row = (await get_db().execute(select(
+            MailOutboundDelivery.id, MailOutboundDelivery.status, MailOutboundDelivery.rfc_message_id,
+        ).where(*delivery_match))).one_or_none()
+    if row is None:
+        return False
+    delivery_id, status, message_id = row
+    if status == "sent":
+        return True
+    if status not in ("submitting", "uncertain"):
+        return False
+    try:
+        if not await _sent_message_exists(config, message_id):
+            return False
+    except Exception:
+        return False
+    async with get_db_session():
+        current = await _live_effect_mailbox(effect)
+        if current is None or _mcp_recovery_binding(current, context, effect.tool_name, str(effect.operation_id)) != binding:
+            return False
+        db = get_db()
+        updated = await db.scalar(update(MailOutboundDelivery).where(
+            *delivery_match, MailOutboundDelivery.id == delivery_id,
+            MailOutboundDelivery.status.in_(("submitting", "uncertain")),
+        ).values(status="sent", sent_at=datetime.now(timezone.utc)).returning(MailOutboundDelivery.id))
+        # A concurrent observer may already have recorded SMTP acceptance.
+        return updated is not None or (await db.scalar(select(MailOutboundDelivery.status).where(
+            *delivery_match, MailOutboundDelivery.id == delivery_id,
+        ))) == "sent"
+
+
 async def _reconcile_uncertain(
     config: MailConnectionConfig,
     delivery: MailOutboundDelivery,
 ) -> MailSendReceipt:
     try:
-        mailboxes, _count = await _thread(ImapClient(config).status)
-        sent = _detect_mailbox(mailboxes, "sent", config.sent_mailbox)
-        if sent is None:
+        found = await _sent_message_exists(config, delivery.rfc_message_id)
+        if found is None:
             return _receipt(
                 delivery,
                 "Submission outcome is uncertain; no Sent mailbox is available",
             )
-        found = await _thread(
-            lambda: ImapClient(config).message_id_exists(sent, delivery.rfc_message_id)
-        )
     except Exception:
         return _receipt(delivery, "Submission outcome is uncertain; reconciliation failed")
     if found:

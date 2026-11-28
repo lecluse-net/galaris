@@ -32,7 +32,10 @@ async def _test_saved_connection(connection_id: int) -> bool:
 
 
 from app.services import register_connection_probe
+from app.services.facade import register_task_mcp_effect_probe
+from .service import MAIL_EFFECT_TOOLS, verify_mail_mcp_effect
 
 register_connection_probe("mail", _test_saved_connection)
+register_task_mcp_effect_probe(tuple(MAIL_EFFECT_TOOLS), verify_mail_mcp_effect)
 
 __all__ = ["MailMessenger", "MailOutboundDelivery", "MailInboundReceipt", "SPEC", "retry_approval_notifications"]

@@ -12,6 +12,8 @@ from threading import Timer
 from contextlib import contextmanager
 from datetime import date, datetime
 from collections.abc import Generator, Iterable
+from email import policy
+from email.parser import BytesHeaderParser
 from typing import Sequence, cast
 
 from .contracts import (
@@ -604,13 +606,27 @@ class ImapClient:
         with self._session() as client:
             self._validate_mailbox(client, mailbox)
             self._select(client, mailbox, readonly=True)
-            return self._contains_message_id(client, message_id)
+            data = self._search_message_id(client, message_id)
+            candidates = b" ".join(item for item in data if isinstance(item, bytes)).split(maxsplit=1)
+            if len(candidates) != 1 or not candidates[0].isdigit() or len(candidates[0]) > 10:
+                return False
+            # SEARCH HEADER matches substrings. Read just the matched header
+            # before treating it as proof that an SMTP submission took effect.
+            _, raw = self._fetch(client, int(candidates[0]), "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]<0.2049>)")
+            if len(raw) > 2048:
+                return False
+            identifiers = BytesHeaderParser(policy=policy.default).parsebytes(raw).get_all("Message-ID", [])
+            return len(identifiers) == 1 and str(identifiers[0]).strip() == message_id
+
+    @staticmethod
+    def _search_message_id(client: imaplib.IMAP4, message_id: str) -> Sequence[object]:
+        status, data = client.uid("SEARCH", "CHARSET", "UTF-8", "HEADER", "Message-ID", _quote(message_id[:255]))
+        ImapClient._require_ok(status, data, "SEARCH")
+        return data or ()
 
     @staticmethod
     def _contains_message_id(client: imaplib.IMAP4, message_id: str) -> bool:
-        status, data = client.uid("SEARCH", "CHARSET", "UTF-8", "HEADER", "Message-ID", _quote(message_id[:255]))
-        ImapClient._require_ok(status, data, "SEARCH")
-        return any(isinstance(item, bytes) and bool(item.strip()) for item in data or [])
+        return any(isinstance(item, bytes) and bool(item.strip()) for item in ImapClient._search_message_id(client, message_id))
 
     def store_sent_message(self, raw_message: bytes, *, message_id: str, sent_at: datetime) -> str:
         """Archive the accepted MIME, reconciling a provider copy or lost APPEND reply."""

@@ -879,9 +879,8 @@ For each Agent, the voice selector combines two families:
 This selector feeds a single durable value on the Agent: `tts:<id>` or
 `realtime:<id>:<encoded-voice-code>`. All other models are resolved from its LLM profile.
 
-For an Agent whose conversations use embedded Claude Agent, configure the **Transcription** model
-in its profile. Claude supports a TTS resource or a native OpenAI voice that supports speech synthesis.
-With a native selection, the OpenAI Speech API renders Claude's reply in the selected voice.
+The harness selected in the Agent record applies to Tasks and direct `@deep` sessions. The turn-based voice pipeline uses
+Pydantic AI. A realtime voice keeps its provider's native session.
 
 Matrix and Nextcloud Talk carry real-time calls. Telegram and WhatsApp carry
 their voice notes as incoming media, without thereby becoming call transports. A

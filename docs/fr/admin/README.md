@@ -905,10 +905,8 @@ Sur chaque agent, le sélecteur de voix réunit deux familles :
 Ce sélecteur alimente une seule valeur durable sur l’agent : `tts:<id>` ou
 `realtime:<id>:<code-voix-encodé>`. Les autres modèles sont tous résolus depuis son profil LLM.
 
-Pour un agent dont les conversations utilisent Claude Agent embarqué, configurez le modèle
-**Transcription** dans son profil. Claude accepte une ressource TTS ou une voix native OpenAI
-compatible avec la synthèse. Dans ce second cas, l’API Speech d’OpenAI prononce la réponse de
-Claude avec la voix choisie.
+Le choix du harnais dans la fiche agent s’applique aux tâches et aux sessions directes `@deep`. Le pipeline vocal par tours utilise
+Pydantic AI. La voix temps réel garde la session native de son fournisseur.
 
 Matrix et Nextcloud Talk transportent les appels temps réel. Telegram et WhatsApp transportent
 leurs notes vocales comme médias entrants, sans devenir pour autant des transports d’appel. Une

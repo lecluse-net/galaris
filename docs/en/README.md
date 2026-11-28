@@ -24,7 +24,7 @@
 |---|---|
 | Accept an invitation, find your team and open an agent profile | [Home and accounts](user/navigation.md), [teams](user/teams.md) |
 | Understand an inference limit and request credit | [Usage and renewals](user/usage.md#request-credit) |
-| Choose the harness for Chat and Tasks | [Embedded Claude Agent](components/claude-agent.md) |
+| Choose the harness for Tasks and Deep mode | [Embedded Claude Agent](components/claude-agent.md) |
 | Share a local MCP or a screenshot from your computer | [Windows/Linux client](user/desktop.md) |
 | Find a document mentioned in Chat and get access | [Document results](user/documents.md#find-deliverable) |
 | Answer an agent or understand a waiting Task | [Questions and resumption](user/tasks.md#reply-to-task) |

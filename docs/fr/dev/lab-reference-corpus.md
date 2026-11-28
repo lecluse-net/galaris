@@ -51,7 +51,10 @@ arrête les admissions, conserve les observations et n'autorise aucune conclusio
 Pour reprendre les seules évaluations manquantes avec les mêmes limites :
 `BENCHMARK_EVIDENCE_DIR=artifacts/operating-benchmark.<identifiant> make benchmark-operating-knowledge ARGS='--max-cost 5 --resume --run'`.
 
-## Comparaison des harnais embarqués
+## Comparer les harnais embarqués
+
+Les cas Chat vérifient le même moteur Pydantic AI sous les deux affectations. Les cas de tâche
+comparent les exécuteurs Pydantic AI et Claude Agent.
 
 Dans une instance isolée démarrée avec `APP_ENV=qualification`, créez deux agents de test avec les mêmes instructions,
 le même gestionnaire, les mêmes équipes, le même profil explicite et les mêmes droits effectifs.

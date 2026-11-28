@@ -547,9 +547,15 @@ progress remains visible if you send another request.
 
 In a private conversation, send `@deep` on its own to turn the mode on or off.
 You can also start a message with `@deep` to enable the mode and send your request
-directly to the harness. It uses its Deep session and the agent's personality
-and job description. The command is available in the composer menu. The header
-shows **Deep** only while the mode is enabled. Text arrives in the agent's bubble.
+directly to the selected harness. The harness receives the text as entered, with
+the optional activation prefix removed. If you use dictation, Chat transcribes the
+audio before sending. The command is available in the composer menu. The header
+shows **Deep** while the mode is enabled. If another tab changes the mode before you send,
+Chat updates the badge and keeps your draft, including a standalone `@deep` command.
+Check the displayed mode before sending again. To address the harness directly,
+send `@deep` followed by your request.
+Received fragments appear in the agent’s
+bubble even while the harness pauses.
 Deep replies keep their **Deep** badge right after **Details** when the mode is
 turned off. The bar shows recent actions. Expand it to see earlier actions and
 any available approvals. If an execution fails, the available reason
@@ -753,8 +759,9 @@ message replaces the listening bubble.
 
 The **Phone Calls** tab shows active or completed calls, their turns, interruptions, responses, LLM calls, and errors. A voice turn can also create a background Task; it then appears in the **Tasks** tab and continues after the call ends.
 
-When Claude Agent answers in a compatible OpenAI voice, the turn detail shows Claude's reply
-and the model calls that produced it.
+The voice selected in the Agent record determines the call mode. A realtime voice opens a native
+audio session with its provider. A speech synthesis resource uses Pydantic AI between transcription
+and synthesis.
 
 In a turn's detail in **Phone Calls**, agent managers with Task edit permission can
 **Force hangup** audio processing. Confirmation retains history; pending teardown
@@ -1171,7 +1178,7 @@ verification commands:
 All profiles share the URLs; the `model` field carries the complete selector.
 
 The **Claude Agent** harness is available in every Agent record. It uses the embedded SDK
-with the agent’s models, Skills and authorized tools across Chat, voice, Tasks and `@deep`.
+to execute Tasks with the agent’s models, Skills and authorized tools.
 See the [Claude Agent guide](../components/claude-agent.md).
 
 - [Writing and linking rich content](rich-content.md): editor, links, document images and history.

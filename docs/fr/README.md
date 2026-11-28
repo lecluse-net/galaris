@@ -24,7 +24,7 @@
 |---|---|
 | Accepter une invitation, trouver son équipe et ouvrir un profil | [Accueil et comptes](user/navigation.md), [équipes](user/teams.md) |
 | Comprendre un plafond atteint et demander du crédit | [Consommation et renouvellements](user/usage.md#request-credit) |
-| Choisir le harnais du Chat et des tâches | [Claude Agent embarqué](components/claude-agent.md) |
+| Choisir le harnais des tâches et du mode Deep | [Claude Agent embarqué](components/claude-agent.md) |
 | Partager un MCP local ou une capture depuis son poste | [Client Windows/Linux](user/desktop.md) |
 | Retrouver un document annoncé dans le Chat et obtenir l’accès | [Résultats documentaires](user/documents.md#find-deliverable) |
 | Répondre à un agent ou comprendre une tâche en attente | [Questions et reprises](user/tasks.md#reply-to-task) |

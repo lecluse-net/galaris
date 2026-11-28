@@ -33,7 +33,7 @@
               :disable="saving" @click="openRoleDialog(selectedRole)">
               <q-tooltip>{{ t('authorize.roles.edit') }}</q-tooltip>
             </q-btn>
-            <q-btn flat round color="negative" icon="delete" :aria-label="t('common.delete')"
+            <q-btn v-if="!isAdministratorRole" flat round color="negative" icon="delete" :aria-label="t('common.delete')"
               :disable="saving" @click="confirmDelete(selectedRole)">
               <q-tooltip>{{ t('common.delete') }}</q-tooltip>
             </q-btn>

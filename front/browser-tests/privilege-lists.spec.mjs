@@ -159,6 +159,44 @@ test('role readers see the complete catalogue with translated and custom categor
   }
 })
 
+test('role managers can delete a custom role while the administrator role is protected', async ({ page }) => {
+  const admin = { id: 1, code: 'admin', display_name: 'role.admin', privileges: [] }
+  const custom = { id: 2, code: 'synthetic-custom', display_name: 'Synthetic custom role', privileges: [] }
+  let roles = [admin, custom]
+  await page.route('**/api/authorize/roles', route => route.fulfill({ json: roles }))
+  await jsonRoute(page, '**/api/authorize/privilege-lists', [])
+  await jsonRoute(page, '**/api/authorize/privileges', [])
+  const deletions = []
+  await page.route(`**/api/authorize/roles/${custom.id}`, route => {
+    deletions.push(route.request().method())
+    roles = [admin]
+    return route.fulfill({ status: 204 })
+  })
+
+  await mount(page, 'core/user/pages/users.vue', {
+    route: '/users', shell: true, dark: false, privileges: ['MANAGE_ROLE'],
+  })
+  const adminButton = page.getByRole('button', { name: 'Administrator', exact: true })
+  const customButton = page.getByRole('button', { name: custom.display_name, exact: true })
+  const deleteButton = page.getByRole('button', { name: 'Delete', exact: true })
+  await expect(adminButton).toHaveAttribute('aria-pressed', 'true')
+  await expect(deleteButton).toHaveCount(0)
+
+  await customButton.click()
+  await deleteButton.click()
+  await page.getByRole('dialog').getByRole('button', { name: 'OK', exact: true }).press('Enter')
+  await expect(customButton).toHaveCount(0)
+  expect(deletions).toEqual(['DELETE'])
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mount(page, 'core/user/pages/users.vue', {
+    route: '/users', shell: true, dark: true, privileges: ['MANAGE_ROLE'],
+  })
+  await expect(adminButton).toHaveAttribute('aria-pressed', 'true')
+  await expect(deleteButton).toHaveCount(0)
+  await expect(customButton).toHaveCount(0)
+})
+
 test('role switches save for the originating role and recover from a failed write', async ({ page }) => {
   const privilege = { id: 17, code: 'SYNTHETIC_EDIT', display_name: 'Synthetic edit', privilege_list_id: null }
   const roles = [

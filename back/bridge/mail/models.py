@@ -68,6 +68,7 @@ class MailOutboundDelivery(Base):
     raw_message: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
     payload_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    mcp_recovery_binding: Mapped[str | None] = mapped_column(String(64))
     rfc_message_id: Mapped[str] = mapped_column(String(255), nullable=False)
     ai_disclosure_version: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="claimed")

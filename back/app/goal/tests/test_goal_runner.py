@@ -318,21 +318,22 @@ async def test_next_cycle_projection_respects_both_schedules_without_losing_due_
     )
     db.add(goal)
     await db.commit()
+    goal_id = goal.id
+    db.expunge(goal)
     expected = datetime(2026, 7, 20, 8, tzinfo=timezone.utc)
-    detail = await goal_service.get_detail(goal.id)
-    page = await goal_service.list_page(agent_id=agent.id)
     tree = await goal_service.list_tree(agent_ids=[agent.id])
+    detail = await goal_service.get_detail(goal_id)
+    page = await goal_service.list_page(agent_id=agent.id)
     assert detail is not None
     assert detail.next_cycle_at == expected
     assert page.items[0].next_cycle_at == expected
     assert tree.items[0].next_cycle_at == expected
     assert await runner.start_due_cycle() is False
-    await db.refresh(goal)
-    assert goal.next_cycle_at == due
+    assert await db.scalar(select(Goal.next_cycle_at).where(Goal.id == goal_id)) == due
 
     # Widening the global gate immediately reveals Saturday, without rewriting eligibility.
     global_config.schedule[0].weekdays.append(5)
-    refreshed = await goal_service.get_read(goal.id)
+    refreshed = await goal_service.get_read(goal_id)
     assert refreshed is not None
     assert refreshed.next_cycle_at == datetime(2026, 7, 18, 8, tzinfo=timezone.utc)
 
