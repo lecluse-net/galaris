@@ -878,8 +878,10 @@ Useful distinctions:
   **History** groups operations and their filters.
   **Preferences → Files** (`/params/files`) lets you select an agent, inspect traversals,
   start or cancel indexing, and retry repairs.
-- **Monitor → Failure journal** (`/incident`) supports diagnosis; **Preferences → Logs**
-  (`/params/logs`) configures retention and purges.
+- **Monitor → Failure journal** (`/incident`) supports diagnosis. With purge permission,
+  **Empty the error log** permanently deletes occurrences, their traces, and their patterns
+  after confirmation. **Preferences → Logs** (`/params/logs`) configures retention and also
+  offers this purge.
   An authorized agent can read this journal through **Galaris** with `incidents_list`
   filters and paginates errors, then `incident_get` opens one occurrence's trace.
   Activate the connection and delegate personal, team or all scope as needed.

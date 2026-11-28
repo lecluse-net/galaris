@@ -6,12 +6,20 @@
     >
       <template #actions>
         <q-btn
-          outline
           color="primary"
           icon="refresh"
           :label="t('incidents.refresh')"
           :loading="loading"
           @click="refresh"
+        />
+        <q-btn
+          v-if="canPurge"
+          no-caps
+          color="negative"
+          icon="delete_sweep"
+          :label="t('params.logs.incidents.button')"
+          :loading="purging"
+          @click="confirmPurge"
         />
       </template>
     </PageHeader>
@@ -326,7 +334,7 @@ import { sessionGeneration } from '@/core/api'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useQuasar, type QTableColumn, type QTableProps } from 'quasar'
-import { PageHeader, formatFileSize } from '@/core/util'
+import { PageHeader, formatFileSize, showConfirmationDialog } from '@/core/util'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import {
   incidentService,
@@ -346,6 +354,7 @@ const router = useRouter()
 const privilegeStore = usePrivilegeStore()
 const canAccess = computed(() => privilegeStore.hasPrivilege(privileges.INCIDENT_ACCESS) || privilegeStore.hasPrivilege(privileges.INCIDENT_EDIT))
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.INCIDENT_EDIT))
+const canPurge = computed(() => canAccess.value && privilegeStore.hasPrivilege(privileges.INCIDENT_PURGE))
 const rowsPerPageOptions = [10, 20, 50, 100, 500]
 const tab = ref<'incidents' | 'patterns'>('incidents')
 const loading = ref(false)
@@ -366,6 +375,7 @@ const selectedIncident = ref<FailureIncidentDetail | null>(null)
 const patternOpen = ref(false)
 const patternForm = ref<FailurePattern | null>(null)
 const saving = ref(false)
+const purging = ref(false)
 let listVersion = 0
 let detailVersion = 0
 
@@ -414,6 +424,44 @@ watch(tab, value => void (value === 'incidents' ? loadIncidents() : loadPatterns
 
 function refresh(): void {
   void (tab.value === 'incidents' ? loadIncidents() : loadPatterns())
+}
+
+function confirmPurge(): void {
+  if (!canPurge.value || purging.value) return
+  const session = sessionGeneration()
+  const route = router.currentRoute.value
+  showConfirmationDialog({
+    title: t('params.logs.incidents.confirmTitle'),
+    message: t('params.logs.incidents.confirmMessage'),
+    cancel: true,
+    ok: { label: t('params.logs.confirm'), color: 'negative', noCaps: true },
+  }).onOk(async () => {
+    if (!canPurge.value || purging.value || session !== sessionGeneration() || route !== router.currentRoute.value) return
+    purging.value = true
+    try {
+      await incidentService.purge()
+      if (session !== sessionGeneration()) return
+      $q.notify({ type: 'positive', message: t('params.logs.incidents.success') })
+      if (route !== router.currentRoute.value || !canAccess.value) return
+
+      detailVersion++
+      selectedIncident.value = null
+      detailOpen.value = false
+      patternOpen.value = false
+      patternForm.value = null
+      incidents.value = []
+      patterns.value = []
+      incidentPagination.value = { ...incidentPagination.value, page: 1, rowsNumber: 0 }
+      patternPagination.value = { ...patternPagination.value, page: 1, rowsNumber: 0 }
+      refresh()
+    } catch {
+      if (session === sessionGeneration()) {
+        $q.notify({ type: 'negative', message: t('params.logs.incidents.error') })
+      }
+    } finally {
+      purging.value = false
+    }
+  })
 }
 
 function reloadIncidents(): void {
@@ -491,6 +539,7 @@ function openIncidentFromRow(_event: Event, row: FailureIncident): void {
 }
 
 async function openIncident(row: FailureIncident): Promise<void> {
+  if (purging.value) return
   const version = ++detailVersion
   const session = sessionGeneration()
   const current = () => version === detailVersion && session === sessionGeneration() && canAccess.value
@@ -514,6 +563,7 @@ function editPatternFromRow(_event: Event, row: FailurePattern): void {
 }
 
 function editPattern(row: FailurePattern): void {
+  if (purging.value) return
   patternForm.value = { ...row }
   patternOpen.value = true
 }

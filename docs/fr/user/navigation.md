@@ -956,8 +956,10 @@ Quelques distinctions utiles :
   **Historique** regroupe les opérations et leurs filtres.
   **Préférences → Fichiers** (`/params/files`) permet de choisir un agent, consulter ses
   parcours, lancer une indexation, l'annuler ou relancer les réparations.
-- **Superviser → Journal des échecs** (`/incident`) sert au diagnostic ;
-  **Préférences → Journaux** (`/params/logs`) configure la conservation et les purges.
+- **Superviser → Journal des échecs** (`/incident`) sert au diagnostic. Avec le droit de purge,
+  **Vider le journal des erreurs** supprime définitivement les occurrences, leurs traces et leurs
+  motifs après confirmation. **Préférences → Journaux** (`/params/logs`) configure la conservation
+  et propose aussi cette purge.
   Un agent autorisé peut consulter ce journal via **Galaris** avec `incidents_list`
   filtre et pagine les erreurs, puis `incident_get` ouvre la trace d'une occurrence.
   Activez la connexion et déléguez le périmètre personnel, équipe ou tous selon le besoin.

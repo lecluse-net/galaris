@@ -385,7 +385,7 @@ async def elevenlabs_voices():
 
 @app.post("/api/__test/seed")
 async def seed(mode: str = "normal", mfa: bool = False, llm_configured: bool = True):
-    if mode not in {"normal", "tools", "error", "task", "task-tools", "call-recovery", "conversation-control", "load-dialogue", "process-human", "document-authorization", "first-mission", "missing-terminal", "interruptible", "mail", "mail-common", "mail-inbound", "file-catalogue", "personal-skills", "lab-repeatability", "contact-authorization", *EMBEDDED_CONVERSATION_MODES}:
+    if mode not in {"normal", "tools", "error", "task", "task-tools", "call-recovery", "conversation-control", "load-dialogue", "process-human", "document-authorization", "first-mission", "missing-terminal", "interruptible", "mail", "mail-common", "mail-inbound", "file-catalogue", "personal-skills", "lab-repeatability", "contact-authorization", "incident-purge", *EMBEDDED_CONVERSATION_MODES}:
         raise HTTPException(400, "Unknown scenario")
     suffix = uuid4().hex[:12]
     async with get_db_session() as db:
@@ -445,6 +445,19 @@ async def seed(mode: str = "normal", mfa: bool = False, llm_configured: bool = T
             rooms.append(str(room.id))
         fixture = {"email": owner.email, "password": "Browser-test-password-42!", "rooms": rooms,
                    "agent_id": agent.id}
+        if mode == "incident-purge":
+            from app.incident import FailureEvent, record_failure
+
+            message = f"Synthetic failure for journal purge {suffix}"
+            incident = await record_failure(db, FailureEvent(
+                idempotency_key=f"e2e:incident-purge:{suffix}",
+                kind="tool",
+                error_type="SyntheticToolError",
+                error_message=message,
+                agent_id=agent.id,
+            ))
+            fixture.update(incident_id=str(incident.id), pattern_id=str(incident.pattern_id), incident_message=message)
+            await db.commit()
         if mode in EMBEDDED_CONVERSATION_MODES:
             from app.llm import LLM, LlmProfile
 

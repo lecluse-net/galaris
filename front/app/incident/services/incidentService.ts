@@ -105,6 +105,9 @@ export type FailurePatternUpdate = Partial<Pick<
 >>
 
 export const incidentService = {
+  purge(): Promise<AxiosResponse<void>> {
+    return api.delete('/incidents/cleanup')
+  },
   listIncidents(params: IncidentFilters): Promise<AxiosResponse<Page<FailureIncident>>> {
     return api.get('/incidents', { params })
   },

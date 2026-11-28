@@ -24237,7 +24237,6 @@
       },
       {
         "files": [
-          "front/app/incident/logCleanup.ts",
           "front/app/incident/pages/index.vue",
           "front/app/incident/services/incidentService.ts"
         ],
