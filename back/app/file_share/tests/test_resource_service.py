@@ -68,11 +68,16 @@ async def test_uri_file_operations_share_one_console_contract(
 ) -> None:
     ctx = ResourceContext(agent_id=1, runtime="internal", console_resource=object())
 
-    written = await resource_service.resource_write_text(
+    written = await resource_service.resource_create(
         ctx,
         "console://notes/source.md",
-        "Alpha and Beta",
+        b"Alpha and Beta",
+        name="redundant-name.md",
+        document_format="text",
     )
+    assert not resource_console.resolve_path("notes/redundant-name.md", create_parent=False).exists()
+    with pytest.raises(FileExistsError):
+        await resource_service.resource_create(ctx, written.uri, b"Other content", name="ignored.md")
     copied = await resource_service.resource_copy(
         ctx,
         written.uri,
@@ -115,6 +120,49 @@ async def test_uri_file_operations_share_one_console_contract(
     assert not resource_console.resolve_path(
         "archive/final.md", create_parent=False
     ).exists()
+
+
+@pytest.mark.asyncio
+async def test_mcp_file_create_ignores_unneeded_name_and_format_before_validation(resource_console, monkeypatch):
+    from fastmcp import Client, FastMCP
+
+    from app import agent
+    from app.file_share import mcp
+    from app.services import mcp_authorization, mcp_loader
+    from app.services.contracts import EXECUTION_META_KEY
+    from app.services.execution_evidence import ExecutionEvidenceMiddleware
+
+    definition = mcp.create_file.__galaris_mcp_tool__
+    context = mcp_loader.McpToolContext(agent_id=1, runtime="internal")
+    authorize_native = AsyncMock(return_value=None)
+    monkeypatch.setattr(agent, "effective_capabilities", AsyncMock(return_value=frozenset({"execute"})))
+    monkeypatch.setattr(mcp_loader, "list_enabled_native_mcp_definitions", AsyncMock(return_value=(definition,)))
+    monkeypatch.setattr(mcp_authorization, "authorize_native_call", authorize_native)
+    monkeypatch.setattr(mcp, "_resource_context", AsyncMock(return_value=ResourceContext(1, "internal")))
+    monkeypatch.setattr("core.failure_journal.record_failure_event", AsyncMock())
+    server = FastMCP("file-create-arguments")
+    server.add_middleware(ExecutionEvidenceMiddleware({definition.name}))
+    server.add_tool(mcp_loader._native_tool_template(definition).bind(context))
+
+    async with Client(server) as client:
+        path = "console://test/report.md"
+        invalid = await client.call_tool(definition.name, {
+            "path": path, "content": "invalid base64", "encoding": "base64",
+        }, raise_on_error=False)
+        assert invalid.is_error and invalid.meta[EXECUTION_META_KEY]["arguments_rejected"]
+        authorize_native.assert_not_awaited()
+        result = await client.call_tool(definition.name, {
+            "path": path, "content": "Synthetic report",
+            "name": {"irrelevant": "different-file.md"}, "document_format": ["irrelevant"],
+        })
+        assert not result.is_error
+        assert json.loads(result.content[0].text)["uri"] == path
+        duplicate = await client.call_tool(definition.name, {"path": path, "content": "Other content"}, raise_on_error=False)
+        assert duplicate.is_error and duplicate.meta[EXECUTION_META_KEY]["outcome"] == "rejected"
+
+    authorized_arguments = authorize_native.await_args_list[0].args[2]
+    assert authorized_arguments["name"] == "" and authorized_arguments["document_format"] is None
+    assert resource_console.resolve_path("test/report.md", create_parent=False).read_text() == "Synthetic report"
 
 
 @pytest.mark.asyncio

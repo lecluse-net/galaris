@@ -13,7 +13,7 @@ import tempfile
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 from urllib.parse import quote, unquote, urlsplit
 from uuid import UUID
 
@@ -83,6 +83,15 @@ _SEARCH_SCAN_LIMIT = 500
 
 class IncompleteResourceContent(ResourceValidationError):
     """A compacted history reference was supplied in place of content."""
+
+
+class ResourceCreateConflict(FileExistsError):
+    """A creation target already existed before the upload was attempted."""
+
+
+class _NativeCreationOptions(TypedDict, total=False):
+    operation_id: UUID
+    runtime: str
 
 
 def require_complete_content(content: str | bytes) -> None:
@@ -1549,29 +1558,45 @@ async def resource_create(
     name: str = "",
     document_format: str | None = None,
     max_bytes: int = _FILE_WRITE_LIMIT,
+    operation_id: UUID | None = None,
 ) -> ResourceMutation:
     """Create a new resource and return the provider's complete canonical URI."""
     require_complete_content(content)
     return await _create_complete_resource(ctx, path, content, name=name,
-        document_format=document_format, max_bytes=max_bytes)
+        document_format=document_format, max_bytes=max_bytes, operation_id=operation_id)
+
+
+async def recover_native_file_creation(ctx: ResourceContext, operation_id: UUID) -> ResourceMutation | None:
+    if ctx.task_id is None:
+        return None
+    from app.document.facade import recover_document_file_creation
+
+    receipt = await recover_document_file_creation(ctx.agent_id, ctx.task_id, operation_id)
+    return ResourceMutation.model_validate(receipt) if receipt is not None else None
 
 
 async def _create_complete_resource(
     ctx: ResourceContext, path: object, content: bytes = b"", *, name: str = "",
     document_format: str | None = None,
     max_bytes: int = _FILE_WRITE_LIMIT,
+    operation_id: UUID | None = None,
 ) -> ResourceMutation:
     """Create from complete bytes; callers validate model-authored content separately."""
     limit = min(max(0, max_bytes), 100_000_000)
     if len(content) > limit:
         raise ValueError(f"File content exceeds {limit} bytes.")
     reference = await resolve_native_alias(ctx, parse_resource_uri(path, allow_empty=True))
-    if document_format is not None and (reference.scheme != "document" or reference.locator):
-        raise ValueError("document_format is only accepted when creating at document://.")
+    creation_options: _NativeCreationOptions = {}
+    if operation_id is not None and not reference.locator:
+        creation_options["operation_id"] = operation_id
+    if reference.scheme != "document" or reference.locator:
+        document_format = None
     if document_format in {"data", "dataset"} and (provider := native_provider("data")):
-        return await provider.create(ctx, parse_resource_uri("data://", allow_empty=True), content, name=name)
+        return await provider.create(ctx, parse_resource_uri("data://", allow_empty=True), content,
+                                     name=name, **creation_options)
     if provider := _resource_provider(reference):
-        return await provider.create(ctx, reference, content, name=name)
+        return await provider.create(ctx, reference, content, name=name,
+                                     **(creation_options if reference.scheme == "data" else {}))
     clean_name = name.strip()
     if reference.scheme == "file":
         from io import BytesIO
@@ -1626,6 +1651,8 @@ async def _create_complete_resource(
             raise ValueError("Text-based document formats require UTF-8 content") from exc
         from app.document import create_document_file_resource
 
+        if creation_options:
+            creation_options["runtime"] = ctx.runtime
         data = await create_document_file_resource(
             agent_id=ctx.agent_id,
             task_id=ctx.task_id,
@@ -1633,6 +1660,7 @@ async def _create_complete_resource(
             content=text,
             document_format=document_format or "text",
             binary_content=content if binary_format else None,
+            **creation_options,
         )
         return ResourceMutation(
             uri=_uri("document", str(data["id"])),
@@ -1651,10 +1679,6 @@ async def _create_complete_resource(
                 part for part in (reference.decoded_locator.rstrip("/"), clean_name) if part
             )
             reference = parse_resource_uri(_uri("galaris", locator))
-        elif clean_name:
-            raise ResourceUriError(
-                "name is only accepted when path identifies a collection."
-            )
         from .galaris_provider import galaris_resource_create
 
         return await galaris_resource_create(ctx, reference, content)
@@ -1669,10 +1693,6 @@ async def _create_complete_resource(
             part for part in (reference.decoded_locator.rstrip("/"), clean_name) if part
         )
         reference = parse_resource_uri(_uri(reference.scheme, locator))
-    elif clean_name:
-        raise ResourceUriError(
-            "name is only accepted when path identifies a collection or document://."
-        )
 
     if reference.scheme == "console":
         transport, destination_filename = await _console_reference(ctx, reference)
@@ -1681,7 +1701,7 @@ async def _create_complete_resource(
         except FileNotFoundError:
             pass
         else:
-            raise FileExistsError(str(reference))
+            raise ResourceCreateConflict(str(reference))
         destination_transport = cast(FileTransport, transport)
         destination_target = ""
         service = ""
@@ -1703,7 +1723,7 @@ async def _create_complete_resource(
             except FileNotFoundError:
                 pass
             else:
-                raise FileExistsError(str(reference))
+                raise ResourceCreateConflict(str(reference))
         destination_filename = destination.filename
         destination_target = destination.target
 

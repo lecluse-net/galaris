@@ -4,27 +4,33 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from importlib.metadata import version
 import json
 import os
 from pathlib import Path
 import platform
+import signal
 import socket
+import sys
 from time import monotonic
-from typing import Any, AsyncGenerator, AsyncIterator, Literal
+from typing import TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator, Literal, cast
 from uuid import UUID, uuid4
 
 import claude_agent_sdk
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from loguru import logger
 from sqlalchemy import select
 from starlette.types import ASGIApp
 import uvicorn
 
 from scripts.benchmark_embedded_harnesses import poll
+
+if TYPE_CHECKING:
+    from loguru import Message as LogMessage
 
 ACTIVE_INPUTS = ("SYNTHETIC-FROZEN-A", "SYNTHETIC-FROZEN-B")
 AFTER_ROLLBACK = "SYNTHETIC-ROLLBACK-CHAT"
@@ -41,6 +47,15 @@ TOOL_TASK_INPUTS = {driver: f"SYNTHETIC-TOOL-MISSION-{driver}-INPUT" for driver 
 REVIEW_TASK_INPUTS = {decision: {driver: f"SYNTHETIC-TASK-{decision}-{driver}-INPUT"
                                for driver in ("internal", "claude_embedded")} for decision in ("approved", "denied")}
 ANSWER = "Synthetic embedded harness image verified."
+DEEP_LITERAL = "/help"
+DEEP_REPLY = "Synthetic recovered Deep reply."
+DEEP_FOLLOWUP = "SYNTHETIC-DEEP-FOLLOWUP"
+LATE_OVERLOAD = "SYNTHETIC-LATE-OVERLOAD"
+LOAD_CANCEL = "SYNTHETIC-LOAD-DEEP-CANCEL-INPUT"
+CRASH_STREAM = "SYNTHETIC-DEEP-STREAM-DURING-CRASH"
+CRASH_TASK = "SYNTHETIC-TASK-DOCUMENT-DURING-CRASH"
+CRASH_DOCUMENT = "Synthetic document before worker crash"
+CRASH_CONTENT = "<p>Synthetic inventory: 42 items.</p>"
 TASK_ACKNOWLEDGEMENT = "The qualification task was submitted."
 TASK_DECLINED = "The qualification task was declined."
 
@@ -50,6 +65,13 @@ class Receipt:
     prompt_marker: str
     identifier: str
     purpose: str | None = None
+    started: float = field(default_factory=monotonic)
+
+
+@dataclass(slots=True)
+class BlockedStream:
+    ready: asyncio.Event = field(default_factory=asyncio.Event)
+    disconnected: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +85,7 @@ class ManagedRun:
 async def server(app: ASGIApp, port: int = 0, *, lifespan: Literal["on", "off"] = "off",
                  bind: str = "127.0.0.1") -> AsyncGenerator[str]:
     with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind((bind, port))
         address = f"http://127.0.0.1:{listener.getsockname()[1]}"
         config = uvicorn.Config(app, lifespan=lifespan, log_level="warning", access_log=False)
@@ -82,6 +105,7 @@ async def server(app: ASGIApp, port: int = 0, *, lifespan: Literal["on", "off"] 
 
 
 def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: frozenset[str],
+                 blocked_streams: dict[str, BlockedStream],
                  managed_runs: dict[str, ManagedRun], *, real_managed: bool) -> FastAPI:
     provider = FastAPI()
     linked_inputs = frozenset(LINKED_TASK_INPUTS.values())
@@ -109,12 +133,37 @@ def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: f
             matches = [marker for marker in linked_inputs if marker in prompt]
         if not matches:
             matches = [marker for marker in (*INPUTS, *load_inputs, *direct_managed_inputs) if marker in prompt]
+        if not matches:
+            if DEEP_FOLLOWUP in prompt:
+                assert any(message["role"] == "user" and DEEP_FOLLOWUP in json.dumps(message["content"])
+                           for message in body["messages"])
+                matches = [DEEP_FOLLOWUP]
+            else:
+                matches = [marker for marker in (DEEP_LITERAL, LATE_OVERLOAD, CRASH_STREAM, CRASH_TASK) if marker in prompt]
         if len(matches) != 1 or (not real_managed and not body.get("stream")):
             raise ValueError(f"Unexpected provider request: markers={matches}, streaming={body.get('stream')}")
         marker = matches[0]
         purpose = None
         delta: dict[str, Any] = {"role": "assistant", "content": ANSWER}
+        if marker == DEEP_LITERAL:
+            delta["content"] = DEEP_REPLY
         finish_reason = "stop"
+        if marker == CRASH_TASK:
+            if any(item.prompt_marker == CRASH_TASK for item in receipts):
+                from app.document import Document
+                from core.database import get_db_session
+
+                async with get_db_session() as db:
+                    [document_id] = (await db.scalars(select(Document.id).where(Document.title == CRASH_DOCUMENT))).all()
+                assert f"document://{document_id}" in prompt, "The replacement must receive the original document URI"
+            else:
+                [name] = [tool["function"]["name"] for tool in body["tools"]
+                          if tool["function"]["name"].endswith("__file_create")]
+                delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": "call_synthetic_crash",
+                         "type": "function", "function": {"name": name, "arguments": json.dumps({
+                             "path": "document://", "name": CRASH_DOCUMENT, "content": CRASH_CONTENT,
+                         })}}]}
+                finish_reason = "tool_calls"
         if marker in linked_inputs or marker in agent_tool_inputs:
             functions: dict[str, dict[str, Any]] = {tool["function"]["name"]: tool["function"] for tool in body.get("tools", [])}
             objective_tool = next((name for name, tool in functions.items()
@@ -171,7 +220,7 @@ def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: f
             if receipt.prompt_marker in ACTIVE_INPUTS:
                 await release.wait()
             if receipt.prompt_marker in load_inputs:
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(0.75)
             for chunk_delta, reason in ((delta, None), ({}, finish_reason)):
                 chunk: dict[str, object] = {
                     "id": receipt.identifier, "object": "chat.completion.chunk", "created": 1, "model": body["model"],
@@ -180,6 +229,15 @@ def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: f
                 if reason:
                     chunk["usage"] = usage
                 yield f"data: {json.dumps(chunk)}\n\n"
+                if blocked := blocked_streams.get(receipt.prompt_marker):
+                    blocked.ready.set()
+                    try:
+                        await asyncio.Future()
+                    finally:
+                        blocked.disconnected.set()
+                if receipt.prompt_marker == LATE_OVERLOAD:
+                    yield 'data: {"error":{"code":529,"message":"Synthetic private detail"}}\n\n'
+                    return
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(stream(), media_type="text/event-stream", headers=headers)
@@ -257,7 +315,7 @@ async def seed(model_url: str) -> tuple[int, int, str]:
     from app.services import ServiceModel
     from core.authorize import Assignment, Role
     from core.database import get_db_session
-    from core.params import params_service
+    from core.params import Params, params_service
     from core.user.auth_service import create_access_token_for_user
     from core.user.models import User
 
@@ -265,6 +323,8 @@ async def seed(model_url: str) -> tuple[int, int, str]:
         if await db.scalar(select(User.id).limit(1)) is not None:
             raise RuntimeError("The image qualification requires an empty disposable database")
         await params_service.load_params()
+        # This provider fixture only serves the interactive execution paths.
+        assert await params_service.set(Params.DREAM_ENABLED, "false")
         owner = User(email="embedded-image@example.test", hashed_password="unused")
         provider = LLMProvider(name="Embedded image fixture", base_url=f"{model_url}/v1",
                                provider_type="openai_compatible", is_active=True, max_concurrent_calls=4)
@@ -337,14 +397,13 @@ async def seed_comparison_agents(owner_agent: int, url: str, *, real_managed: bo
 
 
 async def exercise(origin: str, agent: int, model: int, token: str, receipts: list[Receipt],
-                   release: asyncio.Event, load: dict[str, tuple[str, ...]], comparison_agents: dict[str, int],
+                   release: asyncio.Event, comparison_agents: dict[str, int],
                    managed_runs: dict[str, ManagedRun], *, real_managed: bool,
-                   ) -> tuple[list[dict[str, str]], dict[str, dict[str, float | int]], dict[str, str], dict[str, dict[str, str]]]:
+                   ) -> tuple[list[dict[str, str]], dict[str, str], dict[str, dict[str, str]]]:
     from app.connection import Connection
     from app.connection.connection_service import set_connection_function_state
     from app.connection.models import ConnectionFunctionState
     from app.conversation import ConversationRoundAttempt, ConversationTaskLink
-    from app.llm.embedded_runtime import EmbeddedRoundInference
     from app.services import ServiceModel
     from app.services.authorization_models import ActionAuthorization
     from app.task import Task
@@ -419,28 +478,10 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
             return task_id
 
         task = await submit_task(TASK_INPUT, agent)
-        expected = [*zip(ACTIVE_INPUTS, old, ("claude_embedded", "claude_embedded"), strict=True),
+        expected = [*zip(ACTIVE_INPUTS, old, ("internal", "internal"), strict=True),
                     (AFTER_ROLLBACK, new, "internal"), (TASK_INPUT, task, "claude_embedded")]
-        # Finish the reassignment cohort before running independent bursts.
         internal_agent = comparison_agents["internal"]
         owners = {INTERNAL_CHAT_INPUT: internal_agent, INTERNAL_TASK_INPUT: internal_agent}
-        burst_results: dict[str, dict[str, Any]] = {}
-        burst_metrics: dict[str, dict[str, float | int]] = {}
-        if load:
-            await asyncio.gather(
-                *(terminal(f"/api/conversations/rounds/{identifier}", "SUCCEEDED") for identifier in (*old, new)),
-                terminal(f"/api/tasks/{task}", "SUCCESS"),
-            )
-        for driver, markers in load.items():
-            selected_agent = agent if driver == "claude_embedded" else internal_agent
-            started = monotonic()
-            rounds = await asyncio.gather(*(submit(marker, selected_agent) for marker in markers))
-            rows = await asyncio.gather(*(terminal(f"/api/conversations/rounds/{identifier}", "SUCCEEDED")
-                                          for identifier in rounds))
-            burst_results.update(zip(rounds, rows, strict=True))
-            burst_metrics[driver] = {"rounds": len(rounds), "wall_seconds": round(monotonic() - started, 3)}
-            expected.extend((marker, identifier, driver) for marker, identifier in zip(markers, rounds, strict=True))
-            owners.update((marker, selected_agent) for marker in markers)
         managed_tasks: dict[str, str] = {}
         journal: list[dict[str, str]] = []
         expected.extend(((INTERNAL_CHAT_INPUT, await submit(INTERNAL_CHAT_INPUT, internal_agent), "internal"),
@@ -469,7 +510,7 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
             agent_id = owners.get(marker, agent)
             is_task = marker in (TASK_INPUT, INTERNAL_TASK_INPUT)
             path = f"/api/tasks/{identifier}" if is_task else f"/api/conversations/rounds/{identifier}"
-            row = burst_results.get(identifier) or await terminal(path, "SUCCESS" if is_task else "SUCCEEDED")
+            row = await terminal(path, "SUCCESS" if is_task else "SUCCEEDED")
             execution: dict[str, Any] = row["execution_result"]
             metadata: dict[str, Any] = execution["metadata"]
             assert metadata["driver_code"] == driver and metadata["agent_id"] == agent_id
@@ -488,27 +529,8 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
                 assert call["task_attempt_id"] == metadata["attempt_id"] and call["task_attempt_id"]
             if driver == "internal":
                 assert call["correlation_ref"] is None
-            elif is_task:
-                assert call["correlation_ref"] == f"task:{identifier}:attempt:{metadata['attempt_id']}"
             else:
-                prefix = f"round:{identifier}:attempt:"
-                assert str(call["correlation_ref"]).startswith(prefix)
-                round_id = UUID(identifier)
-                attempt_id = UUID(str(call["correlation_ref"]).removeprefix(prefix))
-                async with get_db_session() as db:
-                    attempt = await db.get(ConversationRoundAttempt, attempt_id)
-                    assert attempt is not None and attempt.inference_admission is not None
-                    request_limit = attempt.inference_admission.get("request_limit")
-                    assert type(request_limit) is int and request_limit > 0
-                stale = EmbeddedRoundInference(
-                    round_id=round_id, attempt_id=attempt_id, run_id=round_id, agent_id=agent_id,
-                    model_id=model, model_code="embedded-image-model", driver_code=driver,
-                    request_limit=request_limit,
-                ).credential()
-                rejected = await client.post("/api/llm/anthropic/v1/messages", headers={"x-api-key": stale},
-                    json={"model": "embedded-image-model", "max_tokens": 16,
-                          "messages": [{"role": "user", "content": marker}]})
-                assert rejected.status_code == 403, "A completed turn's credential must be rejected"
+                assert is_task and call["correlation_ref"] == f"task:{identifier}:attempt:{metadata['attempt_id']}"
             assert [item.identifier for item in receipts if item.prompt_marker == marker] == [call["upstream_request_id"]]
             journal.append({"marker": marker, "driver": driver, "operation": identifier, "call": call["id"],
                             "purpose": call["purpose"], "upstream_request_id": call["upstream_request_id"]})
@@ -573,19 +595,17 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
             round_id = await submit(marker, agent_id, text=question)
             authorization_id = await answer_task_request(round_id, marker, allow=launch == "approved") if reviewed else None
             round_row = await terminal(f"/api/conversations/rounds/{round_id}", "SUCCEEDED")
-            chat_driver = "claude_embedded" if driver == "claude_embedded" else "internal"
+            chat_driver = "internal"
             round_metadata = round_row["execution_result"]["metadata"]
             assert round_metadata["driver_code"] == chat_driver
             round_calls = await request("GET", "/api/llm-calls", params={"conversation_round_id": round_id})
             conversation_calls = [call for call in round_calls if call["purpose"] == "conversation.text"]
-            expected_conversation_calls = 0 if directive else 3 if reviewed and chat_driver == "claude_embedded" else 2
+            expected_conversation_calls = 0 if directive else 2
             assert len(conversation_calls) == expected_conversation_calls, (launch, driver, len(conversation_calls))
             call_owners: list[tuple[dict[str, Any], str, str | None]] = []
             for chat_call in conversation_calls:
                 assert chat_call["agent_run_id"] == chat_call["conversation_round_id"] == round_id
                 assert chat_call["task_id"] is None and chat_call["task_attempt_id"] is None
-                if chat_driver == "claude_embedded":
-                    assert str(chat_call["correlation_ref"]).startswith(f"round:{round_id}:attempt:")
                 call_owners.append((chat_call, round_id, chat_driver))
             case_key = driver if directive else f"{launch}:{driver}"
             if authorization_id is not None:
@@ -598,9 +618,6 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
                         .where(ConversationRoundAttempt.round_id == UUID(round_id))
                         .order_by(ConversationRoundAttempt.attempt_number))).all())
                     assert [attempt.status for attempt in attempts] == ["WAITING_APPROVAL", "SUCCESS"]
-                    if chat_driver == "claude_embedded":
-                        assert {call["correlation_ref"] for call in conversation_calls} == {
-                            f"round:{round_id}:attempt:{attempt.id}" for attempt in attempts}
             if launch == "denied":
                 assert round_row["response_text"] == TASK_DECLINED and len(round_calls) == expected_conversation_calls
                 async with get_db_session() as db:
@@ -628,7 +645,7 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
                 assert task_id in json.dumps(task_receipt)
             task_row = await terminal(f"/api/tasks/{task_id}", "SUCCESS")
 
-            async def delivered() -> str | None:
+            async def delivered(link_id: UUID = link_id, driver: str = driver) -> str | None:
                 async with get_db_session() as db:
                     link = await db.get(ConversationTaskLink, link_id)
                     assert link is not None and link.notification_state != "UNKNOWN", (driver, link_id)
@@ -680,10 +697,529 @@ async def exercise(origin: str, agent: int, model: int, token: str, receipts: li
         assert len(managed_runs) == (0 if real_managed else 3 * len(MANAGED_PROVIDERS))
         assert len(receipts) == len(journal) == len({item["call"] for item in journal})
         assert {item["upstream_request_id"] for item in journal} == {receipt.identifier for receipt in receipts}
-        return journal, burst_metrics, managed_tasks, linked
+        return journal, managed_tasks, linked
 
 
-async def main() -> None:
+async def submit_claude_task(client: httpx.AsyncClient, agent: int, marker: str) -> UUID:
+    created = await client.post("/api/tasks", json={
+        "agent_id": agent, "label": marker, "objective": f"<p>{marker}</p>",
+        "forced_route": "EXEC", "forced_effort": "standard",
+    })
+    created.raise_for_status()
+    return UUID(created.json()["id"])
+
+
+async def wait_for_claude_task(
+    client: httpx.AsyncClient, task_id: UUID, agent: int, *, timeout: float,
+) -> dict[str, Any]:
+    async def completed() -> dict[str, Any] | None:
+        response = await client.get(f"/api/tasks/{task_id}")
+        response.raise_for_status()
+        row = response.json()
+        if row["status"] in ("CREATE", "DISPATCH", "PLAN", "EXEC"):
+            return None
+        assert row["status"] == "SUCCESS", (row["status"], row.get("last_error"), row.get("execution_result"))
+        result = row["execution_result"]
+        assert result["result"] == ANSWER
+        assert result["metadata"]["driver_code"] == "claude_embedded" and result["metadata"]["agent_id"] == agent
+        return result
+
+    return await poll(completed, timeout=timeout)
+
+
+async def qualified_task_calls(
+    task_id: UUID, model: int, agent: int, receipts: list[Receipt], *, run_id: UUID, expected_attempts: list[UUID],
+) -> list[dict[str, str]]:
+    from app.llm.models import LLMCall
+    from core.database import get_db_session
+
+    async with get_db_session() as db:
+        calls = (await db.scalars(select(LLMCall).where(LLMCall.task_id == task_id))).all()
+    by_receipt = {call.upstream_request_id: call for call in calls}
+    assert len(calls) == len(by_receipt) == len(receipts) == len(expected_attempts)
+    rows: list[dict[str, str]] = []
+    for receipt, attempt in zip(receipts, expected_attempts, strict=True):
+        call = by_receipt[receipt.identifier]
+        assert call.status == "completed" and call.total_tokens == 16
+        assert call.llm_id == model and call.agent_id == agent and call.purpose == "agent.exec"
+        assert call.agent_run_id == run_id
+        assert call.task_attempt_id == attempt and call.correlation_ref == f"task:{task_id}:attempt:{attempt}"
+        rows.append({"marker": receipt.prompt_marker, "driver": "claude_embedded", "operation": str(task_id),
+                     "call": str(call.id), "purpose": str(call.purpose), "upstream_request_id": receipt.identifier})
+    return rows
+
+
+async def exercise_smoke(origin: str, agent: int, model: int, token: str, receipts: list[Receipt]) -> list[dict[str, str]]:
+    async with httpx.AsyncClient(base_url=origin, timeout=15, trust_env=False, headers={
+        "Authorization": f"Bearer {token}", "X-Editorial-Profile-Version": "1",
+    }) as client:
+        task_id = await submit_claude_task(client, agent, TASK_INPUT)
+        result = await wait_for_claude_task(client, task_id, agent, timeout=35)
+    [receipt] = receipts
+    assert receipt.prompt_marker == TASK_INPUT
+    return await qualified_task_calls(task_id, model, agent, receipts, run_id=UUID(result["metadata"]["run_id"]),
+                                      expected_attempts=[UUID(result["metadata"]["attempt_id"])])
+
+
+@asynccontextmanager
+async def recovery_backend(*, crash: Literal["deep", "task"] | None = None) -> AsyncGenerator[asyncio.subprocess.Process]:
+    from core import settings
+
+    worker = await asyncio.create_subprocess_exec(
+        sys.executable, str(Path(__file__).resolve()), f"--recovery-{crash or 'restart'}",
+        # The single crash covers two simultaneous turns. The load probe
+        # separately exercises the configured limit, including a single slot.
+        env={**os.environ, "CLAUDE_MAX_PROCESSES": str(max(2, settings.CLAUDE_MAX_PROCESSES))},
+    )
+    try:
+        async def listening() -> bool | None:
+            if worker.returncode is not None:
+                raise RuntimeError(f"Deep recovery worker exited with status {worker.returncode} during startup")
+            try:
+                _, writer = await asyncio.open_connection("127.0.0.1", 8000)
+            except OSError:
+                return None
+            writer.close()
+            await writer.wait_closed()
+            return True
+
+        await poll(listening, timeout=75)
+        yield worker
+    finally:
+        if worker.returncode is None:
+            worker.terminate()
+            try:
+                await asyncio.wait_for(worker.wait(), timeout=30)
+            except TimeoutError:
+                worker.kill()
+                await worker.wait()
+                raise
+
+
+async def run_recovery_backend(*, crash: Literal["deep", "task"] | None) -> None:
+    from main import app
+
+    if crash == "deep":
+        from app.conversation import deep
+
+        persist = deep._persist  # pyright: ignore[reportPrivateUsage]
+
+        async def kill_after_delivery(submission_id: UUID, *args: Any, **kwargs: Any) -> None:
+            if kwargs.get("response_message_id") is not None:
+                os.kill(os.getpid(), signal.SIGKILL)
+            await persist(submission_id, *args, **kwargs)
+
+        deep._persist = kill_after_delivery  # pyright: ignore[reportPrivateUsage]
+    elif crash == "task":
+        from app.services import McpToolContext, resource_effects
+
+        record_resources = resource_effects.record_tool_resources
+
+        async def kill_before_receipt(ctx: McpToolContext, tool_name: str, arguments: dict[str, Any], result: Any) -> None:
+            if ctx.task_id is not None and tool_name == "file_create" and arguments.get("name") == CRASH_DOCUMENT:
+                os.kill(os.getpid(), signal.SIGKILL)
+            await record_resources(ctx, tool_name, arguments, result)
+
+        resource_effects.record_tool_resources = kill_before_receipt
+    await uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=8000, lifespan="on",
+                                        access_log=False, log_level="warning")).serve()
+
+
+async def exercise_recovery(
+    agent: int, model: int, token: str, receipts: list[Receipt], binary: Path, stream: BlockedStream,
+) -> tuple[list[dict[str, str]], dict[str, float | int]]:
+    from app.conversation.models import DeepSubmission
+    from app.llm.models import LLMCall, LLMProviderPermit
+    from app.messenger import Message
+    from core.database import get_db_session
+
+    start = len(receipts)
+    headers = {"Authorization": f"Bearer {token}", "X-Editorial-Profile-Version": "1"}
+    async with httpx.AsyncClient(base_url="http://127.0.0.1:8000", timeout=20, trust_env=False, headers=headers) as client:
+        async def submit(path: str, text: str) -> str:
+            response = await client.post(f"{path}/messages", json={
+                "text": text, "client_message_id": str(uuid4()), "language": "en",
+            })
+            response.raise_for_status()
+            return str(response.json()["id"])
+
+        async def state(path: str, message_id: str) -> dict[str, Any] | None:
+            response = await client.get(f"{path}/deep")
+            response.raise_for_status()
+            return next((item for item in response.json()["submissions"] if item["message_id"] == message_id), None)
+
+        async def completed_reply(path: str, message_id: str, *, timeout: float) -> dict[str, Any]:
+            async def completed() -> dict[str, Any] | None:
+                item = await state(path, message_id)
+                if item is None or item["state"] in {"queued", "running"}:
+                    return None
+                assert item["state"] == "completed" and item["response_message_id"], item
+                return item
+
+            return await poll(completed, timeout=timeout)
+
+        async with recovery_backend(crash="deep") as worker:
+            streaming_room = await client.post("/api/chat/rooms", json={"label": "Synthetic in-flight crash", "agent_id": agent})
+            streaming_room.raise_for_status()
+            streaming_path = f"/api/chat/rooms/{streaming_room.json()['id']}"
+            streaming_message_id = await submit(streaming_path, f"@deep {CRASH_STREAM}")
+            await asyncio.wait_for(stream.ready.wait(), timeout=25)
+
+            async def partial_output() -> dict[str, Any] | None:
+                item = await state(streaming_path, streaming_message_id)
+                return item if item is not None and item["sequence"] > 0 else None
+
+            streaming = await poll(partial_output, timeout=15)
+            streaming_id = UUID(streaming["id"])
+            assert streaming["state"] == "running" and claude_processes(binary)[0] > 0
+            created = await client.post("/api/chat/rooms", json={"label": "Synthetic Deep recovery", "agent_id": agent})
+            created.raise_for_status()
+            path = f"/api/chat/rooms/{created.json()['id']}"
+            first_message_id = await submit(path, f"@deep {DEEP_LITERAL}")
+            exit_code = await asyncio.wait_for(worker.wait(), timeout=35)
+            assert exit_code == -signal.SIGKILL, exit_code
+            crashed_at = monotonic()
+
+        await asyncio.wait_for(stream.disconnected.wait(), timeout=10)
+
+        async def no_cli() -> bool | None:
+            return True if claude_processes(binary) == (0, 0) else None
+
+        await poll(no_cli, timeout=10)
+        async with get_db_session() as db:
+            [streaming_call] = (await db.scalars(select(LLMCall).where(LLMCall.deep_submission_id == streaming_id))).all()
+            abandoned_call_id = streaming_call.id
+            assert streaming_call.status == "running" and streaming_call.upstream_request_id
+            assert await db.get(LLMProviderPermit, abandoned_call_id) is not None
+            abandoned = await db.scalar(select(DeepSubmission).where(DeepSubmission.message_id == UUID(first_message_id)))
+            assert abandoned is not None and abandoned.state == "running"
+            assert abandoned.lease_until is not None and abandoned.response_message_id is None
+            [delivered] = (await db.scalars(select(Message).where(
+                Message.metadata_["deep_submission"].astext == str(abandoned.id),
+            ))).all()
+            assert delivered.text == DEEP_REPLY
+            delivered_id = str(delivered.id)
+
+        async with recovery_backend() as replacement:
+            assert replacement.pid != worker.pid
+            first = await completed_reply(path, first_message_id, timeout=65)
+            recovery_seconds = monotonic() - crashed_at
+            assert first["response_message_id"] == delivered_id
+            second = await completed_reply(path, await submit(path, DEEP_FOLLOWUP), timeout=25)
+            assert second["session_id"] == first["session_id"]
+
+            async def interrupted() -> dict[str, Any] | None:
+                item = await state(streaming_path, streaming_message_id)
+                if item is None or item["state"] == "running":
+                    return None
+                assert item["state"] == "interrupted" and item["response_message_id"] is None, item
+                assert item["sequence"] >= streaming["sequence"], item
+                return item
+
+            await poll(interrupted, timeout=30)
+
+            response = await client.post("/api/llm/anthropic/v1/messages", json={
+                "model": "embedded-image-model", "stream": True, "max_tokens": 100,
+                "messages": [{"role": "user", "content": LATE_OVERLOAD}],
+            })
+            response.raise_for_status()
+            assert ANSWER in response.text and response.text.count("event: error\n") == 1
+            assert '"type":"overloaded_error"' in response.text and "event: message_stop" not in response.text
+            assert "Synthetic private detail" not in response.text
+
+            async def settled_call() -> bool | None:
+                async with get_db_session() as db:
+                    call = await db.get(LLMCall, abandoned_call_id)
+                    assert call is not None
+                    if call.status == "running":
+                        return None
+                    assert call.status == "cancelled" and call.completed_at is not None
+                    # The durable inference attempt can settle first. Its
+                    # reservation still expires on the provider's own lease.
+                    return True if await db.get(LLMProviderPermit, abandoned_call_id) is None else None
+
+            await poll(settled_call, timeout=240)
+            permit_recovery_seconds = monotonic() - crashed_at
+
+    new = receipts[start:]
+    assert [receipt.prompt_marker for receipt in new] == [CRASH_STREAM, DEEP_LITERAL, DEEP_FOLLOWUP, LATE_OVERLOAD]
+    async with get_db_session() as db:
+        replies = (await db.scalars(select(Message).where(Message.metadata_["deep_submission"].astext == first["id"]))).all()
+        [reply] = replies
+        assert str(reply.id) == first["response_message_id"] and reply.text == DEEP_REPLY
+        assert not await db.scalar(select(Message.id).where(Message.metadata_["deep_submission"].astext == streaming["id"]))
+        calls = (await db.scalars(select(LLMCall).where(
+            LLMCall.upstream_request_id.in_([receipt.identifier for receipt in new]),
+        ))).all()
+    by_receipt = {call.upstream_request_id: call for call in calls}
+    assert len(calls) == len(by_receipt) == len(new) and all(call.llm_id == model for call in calls)
+    assert [by_receipt[item.identifier].status for item in new] == ["cancelled", "completed", "completed", "error"]
+    rows: list[dict[str, str]] = []
+    for item in new:
+        call = by_receipt[item.identifier]
+        rows.append({"marker": item.prompt_marker, "driver": "claude_embedded" if call.deep_submission_id else "anthropic",
+                     "operation": str(call.deep_submission_id or call.inference_attempt_id or call.id),
+                     "call": str(call.id), "purpose": call.purpose or "", "upstream_request_id": item.identifier})
+    return rows, {"worker_exit_code": exit_code, "recovery_seconds": round(recovery_seconds, 3),
+                  "provider_permit_recovery_seconds": round(permit_recovery_seconds, 3), "delivered_replies": 1}
+
+
+async def exercise_task_effect_recovery(
+    agent: int, model: int, token: str, receipts: list[Receipt], binary: Path,
+) -> tuple[list[dict[str, str]], dict[str, float | int]]:
+    from app.connection import Connection, ConnectionFunctionState
+    from app.document import Document
+    from app.services import ServiceModel
+    from app.task import Task, parse_working_set
+    from app.task.models import TaskAttempt
+    from core.database import get_db_session
+    from core.params import Params, params_service
+
+    def document_effect(attempt: TaskAttempt) -> dict[str, object]:
+        assert attempt.data is not None
+        [effect] = cast(list[dict[str, object]], attempt.data["agent_checkpoint"]["data"]["effects"])
+        assert effect["tool_name"] == "file_create"
+        return effect
+
+    async with get_db_session() as db:
+        files = await db.scalar(select(ServiceModel).where(ServiceModel.code == "file_sharing"))
+        assert files is not None
+        connection = await db.scalar(select(Connection).where(Connection.agent_id == agent, Connection.service_id == files.id))
+        if connection is None:
+            connection = Connection(agent_id=agent, service_id=files.id, active=True)
+            db.add(connection)
+            await db.flush()
+        policy = await db.scalar(select(ConnectionFunctionState).where(
+            ConnectionFunctionState.connection_id == connection.id, ConnectionFunctionState.function_name == "file_create",
+        ))
+        if policy is None:
+            db.add(ConnectionFunctionState(connection_id=connection.id, function_name="file_create",
+                                           state="enabled", enabled=True))
+        else:
+            policy.state, policy.enabled = "enabled", True
+        assert await params_service.set(Params.TASK_SCHEDULER_LEASE_SECONDS, "30")
+
+    start = len(receipts)
+    documents = select(Document).where(Document.owner_agent_id == agent, Document.title == CRASH_DOCUMENT)
+    async with httpx.AsyncClient(base_url="http://127.0.0.1:8000", timeout=15, trust_env=False, headers={
+        "Authorization": f"Bearer {token}", "X-Editorial-Profile-Version": "1",
+    }) as client:
+        async with recovery_backend(crash="task") as worker:
+            task_id = await submit_claude_task(client, agent, CRASH_TASK)
+            exit_code = await asyncio.wait_for(worker.wait(), timeout=40)
+            assert exit_code == -signal.SIGKILL, exit_code
+            crashed_at = monotonic()
+
+        async def cli_gone() -> bool | None:
+            return True if claude_processes(binary) == (0, 0) else None
+
+        await poll(cli_gone, timeout=10)
+        async with get_db_session() as db:
+            [created] = (await db.scalars(documents)).all()
+            document_id = created.id
+            assert created.content == CRASH_CONTENT
+            abandoned = await db.get(Task, task_id)
+            assert abandoned is not None and abandoned.status.value == "EXEC" and abandoned.lease_token is not None
+            initial = await db.scalar(select(TaskAttempt).where(TaskAttempt.lease_token == abandoned.lease_token))
+            assert initial is not None
+            attempt = initial.id
+            effect = document_effect(initial)
+            assert effect["status"] == "started"
+            operation = effect["operation_id"]
+
+        async with recovery_backend() as replacement:
+            assert replacement.pid != worker.pid
+            result = await wait_for_claude_task(client, task_id, agent, timeout=90)
+            resumed_attempt = UUID(result["metadata"]["attempt_id"])
+            assert resumed_attempt != attempt
+            recovery_seconds = monotonic() - crashed_at
+
+    uri = f"document://{document_id}"
+    async with get_db_session() as db:
+        [created] = (await db.scalars(documents)).all()
+        assert created.id == document_id and created.content == CRASH_CONTENT
+        completed = await db.get(Task, task_id)
+        assert completed is not None
+        resumed = await db.get(TaskAttempt, resumed_attempt)
+        assert resumed is not None and resumed.task_id == task_id
+        effect = document_effect(resumed)
+        assert effect["status"] == "completed" and effect["operation_id"] == operation
+        assert uri in {item.reference for item in parse_working_set(completed).active()}
+    [tool] = [message for message in result["messages"] if message["type"] == "tool" and message["tool_name"] == "file_create"]
+    assert tool["success"] is True and uri in json.dumps(tool["tool_result"])
+    assert [receipt.prompt_marker for receipt in receipts[start:]] == [CRASH_TASK, CRASH_TASK]
+    rows = await qualified_task_calls(task_id, model, agent, receipts[start:], run_id=UUID(result["metadata"]["run_id"]),
+                                     expected_attempts=[attempt, resumed_attempt])
+    return rows, {"worker_exit_code": exit_code, "recovery_seconds": round(recovery_seconds, 3), "documents": 1}
+
+
+def claude_processes(binary: Path) -> tuple[int, int]:
+    count, rss = 0, 0
+    for process in Path("/proc").glob("[0-9]*"):
+        try:
+            if (process / "exe").readlink() != binary:
+                continue
+            resident_pages = int((process / "statm").read_text().split()[1])
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        count += 1
+        rss += resident_pages * os.sysconf("SC_PAGE_SIZE")
+    return count, rss
+
+
+async def exercise_load(
+    origin: str, agent: int, model: int, token: str, receipts: list[Receipt], binary: Path,
+    tasks: tuple[str, ...], deep: tuple[str, ...], cancel_ready: asyncio.Event, disconnected: asyncio.Event,
+) -> tuple[list[dict[str, str]], dict[str, float | int]]:
+    from app.llm.models import LLMCall
+    from core import settings
+    from core.database import get_db_session
+
+    start = len(receipts)
+    submitted: dict[str, float] = {}
+    cli_waits: dict[str, float] = {}
+    provider_waits: dict[str, float] = {}
+    stop_seconds = 0.0
+    peaks = {"cli_peak_processes": 0, "cli_peak_rss_bytes": 0}
+    stop_sampler = asyncio.Event()
+
+    def record_wait(message: LogMessage) -> None:
+        extra = message.record["extra"]
+        if "claude_slot_wait_seconds" in extra:
+            cli_waits[extra["claude_run_id"]] = extra["claude_slot_wait_seconds"]
+        if "embedded_provider_wait_seconds" in extra:
+            provider_waits[extra["llm_call_id"]] = extra["embedded_provider_wait_seconds"]
+
+    async def sample() -> None:
+        while not stop_sampler.is_set():
+            count, rss = claude_processes(binary)
+            peaks["cli_peak_processes"] = max(peaks["cli_peak_processes"], count)
+            peaks["cli_peak_rss_bytes"] = max(peaks["cli_peak_rss_bytes"], rss)
+            await asyncio.sleep(0.05)
+
+    async with httpx.AsyncClient(base_url=origin, timeout=20, trust_env=False, headers={
+        "Authorization": f"Bearer {token}", "X-Editorial-Profile-Version": "1",
+    }) as client:
+        async def request(method: str, path: str, **kwargs: Any) -> Any:
+            response = await client.request(method, path, **kwargs)
+            response.raise_for_status()
+            return response.json() if response.content else None
+
+        async def task(marker: str) -> tuple[str, dict[str, Any]]:
+            submitted[marker] = monotonic()
+            # Creating an unpaused assigned Task makes it runnable. Manual
+            # RUN would interrupt other actions for the same agent.
+            created = await request("POST", "/api/tasks", json={
+                "agent_id": agent, "label": marker, "objective": f"<p>{marker}</p>",
+                "forced_route": "EXEC", "forced_effort": "standard",
+            })
+            path = f"/api/tasks/{created['id']}"
+
+            async def terminal() -> dict[str, Any] | None:
+                row: dict[str, Any] = await request("GET", path)
+                if row["status"] in {"CREATE", "DISPATCH", "EXEC", "PLAN"}:
+                    return None
+                assert row["status"] == "SUCCESS", (marker, row["status"], row.get("last_error"))
+                result = row["execution_result"]
+                assert result["metadata"]["driver_code"] == "claude_embedded" and result["result"] == ANSWER
+                return row
+
+            return marker, await poll(terminal, timeout=75)
+
+        async def submission(marker: str) -> tuple[str, dict[str, Any]]:
+            nonlocal stop_seconds
+            created = await request("POST", "/api/chat/rooms", json={"label": marker, "agent_id": agent})
+            path = f"/api/chat/rooms/{created['id']}"
+            submitted[marker] = monotonic()
+            message = await request("POST", f"{path}/messages", json={
+                "text": f"@deep {marker}", "client_message_id": str(uuid4()), "language": "en",
+            })
+
+            async def state() -> dict[str, Any] | None:
+                listing = await request("GET", f"{path}/deep")
+                return next((item for item in listing["submissions"] if item["message_id"] == message["id"]), None)
+
+            cancelled = marker == LOAD_CANCEL
+            stopped_at: float | None = None
+            if cancelled:
+                running = await poll(state, timeout=30)
+                await asyncio.wait_for(cancel_ready.wait(), timeout=35)
+                stopped_at = monotonic()
+                await request("POST", f"{path}/deep/{running['id']}/stop")
+                await asyncio.wait_for(disconnected.wait(), timeout=15)
+
+            async def terminal() -> dict[str, Any] | None:
+                item = await state()
+                if item is None or item["state"] in {"queued", "running"}:
+                    return None
+                assert item["state"] == ("interrupted" if cancelled else "completed"), (marker, item)
+                assert bool(item["response_message_id"]) != cancelled
+                return item
+
+            result = await poll(terminal, timeout=75)
+            if stopped_at is not None:
+                stop_seconds = monotonic() - stopped_at
+            return marker, result
+
+        started = monotonic()
+        sink = logger.add(record_wait, level="DEBUG", filter=lambda record: bool(
+            {"claude_slot_wait_seconds", "embedded_provider_wait_seconds"} & record["extra"].keys(),
+        ))
+        try:
+            async with asyncio.TaskGroup() as group:
+                group.create_task(sample())
+                jobs = [*(group.create_task(task(marker)) for marker in tasks),
+                        *(group.create_task(submission(marker)) for marker in (*deep, LOAD_CANCEL))]
+                try:
+                    rows = dict(await asyncio.gather(*jobs))
+                finally:
+                    stop_sampler.set()
+        finally:
+            logger.remove(sink)
+
+    new = receipts[start:]
+    assert len(new) == len(rows) and {receipt.prompt_marker for receipt in new} == set(rows)
+    assert 1 <= peaks["cli_peak_processes"] <= settings.CLAUDE_MAX_PROCESSES and peaks["cli_peak_rss_bytes"] > 0, peaks
+    assert claude_processes(binary) == (0, 0), "A completed or interrupted run left a Claude process"
+    async with get_db_session() as db:
+        calls = (await db.scalars(select(LLMCall).where(
+            LLMCall.task_id.in_([UUID(rows[marker]["id"]) for marker in tasks]) |
+            LLMCall.deep_submission_id.in_([UUID(rows[marker]["id"]) for marker in (*deep, LOAD_CANCEL)]),
+        ))).all()
+    by_receipt = {call.upstream_request_id: call for call in calls}
+    assert len(calls) == len(by_receipt) == len(new)
+    journal: list[dict[str, str]] = []
+    for receipt in new:
+        marker = receipt.prompt_marker
+        row = rows[marker]
+        call = by_receipt[receipt.identifier]
+        assert call.llm_id == model and call.agent_id == agent
+        assert call.status == ("cancelled" if marker == LOAD_CANCEL else "completed"), (marker, call.status)
+        if marker in tasks:
+            metadata = row["execution_result"]["metadata"]
+            assert call.purpose == "agent.exec" and str(call.task_id) == row["id"]
+            assert str(call.task_attempt_id) == metadata["attempt_id"] and str(call.agent_run_id) == metadata["run_id"]
+        else:
+            assert call.purpose == "conversation.deep" and str(call.deep_submission_id) == row["id"]
+            assert str(call.deep_session_id) == row["session_id"]
+        journal.append({"marker": marker, "driver": "claude_embedded", "operation": row["id"], "call": str(call.id),
+                        "purpose": call.purpose or "", "upstream_request_id": receipt.identifier})
+    waits = {receipt.prompt_marker: receipt.started - submitted[receipt.prompt_marker] for receipt in new}
+    assert {str(call.agent_run_id) for call in calls} == cli_waits.keys()
+    assert {str(call.id) for call in calls} == provider_waits.keys()
+    if len(deep) + 1 > settings.CLAUDE_MAX_PROCESSES:
+        assert max(cli_waits.values()) >= 0.1, "The load did not exercise the process queue"
+    return journal, {**peaks, "cli_process_limit": settings.CLAUDE_MAX_PROCESSES,
+                     "cli_slot_max_wait_seconds": round(max(cli_waits.values()), 3),
+                     "provider_slot_max_wait_seconds": round(max(provider_waits.values()), 3),
+                     "tasks_completed": len(tasks), "deep_completed": len(deep), "deep_interrupted": 1,
+                     "task_max_wait_seconds": round(max(waits[marker] for marker in tasks), 3),
+                     "deep_max_wait_seconds": round(max(waits[marker] for marker in (*deep, LOAD_CANCEL)), 3),
+                     "deep_stop_seconds": round(stop_seconds, 3),
+                     "wall_seconds": round(monotonic() - started, 3)}
+
+
+def qualification_revision() -> str:
     from core.settings import settings
 
     if settings.APP_ENV != "test" or settings.POSTGRES_HOST != "embedded-harness-db" or settings.POSTGRES_DB != "test_db":
@@ -693,9 +1229,17 @@ async def main() -> None:
     revision = settings.APP_BUILD_REVISION
     if revision == "unknown" or revision != os.environ["QUALIFICATION_REVISION"]:
         raise RuntimeError("The backend image does not contain the expected source revision")
-    from main import app
+    return revision
 
-    binary = Path(claude_agent_sdk.__file__).resolve().parent / "_bundled" / "claude"
+
+async def main() -> None:
+    from core.settings import settings
+
+    revision = qualification_revision()
+    from main import app
+    from app.harness.claude_workspace import WORKSPACE_ROOT
+
+    binary = (Path(claude_agent_sdk.__file__).resolve().parent / "_bundled" / "claude").resolve()
     child = await asyncio.create_subprocess_exec(str(binary), "--version", stdout=asyncio.subprocess.PIPE)
     output, _ = await asyncio.wait_for(child.communicate(), timeout=10)
     assert child.returncode == 0 and output.strip()
@@ -703,31 +1247,59 @@ async def main() -> None:
     release = asyncio.Event()
     receipts: list[Receipt] = []
     managed_runs: dict[str, ManagedRun] = {}
+    mode = os.environ.get("QUALIFICATION_MODE", "full")
+    if mode not in ("full", "smoke"):
+        raise ValueError("Select the full or smoke image qualification")
     batch_size = int(os.environ.get("QUALIFICATION_BATCH_SIZE", "0"))
-    if batch_size and not settings.CONVERSATION_WORKER_CONCURRENCY < batch_size <= 24:
-        raise ValueError("The paired load batch must exceed the conversation worker count and contain at most 24 rooms")
-    load = {driver: tuple(f"SYNTHETIC-BURST-{driver}-{index:02d}-INPUT" for index in range(batch_size))
-            for driver in ("internal", "claude_embedded")} if batch_size else {}
-    load_inputs = frozenset(marker for markers in load.values() for marker in markers)
+    if batch_size and not 2 <= batch_size <= 24:
+        raise ValueError("The load batch must contain between 2 and 24 successful tasks and rooms")
+    tasks = tuple(f"SYNTHETIC-LOAD-TASK-{index:02d}-INPUT" for index in range(batch_size))
+    deep = tuple(f"SYNTHETIC-LOAD-DEEP-{index:02d}-INPUT" for index in range(batch_size))
+    load_inputs = frozenset((*tasks, *deep, LOAD_CANCEL)) if batch_size else frozenset[str]()
+    blocked_streams = {LOAD_CANCEL: BlockedStream(), CRASH_STREAM: BlockedStream()}
+    load_metrics: dict[str, float | int] = {}
     managed_images = {provider: image for provider in MANAGED_PROVIDERS
                       if (image := os.environ.get(f"QUALIFICATION_IMAGE_{provider}"))}
     if managed_images and set(managed_images) != set(MANAGED_PROVIDERS):
         raise ValueError("Select both real managed runtime images for this qualification")
     real_managed = bool(managed_images)
-    async with server(provider_app(receipts, release, load_inputs, managed_runs, real_managed=real_managed)) as model_url:
+    if mode == "smoke" and (batch_size or real_managed):
+        raise ValueError("The smoke qualification runs only the embedded Claude Task")
+    managed_tasks: dict[str, str] = {}
+    linked: dict[str, dict[str, str]] = {}
+    crash_metrics: dict[str, float | int] = {}
+    task_crash_metrics: dict[str, float | int] = {}
+    async with server(provider_app(receipts, release, load_inputs, blocked_streams,
+                                   managed_runs, real_managed=real_managed)) as model_url:
         agent, model, token = await seed(model_url)
-        comparison_agents = await seed_comparison_agents(agent, model_url, real_managed=real_managed)
+        comparison_agents = await seed_comparison_agents(agent, model_url, real_managed=real_managed) if mode == "full" else {}
         async with server(app, port=8000, lifespan="on", bind="0.0.0.0" if real_managed else "127.0.0.1") as origin:
-            journal, burst_metrics, managed_tasks, linked = await exercise(origin, agent, model, token, receipts, release,
-                                                                          load, comparison_agents, managed_runs,
-                                                                          real_managed=real_managed)
-    assert not list(Path("/data").glob("claude-turn-*")), "The SDK workspaces must be removed"
-    print(json.dumps({"revision": revision, "image": os.environ["QUALIFICATION_BACKEND_IMAGE"],
+            if mode == "smoke":
+                journal = await exercise_smoke(origin, agent, model, token, receipts)
+            else:
+                journal, managed_tasks, linked = await exercise(origin, agent, model, token, receipts, release,
+                                                                comparison_agents, managed_runs, real_managed=real_managed)
+            if batch_size:
+                load_journal, load_metrics = await exercise_load(origin, agent, model, token, receipts, binary,
+                                                               tasks, deep, blocked_streams[LOAD_CANCEL].ready,
+                                                               blocked_streams[LOAD_CANCEL].disconnected)
+                journal.extend(load_journal)
+        if mode == "full":
+            recovered_tasks, task_crash_metrics = await exercise_task_effect_recovery(agent, model, token, receipts, binary)
+            journal.extend(recovered_tasks)
+            recovered, crash_metrics = await exercise_recovery(agent, model, token, receipts, binary, blocked_streams[CRASH_STREAM])
+            journal.extend(recovered)
+    assert len(receipts) == len(journal) == len({operation["call"] for operation in journal})
+    assert {receipt.identifier for receipt in receipts} == {operation["upstream_request_id"] for operation in journal}
+    assert not list(WORKSPACE_ROOT.glob("claude-turn-*")), "The SDK workspaces must be removed"
+    assert not list(Path("/data").glob("claude-turn-*")), "Claude must not use the data volume"
+    print(json.dumps({"revision": revision, "image": os.environ["QUALIFICATION_BACKEND_IMAGE"], "mode": mode,
                       "python": platform.python_version(), "architecture": platform.machine(),
                       "sdk": version("claude-agent-sdk"), "cli": output.decode().strip(),
                       "elapsed_seconds": round(monotonic() - start, 3), "provider_receipts": len(receipts),
                       "unique_journal_calls": len(journal), "operations": journal,
-                      "conversation_workers": settings.CONVERSATION_WORKER_CONCURRENCY, "bursts": burst_metrics,
+                      "conversation_workers": settings.CONVERSATION_WORKER_CONCURRENCY, "claude_load": load_metrics,
+                      "deep_crash": crash_metrics, "task_crash": task_crash_metrics,
                       "managed_tasks": managed_tasks,
                       "linked_tasks": {key: value for key, value in linked.items() if ":" not in key},
                       "tool_tasks": {key.removeprefix("tool:"): value for key, value in linked.items() if key.startswith("tool:")},
@@ -736,4 +1308,17 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    match sys.argv[1:]:
+        case ["--recovery-deep"]:
+            qualification_revision()
+            asyncio.run(run_recovery_backend(crash="deep"))
+        case ["--recovery-task"]:
+            qualification_revision()
+            asyncio.run(run_recovery_backend(crash="task"))
+        case ["--recovery-restart"]:
+            qualification_revision()
+            asyncio.run(run_recovery_backend(crash=None))
+        case []:
+            asyncio.run(main())
+        case _:
+            raise ValueError("Unknown qualification arguments")

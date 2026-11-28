@@ -246,6 +246,19 @@ class Task(HistoryMixin, Base):
         self.execution_result = result.model_dump(mode="json")
 
 
+class TaskFileLinkRepair(Base):
+    """Pending projection of one committed native file creation."""
+
+    __tablename__ = "task_file_link_repairs"
+    __table_args__ = (UniqueConstraint("task_id", "operation_uuid"),)
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True)
+    task_id: Mapped[UUID] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"), index=True)
+    operation_uuid: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True))
+    runtime: Mapped[str] = mapped_column(String(100))
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
 class TaskAmendment(Base):
     """Durable instruction; a null applied_at means it awaits safe consolidation."""
 

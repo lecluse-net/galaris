@@ -11,18 +11,32 @@ from app.agent.contracts import (
     AIMessage, AgentRunCheckpoint, CheckpointAssessment, ExecutionResult, HarnessFailure, ToolEffectPolicy,
     WAITING_FOR_CONSOLE_RECEIPT,
 )
-from core.util import get_encryption_service
+from app.services.facade import mcp_acknowledgement, mcp_effect_confirmation
+from core.util import ResourceUri, get_encryption_service, parse_resource_uri
 
 from .checkpoint_policy import InternalCheckpointPolicy
 from .claude_session import ClaudeSession
 from .task_tool_scope import CONSOLE_RECOVERY_TOOLS
-from .tool_results import compact_tool_return, document_creation_receipt
+from .tool_results import (
+    compact_tool_return, document_creation_receipt, mcp_dispatch_attempt, mcp_operation_id, mcp_receipt_operation,
+    native_document_creation_operation, native_document_creation_path,
+)
 
 
 _FORMAT = "galaris.claude-effects/v1"
 _SETTLED = {"completed", "rejected"}
 _VALID = {*_SETTLED, "started", "outcome_unknown", "waiting_for_authorization"}
 EffectStatus = Literal["completed", "rejected", "outcome_unknown", "waiting_for_authorization"]
+
+
+@dataclass(frozen=True)
+class UndispatchedClaudeEffect:
+    operation_id: UUID
+    tool_id: str
+    name: str
+    arguments: dict[str, Any]
+    policy: ToolEffectPolicy
+    mcp_receipt: bool
 
 
 @dataclass(frozen=True)
@@ -34,6 +48,8 @@ class PendingClaudeEffect:
     policy: ToolEffectPolicy
     request_id: UUID
     sealed_continuation: str
+    mcp_receipt: bool = False
+    track_mcp_dispatch: bool = False
 
     def continuation(self, run_id: UUID) -> str:
         payload = get_encryption_service().decrypt(self.sealed_continuation)
@@ -70,7 +86,8 @@ def _pending(record: dict[str, Any]) -> PendingClaudeEffect:
             or not isinstance(arguments, dict) or policy not in ("read", "idempotent", "non_idempotent")):
         raise ValueError("Invalid waiting Claude effect.")
     return PendingClaudeEffect(UUID(operation_id), tool_id, name, cast(dict[str, Any], arguments), policy,
-                               UUID(cast(str, request_id)), cast(str, sealed))
+                               UUID(cast(str, request_id)), cast(str, sealed), mcp_receipt_operation(record) is not None,
+                               mcp_dispatch_attempt(record) is not None)
 
 
 def _console_operation(effect: Mapping[str, object]) -> UUID | None:
@@ -87,12 +104,20 @@ def _console_operation(effect: Mapping[str, object]) -> UUID | None:
 
 
 def _can_reconcile_effects(effects: list[dict[str, Any]]) -> bool:
-    if any(effect["status"] not in _SETTLED and _console_operation(effect) is None for effect in effects):
+    pending = [effect for effect in effects if effect["status"] not in _SETTLED]
+    if any(effect["status"] not in {"started", "outcome_unknown"} or (
+            _console_operation(effect) is None and native_document_creation_operation(effect) is None
+            and mcp_receipt_operation(effect) is None and mcp_dispatch_attempt(effect) is None
+            and effect.get("effect_policy") not in {"read", "idempotent"})
+            for effect in pending):
         return False
     if any(_console_operation(effect) is not None for effect in effects):
         return True
     completed = [effect for effect in effects if effect["status"] == "completed"]
-    return bool(completed) and all(document_creation_receipt(effect) is not None for effect in completed)
+    return bool(completed or pending) and all(
+        document_creation_receipt(effect) is not None or mcp_receipt_operation(effect) is not None
+        for effect in completed
+    )
 
 
 def _console_receipt_pending(effects: list[dict[str, Any]]) -> bool:
@@ -113,7 +138,8 @@ def checkpoint_tool_calls_used(checkpoint: AgentRunCheckpoint | None) -> int:
         return 0
     used = checkpoint.data.get("tool_calls_used")
     # Legacy checkpoints can account only for the operations they recorded.
-    return max(len(effects), used) if type(used) is int else len(effects)
+    counted = sum(effect.get("verified_undispatched") is not True for effect in effects)
+    return max(counted, used) if type(used) is int else counted
 
 
 class ClaudeCheckpointPolicy:
@@ -127,9 +153,6 @@ class ClaudeCheckpointPolicy:
         if (checkpoint.status == "waiting_for_authorization" and effects
                 and effects[-1]["status"] == "waiting_for_authorization"
                 and all(item["status"] in _SETTLED for item in effects[:-1])):
-            session = checkpoint.data.get("sdk_session")
-            if not isinstance(session, str) or not session:
-                return CheckpointAssessment(state="unsafe", reason="The waiting Claude SDK session is unavailable.")
             try:
                 _pending(effects[-1])
             except (ValueError, KeyError, TypeError, AttributeError):
@@ -167,11 +190,15 @@ class ClaudeEffectJournal:
         attempt_id: UUID | None = None,
         console_scope: str | None = None,
         tool_calls_used: int = 0,
+        native_document_creations: bool = False,
     ) -> None:
         self.save = save
         self.driver_code = driver_code
         self.run_id = run_id
         self.console_scope = console_scope
+        self._attempt_id = attempt_id
+        self.undispatched: UndispatchedClaudeEffect | None = None
+        self._native_document_creations = native_document_creations
         if previous is not None and previous.runtime_run_id != str(run_id):
             raise ValueError("The Claude checkpoint belongs to another run.")
         self._has_checkpoint = previous is not None
@@ -199,10 +226,15 @@ class ClaudeEffectJournal:
     def waiting_for_children(self) -> bool:
         return self._child_wait_requested and not self.unresolved
 
-    def restore_session(self) -> ClaudeSession:
-        if not self._sealed_session:
-            raise ValueError("The Claude SDK session is missing.")
-        payload = json.loads(get_encryption_service().decrypt(self._sealed_session))
+    @property
+    def sealed_session(self) -> str | None:
+        return self._sealed_session
+
+    def restore_session(self, *, snapshot: str | None = None) -> ClaudeSession | None:
+        stored = snapshot if snapshot is not None else self._sealed_session
+        if not stored:
+            return None
+        payload = json.loads(get_encryption_service().decrypt(stored))
         if payload["run_id"] != str(self.run_id):
             raise ValueError("The Claude SDK session belongs to another run.")
         return ClaudeSession(UUID(payload["session_id"]), payload["transcript"])
@@ -217,13 +249,30 @@ class ClaudeEffectJournal:
         }, ensure_ascii=False))
         await self._write(self._records)
 
-    async def resume_effect(self) -> None:
+    async def resume_effect(self, *, track_mcp_dispatch: bool = False) -> None:
         self._sealed_session = None
+        approval = self._records[-1].get("result") if self.waiting else None
         last = {key: value for key, value in self._records[-1].items() if key != "result"}
+        if track_mcp_dispatch and self._attempt_id is not None:
+            last["mcp_dispatch_attempt"] = str(self._attempt_id)
+            if approval is not None:
+                last["approval_before_dispatch"] = approval
+        else:
+            last.pop("mcp_dispatch_attempt", None)
+            last.pop("approval_before_dispatch", None)
         await self._write([*self._records[:-1], {**last, "status": "started"}])
+        self.undispatched = None
 
     def previous_calls(self) -> list[tuple[str, dict[str, Any]]]:
-        return [(item["tool_name"], item["arguments"]) for item in self._records]
+        return [(item["tool_name"], item["arguments"]) for item in self._records if item["status"] != "rejected"]
+
+    def previous_receipts(self) -> list[dict[str, object]]:
+        receipts: list[dict[str, object]] = [
+            {"tool_name": item["tool_name"], "tool_call_id": item["tool_call_id"],
+             "status": item["status"], "receipt": item.get("result")}
+            for item in self._records[-11:-1] if item["status"] in _SETTLED
+        ]
+        return receipts
 
     @property
     def tool_calls_used(self) -> int:
@@ -235,13 +284,60 @@ class ClaudeEffectJournal:
     async def reconcile_effects(
         self, available_tools: Collection[str], recover: Callable[[str, UUID], Awaitable[object]],
         verify: Callable[[set[str], set[str]], Awaitable[bool]],
+        *, record_document: Callable[[dict[str, object]], Awaitable[None]] | None = None,
+        recover_mcp: Callable[[str, UUID, object], Awaitable[dict[str, object] | None]] | None = None,
+        verify_undispatched: Callable[[str, UUID], Awaitable[bool]] | None = None,
     ) -> list[AIMessage] | None:
         """Resolve exact operation IDs and persist receipts before starting inference."""
         records = self._records.copy()
         tools: set[str] = set()
         documents: set[str] = set()
+        recovered_documents: list[dict[str, object]] = []
+        undispatched = None
         for index, effect in enumerate(self._records):
-            creation = document_creation_receipt(effect)
+            if (effect["status"] in {"started", "outcome_unknown"} and self._attempt_id is not None
+                    and (old_attempt := mcp_dispatch_attempt(effect)) is not None and old_attempt != self._attempt_id
+                    and (operation_id := mcp_operation_id(effect)) is not None and verify_undispatched is not None
+                    and await verify_undispatched(effect["tool_name"], operation_id)):
+                if index != len(self._records) - 1:
+                    return None
+                if (approval := effect.get("approval_before_dispatch")) is not None:
+                    restored = {**effect, "status": "waiting_for_authorization", "result": approval}
+                    _pending(restored)
+                    records[index] = restored
+                else:
+                    arguments, tool_id, policy = effect.get("arguments"), effect.get("tool_call_id"), effect.get("effect_policy")
+                    if (not isinstance(arguments, dict) or not isinstance(tool_id, str) or
+                            policy not in ("read", "idempotent", "non_idempotent")):
+                        return None
+                    undispatched = UndispatchedClaudeEffect(operation_id, tool_id, effect["tool_name"],
+                        cast(dict[str, Any], arguments), policy, mcp_receipt_operation(effect) is not None)
+                continue
+            if (document_id := native_document_creation_operation(effect)) is not None:
+                if "file_create" not in available_tools:
+                    return None
+                receipt = await recover("file_create", document_id)
+                if receipt is None:
+                    return None
+                records[index] = {**effect, "status": "completed", "result": compact_tool_return(receipt)}
+                if (recovered := document_creation_receipt(records[index])) is None:
+                    return None
+                recovered_documents.append(recovered[1])
+            elif effect["status"] in {"started", "outcome_unknown"} and _console_operation(effect) is None:
+                mcp_operation = mcp_receipt_operation(effect)
+                acknowledgement = (await recover_mcp(effect["tool_name"], mcp_operation, effect.get("arguments"))
+                                   if mcp_operation is not None and recover_mcp is not None else None)
+                if acknowledgement is not None:
+                    records[index] = {**effect, "status": "completed", "result": acknowledgement,
+                        "provider_effect_confirmed": acknowledgement.get("status") == "effect_confirmed"}
+                elif effect.get("effect_policy") in {"read", "idempotent"}:
+                    records[index] = {**effect, "status": "rejected", "result": {
+                        "status": "interrupted", "retryable": True,
+                        "instruction": "This tool is safe to call again if still needed.",
+                    }}
+                else:
+                    return None
+            creation = document_creation_receipt(records[index])
             if creation is not None:
                 if "file_create" not in available_tools:
                     return None
@@ -262,14 +358,21 @@ class ClaudeEffectJournal:
             records[index] = {**effect, "status": "completed", "result": compact_tool_return(receipt)}
         if not await verify(tools, documents):
             return None
+        if record_document is not None:
+            for receipt in recovered_documents:
+                await record_document(receipt)
         if records != self._records:
             await self._write(records)
+        self.undispatched = undispatched
         history: list[AIMessage] = []
         for effect in records[-10:]:
             if effect["status"] not in _SETTLED:
                 continue
             creation = document_creation_receipt(effect)
             receipt: object = creation[1] if creation is not None else effect.get("result")
+            if effect["status"] == "completed" and (mcp_operation := mcp_receipt_operation(effect)) is not None:
+                receipt = (mcp_effect_confirmation(mcp_operation) if effect.get("provider_effect_confirmed") is True
+                           else mcp_acknowledgement(mcp_operation))
             arguments = compact_tool_return(effect["arguments"])
             history.append(AIMessage(
                 type="tool", content=json.dumps(receipt, ensure_ascii=False), tool_name=effect["tool_name"],
@@ -292,6 +395,25 @@ class ClaudeEffectJournal:
         return any(item["status"] not in _SETTLED for item in self._records)
 
     @property
+    def file_observation_target(self) -> ResourceUri | None:
+        """Find the exact target of one unresolved file creation."""
+        pending = [item for item in self._records if item["status"] not in _SETTLED]
+        if len(pending) != 1:
+            return None
+        effect = pending[0]
+        if effect["tool_name"] != "file_create" or effect["status"] not in {"started", "outcome_unknown"}:
+            return None
+        arguments: object = effect.get("arguments")
+        path: object = cast(dict[str, object], arguments).get("path") if isinstance(arguments, dict) else None
+        if not isinstance(path, str):
+            return None
+        try:
+            target = parse_resource_uri(path)
+        except ValueError:
+            return None
+        return None if target.is_collection else target
+
+    @property
     def applied(self) -> bool:
         return any(item["status"] == "completed" for item in self._records)
 
@@ -300,12 +422,17 @@ class ClaudeEffectJournal:
         return _console_receipt_pending(self._records)
 
     async def start(self, *, operation_id: UUID, tool_id: str, name: str,
-                    arguments: Mapping[str, object], effect_policy: ToolEffectPolicy, count_tool: bool = False) -> None:
+                    arguments: Mapping[str, object], effect_policy: ToolEffectPolicy, count_tool: bool = False,
+                    mcp_receipt: bool = False, track_mcp_dispatch: bool = False) -> None:
         reference = str(operation_id)
         await self._write([*self._records, {
             "id": reference, "operation_id": reference, "tool_call_id": tool_id,
             "tool_name": name, "arguments": dict(arguments), "effect_policy": effect_policy,
             "status": "started",
+            **({"mcp_receipt": True} if mcp_receipt else {}),
+            **({"mcp_dispatch_attempt": str(self._attempt_id)} if track_mcp_dispatch and self._attempt_id is not None else {}),
+            **({"native_document_creation": True} if self._native_document_creations and name == "file_create"
+               and native_document_creation_path(dict(arguments)) else {}),
             **({"recovery_scope": self.console_scope} if self.console_scope and name in CONSOLE_RECOVERY_TOOLS else {}),
         }], tool_calls_used=self._tool_calls_used + 1 if count_tool else None)
 
@@ -314,7 +441,10 @@ class ClaudeEffectJournal:
             self._sealed_session = None
         if status == "completed" and wait_for_children:
             self._child_wait_requested = True
-        await self._write([*self._records[:-1], {**self._records[-1], "status": status, "result": receipt}])
+        last = self._records[-1].copy()
+        if status != "outcome_unknown":
+            last.pop("approval_before_dispatch", None)
+        await self._write([*self._records[:-1], {**last, "status": status, "result": receipt}])
 
     async def ensure_started(self) -> None:
         if not self._has_checkpoint:
@@ -343,9 +473,16 @@ class ClaudeEffectJournal:
             result.failure = None
             result.reconcile_terminal_text("")
         elif self.applied and not result.success:
+            result.metadata["tool_effect_confirmed"] = True
+            failure = result.failure
+            detail = "Claude stopped after a confirmed tool effect before completing its answer."
+            if failure is not None:
+                detail = f"{detail} {failure.message}"
+            retry = "reconcile" if _can_reconcile_effects(self._records) else "never"
             result.failure = HarnessFailure(
-                code="effect_unknown", message="Claude stopped after a confirmed effect before completing its answer.",
-                retry="reconcile" if _can_reconcile_effects(self._records) else "never",
+                code=failure.code if failure is not None else "runtime", message=detail[:4000],
+                retry=failure.retry if failure is not None and failure.code == "quota" else retry,
+                effects="possible",
             )
         if terminal and self._has_checkpoint and (result.success or self.waiting_for_children):
             await self._write(self._records, terminal=result)

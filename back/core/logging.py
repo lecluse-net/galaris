@@ -21,6 +21,10 @@ security = HTTPBearer()
 # Redirect standard-library, Uvicorn, and FastAPI logs to Loguru.
 class InterceptHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
+        # The SDK can include CLI frames in its exceptions. ClaudeDiagnostics
+        # records only the bounded, structured evidence for our managed CLI.
+        if record.name == "claude_agent_sdk" or record.name.startswith("claude_agent_sdk."):
+            return
         # Resolve the matching Loguru level.
         try:
             level = logger.level(record.levelname).name

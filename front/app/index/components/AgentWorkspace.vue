@@ -795,10 +795,10 @@ const titleOptions = computed(() => {
 
 const managers = ref<AgentManagerInfo[]>([])
 const managersLoading = ref(false)
-const DEFAULT_HARNESS = 'internal'
+const INTERNAL_HARNESS = 'internal'
 const embeddedDrivers = ref<ExecutorDriverInfo[]>([])
 const harnessCatalog = ref<HarnessCatalogEntry[]>([])
-const selectedHarness = ref(DEFAULT_HARNESS)
+const selectedHarness = ref<string | null>(null)
 const initialHarness = ref<HarnessSelection | null>(null)
 const harnessSelectionLoading = ref(false)
 const harnessSelectionLoaded = ref(false)
@@ -829,13 +829,13 @@ const managerOptions = computed(() => {
 })
 
 const initialHarnessValue = computed(() =>
-  initialHarness.value?.harness_id ?? initialHarness.value?.driver_code ?? DEFAULT_HARNESS,
+  initialHarness.value?.harness_id ?? initialHarness.value?.driver_code ?? INTERNAL_HARNESS,
 )
 
 const harnessSelectionOptions = computed(() => {
-  const options = [{ label: t('harnesses.internal'), value: DEFAULT_HARNESS, disable: false }]
+  const options = [{ label: t('harnesses.internal'), value: INTERNAL_HARNESS, disable: false }]
   for (const driver of embeddedDrivers.value) {
-    if (driver.name === DEFAULT_HARNESS || (!driver.available && driver.name !== initialHarnessValue.value)) continue
+    if (driver.name === INTERNAL_HARNESS || (!driver.available && driver.name !== initialHarnessValue.value)) continue
     const name = t(driver.label_key)
     options.push({
       label: driver.available ? name : t('harnesses.unavailableOption', { name }),
@@ -869,7 +869,9 @@ async function loadHarnessSelection(agent: Agent | null, generation: number): Pr
     embeddedDrivers.value = drivers.data.filter(driver => driver.transport === 'embedded')
     harnessCatalog.value = catalogue?.data ?? []
     initialHarness.value = selection?.data ?? null
-    selectedHarness.value = initialHarnessValue.value
+    selectedHarness.value = agent
+      ? initialHarnessValue.value
+      : embeddedDrivers.value.find(driver => driver.default_for_creation && driver.available)?.name ?? INTERNAL_HARNESS
     harnessSelectionLoaded.value = true
   } catch {
     if (!isCurrentAgentDialog(generation)) return
@@ -1182,7 +1184,7 @@ const resetAgentForm = () => {
   agentForm.voice_selection = NO_VOICE
   embeddedDrivers.value = []
   harnessCatalog.value = []
-  selectedHarness.value = DEFAULT_HARNESS
+  selectedHarness.value = null
   initialHarness.value = null
   harnessSelectionLoaded.value = false
   pausedHarnessTasks.value = []
@@ -1277,9 +1279,10 @@ const onAgentSubmit = async () => {
   const inDialog = () => session === sessionGeneration() && isCurrentAgentDialog(generation)
   const agentId = agentForm.id
   const chosenHarness = selectedHarness.value
-  const choosesEmbedded = chosenHarness === DEFAULT_HARNESS
+  const choosesEmbedded = chosenHarness === INTERNAL_HARNESS
     || embeddedDrivers.value.some(driver => driver.name === chosenHarness)
   const harnessChanged = agentId !== null
+    && chosenHarness !== null
     && harnessSelectionLoaded.value
     && chosenHarness !== initialHarnessValue.value
   harnessChangePending.value = harnessChanged
@@ -1348,7 +1351,7 @@ const onAgentSubmit = async () => {
       await agentStore.createAgent({
         ...data,
         code: agentForm.code.trim(),
-        agent_driver: chosenHarness,
+        agent_driver: chosenHarness ?? undefined,
       })
       if (!inDialog()) return
       $q.notify({ type: 'positive', message: t('agent.notify.agentCreated') })

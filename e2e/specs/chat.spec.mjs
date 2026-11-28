@@ -3,7 +3,7 @@ import { collectPageErrors } from '../page-errors.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 
 const socketEvents = new WeakMap()
-const embeddedConversationDrivers = [['embedded-pydantic', 'internal'], ['embedded-claude', 'claude_embedded']]
+const embeddedTaskHarnessModes = ['embedded-pydantic', 'embedded-claude']
 test.beforeEach(async ({ page }) => {
   await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
   const events = []
@@ -276,7 +276,7 @@ test('progress is visible before completion and survives durable handoff and rel
   await final(page)
 })
 
-for (const [mode, driver] of embeddedConversationDrivers) test(
+for (const mode of embeddedTaskHarnessModes) test(
   `human controls pause and resume, then stopping allows a new request (${mode})`, async ({ page, request }) => {
   test.setTimeout(90_000)
   const fixture = await prepare(page, request, mode)
@@ -309,11 +309,7 @@ for (const [mode, driver] of embeddedConversationDrivers) test(
     await expect.poll(async () => (await readCalls(roundId)).map(call => call.status)).toEqual(['cancelled', 'cancelled'])
     const cancelled = await readCalls(roundId)
     expect(new Set(cancelled.map(call => call.id)).size).toBe(2)
-    if (driver === 'claude_embedded') {
-      const references = cancelled.map(call => call.correlation_ref)
-      expect(new Set(references).size).toBe(2)
-      for (const reference of references) expect(reference).toMatch(new RegExp(`^round:${roundId}:attempt:[0-9a-f-]+$`))
-    }
+    expect(cancelled.every(call => call.correlation_ref == null)).toBe(true)
     await expect(page.locator('.message-row')).toHaveCount(1)
     await page.reload()
     await expect(page.locator('.composer-fields textarea')).toBeVisible()
@@ -473,7 +469,7 @@ test('Task tool details remain inspectable live, after reload and after completi
   expect(errors()).toEqual([])
 })
 
-for (const [mode, driver] of embeddedConversationDrivers) {
+for (const mode of embeddedTaskHarnessModes) {
   test(`reconnection catches up when completion happened offline (${mode})`, async ({ page, context, request }) => {
     test.setTimeout(90_000)
     const errors = collectPageErrors(page)
@@ -499,7 +495,7 @@ for (const [mode, driver] of embeddedConversationDrivers) {
       const response = await request.get(`/api/conversations/rounds/${round.id}`, { headers })
       expect(response.ok(), await response.text()).toBeTruthy()
       const detail = await response.json()
-      expect(detail.execution_result.metadata).toMatchObject({ driver_code: driver, run_id: round.id })
+      expect(detail.execution_result.metadata).toMatchObject({ driver_code: 'internal', run_id: round.id })
 
       const journal = page.waitForResponse(response => {
         const url = new URL(response.url())
@@ -514,9 +510,6 @@ for (const [mode, driver] of embeddedConversationDrivers) {
       expect(primary).toMatchObject({ conversation_round_id: round.id, agent_run_id: round.id,
         agent_id: fixture.agent_id, llm_id: fixture.model_id, total_tokens: 16,
         upstream_request_id: expect.stringMatching(/^chatcmpl-browser-/) })
-      if (driver === 'claude_embedded') {
-        expect(primary.correlation_ref).toMatch(new RegExp(`^round:${round.id}:attempt:[0-9a-f-]+$`))
-      }
       expect(primary.cost).toBeGreaterThan(0)
       expect(detail.execution_result.cost).toBeCloseTo(primary.cost, 8)
       await trace.getByRole('tab', { name: 'Détails', exact: true }).click()
@@ -657,7 +650,7 @@ test('partial provider failure reaches a durable error and leaves the composer u
   await expect(page.locator('.composer-fields textarea')).toBeEnabled()
 })
 
-for (const [mode] of embeddedConversationDrivers) {
+for (const mode of embeddedTaskHarnessModes) {
   for (const previousState of ['active', 'paused']) {
     test(`a correction replaces the ${previousState} round and delivers one reply (${mode})`, async ({ page, context, request }) => {
       test.setTimeout(90_000)

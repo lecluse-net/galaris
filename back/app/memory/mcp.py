@@ -181,6 +181,7 @@ def _task_association_payload(
 @mcp_tool("memory", approval="enabled", approval_reason="Stores a memory within the caller's authorized scope",
 
     name="memory_remember",
+    ignored_arguments=lambda _ctx, arguments: () if arguments.get("contradicts_memory_id") else ("expected_revision",),
     description=(
         "Store one durable governed memory as one atomic structured fact. Supply fact with "
         "subject_ref (an existing Contact or Document URI; omit for the current contact or agent), "
@@ -227,8 +228,6 @@ async def memory_remember(
                 raise ValueError("A contradiction requires this agent's personal memory")
             if expected_revision is None or expected_revision != target.revision:
                 raise ValueError("Read the target memory and supply its current expected_revision")
-        elif expected_revision is not None:
-            raise ValueError("expected_revision requires contradicts_memory_id")
         if fact is None and not contains_contact_coordinates(content=content, title=title,
                                                              keywords=_normalize_memory_keywords(keywords)):
             try:

@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from app.services import RecoverableToolError
-from app.services.contracts import ToolArgumentsRejectedError, ToolCallRejectedError
+from app.services.contracts import ToolArgumentsRejectedError, ToolCallRejectedError, current_tool_execution
 from app.services.mcp_loader import McpToolContext, context_language, mcp_tool
 from core.document import MAX_PDF_EXPORT_BYTES, convert_to_pdf
 from core.util import RichTextError, complete_io
@@ -21,6 +21,7 @@ from .resource_contracts import ResourceContext
 from .resource_uri import ResourceRevisionConflict, ResourceUriError, ResourceValidationError, parse_resource_uri
 from .resource_service import (
     IncompleteResourceContent,
+    ResourceCreateConflict,
     _json_model,
     require_complete_content,
     list_schemes,
@@ -372,9 +373,45 @@ async def file_to_pdf(ctx: McpToolContext, source: str, destination: str) -> str
         raise RecoverableToolError(str(error)) from error
 
 
+def _ignored_file_create_arguments(_ctx: McpToolContext, arguments: dict[str, Any]) -> tuple[str, ...]:
+    try:
+        reference = parse_resource_uri(arguments.get("path"), allow_empty=True)
+    except ResourceUriError:
+        return ()
+    if not reference.is_collection:
+        return ("name", "document_format")
+    if reference.scheme != "document" or reference.locator:
+        return ("document_format",)
+    return ()
+
+
+def _file_create_payload(path: str, content: str, encoding: Literal["utf-8", "base64"],
+                         document_format: str | None) -> bytes:
+    try:
+        reference = parse_resource_uri(path, allow_empty=True)
+        payload = _decode_content(content, encoding)
+        require_complete_content(payload)
+    except ValueError as exc:
+        raise ToolArgumentsRejectedError(str(exc)) from exc
+    if not payload.strip() and not reference.locator and (
+            reference.scheme == "data" or (reference.scheme == "document" and document_format in {"data", "dataset"})):
+        raise ToolArgumentsRejectedError(
+            "Dataset creation requires the content argument containing valid JSON, "
+            "for example content='[]' or content='{}'. Create at path='data://' "
+            "and return its exact data:// URI. No Dataset was created."
+        )
+    return payload
+
+
+def _validate_file_create_arguments(_ctx: McpToolContext, arguments: dict[str, Any]) -> None:
+    _file_create_payload(arguments["path"], arguments["content"], arguments["encoding"], arguments["document_format"])
+
+
 @mcp_tool("file_sharing", approval="ask", approval_reason="Mutation, disclosure, paid processing or execution requires one-action approval",
 
     name="file_create",
+    ignored_arguments=_ignored_file_create_arguments,
+    validate_arguments=_validate_file_create_arguments,
     effect_descriptor=EffectDescriptorV1(capability="file.create", kind="create", target_arguments=("path",),
         reversible=True, receipt="resource", ordinary_creation_schemes=("file", "document", "data", "console"),
         ordinary_creation_prefixes=("galaris://skill/personnal/{agent_id}/",),
@@ -383,7 +420,7 @@ async def file_to_pdf(ctx: McpToolContext, source: str, destination: str) -> str
         "Create a new complete text or binary file and return its canonical URI. "
         "Use path='file://' plus name for an independent private managed file; its returned file://UUID "
         "is stable and does not expose a host path. "
-        "For path providers, pass an exact file path or a collection path plus name. Use path='document://' to let Galaris assign "
+        "An exact file path supplies the filename. For a collection path, pass name. Use path='document://' to let Galaris assign "
         "a new document URI. Use path='data://' for an independent Dataset with valid UTF-8 JSON; "
         "its canonical URI is data://UUID and its content remains free JSON. "
         "Dataset creation requires the content argument containing complete valid JSON, "
@@ -427,16 +464,9 @@ async def create_file(
 
     from app.document.contracts import DatasetCreationContentError
 
-    payload = _decode_content(content, encoding)
-    if not payload.strip():
-        reference = parse_resource_uri(path, allow_empty=True)
-        if ((reference.scheme == "data" and not reference.locator)
-                or (reference.scheme == "document" and not reference.locator and document_format in {"data", "dataset"})):
-            raise ToolArgumentsRejectedError(
-                "Dataset creation requires the content argument containing valid JSON, "
-                "for example content='[]' or content='{}'. Create at path='data://' "
-                "and return its exact data:// URI. No Dataset was created."
-            )
+    payload = _file_create_payload(path, content, encoding, document_format)
+    execution = current_tool_execution()
+    operation_id = execution.operation_id if execution is not None and ctx.task_id is not None else None
     try:
         created = await resource_create(
             await _resource_context(ctx),
@@ -444,9 +474,12 @@ async def create_file(
             payload,
             name=name,
             document_format=document_format,
+            operation_id=operation_id,
         )
     except DatasetCreationContentError as exc:
         raise ToolArgumentsRejectedError(f"{exc}. Correct the content argument and retry. No Dataset was created.") from exc
+    except ResourceCreateConflict as exc:
+        raise ToolCallRejectedError("The target already exists. Choose a different path or use file_write for an intentional update.") from exc
     return _json_model(created)
 
 

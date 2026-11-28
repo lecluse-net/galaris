@@ -1,6 +1,8 @@
 """Deep Chat admission and durable replay through the normal Chat endpoints."""
 
+import asyncio
 import json
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import httpx
@@ -10,8 +12,8 @@ from sqlalchemy import func, select
 from app.agent import AgentEvent, AIMessage, ExecutionResult
 from app.chat.tests.test_attachment_http import attachment_context as attachment_context
 from app.conversation import deep
-from app.conversation.models import ConversationRoundMessage, DeepSession
-from app.messenger import create_internal_room
+from app.conversation.models import ConversationRoundMessage, DeepSession, DeepSubmission
+from app.messenger import Message, create_internal_room
 from app.llm import LLM, deep_inference_scope, llm_call_service
 from app.task import Task
 from core.database import get_db_session
@@ -19,10 +21,10 @@ from core.database import get_db_session
 pytestmark = pytest.mark.asyncio
 
 
-async def send(context, room, text, request_id=None):
+async def send(context, room, text, request_id=None, **options):
     response = await context["client"].post(
         f"/api/chat/rooms/{room}/messages", headers=context["headers"],
-        json={"text": text, "client_message_id": str(request_id or uuid4()), "language": "en"},
+        json={"text": text, "client_message_id": str(request_id or uuid4()), "language": "en", **options},
     )
     assert response.status_code == 201, response.text
     return response.json()["id"]
@@ -34,17 +36,235 @@ async def room_info(context, room):
     return response.json()
 
 
+@pytest.mark.parametrize("stop_first", [True, False], ids=["stop-commits-first", "reply-commits-first"])
+async def test_deep_stop_and_reply_have_one_durable_winner(attachment_context, monkeypatch, stop_first):
+    from app.messenger.facade import MessengerFacade
+
+    context = attachment_context
+    room = context["room_id"]
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    record = MessengerFacade._record
+
+    async def generate(**request):
+        yield AgentEvent.from_result(ExecutionResult(prompt=request["objective"], success=True, result="Synthetic final reply."))
+
+    async def pause_at_publication(self, *args, **kwargs):
+        if stop_first:
+            entered.set()
+            await release.wait()
+            return await record(self, *args, **kwargs)
+        reply = await record(self, *args, **kwargs)
+        entered.set()
+        await release.wait()
+        return reply
+
+    monkeypatch.setattr(deep, "stream_deep_submission", generate)
+    monkeypatch.setattr(MessengerFacade, "_record", pause_at_publication)
+    await send(context, room, "@deep Synthetic concurrent stop")
+    claim = await deep._claim()
+    assert claim is not None
+    worker = asyncio.create_task(deep._run(*claim))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        stop = await context["client"].post(f"/api/chat/rooms/{room}/deep/{claim[0]}/stop", headers=context["headers"])
+        assert stop.status_code == 204
+        [snapshot] = (await room_info(context, room))["submissions"]
+        assert snapshot["stop_requested"] is stop_first
+    finally:
+        release.set()
+        await asyncio.wait_for(worker, timeout=10)
+
+    [terminal] = (await room_info(context, room))["submissions"]
+    assert terminal["state"] == ("interrupted" if stop_first else "completed")
+    async with get_db_session() as db:
+        replies = list(await db.scalars(select(Message.id).where(
+            Message.metadata_["deep_submission"].astext == str(claim[0]),
+        )))
+    assert [str(reply) for reply in replies] == ([] if stop_first else [terminal["response_message_id"]])
+
+
+async def test_deep_call_recovery_waits_for_live_provider_permit(attachment_context):
+    from app.llm.models import LLMCall, LLMProviderPermit
+    from app.llm.provider_models import LLMProvider
+
+    context = attachment_context
+    room = context["room_id"]
+    await send(context, room, "@deep Synthetic trace recovery")
+    claim = await deep._claim()
+    assert claim is not None
+    submission_id, _ = claim
+    async with get_db_session() as db:
+        submission = await db.get(DeepSubmission, submission_id)
+        assert submission is not None and submission.lease_token is not None
+        token = submission.lease_token
+        provider = LLMProvider(name="Synthetic trace recovery", provider_type="openai_compatible",
+                               base_url="http://synthetic.example.test", is_active=True)
+        call = LLMCall(deep_submission_id=submission_id, deep_session_id=submission.session_id, status="running",
+                       response_text="Synthetic partial text", upstream_request_id="synthetic-provider-receipt",
+                       usage={"total_tokens": 12}, total_tokens=12)
+        db.add_all([provider, call])
+        await db.flush()
+        call_id = call.id
+        db.add(LLMProviderPermit(call_id=call_id, provider_id=provider.id, priority=0,
+                                 expires_at=datetime.now(timezone.utc) - timedelta(seconds=1)))
+
+    async with get_db_session() as db:
+        assert await llm_call_service.reconcile_stale_running_calls(stale_after=timedelta(days=1)) == 0
+        permit = await db.get(LLMProviderPermit, call_id)
+        assert permit is not None
+        permit.expires_at = datetime.now(timezone.utc) + timedelta(minutes=1)
+    await deep._persist(submission_id, room, [], state="interrupted", lease_token=token)
+    async with get_db_session() as db:
+        assert await llm_call_service.reconcile_stale_running_calls(stale_after=timedelta(days=1)) == 0
+        assert (await db.get(LLMCall, call_id)).status == "running"
+        permit = await db.get(LLMProviderPermit, call_id)
+        assert permit is not None
+        permit.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+    async with get_db_session() as db:
+        assert await llm_call_service.reconcile_stale_running_calls(stale_after=timedelta(days=1)) == 1
+        assert await db.get(LLMProviderPermit, call_id) is None
+        call = await db.get(LLMCall, call_id)
+        assert call is not None and call.status == "cancelled" and call.completed_at is not None
+        assert call.response_text == "Synthetic partial text" and call.total_tokens == 12
+        assert call.upstream_request_id == "synthetic-provider-receipt"
+        assert await llm_call_service.reconcile_stale_running_calls(stale_after=timedelta(days=1)) == 0
+
+
+@pytest.mark.parametrize("stop_during_tool", [False, True], ids=["silent-stream", "stop-with-tool"])
+async def test_stalled_deep_releases_room_and_keeps_partial_activity(attachment_context, monkeypatch, stop_during_tool):
+    context = attachment_context
+    room = context["room_id"]
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def generate(**request):
+        calls.append(request["objective"])
+        if request["objective"] == "Synthetic stalled turn":
+            yield AgentEvent.from_message(AIMessage(type="text", content="Synthetic partial reply"))
+            lock = request["tool_lock"] if stop_during_tool else asyncio.Lock()
+            async with lock:
+                entered.set()
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    await release.wait()
+            return
+        yield AgentEvent.from_result(ExecutionResult(prompt=request["objective"], result="Synthetic next reply.", success=True))
+
+    monkeypatch.setattr(deep, "stream_deep_submission", generate)
+    monkeypatch.setattr(deep, "_HEARTBEAT_SECONDS", 0.02, raising=False)
+    monkeypatch.setattr(deep, "_PROGRESS_TIMEOUT_SECONDS", 0.35, raising=False)
+    monkeypatch.setattr(deep, "_STOP_TOOL_GRACE_SECONDS", 0.15, raising=False)
+    monkeypatch.setattr(deep, "_CANCEL_WAIT_SECONDS", 0.08, raising=False)
+    await send(context, room, "@deep Synthetic stalled turn")
+    await send(context, room, "@deep Synthetic follow-up")
+    claim = await deep._claim()
+    assert claim is not None
+    if stop_during_tool:
+        async with get_db_session() as db:
+            item = await db.get(DeepSubmission, claim[0])
+            session = await db.get(DeepSession, item.session_id)
+            session.driver_code = "claude_embedded"
+    worker = asyncio.create_task(deep._run(*claim))
+    try:
+        async with asyncio.timeout(1.5):
+            await entered.wait()
+            if stop_during_tool:
+                response = await context["client"].post(
+                    f"/api/chat/rooms/{room}/deep/{claim[0]}/stop", headers=context["headers"],
+                )
+                assert response.status_code == 204
+            await asyncio.shield(worker)
+        first, second = (await room_info(context, room))["submissions"]
+        assert first["state"] == "failed" and first["response_message_id"] is None
+        assert first["failure"]["code"] == ("effect_unknown" if stop_during_tool else "timeout")
+        events = await context["client"].get(
+            f"/api/chat/rooms/{room}/deep/{first['id']}/events", headers=context["headers"],
+        )
+        assert events.status_code == 200
+        assert any(event["kind"] == "text" and event["payload"]["content"] == "Synthetic partial reply"
+                   for event in events.json())
+        assert second["state"] == "queued"
+        next_claim = await deep._claim()
+        assert next_claim is not None
+        await deep._run(*next_claim)
+        first, second = (await room_info(context, room))["submissions"]
+        assert first["state"] == "failed" and second["state"] == "completed"
+        assert calls == ["Synthetic stalled turn", "Synthetic follow-up"]
+    finally:
+        release.set()
+        if not worker.done():
+            worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        await deep.stop_deep()
+
+
+@pytest.mark.parametrize("expired", [False, True], ids=["worker-error", "expired-lease"])
+async def test_deep_recovers_a_reply_already_recorded_in_messenger(attachment_context, monkeypatch, expired):
+    context = attachment_context
+    room = context["room_id"]
+    history = []
+
+    async def generate(**request):
+        history.append(request["history"])
+        yield AgentEvent.from_result(ExecutionResult(prompt=request["objective"], result="Synthetic durable reply."))
+
+    monkeypatch.setattr(deep, "stream_deep_submission", generate)
+    await send(context, room, "@deep First request")
+    claim = await deep._claim()
+    assert claim is not None
+    submission_id, _ = claim
+    persist = deep._persist
+
+    async def lose_worker(*args, **kwargs):
+        if kwargs.get("response_message_id") is not None:
+            if expired:
+                async with get_db_session() as db:
+                    active = await db.get(DeepSubmission, submission_id)
+                    active.lease_until = datetime.now(timezone.utc) - timedelta(seconds=1)
+                return
+            raise RuntimeError("Synthetic interruption after outbound commit")
+        await persist(*args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(deep, "_persist", lose_worker)
+        await deep._run(*claim)
+
+    await send(context, room, "Follow-up request")
+    next_claim = await deep._claim()
+    assert next_claim is not None
+    await deep._run(*next_claim)
+
+    first, second = (await room_info(context, room))["submissions"]
+    assert first["state"] == second["state"] == "completed"
+    async with get_db_session() as db:
+        receipts = (await db.scalars(select(Message).where(
+            Message.metadata_["deep_submission"].astext == str(submission_id),
+        ))).all()
+        [receipt] = receipts
+        assert first["response_message_id"] == str(receipt.id)
+    assert len(history) == 2 and history[1][-1]["text"] == "Synthetic durable reply."
+
+
 @pytest.mark.parametrize("inline_command", [False, True], ids=["standalone", "prefixed"])
 async def test_deep_toggle_bypasses_rounds_and_replays_from_event_cursor(attachment_context, monkeypatch, inline_command):
     context = attachment_context
     room = context["room_id"]
+    literal = "  Build the sample @task\n    keep this indentation  "
+    pending = asyncio.Event()
+    finish = asyncio.Event()
 
     async def synthetic_harness(**request):
-        assert request["objective"] == "Build the sample"
+        assert request["objective"] == literal
         assert request["room_id"] == room
         yield AgentEvent.from_message(AIMessage(type="text", content="Synthetic "))
         yield AgentEvent.from_message(AIMessage(type="tool", content="Completed", tool_name="Fixture"))
         yield AgentEvent.from_message(AIMessage(type="text", content="answer."))
+        pending.set()
+        await finish.wait()
         yield AgentEvent.from_result(ExecutionResult(prompt=request["objective"], success=True, result="Synthetic answer."))
 
     monkeypatch.setattr(deep, "stream_deep_submission", synthetic_harness)
@@ -54,7 +274,7 @@ async def test_deep_toggle_bypasses_rounds_and_replays_from_event_cursor(attachm
         await send(context, room, "@deep", command_id)
         assert (await room_info(context, room))["enabled"]
 
-    first_input = "@Deep\nBuild the sample" if inline_command else "Build the sample"
+    first_input = f"@Deep\n{literal}" if inline_command else literal
     request_id = uuid4()
     message_id = await send(context, room, first_input, request_id)
     assert await send(context, room, first_input, request_id) == message_id
@@ -70,7 +290,23 @@ async def test_deep_toggle_bypasses_rounds_and_replays_from_event_cursor(attachm
 
     claim = await deep._claim()
     assert str(claim[0]) == submission["id"]
-    await deep._run(*claim)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as workers:
+        workers.create_task(deep._run(*claim))
+        await pending.wait()
+        async with asyncio.timeout(2):
+            while True:
+                current = await context["client"].get(
+                    f"/api/chat/rooms/{room}/deep/{submission['id']}/events", headers=context["headers"],
+                )
+                assert current.status_code == 200, current.text
+                if len(current.json()) == 3:
+                    break
+                await asyncio.sleep(0.025)
+        assert [item["kind"] for item in current.json()] == ["text", "activity", "text"]
+        assert current.json()[-1]["payload"] == {"content": "answer."}
+        [running] = (await room_info(context, room))["submissions"]
+        assert running["state"] == "running" and not running["response_message_id"]
+        finish.set()
     [finished] = (await room_info(context, room))["submissions"]
     assert finished["state"] == "completed"
     assert finished["response_message_id"]
@@ -97,6 +333,237 @@ async def test_deep_toggle_bypasses_rounds_and_replays_from_event_cursor(attachm
     assert len((await room_info(context, room))["submissions"]) == (2 if inline_command else 1)
     async with get_db_session() as db:
         assert await db.scalar(select(func.count(ConversationRoundMessage.message_id))) == 1
+
+
+@pytest.mark.parametrize("multipart", [False, True], ids=["text", "attachments"])
+async def test_composer_sends_literal_deep_input_and_normalizes_standard_text(attachment_context, multipart):
+    context = attachment_context
+    room = context["room_id"]
+    raw = "  @topic   Explain the sample.\n    Keep indentation.  "
+
+    async def post(text, request_id):
+        values = {"text": text, "client_message_id": str(request_id), "text_format": "composer_with_topic"}
+        if multipart:
+            response = await context["client"].post(
+                f"/api/chat/rooms/{room}/attachments", headers=context["headers"],
+                data={"composer_text": json.dumps(text), "client_message_id": str(request_id),
+                      "text_format": values["text_format"]},
+                files={"files": ("sample.txt", b"Synthetic attachment.", "text/plain")},
+            )
+            assert response.status_code == 201, response.text
+            return response.json()["id"]
+        return await send(context, room, text, request_id, text_format=values["text_format"])
+
+    await send(context, room, "@deep")
+    direct = await post(raw, uuid4())
+    await send(context, room, "@deep")
+    standard_client_id = uuid4()
+    standard = await post(raw, standard_client_id)
+    await send(context, room, "@deep")
+    assert await post(raw, standard_client_id) == standard
+    [submission] = (await room_info(context, room))["submissions"]
+    assert submission["message_id"] == direct
+    async with get_db_session() as db:
+        deep_message = await db.get(Message, UUID(direct))
+        standard_message = await db.get(Message, UUID(standard))
+        assert deep_message.text == raw
+        assert standard_message.text == "Explain the sample.\n    Keep indentation."
+        assert await db.scalar(select(ConversationRoundMessage.message_id).where(
+            ConversationRoundMessage.message_id == UUID(standard), ConversationRoundMessage.role == "input",
+        )) == UUID(standard)
+
+
+async def test_standard_composer_retry_keeps_its_route_after_deep_is_enabled(attachment_context, monkeypatch):
+    from app import conversation
+
+    context = attachment_context
+    room = context["room_id"]
+    request_id = uuid4()
+    raw = "  @topic  Synthetic standard request.  "
+
+    async def interrupt_admission(*args, **kwargs):
+        raise PermissionError("Synthetic interruption after journaling and before routing")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(conversation, "admit_deep_input", interrupt_admission)
+        response = await context["client"].post(
+            f"/api/chat/rooms/{room}/messages", headers=context["headers"],
+            json={"text": raw, "client_message_id": str(request_id), "text_format": "composer_with_topic",
+                  "expected_deep": False},
+        )
+    assert response.status_code == 409
+
+    await send(context, room, "@deep")
+    message_id = UUID(await send(context, room, raw, request_id, text_format="composer_with_topic", expected_deep=True))
+    assert (await room_info(context, room))["submissions"] == []
+    async with get_db_session() as db:
+        assert await db.scalar(select(ConversationRoundMessage.message_id).where(
+            ConversationRoundMessage.message_id == message_id, ConversationRoundMessage.role == "input",
+        )) == message_id
+        assert await db.scalar(select(Message.text).where(Message.id == message_id)) == "Synthetic standard request."
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["switched-to-standard", "switched-to-deep"])
+@pytest.mark.parametrize("multipart", [False, True], ids=["text", "attachment"])
+async def test_stale_mode_keeps_the_request_out_of_both_routes(attachment_context, enabled, multipart):
+    context = attachment_context
+    room = context["room_id"]
+    text = "  @task Explicit synthetic input.\n    Keep indentation.  "
+    request_id = str(uuid4())
+    if enabled:
+        await send(context, room, "@deep")
+
+    async def post(message, expected_deep):
+        fields = {"client_message_id": request_id, "text_format": "composer", "expected_deep": expected_deep}
+        if multipart:
+            return await context["client"].post(
+                f"/api/chat/rooms/{room}/attachments", headers=context["headers"],
+                data={**fields, "expected_deep": str(expected_deep).lower(), "composer_text": json.dumps(message)},
+                files={"files": ("sample.txt", b"Synthetic attachment.", "text/plain")},
+            )
+        return await context["client"].post(f"/api/chat/rooms/{room}/messages", headers=context["headers"],
+            json={**fields, "text": message})
+
+    rejected = await post(text, not enabled)
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json()["detail"] == {"code": "chat_mode_changed", "deep_enabled": enabled}
+    async with get_db_session() as db:
+        assert await db.scalar(select(Message.id).where(Message.remote_message_id == request_id)) is None
+        assert await db.scalar(select(func.count(ConversationRoundMessage.message_id))) == 0
+        assert await db.scalar(select(func.count(Task.id)).where(Task.agent_id == context["agent_id"])) == 0
+    assert (await room_info(context, room))["submissions"] == []
+
+    accepted = await post(text, enabled)
+    assert accepted.status_code == 201, accepted.text
+    if enabled:
+        [submission] = (await room_info(context, room))["submissions"]
+        assert submission["message_id"] == accepted.json()["id"]
+    else:
+        assert (await room_info(context, room))["submissions"] == []
+        async with get_db_session() as db:
+            assert await db.scalar(select(ConversationRoundMessage.message_id).where(
+                ConversationRoundMessage.message_id == UUID(accepted.json()["id"]),
+                ConversationRoundMessage.role == "input",
+            )) is not None
+        # A prefixed message still explicitly opens Deep, even if the expected mode is stale.
+        inline_id = await send(context, room, "@deep Synthetic direct request.", expected_deep=True)
+        [submission] = (await room_info(context, room))["submissions"]
+        assert submission["message_id"] == inline_id
+    await send(context, room, "@deep")
+    duplicate = await post(text, True)
+    assert duplicate.status_code == 201 and duplicate.json()["id"] == accepted.json()["id"]
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["now-standard", "now-deep"])
+async def test_standalone_deep_rejects_a_stale_toggle_and_preserves_the_receipt(attachment_context, enabled):
+    context, request_id = attachment_context, uuid4()
+    room = context["room_id"]
+    if enabled:
+        await send(context, room, "@deep")
+
+    text = "  @Deep \n  "
+    stale = await context["client"].post(
+        f"/api/chat/rooms/{room}/messages", headers=context["headers"],
+        json={"text": text, "client_message_id": str(request_id), "expected_deep": not enabled},
+    )
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["detail"] == {"code": "chat_mode_changed", "deep_enabled": enabled}
+    async with get_db_session() as db:
+        assert await db.scalar(select(Message.id).where(Message.remote_message_id == str(request_id))) is None
+    assert (await room_info(context, room))["enabled"] is enabled
+
+    accepted = await send(context, room, text, request_id, expected_deep=enabled)
+    assert await send(context, room, text, request_id, expected_deep=enabled) == accepted
+    info = await room_info(context, room)
+    assert info["enabled"] is not enabled
+    assert info["submissions"] == []
+
+
+async def test_two_confirmed_deep_enables_set_the_same_mode(attachment_context, monkeypatch):
+    from app import conversation
+
+    context, delayed_request = attachment_context, uuid4()
+    room = context["room_id"]
+    journaled, release = asyncio.Event(), asyncio.Event()
+    admit = conversation.admit_deep_input
+
+    async def delay_first_toggle(message, **scope):
+        if message.remote_message_id == str(delayed_request):
+            journaled.set()
+            await release.wait()
+        return await admit(message, **scope)
+
+    monkeypatch.setattr(conversation, "admit_deep_input", delay_first_toggle)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as requests:
+        requests.create_task(send(context, room, "@deep", delayed_request, expected_deep=False))
+        await journaled.wait()
+        await send(context, room, "@deep", expected_deep=False)
+        assert (await room_info(context, room))["enabled"]
+        release.set()
+    assert (await room_info(context, room))["enabled"]
+
+
+@pytest.mark.parametrize(("original_text", "initial_enabled", "later_request", "final_enabled"), [
+    ("@deep", False, None, False),
+    ("@deep", True, "@deep Continue the synthetic exchange.", True),
+    ("@deep", True, "Explain the literal @deep syntax.", False),
+    ("@deep Old synthetic request.", False, None, False),
+], ids=["later-toggle", "later-direct-request", "later-ordinary-message", "interrupted-direct-request"])
+async def test_retried_deep_command_respects_the_newer_mode_command(
+    attachment_context, monkeypatch, original_text, initial_enabled, later_request, final_enabled,
+):
+    from app import conversation
+
+    context, request_id = attachment_context, uuid4()
+    room = context["room_id"]
+    if initial_enabled:
+        await send(context, room, "@deep", expected_deep=False)
+
+    async def interrupt_admission(*args, **kwargs):
+        raise PermissionError("Synthetic interruption after the command was journaled")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(conversation, "admit_deep_input", interrupt_admission)
+        response = await context["client"].post(
+            f"/api/chat/rooms/{room}/messages", headers=context["headers"],
+            json={"text": original_text, "client_message_id": str(request_id), "expected_deep": initial_enabled},
+        )
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Synthetic interruption after the command was journaled"
+    async with get_db_session() as db:
+        accepted = await db.scalar(select(Message.id).where(Message.remote_message_id == str(request_id)))
+    assert accepted is not None
+
+    expected_submissions = []
+    if later_request is not None:
+        expected_submissions.append(await send(context, room, later_request))
+    else:
+        await send(context, room, "@deep", expected_deep=False)
+        await send(context, room, "@deep", expected_deep=True)
+    assert (await room_info(context, room))["enabled"] is initial_enabled
+
+    for _ in range(2):
+        assert await send(context, room, original_text, request_id, expected_deep=initial_enabled) == str(accepted)
+        info = await room_info(context, room)
+        assert info["enabled"] is final_enabled
+    if original_text != "@deep":
+        expected_submissions.append(str(accepted))
+    assert [item["message_id"] for item in info["submissions"]] == expected_submissions
+
+
+async def test_deep_with_an_attachment_is_a_direct_request_even_when_the_badge_is_stale(attachment_context):
+    context = attachment_context
+    room = context["room_id"]
+    response = await context["client"].post(
+        f"/api/chat/rooms/{room}/attachments", headers=context["headers"],
+        data={"client_message_id": str(uuid4()), "text": "@deep", "expected_deep": "true"},
+        files={"files": ("sample.txt", b"Synthetic attachment.", "text/plain")},
+    )
+    assert response.status_code == 201, response.text
+    info = await room_info(context, room)
+    assert info["enabled"]
+    [submission] = info["submissions"]
+    assert submission["message_id"] == response.json()["id"]
 
 
 async def test_five_conversations_claim_independent_sessions_and_deny_cross_room_replay(attachment_context):
@@ -200,6 +667,8 @@ async def test_managed_deep_stream_survives_skill_projection_and_resumes(attachm
 
     operations = []
     native_ref = str(uuid4())
+    first_text = "  Start the sample @task\n    indented  "
+    next_text = "  Continue the sample @topic  "
 
     async def project(_agent, action):
         operations.append(action)
@@ -213,7 +682,7 @@ async def test_managed_deep_stream_survives_skill_projection_and_resumes(attachm
         assert request.url.path.endswith("/chat/completions")
         assert "X-Galaris-Deep-Control" in request.headers and "X-Galaris-Deep-Context" in request.headers
         assert "X-Galaris-Task-Id" not in request.headers
-        expected_text = "Continue the sample" if request.headers.get("X-Galaris-Deep-Native-Session") else "Start the sample"
+        expected_text = next_text if request.headers.get("X-Galaris-Deep-Native-Session") else first_text
         assert json.loads(request.content)["messages"] == [
             {"role": "system", "content": "<p>Synthetic personality</p>\n\n<p>Synthetic role</p>"},
             {"role": "user", "content": expected_text},
@@ -234,7 +703,7 @@ async def test_managed_deep_stream_survives_skill_projection_and_resumes(attachm
     monkeypatch.setattr(OpenAIMessagesDriver, "_client", client)
     monkeypatch.setitem(authorization._context_guards, "deep", deep._authorization_scope)
 
-    await send(context, room, "@deep Start the sample")
+    await send(context, room, f"@deep {first_text}")
     [queued] = (await room_info(context, room))["submissions"]
     async with get_db_session() as db:
         session = await db.get(DeepSession, UUID(queued["session_id"]))
@@ -250,7 +719,7 @@ async def test_managed_deep_stream_survives_skill_projection_and_resumes(attachm
     assert events.status_code == 200
     assert [(event["kind"], event["payload"]) for event in events.json()] == [("text", {"content": "Synthetic response"})]
 
-    await send(context, room, "Continue the sample")
+    await send(context, room, next_text)
     await deep._run(*(await deep._claim()))
     _, second = (await room_info(context, room))["submissions"]
     assert second["state"] == "completed" and second["session_id"] == first["session_id"]

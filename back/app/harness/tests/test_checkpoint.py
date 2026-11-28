@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -35,6 +36,7 @@ from app.harness.checkpoint import (
     checkpoint_is_safe,
     wrap_toolsets,
 )
+from app.harness.checkpoint_policy import InternalCheckpointPolicy
 
 
 @pytest.mark.asyncio
@@ -60,6 +62,28 @@ async def test_task_context_keeps_only_successful_document_creation_receipts_acr
     await journal.interrupted([])
     resumed = HarnessRunCheckpoint(_request(resume_checkpoint=save.await_args.args[0]))
     assert resumed.produced_document_references() == (created,)
+
+
+@pytest.mark.asyncio
+async def test_legacy_reported_document_failure_requires_the_original_receipt():
+    save = AsyncMock()
+    request = replace(_request(save_checkpoint=save), attempt_id=uuid4())
+    journal = HarnessRunCheckpoint(request)
+    arguments = {"path": "document://"}
+    operation_id = await journal.started(name="file_create", arguments=arguments, messages=[], tool_call_id="create")
+    await journal.completed(
+        effect_id=operation_id, name="file_create", messages=[], tool_call_id="create", tool_error_outcome="unknown",
+        result={"schema": "galaris.tool-error/v1", "status": "error", "outcome": "unknown"},
+    )
+    legacy = save.await_args.args[0]
+    legacy.data["effects"][0]["status"] = "error_reported"
+    legacy.data.update(resume_safe=True, resume_reconcilable=False)
+
+    assert InternalCheckpointPolicy().assess(legacy).state == "reconcile"
+    resumed = HarnessRunCheckpoint(replace(request, resume_checkpoint=legacy))
+    with pytest.raises(UnsafeCheckpointError, match="outcome is unknown"):
+        await resumed.prepare_resume()
+    assert resumed.take_replay("file_create", arguments) == (False, None)
 
 
 @pytest.mark.asyncio

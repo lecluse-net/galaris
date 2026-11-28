@@ -67,6 +67,7 @@ export { documentFullscreenKey, documentWorkspaceViewKey } from './documentFulls
 export { useDocumentHistory } from './documentHistory'
 export { useDocumentFocus } from './documentFocus'
 export type { DocumentFocus, DocumentFocusAnchor, DocumentTextRange } from './documentFocus'
+export { processEditorDiagramLimit, type ProcessEditorContext } from './processEditorContext'
 export { default as DocumentNavigationButtons } from './components/DocumentNavigationButtons.vue'
 export { resolveWorkingDocument } from './workingDocumentEditor'
 export { default as WorkingDocumentIcon } from './components/WorkingDocumentIcon.vue'

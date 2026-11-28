@@ -120,7 +120,7 @@ async function setupAdministration(page, request) {
   return { fixture, setup, headers, prefix, invoke, pageErrors }
 }
 
-test('the agent form creates and reopens an embedded Claude selection', async ({ page, request }) => {
+test('the agent form creates and reopens the default Claude selection', async ({ page, request }) => {
   const { fixture, headers, pageErrors } = await setupAdministration(page, request)
   const original = await (await request.get(`/api/agents/${fixture.agent_id}`, { headers })).json()
   await page.goto('/agent')
@@ -137,7 +137,7 @@ test('the agent form creates and reopens an embedded Claude selection', async ({
   await dialog.getByLabel('Prénom *', { exact: true }).fill(name)
   await dialog.getByRole('combobox', { name: 'Civilité *', exact: true }).click()
   await page.getByRole('option', { name: `${original.title.label} (M)`, exact: true }).click()
-  await chooseHarness('Claude Agent')
+  await expect(harness).toHaveValue('Claude Agent')
   const creation = page.waitForResponse(response => new URL(response.url()).pathname === '/api/agents' && response.request().method() === 'POST')
   await dialog.getByRole('button', { name: 'Créer', exact: true }).click()
   const created = await creation

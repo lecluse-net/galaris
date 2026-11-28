@@ -19,7 +19,16 @@ from sqlalchemy import select
 
 
 @pytest.mark.asyncio
-async def test_http_creation_can_select_an_available_embedded_harness(client):
+@pytest.mark.parametrize(
+    ("driver_input", "expected_driver"),
+    [
+        ({}, "claude_embedded"),
+        ({"agent_driver": None}, "claude_embedded"),
+        ({"agent_driver": "internal"}, "internal"),
+        ({"agent_driver": "claude_embedded"}, "claude_embedded"),
+    ],
+)
+async def test_http_creation_selects_an_embedded_harness(client, driver_input, expected_driver):
     from app.agent.models import Title
     from core.authorize.tests.test_guard_policy_parameters import actor
     from core.database import get_db_session
@@ -29,24 +38,23 @@ async def test_http_creation_can_select_an_available_embedded_harness(client):
     async with get_db_session() as db:
         title_id = await db.scalar(select(Title.id).limit(1))
     payload = {"title_id": title_id, "code": f"embedded-{uuid4().hex}", "first_name": "Synthetic"}
-    claude = {**payload, "agent_driver": "claude_embedded"}
-
     drivers = (await client.get("/api/agents/drivers", headers=headers)).json()
     registered = {driver["name"]: driver for driver in drivers}
     assert registered["internal"]["transport"] == "embedded"
     assert registered["claude_embedded"]["transport"] == "embedded"
     assert registered["claude_embedded"]["available"] is True
+    assert [driver["name"] for driver in drivers if driver["default_for_creation"]] == ["claude_embedded"]
     assert (await client.post("/api/agents", headers=headers, json={**payload, "agent_driver": "openai_messages"})).status_code == 400
 
-    assert (await client.post("/api/agents", headers=read_only, json=claude)).status_code == 403
-    created = await client.post("/api/agents", headers=headers, json=claude)
+    assert (await client.post("/api/agents", headers=read_only, json=payload)).status_code == 403
+    created = await client.post("/api/agents", headers=headers, json={**payload, **driver_input})
     assert created.status_code == 201, created.text
     body = created.json()
-    assert body["agent_driver"] == "claude_embedded"
+    assert body["agent_driver"] == expected_driver
     assert body["task_harness_id"] is None
     selection = await client.get(f"/api/harnesses/agents/{body['id']}", headers=headers)
     assert selection.status_code == 200, selection.text
-    assert selection.json()["driver_code"] == "claude_embedded"
+    assert selection.json()["driver_code"] == expected_driver
     assert selection.json()["containerized"] is False
 
 

@@ -1,6 +1,6 @@
 import { onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { websocket } from '@/core/websocket'
-import { chatService } from './services/chatService'
+import { chatService, deepModeFromConflict } from './services/chatService'
 import type { DeepEvent, DeepRoom } from './types'
 
 export function useDeepConversation(currentRoom: () => string | null) {
@@ -13,10 +13,12 @@ export function useDeepConversation(currentRoom: () => string | null) {
   let catchUpTimer: ReturnType<typeof setInterval> | undefined
   let loading = false
   let pending = false
+  let modeRevision = 0
 
   async function refresh() {
     const roomId = currentRoom()
     const signal = controller.signal
+    const revision = modeRevision
     if (!roomId || signal.aborted) return
     if (loading) {
       pending = true
@@ -25,7 +27,7 @@ export function useDeepConversation(currentRoom: () => string | null) {
     loading = true
     try {
       const result = await chatService.deepRoom(roomId, signal)
-      if (signal.aborted) return
+      if (signal.aborted || revision !== modeRevision) return
       room.value = result
       const requested = result.submissions.filter(item =>
         item.sequence && (opened.has(item.id) || item.state === 'running' || !item.response_message_id),
@@ -68,6 +70,17 @@ export function useDeepConversation(currentRoom: () => string | null) {
     scheduleRefresh()
   }
 
+  function applyModeConflict(roomId: string | undefined, failure: unknown): boolean {
+    const enabled = deepModeFromConflict(failure)
+    if (enabled === undefined) return false
+    if (roomId && roomId === currentRoom()) {
+      modeRevision++
+      room.value = { enabled, submissions: room.value?.submissions ?? [] }
+      scheduleRefresh()
+    }
+    return true
+  }
+
   watch(currentRoom, () => {
     controller.abort()
     controller = new AbortController()
@@ -92,5 +105,5 @@ export function useDeepConversation(currentRoom: () => string | null) {
     websocket.offEvent('chat', 'deep', onActivity)
     websocket.offConnect(scheduleRefresh)
   })
-  return { room, events, error, refresh, scheduleRefresh, openActivity }
+  return { room, events, error, refresh, scheduleRefresh, openActivity, applyModeConflict }
 }

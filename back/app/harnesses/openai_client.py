@@ -227,7 +227,8 @@ def _messages(envelope: AgentRunEnvelopeV1, *, deep: bool = False) -> list[dict[
     system = "\n\n".join(part for part in system_parts if part)
     if system:
         messages.append({"role": "system", "content": system})
-    for raw in envelope.conversation_history:
+    native_deep = deep and envelope.target.provider_code in {"codex", "deepseek_harness"}
+    for raw in () if native_deep else envelope.conversation_history:
         role = message_history_role(raw, self_agent_id=envelope.agent_id)
         if role is None or (deep and role == "system"):
             continue

@@ -97,6 +97,55 @@ la Task contient le reçu même si le worker initial s’est arrêté avant de p
 détail de l’outil. Une nouvelle tentative applique le plafond d’outils de l’admission,
 en comptant les effets enregistrés et l’opération suspendue pour accord une seule fois.
 
+Le serveur MCP agrégé des tâches Pydantic AI et Claude écrit un accusé durable pour
+les opérations non idempotentes. La clé inclut l’agent, la tâche, le nom de l’outil
+et l’identifiant de l’opération inscrit avant l’appel par le harnais. L’accusé rejoint
+la transaction native lorsque le serveur la contrôle. Pour un serveur externe, il
+est écrit à la réception d’une réponse MCP sans erreur avant sa transmission au
+harnais. Cette trace contient uniquement les identifiants techniques. À la reprise,
+le harnais vérifie la tentative active et réutilise l’accusé sans répéter l’appel.
+L’état de la ressource peut être vérifié via une lecture sous les droits courants.
+Un résultat sans accusé exige une preuve métier pour réconcilier une opération non
+idempotente. Une lecture ou une opération déclarée idempotente peut être rejouée.
+
+Les connecteurs peuvent enregistrer un vérificateur en lecture pour leurs outils.
+Les deux harnais l’appellent seulement si l’accusé MCP manque à la reprise. Une preuve
+positive autorise un reçu technique sans exposer de données du fournisseur au modèle.
+Mail enregistre la liaison exacte dans l’écriture existante du journal d’envoi. Il
+réutilise son état `sent` ou interroge le dossier Envoyés du compte d’origine par
+Message-ID. La lecture IMAP se fait hors transaction SQL. Sans preuve, l’envoi reste incertain.
+
+Pour les outils qui passent par l’autorisation MCP commune, le harnais associe
+l’intention à sa tentative avant l’envoi. Le serveur valide le bail et inscrit la
+prise en charge de l’opération dans la transaction qui autorise l’envoi. Un accord
+humain passe à `executing` dans cette même transaction. Une seule prise en charge
+est possible par opération. Après remplacement de la tentative, le harnais reprend
+l’appel suivi dont l’envoi n’a pas été admis avant toute nouvelle requête au modèle.
+Il conserve les arguments, l’identité et la réservation de l’appel. L’autorisation
+courante est vérifiée et la même demande d’accord est retrouvée par l’identité de
+l’opération, même si le checkpoint précédent a été interrompu avant de l’enregistrer.
+Un appel pris en charge sans accusé reste incertain. L’absence de prise en
+charge est une preuve uniquement pour les checkpoints qui déclarent ce suivi. Les
+outils dont l’autorisation se prépare dans leur domaine suivent leur reprise métier.
+
+Pour `file_create` à la racine `document://` ou `data://`, la ressource porte une clé
+de création unique liée à l’agent, à la tâche et à l’opération MCP. Pydantic AI et Claude
+peuvent retrouver le reçu de la révision initiale après une interruption entre le commit documentaire et
+la sauvegarde du résultat dans le journal du harnais. La reprise vérifie la fonction et
+l’accès au document avant toute inférence. Une clé absente ou inaccessible laisse l’effet
+incertain. Le rapprochement ne s’appuie pas sur le nom ou l’existence d’un fichier.
+Si le modèle repropose cette création à la reprise, les deux harnais comparent les
+arguments applicables et leurs valeurs par défaut. Un changement effectif peut lancer
+une nouvelle opération sous les droits courants.
+Si l’appel retourne une erreur après la création, le serveur MCP recherche ce même
+reçu sous les droits courants. Un reçu vérifié permet de poursuivre, et le rattachement
+à la tâche est retenté dans une transaction séparée. Si le reçu reste introuvable ou
+inaccessible, le journal conserve l’effet incertain et empêche sa répétition.
+La Task possède la demande durable de rattachement, écrite dans la transaction
+qui crée la ressource native. Le scheduler la traite indépendamment de la phase
+de la Task. La réparation vérifie le reçu sous les droits courants puis applique
+le rattachement sous le même verrou que les écritures ordinaires du jeu de ressources.
+
 Quand la Console signale une issue inconnue, le checkpoint inscrit `waiting_for_console_receipt`
 pour la tentative courante. Le harnais interne termine sa boucle. Pour Claude, la passerelle
 vérifie ce checkpoint avant de réserver un appel physique et le flux du SDK se termine. Une

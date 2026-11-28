@@ -83,7 +83,11 @@ def _project_transcript(transcript: str, *, expire_catalog: bool = True) -> str:
         if not isinstance(record, dict):
             lines.append(line)
             continue
-        message = cast(dict[str, object], record).get("message")
+        values = cast(dict[str, object], record)
+        if (values.get("type") == "last-prompt" and isinstance(last_prompt := values.get("lastPrompt"), str)
+                and last_prompt.lstrip().startswith(TRANSIENT_MEDIA_PREFIX.strip())):
+            continue
+        message = values.get("message")
         if not isinstance(message, dict):
             lines.append(line)
             continue
@@ -109,7 +113,7 @@ def _project_transcript(transcript: str, *, expire_catalog: bool = True) -> str:
                 content["content"] = "Galaris catalog results expire at the end of an attempt. Check the current catalog."
                 changed = True
         if changed:
-            cast(dict[str, object], record).pop("toolUseResult", None)
+            values.pop("toolUseResult", None)
         lines.append(json.dumps(record, ensure_ascii=False) + "\n" if changed or pruned_media else line)
     return "".join(lines)
 

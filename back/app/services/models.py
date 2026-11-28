@@ -1,15 +1,18 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
+from uuid import UUID, uuid4
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
     Computed,
     DateTime,
+    ForeignKey,
     Index,
     Integer,
     String,
     Text,
+    UniqueConstraint,
     func,
     text as sql_text,
 )
@@ -20,6 +23,20 @@ from core.database.vector import Vector
 from .authorization_models import ActionAuthorization as ActionAuthorization, RuntimeRunGrant as RuntimeRunGrant
 from .contracts import FileIndexingMode
 from .desktop_relay_models import DesktopMcpRelay as DesktopMcpRelay, DesktopMcpRequest as DesktopMcpRequest
+
+
+class TaskMcpReceipt(Base):
+    """Proof of dispatch admission and, when available, acknowledgement."""
+
+    __tablename__ = "service_task_mcp_receipts"
+    __table_args__ = (UniqueConstraint("task_id", "operation_uuid"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    task_id: Mapped[UUID] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"))
+    agent_id: Mapped[int] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), index=True)
+    operation_uuid: Mapped[UUID] = mapped_column()
+    tool_name: Mapped[str] = mapped_column(Text)
+    acknowledged: Mapped[bool] = mapped_column(server_default=sql_text("true"))
 
 
 class Service(Base):

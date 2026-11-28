@@ -9,7 +9,9 @@ services:
     environment:
       PYTHONPATH: /app
     # Production's system UID differs from the development image's UID.
-    tmpfs: !override [ '/data:mode=1777' ]
+    tmpfs: !override
+      - /data:mode=1777
+      - /run/galaris-claude:size=256m,mode=1777,nosuid,nodev,noexec
   frontend:
     image: ${GALARIS_RELEASE_FRONTEND_IMAGE:?required}
     build: !reset null

@@ -19,7 +19,6 @@ from app.llm.provider_facade import (
 )
 from core.util import as_dict, as_list
 
-from .resources import REALTIME_VOICES
 
 
 def websocket_url(base_url: str, model: str | None) -> str:
@@ -327,11 +326,6 @@ class OpenAIRealtimeSession:
 
 
 class OpenAIRealtime:
-    def speech_model_for_voice(self, voice: str) -> str | None:
-        if any(voice == code for code, _ in REALTIME_VOICES):
-            return "gpt-4o-mini-tts"
-        return None
-
     async def create_realtime_session(
         self,
         connection: ProviderConnection,

@@ -23,7 +23,7 @@ from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from sqlalchemy import and_, or_, select
 
-from app.agent.contracts import AIResult, ChildWaitRequested
+from app.agent.contracts import AIResult, ChildWaitRequested, ConsoleReceiptRequired, ToolAuthorizationPending
 from core.database import get_db, release_db_transaction
 from core.util import as_dict, as_list
 from . import inference_execution as execution, inference_store, llm_service, model_usages, proxy_service
@@ -333,18 +333,22 @@ def _raise_failure(result: AIResult | None) -> None:
     if kind == "ModelHTTPError" or metadata.get("model_http_error") is True:
         raise ModelHTTPError(status_code=int(metadata.get("error_status", 500)),
             model_name=str(metadata.get("error_model_name", "")), body=message)
-    if metadata.get("provider_unavailable") is True:
-        raise ProviderUnavailableError(message)
     if kind in {"TimeoutException", "ReadTimeout", "ConnectTimeout", "PoolTimeout", "WriteTimeout", "APITimeoutError"}:
         raise httpx.TimeoutException(message)
     if kind in {"TransportError", "ReadError", "ConnectError", "RemoteProtocolError", "APIConnectionError"}:
         raise httpx.TransportError(message)
+    if metadata.get("provider_unavailable") is True:
+        raise ProviderUnavailableError(message)
     if kind == "LookupError":
         raise LookupError(message)
     if kind == "EmbeddedRequestLimitExceeded":
         raise EmbeddedRequestLimitExceeded(message)
     if kind == "ChildWaitRequested":
         raise ChildWaitRequested(message)
+    if kind == "ToolAuthorizationPending":
+        raise ToolAuthorizationPending(message)
+    if kind == "ConsoleReceiptRequired":
+        raise ConsoleReceiptRequired(message)
     if kind in {"ValueError", "TypeError"}:
         raise ValueError(message)
     raise RuntimeError(message)

@@ -1,7 +1,7 @@
 """Select the Task tool presentation shared by the embedded harnesses."""
 
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 from uuid import UUID
@@ -10,7 +10,11 @@ from app.agent.contracts import AgentRunRequest
 from app.console import ConsoleResult, ConsoleRunResource, resolve_ssh_connection
 from app.file_share import ResourceContext, resource_accessible
 from app.services import list_enabled_native_mcp_definitions
-from app.services.facade import canonical_authorization_snapshot, canonical_service_call
+from app.services.facade import (
+    TaskMcpEffect, canonical_authorization_snapshot, canonical_service_call, mcp_effect_confirmation,
+    recover_task_mcp_receipt, verify_task_mcp_effect,
+)
+from core.database import get_db_session, release_db_transaction
 
 
 _DELIVERY_TOOLS = frozenset({
@@ -74,6 +78,25 @@ def console_replay_key(arguments: dict[str, Any]) -> str:
     normalized = {**arguments, "cwd": arguments.get("cwd", ".")}
     normalized.pop("timeout_s", None)
     return canonical_authorization_snapshot(normalized)
+
+
+async def recover_task_mcp_outcome(
+    agent_id: int, task_id: UUID, tool_name: str, operation_id: UUID,
+    arguments: object, *, authorize: Callable[[], Awaitable[int | None]],
+) -> dict[str, object] | None:
+    async with get_db_session():
+        await authorize()
+        receipt = await recover_task_mcp_receipt(agent_id, task_id, tool_name, operation_id)
+    if receipt is not None or not isinstance(arguments, Mapping):
+        return receipt
+    await release_db_transaction()
+    if not await verify_task_mcp_effect(TaskMcpEffect(
+        agent_id, task_id, tool_name, operation_id, cast(Mapping[str, object], arguments),
+    )):
+        return None
+    async with get_db_session():
+        await authorize()
+    return mcp_effect_confirmation(operation_id)
 
 
 async def recover_console_receipt(console: ConsoleRunResource | None, name: str, operation_id: UUID) -> ConsoleResult | None:

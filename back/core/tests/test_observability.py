@@ -162,6 +162,7 @@ def connect():
 
 with patch("sys.stdout", console), patch("logfire.LogfireLoggingHandler", return_value=CaptureHandler()):
     setup_logging()
+    logging.getLogger("claude_agent_sdk._internal.query").error("synthetic-raw-cli-stdout-never-log")
     for standard_logging in (False, True):
         try:
             connect()
@@ -174,6 +175,7 @@ with patch("sys.stdout", console), patch("logfire.LogfireLoggingHandler", return
 
 for output in (console.getvalue(), "\\n".join(mirrored)):
     assert "synthetic-db-password-never-log" not in output
+    assert "synthetic-raw-cli-stdout-never-log" not in output
     assert output.count("Synthetic database unavailable") == 2
     assert output.count("CannotConnectNowError: synthetic database is shutting down") == 2
     assert output.count("OSError: synthetic connection refused") == 2

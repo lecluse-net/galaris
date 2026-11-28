@@ -1,4 +1,8 @@
 import type { AIMessage, AIResult, Task } from '@/app/task'
+import type { ProcessEditorContext } from '@/core/util'
+
+export type ChatEditorContext = { document_editor: true } | { process_editor_context: ProcessEditorContext }
+export type ComposerTextFormat = 'composer' | 'composer_with_topic'
 
 export interface MessengerStatus { enabled: boolean; chat_enabled: boolean; max_attachment_bytes: number; page_sizes: number[] }
 export interface MessengerInteraction {

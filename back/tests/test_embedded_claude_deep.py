@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
@@ -16,9 +18,11 @@ from app.connection.models import ConnectionFunctionState
 from app.conversation import DeepSession, deep
 from app.conversation.models import DeepSubmission
 from app.document.data.models import Dataset
-from app.harness import claude_driver
+from app.harness import claude_driver, claude_runtime, claude_session
+from app.harness.claude_capacity import claude_slot
 from app.harness.claude_session import ClaudeSession
 from app.llm import llm_call_service
+from app.llm.embedded_runtime import EMBEDDED_ROUND_TOKEN_PREFIX, authenticate_embedded_inference
 from app.llm.facade import EmbeddedDeepInference
 from app.llm.models import LLMCall, LLMInference, LLMInferenceAttempt
 from app.llm.profile_models import LlmProfile
@@ -26,6 +30,7 @@ from app.messenger import create_internal_room
 from app.services import ServiceModel
 from app.services.authorization_models import ActionAuthorization
 from app.services.facade import answer_action, wake_authorization_context
+from core import settings
 from core.database import get_db_session
 from core.params import runtime_settings
 from core.util import get_encryption_service
@@ -34,8 +39,79 @@ from tests.test_inference_lifecycle import runtime  # noqa: F401 - shared provid
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("expected_state", ["completed", "interrupted", "failed"],
+                         ids=["resume-after-slot-release", "stop-while-waiting", "silent-after-slot-release"])
+async def test_claude_deep_keeps_its_lease_while_waiting_for_a_process_slot(
+    attachment_context, runtime, monkeypatch, tmp_path, expected_state,
+):
+    db, model, requests, mode = runtime
+    context = attachment_context
+    room = context["room_id"]
+    agent = await db.get(Agent, context["agent_id"])
+    assert agent is not None
+    profile = LlmProfile(label="Synthetic Deep capacity profile", text_standard_llm_id=model.id)
+    db.add(profile)
+    await db.flush()
+    agent.agent_driver, agent.profile_id = "claude_embedded", profile.id
+    await db.commit()
+
+    slots, workspaces = tmp_path / "slots", tmp_path / "workspaces"
+    waiting = asyncio.Event()
+
+    @asynccontextmanager
+    async def observed_slot():
+        waiting.set()
+        async with claude_slot(slots) as slot:
+            yield slot
+
+    monkeypatch.setattr(settings, "CLAUDE_MAX_PROCESSES", 1)
+    monkeypatch.setattr(claude_driver, "CLAUDE_WORKSPACE_ROOT", workspaces)
+    monkeypatch.setattr(claude_runtime, "claude_slot", observed_slot)
+    monkeypatch.setattr(deep, "_HEARTBEAT_SECONDS", 0.05)
+    progress_timeout = 3.0
+    monkeypatch.setattr(deep, "_PROGRESS_TIMEOUT_SECONDS", progress_timeout)
+    mode["concurrent"] = True
+    provider_gate = asyncio.Event()
+    if expected_state == "failed":
+        mode["partial_gate"] = provider_gate
+
+    async with _gateway(monkeypatch), asyncio.timeout(30):
+        await send(context, room, "@deep Answer the synthetic capacity test.")
+        claim = await deep._claim()
+        assert claim is not None
+        claimed = await db.get(DeepSubmission, claim[0], populate_existing=True)
+        assert claimed is not None and claimed.lease_until is not None
+        original_lease = claimed.lease_until
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                async with claude_slot(slots):
+                    worker = tasks.create_task(deep._run(*claim))
+                    await waiting.wait()
+                    done, _ = await asyncio.wait({worker}, timeout=progress_timeout + 0.25)
+                    [running] = (await room_info(context, room))["submissions"]
+                    assert not done and running["state"] == "running" and running["failure"] is None, running
+                    await db.refresh(claimed)
+                    assert claimed.lease_until is not None and claimed.lease_until > original_lease
+                    assert not requests
+                    if expected_state == "interrupted":
+                        response = await context["client"].post(
+                            f"/api/chat/rooms/{room}/deep/{claim[0]}/stop", headers=context["headers"],
+                        )
+                        assert response.status_code == 204
+                        await worker
+        finally:
+            provider_gate.set()
+    [finished] = (await room_info(context, room))["submissions"]
+    assert finished["state"] == expected_state
+    assert bool(finished["response_message_id"]) is (expected_state == "completed")
+    assert finished["failure"] == ({"code": "timeout", "http_status": None} if expected_state == "failed" else None)
+    assert len(requests) == (0 if expected_state == "interrupted" else 1)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("decision", [
-    "approved", "denied", "cancelled", "denied-budget-exhausted", "denied-legacy", "approved-tool-budget",
+    "approved", "approved-after-reassignment", "recovered-approval", "denied", "cancelled",
+    "denied-budget-exhausted", "denied-legacy", "approved-tool-budget",
 ])
 async def test_claude_deep_parks_and_resumes_only_the_approved_submission(attachment_context, runtime, monkeypatch, tmp_path, decision):
     db, model, requests, mode = runtime
@@ -48,7 +124,8 @@ async def test_claude_deep_parks_and_resumes_only_the_approved_submission(attach
     exhausted = decision == "denied-budget-exhausted"
     legacy = decision == "denied-legacy"
     tool_budget = decision == "approved-tool-budget"
-    approved = decision in {"approved", "approved-tool-budget"}
+    reassigned = decision == "approved-after-reassignment"
+    approved = decision.startswith("approved") or decision == "recovered-approval"
     initial_limit = 4 if tool_budget else 1 if exhausted else 3
     current_limit = 6 if tool_budget else 4 if legacy else 2
     monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_REQUESTS", initial_limit)
@@ -121,8 +198,24 @@ async def test_claude_deep_parks_and_resumes_only_the_approved_submission(attach
             assert not await wake_authorization_context(agent.id, authorization_context)
             assert await deep._claim() is None
             await deep.stop_deep()
+            if reassigned:
+                session = await db.get(DeepSession, session_id)
+                older_capabilities = session.target["capabilities"]
+                session.target = {**session.target, "capabilities": {
+                    **older_capabilities, "execution": [*older_capabilities["execution"], "taskless_runs"],
+                }}
+                agent.agent_driver = "internal"
+                await db.commit()
+            if decision == "recovered-approval":
+                row.state = "running"
+                row.lease_token = previous
+                row.lease_until = datetime.now(timezone.utc) - timedelta(seconds=1)
+                await db.commit()
+                assert await deep._claim() is None
+                await db.refresh(row)
+                assert row.state == "waiting_approval" and row.encrypted_checkpoint == stored
             parked_calls = len(requests)
-            assert parked_calls == (1 if exhausted else 2)
+            assert parked_calls == 1
             if legacy:
                 row.inference_admission = {key: value for key, value in row.inference_admission.items() if key != "request_limit"}
                 await db.commit()
@@ -143,17 +236,16 @@ async def test_claude_deep_parks_and_resumes_only_the_approved_submission(attach
             await deep.start_deep()
             while True:
                 public_first, public_next = (await room_info(context, room))["submissions"]
-                assert public_next["state"] != "failed" and (exhausted or public_first["state"] != "failed"), (public_first, public_next)
+                assert public_next["state"] != "failed" and public_first["state"] != "failed", (public_first, public_next)
                 if public_next["state"] == "completed":
                     break
                 await asyncio.sleep(0.025)
-            expected_state = "failed" if exhausted else "cancelled" if decision == "cancelled" else "completed"
+            expected_state = "cancelled" if decision == "cancelled" else "completed"
             assert public_first["state"] == expected_state
             assert not public_first["approvals"] and not public_next["approvals"]
             assert public_next["response_message_id"]
             assert bool(public_first["response_message_id"]) == (expected_state == "completed")
-            if exhausted:
-                assert public_first["failure"]["code"] == "quota"
+            assert not public_first["failure"]
             await db.refresh(approval)
             assert approval.status == ("completed" if approved else "invalidated" if decision == "cancelled" else "denied")
             assert len(list(await db.scalars(datasets))) == int(approved)
@@ -178,7 +270,7 @@ async def test_claude_deep_parks_and_resumes_only_the_approved_submission(attach
             assert set(journal) == {call.id for call in calls}
             resumed = [call for call in calls if "Galaris has resolved the earlier tool authorization" in json.dumps(call.request_messages)
                        and call.deep_submission_id == submission_id]
-            resumed_calls = int(expected_state == "completed") + int(tool_budget)
+            resumed_calls = int(expected_state == "completed" and not exhausted) + int(tool_budget)
             assert len(resumed) == resumed_calls
             submission_calls = [call for call in calls if call.deep_submission_id == submission_id]
             assert len(submission_calls) == parked_calls + resumed_calls
@@ -196,8 +288,62 @@ async def test_claude_deep_parks_and_resumes_only_the_approved_submission(attach
                 assert next_row.inference_admission["tool_call_limit"] == 4
             assert all(call.deep_session_id == session_id and call.agent_run_id == call.deep_submission_id for call in calls)
             assert list(workspace.iterdir()) == []
+            if reassigned:
+                await deep.stop_deep()
+                await send(context, room, "Synthetic request after switching to Pydantic AI")
+                new_item = (await room_info(context, room))["submissions"][-1]
+                assert new_item["session_id"] != str(session_id)
+                new_session = await db.get(DeepSession, UUID(new_item["session_id"]))
+                assert new_session.driver_code == "internal"
         finally:
             await deep.stop_deep()
+
+
+@pytest.mark.asyncio
+async def test_deep_sends_literal_input_and_recovers_without_a_saved_transcript(attachment_context, runtime, monkeypatch, tmp_path):
+    db, model, requests, mode = runtime
+    context = attachment_context
+    room = context["room_id"]
+    agent = await db.get(Agent, context["agent_id"])
+    assert agent is not None
+    profile = LlmProfile(label="Synthetic Deep history profile", text_standard_llm_id=model.id)
+    db.add(profile)
+    await db.flush()
+    agent.agent_driver, agent.profile_id = "claude_embedded", profile.id
+    await db.commit()
+    monkeypatch.setattr(claude_driver, "CLAUDE_WORKSPACE_ROOT", tmp_path)
+    mode["concurrent"] = True
+
+    first_text = "/help @synthetic-draft.md"
+    continuation = "  Continue the synthetic exchange. @task\n    indented  "
+    async with _gateway(monkeypatch), asyncio.timeout(40):
+        with monkeypatch.context() as limited:
+            limited.setattr(claude_session, "_MAX_TRANSCRIPT", 1)
+            await send(context, room, f"@deep {first_text}")
+            claim = await deep._claim()
+            assert claim is not None
+            await deep._run(*claim)
+        [first] = (await room_info(context, room))["submissions"]
+        session = await db.get(DeepSession, UUID(first["session_id"]), populate_existing=True)
+        assert first["state"] == "completed" and first["response_message_id"]
+        assert session is not None and session.native_history is None
+        await send(context, room, continuation)
+        claim = await deep._claim()
+        assert claim is not None
+        await deep._run(*claim)
+    _, second = (await room_info(context, room))["submissions"]
+    assert second["state"] == "completed" and second["session_id"] == first["session_id"]
+    assert first_text in json.dumps(requests[0]["messages"])
+    actual = [message["content"] for message in requests[-1]["messages"] if message["role"] == "user"]
+    # The SDK adds its own environment reminder before the first prompt in a native session.
+    assert any(isinstance(text, str) and text.endswith(continuation) for text in actual), actual
+    assert all(first_text not in json.dumps(message) for message in requests[-1]["messages"])
+
+
+@pytest.mark.asyncio
+async def test_embedded_claude_gateway_rejects_ordinary_conversation_credentials():
+    with pytest.raises(PermissionError, match="unavailable for ordinary conversation rounds"):
+        await authenticate_embedded_inference(f"{EMBEDDED_ROUND_TOKEN_PREFIX}retired")
 
 
 @pytest.mark.asyncio

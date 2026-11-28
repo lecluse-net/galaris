@@ -1249,31 +1249,32 @@ async def preempt_running_agent_tasks(
         remote_query = remote_query.where(Task.id != exclude_task_id)
     running_ids.update((await db.scalars(Task.histo_filter(remote_query))).all())
 
-    for running_task_id in running_ids:
-        task = await get_by_id(running_task_id)
-        if task is None:
-            continue
-        before = (task.status, task.cancel_requested)
-        cancelled_locally = scheduler.cancel(task.id)
-        if not cancelled_locally:
-            task.cancel_requested = True
-        preempted.append(task.id)
-        if task.status == TaskStatus.EXEC:
-            transition(task, TaskEvent.INTERRUPT_EXECUTION)
-            transition(task, TaskEvent.ROUTE_TO_EXECUTION)
-        if (task.status, task.cancel_requested) != before:
-            changed.append(task)
-
-    if changed:
+    # Competing manual runs can preempt the same action. Lock and refresh
+    # each claim on its own so tree commands can lock their rows independently.
+    for running_task_id in sorted(running_ids):
+        task = await get_by_id(running_task_id, for_update=True)
+        if task is not None and task.agent_id == agent_id and task.status not in _TERMINAL_STATUSES and not task.cancel_requested:
+            before = (task.status, task.cancel_requested)
+            live_lease = (task.lease_token is not None
+                          and (task.lease_expires_at is None or task.lease_expires_at > datetime.now(timezone.utc)))
+            if scheduler.cancel(task.id) or live_lease:
+                if live_lease:
+                    task.cancel_requested = True
+                preempted.append(task.id)
+                if task.status == TaskStatus.EXEC:
+                    transition(task, TaskEvent.INTERRUPT_EXECUTION)
+                    transition(task, TaskEvent.ROUTE_TO_EXECUTION)
+                if (task.status, task.cancel_requested) != before:
+                    changed.append(task)
         await db.commit()
-        for task in changed:
-            await db.refresh(task)
-            await websocket.emit(
-                "task",
-                "update",
-                TaskSchema.model_validate(task).model_dump(mode="json"),
-                None,
-            )
+    for task in changed:
+        await db.refresh(task)
+        await websocket.emit(
+            "task",
+            "update",
+            TaskSchema.model_validate(task).model_dump(mode="json"),
+            None,
+        )
     return preempted
 
 

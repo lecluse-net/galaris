@@ -8,6 +8,7 @@ import hashlib
 import json
 from collections.abc import Collection, Sequence
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 from sqlalchemy import delete, select, update, exists, or_
 from sqlalchemy.orm import defer, selectinload, raiseload
@@ -26,6 +27,7 @@ from core.util import archived_document_html, convert_to_html, visible_text, ima
 from .models import DocumentRevision, DocumentSource
 from .schemas import DocumentItemCreate, DocumentUpdate, DocumentPayload, DocumentGrantUpdate, DocumentDeletionResult, DocumentDetail, DocumentContentRevisionPage, DocumentContentRevisionPublic, DocumentContentRevisionDetail, DocumentContentDiff, DocumentOwnerUpdate, DocumentFolderOption, DocumentGlobalAccessUpdate
 from .contracts import DocumentAccess
+from .creation_keys import lock_creation_key
 from .access import effective_access, managed_item_agent_ids, readable_item_clause
 from .content_diff import content_diff_hunks as _content_diff_hunks
 from .document_apps import document_apps
@@ -35,6 +37,9 @@ from .agent_html_layout import require_agent_html_layout
 from .lifecycle import notify_document
 from .item_projection import item_to_public
 from .effective_sharing import project_document_access
+
+if TYPE_CHECKING:
+    from app.task.facade import TaskFileLink
 from .safety import assert_safe_text, assert_safe_value
 
 class DocumentError(RuntimeError):
@@ -1317,7 +1322,9 @@ def revision_for(item: Document, *, author_agent_id: int | None, task_id: UUID |
     return DocumentRevision(document_id=item.id, revision=item.revision, provider_code=item.provider_code, resource_id=item.resource_id, content=item.content, file_id=item.file_id, storage_kind=item.storage_kind, content_hash=item.content_hash, content_type=item.content_type, media_type=item.media_type, content_profile_version=item.content_profile_version, format_version=item.format_version, filename=item.filename, title=item.title, metadata_=dict(item.metadata_), temporal=item.temporal, task_id=task_id, author_agent_id=author_agent_id, author_user_id=author_user_id, document_content_version=document_content_version, document_append=document_append)
 
 
-async def create_item(data: DocumentItemCreate, *, actor_task_id: UUID | None = None, deletion_protected: bool = False, deduplicate: bool = False, owner_user_id: int | None = None, initial_editor_agent_id: int | None = None, workflow_metadata: bool = False, clone_source: DocumentCloneSource | None = None, prepared_clone: PreparedDocumentClone | None = None, defer_commit: bool = False, agent_authored: bool = False) -> tuple[Document, bool]:
+async def create_item(data: DocumentItemCreate, *, actor_task_id: UUID | None = None, deletion_protected: bool = False, deduplicate: bool = False, owner_user_id: int | None = None, initial_editor_agent_id: int | None = None, workflow_metadata: bool = False, clone_source: DocumentCloneSource | None = None, prepared_clone: PreparedDocumentClone | None = None, defer_commit: bool = False, agent_authored: bool = False, creation_key: str | None = None, task_file_link: TaskFileLink | None = None) -> tuple[Document, bool]:
+    if creation_key is not None and (data.provider_code != "native" or clone_source is not None or prepared_clone is not None):
+        raise ValueError("A document creation key requires a new native document.")
     if defer_commit and (data.document_format != "text" or data.provider_code != "native"
                          or clone_source is not None or prepared_clone is not None):
         raise ValueError("Deferred creation requires an inline native Text document.")
@@ -1365,6 +1372,20 @@ async def create_item(data: DocumentItemCreate, *, actor_task_id: UUID | None = 
     assert_safe_value(data.model_dump(exclude={"payload", "source"}))
     if deletion_protected and data.document_format in {"text", "html"} and document_apps(content.decode()):
         raise ValueError("Managed editorial documents cannot contain applications")
+    creation_fingerprint = None
+    if creation_key is not None:
+        creation_fingerprint = _content_hash(json.dumps(
+            [data.model_dump(mode="json", exclude={"payload"}), owner_user_id, _content_hash(content)],
+            sort_keys=True, ensure_ascii=False,
+        ).encode())
+        await lock_creation_key(creation_key)
+        existing = await get_db().scalar(select(Document).where(Document.creation_key == creation_key)
+                                         .execution_options(include_historized=True))
+        if existing is not None:
+            if existing.creation_fingerprint != creation_fingerprint or existing.deleted_at is not None:
+                raise DocumentConflictError("Document creation key already belongs to another request or a deleted document")
+            await assert_item_access(existing, data.owner_agent_id)
+            return existing, False
     identity = prepared_clone.identity if prepared_clone else uuid4()
     extracted = definition.extract_content(content)[:2_000_000]
     binary_file: UUID | None = None
@@ -1388,6 +1409,7 @@ async def create_item(data: DocumentItemCreate, *, actor_task_id: UUID | None = 
         if retained:
             initial_metadata["retained_document_attachments"] = retained
     item = model(id=identity, file_id=binary_file, storage_kind=definition.storage_kind, owner_agent_id=None if owner_user_id is not None else data.owner_agent_id, owner_user_id=owner_user_id, title=data.title.strip(), provider_code=data.provider_code, resource_id=pointer, content=inline, revision=1, content_hash=_content_hash(content), size_bytes=len(content), content_type=data.content_type, media_type=media_type, content_profile_version=1 if media_type == "text/html" else None, format_version=definition.version, filename=data.filename, document_format=data.document_format, keywords=_keywords(data.keywords), metadata_=initial_metadata, deletion_protected=deletion_protected, valid_from=data.valid_from, valid_until=data.valid_until, temporal=data.temporal.model_dump(mode="json") if data.temporal else None, search_text=extracted)
+    item.creation_key, item.creation_fingerprint = creation_key, creation_fingerprint
     db=get_db()
     try:
         db.add(item)
@@ -1410,6 +1432,8 @@ async def create_item(data: DocumentItemCreate, *, actor_task_id: UUID | None = 
             task_target, round_target = await _source_targets(data.source.source_kind, data.source.source_ref)
             db.add(DocumentSource(document_id=item.id, source_kind=data.source.source_kind, source_ref=data.source.source_ref, excerpt=data.source.excerpt, content_hash=item.content_hash, metadata_=dict(data.source.metadata), task_id=task_target, conversation_round_id=round_target))
         await project_document_access(db, (item.share_id,))
+        if task_file_link is not None:
+            await task_file_link.stage()
         if defer_commit:
             return item, True
         await db.commit()

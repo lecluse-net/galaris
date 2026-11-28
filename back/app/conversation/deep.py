@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Generator
+from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
+from cryptography.fernet import InvalidToken
 from loguru import logger
 from pydantic import BaseModel
 from sqlalchemy import exists, select
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql import Select
 
 from app.agent import AIMessage, ExecutionResult, ResolvedExecutionTarget, ResolvedModel, assess_checkpoint, classify_execution_error
-from app.agent.contracts import AgentRunCheckpoint, ReasoningEffort, ScopedInferenceAdmission
+from app.agent.contracts import AgentRunCheckpoint, ReasoningEffort, ScopedInferenceAdmission, ToolAuthorizationPending
 from app.agent.facade import deep_execution_target, deep_harness_target, steer_deep_input, stream_deep_submission
 from app.messenger import Message, Room, get_messenger, has_chat_room_access
+from app.messenger.contracts import CHAT_EXPECTED_DEEP_KEY, COMPOSER_TEXT_FORMAT_KEY, InternalReplyRejected
 from app.services.facade import authorization_context_pending, canonical_authorization_snapshot, invalidate_authorization_context
 from core.database import get_db, get_db_session
 from core.i18n import normalize_language
@@ -24,19 +28,32 @@ from core.params import runtime_settings
 from core.util import get_encryption_service
 
 from .contracts import inference_binding, inference_limit, inference_tool_calls_used, public_ai_message, reserve_inference_tool
-from .checkpoint_journal import read_checkpoint_payload
+from .checkpoint_journal import checkpoint_waits_for_authorization, read_checkpoint_payload
 from .deep_failures import DeepFailureInfo, describe_deep_failure, read_deep_failures
+from .directives import standard_composer_text
 from .models import ConversationRoundMessage, DeepEvent, DeepRoomMode, DeepSession, DeepSubmission
 
 DeepState = Literal["queued", "running", "waiting_approval", "completed", "failed", "interrupted", "cancelled", "steered"]
 _TERMINAL_STATES = frozenset({"completed", "failed", "interrupted", "cancelled", "steered"})
 _LEASE = timedelta(seconds=45)
 _MAX_ACTIVE = 16
+_EVENT_BATCH_SIZE = 16
+_EVENT_BATCH_SECONDS = 0.12
+_HEARTBEAT_SECONDS = 2.0
+_PROGRESS_TIMEOUT_SECONDS = 900.0
+_STOP_TOOL_GRACE_SECONDS = 15.0
+_CANCEL_WAIT_SECONDS = 20.0
 _workers: set[asyncio.Task[None]] = set()
+_closing: set[asyncio.Task[None]] = set()
 _supervisor: asyncio.Task[None] | None = None
 _wakeup: asyncio.Event | None = None
 _listener: Callable[[UUID], Awaitable[None]] | None = None
 _workspace_access: Callable[[UUID, int, UUID, int], Awaitable[dict[str, str | None]]] | None = None
+
+
+def terminal_deep_submission_ids() -> Select[tuple[UUID]]:
+    """Identify Deep runs that cannot admit another inference attempt."""
+    return select(DeepSubmission.id).where(DeepSubmission.state.in_(_TERMINAL_STATES))
 
 
 class DeepSubmissionInfo(BaseModel):
@@ -100,10 +117,14 @@ def _workspace_id(message: Message) -> UUID | None:
 
 
 def _deep_command_argument(text: str) -> str | None:
-    parts = text.strip().split(maxsplit=1)
-    if not parts or parts[0].casefold() != "@deep":
+    command = "@deep"
+    candidate = text.lstrip()
+    if candidate[:len(command)].casefold() != command:
         return None
-    return parts[1] if len(parts) == 2 else ""
+    suffix = candidate[len(command):]
+    if suffix and not suffix[0].isspace():
+        return None
+    return suffix[2:] if suffix.startswith("\r\n") else suffix[1:]
 
 
 def _deep_input_text(text: str) -> str:
@@ -111,26 +132,85 @@ def _deep_input_text(text: str) -> str:
     return text if argument is None else argument
 
 
+def _is_deep_toggle(argument: str | None, *, has_attachments: bool) -> bool:
+    return argument is not None and not argument.strip() and not has_attachments
+
+
 def _session_target(session: DeepSession) -> ResolvedExecutionTarget:
     return deep_execution_target(ResolvedExecutionTarget.model_validate(session.target))
 
 
+class ChatModeConflict(PermissionError):
+    def __init__(self, deep_enabled: bool) -> None:
+        super().__init__("The conversation mode changed before the message was sent.")
+        self.deep_enabled = deep_enabled
+
+
+async def verify_chat_input_mode(
+    room_id: UUID, *, text: str, expected_deep: bool, direct: bool, has_attachments: bool,
+) -> None:
+    """Verify a new message in the journal transaction, with the room already locked."""
+    argument = _deep_command_argument(text)
+    if direct and argument is not None and not _is_deep_toggle(argument, has_attachments=has_attachments):
+        return
+    enabled = direct and bool(await get_db().scalar(select(DeepRoomMode.enabled).where(DeepRoomMode.room_id == room_id)))
+    if enabled != expected_deep:
+        raise ChatModeConflict(enabled)
+
+
+async def _has_newer_deep_command(room_id: UUID, journal_position: int) -> bool:
+    """Find a later journaled command that already reached Deep admission."""
+    candidates = await get_db().stream_scalars(
+        select(Message.text)
+        .join(DeepSubmission, DeepSubmission.message_id == Message.id)
+        .where(
+            Message.messenger_room_id == room_id,
+            Message.journal_position > journal_position,
+            Message.text.ilike("%@deep%"),
+        )
+        .order_by(Message.journal_position.desc())
+        .execution_options(yield_per=32, include_historized=True)
+    )
+    try:
+        async for text in candidates:
+            if _deep_command_argument(text) is not None:
+                return True
+        return False
+    finally:
+        await candidates.close()
+
+
 async def admit_deep_input(message: Message, *, agent_id: int, connection_id: int) -> bool:
-    """Consume an internal Chat command or direct input exactly once."""
+    """Choose Deep or prepare standard composer text under the room lock."""
 
     room_id = message.messenger_room_id
     if room_id is None or message.platform != "internal" or message.requester_user_id is None:
         return False
     argument = _deep_command_argument(message.text)
-    toggle = argument == "" and not message.attachments and not message.resource_uris
+    has_attachments = bool(message.attachments or message.resource_uris)
+    toggle = _is_deep_toggle(argument, has_attachments=has_attachments)
     async with get_db_session() as db:
         room = await db.scalar(select(Room).where(Room.id == room_id).with_for_update())
-        if room is None or room.kind != "direct" or room.connection_id != connection_id:
+        if room is None or room.connection_id != connection_id:
             return False
-        if await db.scalar(select(DeepSubmission.id).where(DeepSubmission.message_id == message.id)):
+        direct_room = room.kind == "direct"
+        if direct_room and await db.scalar(select(DeepSubmission.id).where(DeepSubmission.message_id == message.id)):
             return True
-        mode = await db.get(DeepRoomMode, room_id)
-        if argument is None and (mode is None or not mode.enabled):
+        composer = (await db.get(Message, message.id) if COMPOSER_TEXT_FORMAT_KEY in message.metadata_ else None)
+        if composer is not None and composer.metadata_.get(COMPOSER_TEXT_FORMAT_KEY) == "standard":
+            message.text = composer.text
+            return False
+        mode = await db.get(DeepRoomMode, room_id) if direct_room else None
+        confirmed_mode = message.metadata_.get(CHAT_EXPECTED_DEEP_KEY)
+        enabled = confirmed_mode if isinstance(confirmed_mode, bool) else mode is not None and mode.enabled
+        if not direct_room or (argument is None and not enabled):
+            if composer is not None:
+                text_format = composer.metadata_.get(COMPOSER_TEXT_FORMAT_KEY)
+                composer.text = message.text = standard_composer_text(
+                    composer.text, strip_topic=text_format == "composer_with_topic", has_attachments=has_attachments,
+                )
+                # Keep the original route if admission is retried after a subsequent toggle.
+                composer.metadata_ = {**composer.metadata_, COMPOSER_TEXT_FORMAT_KEY: "standard"}
             return False
         # Recovery must preserve messages previously admitted in standard mode,
         # including messages with a prefix that was introduced after admission.
@@ -138,11 +218,13 @@ async def admit_deep_input(message: Message, *, agent_id: int, connection_id: in
             ConversationRoundMessage.message_id == message.id, ConversationRoundMessage.role == "input",
         )):
             return False
-        if argument is not None:
+        if argument is not None and not await _has_newer_deep_command(room_id, message.journal_position):
+            # A confirmed toggle keeps its direction even if another command reaches admission first.
+            target_enabled = not enabled if toggle else True
             if mode is None:
-                db.add(DeepRoomMode(room_id=room_id, enabled=True))
+                db.add(DeepRoomMode(room_id=room_id, enabled=target_enabled))
             else:
-                mode.enabled = not mode.enabled if toggle else True
+                mode.enabled = target_enabled
         if toggle:
             db.add(DeepSubmission(message_id=message.id, state="toggle"))
         else:
@@ -185,11 +267,13 @@ async def deep_session_agent(session_id: UUID) -> int | None:
     return await get_db().scalar(select(DeepSession.agent_id).where(DeepSession.id == session_id))
 
 
-async def authorize_deep_runtime(session_id: UUID, agent_id: int) -> int:
+async def authorize_deep_runtime(session_id: UUID, agent_id: int, *, admitted_claude: bool = False) -> int:
     session = await get_db().get(DeepSession, session_id)
     if (session is None or session.agent_id != agent_id or session.closed_at is not None
             or not await has_chat_room_access(session.requester_user_id, session.room_id)
-            or (session.driver_code, _session_target(session)) != await deep_harness_target(agent_id)):
+            or (session.driver_code, _session_target(session)) != await deep_harness_target(
+                agent_id, admitted_claude=admitted_claude,
+            )):
         raise PermissionError("The Deep session is unavailable for this runtime.")
     return session.requester_user_id
 
@@ -211,7 +295,7 @@ async def _embedded_submission(
     if row is None:
         raise PermissionError("The embedded Deep submission is no longer active.")
     item, session = row
-    requester = await authorize_deep_runtime(session_id, agent_id)
+    requester = await authorize_deep_runtime(session_id, agent_id, admitted_claude=True)
     if session.workspace_bound and session.workspace_id is None:
         raise PermissionError("The Deep checkout is no longer available.")
     if session.workspace_id is not None:
@@ -257,7 +341,7 @@ async def _admit_embedded_inference(
 async def authorize_embedded_deep_inference(
     session_id: UUID, submission_id: UUID, agent_id: int, *, claim_id: UUID,
     model_id: int, model_code: str, reasoning_effort: ReasoningEffort | None,
-    request_limit: int | None = None,
+    request_limit: int | None = None, model_loop: bool = False,
 ) -> int:
     item, requester = await _embedded_submission(session_id, submission_id, agent_id)
     admission = inference_binding(item.inference_admission)
@@ -269,6 +353,10 @@ async def authorize_embedded_deep_inference(
         expected["request_limit"] = request_limit
     if item.lease_token != claim_id or admission != expected:
         raise PermissionError("The Deep inference does not match the admitted submission, model and request limit.")
+    if model_loop and item.encrypted_checkpoint and await asyncio.to_thread(
+        checkpoint_waits_for_authorization, item.encrypted_checkpoint,
+    ):
+        raise ToolAuthorizationPending("Galaris is waiting for a tool authorization.")
     return requester
 
 
@@ -397,7 +485,10 @@ async def stop_deep_submission(room_id: UUID, submission_id: UUID) -> bool:
     if item.state in ("queued", "waiting_approval"):
         item.state = "cancelled"
     elif item.state == "running":
-        item.stop_requested = True
+        if await _delivered_reply(item, session, reset_native=False) is None:
+            item.stop_requested = True
+        else:
+            active = False
     await db.commit()
     if active and session.driver_code == "claude_embedded":
         await invalidate_authorization_context(session.agent_id, _embedded_context(session.id, item.id))
@@ -412,8 +503,12 @@ async def _claim() -> tuple[UUID, UUID] | None:
         expired = (await db.execute(select(DeepSubmission, DeepSession).join(DeepSession)
             .where(DeepSubmission.state.in_(("running", "steering")), DeepSubmission.lease_until <= now)
             .limit(_MAX_ACTIVE).with_for_update(of=DeepSubmission, skip_locked=True))).all()
-        for item, _ in expired:
-            item.state = "interrupted"
+        for item, session in expired:
+            if response_id := await _delivered_reply(item, session):
+                item.state = "completed"
+                item.response_message_id = response_id
+            else:
+                item.state = "waiting_approval" if await _can_restore_approval(item, session) else "interrupted"
             item.lease_until = None
             item.lease_token = None
         running = aliased(DeepSubmission)
@@ -431,7 +526,11 @@ async def _claim() -> tuple[UUID, UUID] | None:
         await db.commit()
     for item, session in expired:
         if session.driver_code == "claude_embedded":
-            await invalidate_authorization_context(session.agent_id, _embedded_context(session.id, item.id))
+            context = _embedded_context(session.id, item.id)
+            if item.state == "waiting_approval":
+                await _wake_authorization_context(session.agent_id, context)
+            elif item.state == "interrupted":
+                await invalidate_authorization_context(session.agent_id, context)
         await _notify(session.room_id)
     if claimed is None:
         return None
@@ -459,31 +558,82 @@ def _read_checkpoint(stored: str) -> AgentRunCheckpoint:
     )
 
 
+async def _can_restore_approval(item: DeepSubmission, session: DeepSession) -> bool:
+    if (session.driver_code != "claude_embedded" or item.state != "running" or item.stop_requested
+            or not item.encrypted_checkpoint):
+        return False
+    try:
+        checkpoint = await asyncio.to_thread(_read_checkpoint, item.encrypted_checkpoint)
+        return (checkpoint.status == "waiting_for_authorization" and checkpoint.driver_code == session.driver_code
+                and checkpoint.runtime_run_id == str(item.id) and assess_checkpoint(checkpoint).resumable)
+    except Exception as exc:
+        logger.warning("Cannot read Deep approval checkpoint for {} ({})", item.id, type(exc).__name__)
+        return False
+
+
+async def _delivered_reply(item: DeepSubmission, session: DeepSession, *, reset_native: bool = True) -> UUID | None:
+    """Find the accepted reply to this input while the submission row is locked."""
+    source = aliased(Message)
+    response_id = await get_db().scalar(select(Message.id).join(source, source.id == item.message_id).where(
+        Message.messenger_room_id == session.room_id,
+        Message.connection_id == source.connection_id,
+        Message.platform == "internal", Message.direction == "outbound", Message.status == "accepted",
+        Message.reply_to == source.remote_message_id,
+        Message.metadata_["deep_session"].astext == str(session.id),
+        Message.metadata_["deep_submission"].astext == str(item.id),
+    ).order_by(Message.journal_position).limit(1))
+    if response_id is not None and reset_native:
+        # The normal completion also commits native state. Rebuild from the
+        # canonical messages when that commit was interrupted.
+        session.native_session = None
+        session.native_history = None
+    return response_id
+
+
+async def _can_commit_reply(submission_id: UUID, lease_token: UUID) -> bool:
+    # Messenger owns the current journal transaction. Keep the submission lock
+    # until that transaction commits so Stop sees either the flag or the reply.
+    item = await get_db().scalar(select(DeepSubmission).where(DeepSubmission.id == submission_id).with_for_update())
+    return (item is not None and item.state == "running" and item.lease_token == lease_token
+            and not item.stop_requested and item.lease_until is not None and item.lease_until > datetime.now(timezone.utc))
+
+
 async def _persist(
     submission_id: UUID, room_id: UUID, events: list[tuple[str, dict[str, object]]], *,
     state: DeepState = "running", native_session: str | None = None, response_message_id: UUID | None = None,
     native_history: str | None = None,
     failure: DeepFailureInfo | None = None,
     lease_token: UUID | None = None,
+    recover_interrupted: bool = False,
 ) -> None:
+    recovered: tuple[int, str] | None = None
     async with get_db_session() as db:
         item = await db.scalar(select(DeepSubmission).where(DeepSubmission.id == submission_id).with_for_update())
         if item is None or item.state in _TERMINAL_STATES or (lease_token is not None and item.lease_token != lease_token):
             return
         if state == "waiting_approval" and item.stop_requested:
             state = "interrupted"
+        if recover_interrupted and item.session_id is not None:
+            origin = await db.get(DeepSession, item.session_id)
+            if origin is not None:
+                if recovered_reply := await _delivered_reply(item, origin):
+                    state, failure = "completed", None
+                    response_message_id = recovered_reply
+                elif await _can_restore_approval(item, origin):
+                    state, failure = "waiting_approval", None
+                    recovered = origin.agent_id, _embedded_context(origin.id, item.id)
         if failure is not None:
             events = [*events, ("failure", failure.model_dump(mode="json"))]
         for kind, payload in events:
             item.last_sequence += 1
             db.add(DeepEvent(submission_id=submission_id, sequence=item.last_sequence, kind=kind, payload=payload))
-        if (native_session or native_history) and item.session_id is not None:
+        if (native_session or native_history is not None) and item.session_id is not None:
             session = await db.get(DeepSession, item.session_id)
             if session is not None:
                 if native_session:
                     session.native_session = native_session[:512]
-                if native_history:
-                    session.native_history = get_encryption_service().encrypt(native_history)
+                if native_history is not None:
+                    session.native_history = get_encryption_service().encrypt(native_history) if native_history else None
         if state in _TERMINAL_STATES:
             item.state = state
             item.lease_until = None
@@ -501,6 +651,8 @@ async def _persist(
         await db.commit()
     if invalidated is not None:
         await invalidate_authorization_context(*invalidated)
+    if recovered is not None:
+        await _wake_authorization_context(*recovered)
     await _notify(room_id)
 
 
@@ -531,7 +683,47 @@ async def _history(session_id: UUID, agent_id: int, message: Message, *, include
     return tuple(history)
 
 
-async def _send(submission_id: UUID, room_id: UUID, lease_token: UUID, tool_lock: asyncio.Lock) -> None:
+async def _publish_events(
+    submission_id: UUID, room_id: UUID, lease_token: UUID, incoming: asyncio.Queue[AIMessage | None],
+) -> None:
+    """Persist ordered batches even when the harness pauses mid-turn."""
+    loop = asyncio.get_running_loop()
+    batch: list[tuple[str, dict[str, object]]] = []
+    next_flush = loop.time()
+
+    async def flush(native_session: str | None = None) -> None:
+        nonlocal next_flush
+        if batch or native_session:
+            await _persist(submission_id, room_id, batch, native_session=native_session, lease_token=lease_token)
+            batch.clear()
+            next_flush = loop.time() + _EVENT_BATCH_SECONDS
+
+    while True:
+        try:
+            async with asyncio.timeout_at(next_flush if batch else None):
+                message = await incoming.get()
+        except TimeoutError:
+            await flush()
+            continue
+        if message is None:
+            await flush()
+            return
+        if message.native_session_ref:
+            await flush(message.native_session_ref)
+            continue
+        if message.type == "text":
+            for offset in range(0, len(message.content), 4000):
+                batch.append(("text", {"content": message.content[offset:offset + 4000]}))
+        else:
+            batch.append(("activity", _public_event(message)))
+        if len(batch) >= _EVENT_BATCH_SIZE or loop.time() >= next_flush:
+            await flush()
+
+
+async def _send(
+    submission_id: UUID, room_id: UUID, lease_token: UUID, tool_lock: asyncio.Lock, progress: Callable[[], None],
+    wait_for_runtime_capacity: Callable[[], AbstractContextManager[None]],
+) -> None:
     # Keep tool context available across stream yields. Event and heartbeat writes
     # use their own short transactions, so the browser can reconnect mid-stream.
     async with get_db_session() as db:
@@ -556,7 +748,14 @@ async def _send(submission_id: UUID, room_id: UUID, lease_token: UUID, tool_lock
         embedded = session.driver_code == "claude_embedded"
         history = (await _history(session.id, session.agent_id, message, include_media=embedded)
                    if embedded or not (session.native_session or session.native_history) else ())
-        native_history = get_encryption_service().decrypt(session.native_history) if session.native_history else None
+        native_history = None
+        if session.native_history:
+            try:
+                native_history = get_encryption_service().decrypt(session.native_history)
+            except InvalidToken:
+                if not embedded:
+                    raise
+                logger.warning("Discarding an unreadable Claude Deep transcript ({})", session.id)
         checkpoint = await asyncio.to_thread(_read_checkpoint, item.encrypted_checkpoint) if item.encrypted_checkpoint else None
         completed_history: str | None = None
 
@@ -587,10 +786,7 @@ async def _send(submission_id: UUID, room_id: UUID, lease_token: UUID, tool_lock
         file_ids, file_uris = await deep_message_file_context(message.id)
         resources = tuple({"uri": uri} for uri in dict.fromkeys((*file_uris, *message.resource_uris)))
         objective = _deep_input_text(message.text)
-        links = "\n".join(item["uri"] for item in resources if item["uri"] not in objective)
-        if links:
-            objective = "\n\n".join(filter(None, (objective, links)))
-        if not objective.strip():
+        if not objective.strip() and not resources:
             raise ValueError("A direct harness input requires text or a supported attachment.")
         await db.commit()
         target = _session_target(session)
@@ -612,50 +808,52 @@ async def _send(submission_id: UUID, room_id: UUID, lease_token: UUID, tool_lock
             control_credential=control,
             connection_id=message.connection_id, language=normalize_language(str(message.metadata_.get("language") or "")),
             message_data={"id": str(message.id), "message_id": str(message.id), "file_ids": file_ids,
+                          "resource_uris": [resource["uri"] for resource in resources],
                           "requester_user_id": actor, **workspace},
             history=history, attachments=resources,
             native_history=native_history, save_native_history=save_native_history,
             admit_inference=admit_inference if session.driver_code == "claude_embedded" else None,
             resume_checkpoint=checkpoint, save_checkpoint=save_checkpoint if session.driver_code == "claude_embedded" else None,
             tool_lock=tool_lock if session.driver_code == "claude_embedded" else None,
+            wait_for_runtime_capacity=wait_for_runtime_capacity,
         )
-        buffers: list[tuple[str, dict[str, object]]] = []
-        last_flush = 0.0
+        incoming: asyncio.Queue[AIMessage | None] = asyncio.Queue(maxsize=_EVENT_BATCH_SIZE)
         final_text = ""
         final_native: str | None = None
         succeeded = False
         waiting = False
         failure: DeepFailureInfo | None = None
         try:
-            async for event in events:
-                if event.message is not None:
-                    if event.message.native_session_ref:
-                        await _persist(submission_id, room_id, [], native_session=event.message.native_session_ref, lease_token=lease_token)
-                        continue
-                    payload = _public_event(event.message)
-                    if event.message.type == "text":
-                        for offset in range(0, len(event.message.content), 4000):
-                            buffers.append(("text", {"content": event.message.content[offset:offset + 4000]}))
-                    else:
-                        buffers.append(("activity", payload))
-                    now = asyncio.get_running_loop().time()
-                    if now - last_flush > 0.12 or len(buffers) >= 16:
-                        await _persist(submission_id, room_id, buffers, lease_token=lease_token)
-                        buffers.clear()
-                        last_flush = now
-                if event.result is not None:
-                    final_text = event.result.result
-                    native = event.result.metadata.get("deep_native_session")
-                    final_native = native if isinstance(native, str) else None
-                    succeeded = event.result.success
-                    waiting = (session.driver_code == "claude_embedded"
-                               and event.result.disposition == "waiting_for_authorization")
-                    if not succeeded:
-                        failure = describe_deep_failure(event.result.failure)
-        finally:
-            await events.aclose()
-            if buffers:
-                await _persist(submission_id, room_id, buffers, lease_token=lease_token)
+            async with asyncio.TaskGroup() as stream_tasks:
+                publisher = stream_tasks.create_task(_publish_events(submission_id, room_id, lease_token, incoming))
+                try:
+                    async for event in events:
+                        if event.message is not None:
+                            if event.message.type != "text" or event.message.content.strip():
+                                progress()
+                            await incoming.put(event.message)
+                        if event.result is not None:
+                            progress()
+                            final_text = event.result.result
+                            native = event.result.metadata.get("deep_native_session")
+                            final_native = native if isinstance(native, str) else None
+                            succeeded = event.result.success
+                            waiting = (session.driver_code == "claude_embedded"
+                                       and event.result.disposition == "waiting_for_authorization")
+                            if not succeeded:
+                                failure = describe_deep_failure(event.result.failure)
+                finally:
+                    try:
+                        await events.aclose()
+                    finally:
+                        if not publisher.done():
+                            await incoming.put(None)
+                            await publisher
+        except ExceptionGroup as exc:
+            # Keep the original failure type available to the execution error classifier.
+            if len(exc.exceptions) == 1:
+                raise exc.exceptions[0] from None
+            raise
         response_id = None
         stopped = await _heartbeat(submission_id, lease_token)
         if stopped == "lost":
@@ -676,8 +874,13 @@ async def _send(submission_id: UUID, room_id: UUID, lease_token: UUID, tool_lock
             messenger = await get_messenger(message.connection_id)
             try:
                 delivered = await messenger.send_to_room(room_id, final_text, reply_to=message.remote_message_id,
-                    journal_metadata={"deep_session": str(session.id), "deep_submission": str(submission_id)})
+                    journal_metadata={"deep_session": str(session.id), "deep_submission": str(submission_id)},
+                    commit_guard=lambda: _can_commit_reply(submission_id, lease_token))
                 response_id = delivered.id
+            except InternalReplyRejected:
+                await _persist(submission_id, room_id, [], state="interrupted", lease_token=lease_token,
+                               recover_interrupted=True)
+                return
             finally:
                 await messenger.close()
         await _persist(submission_id, room_id, [], state="completed" if succeeded else "failed",
@@ -731,6 +934,25 @@ async def _steer_next(submission_id: UUID, room_id: UUID) -> None:
                 _wake()
 
 
+def _closed(task: asyncio.Task[None]) -> None:
+    _closing.discard(task)
+    if not task.cancelled() and (error := task.exception()) is not None:
+        logger.warning("Deep action failed during shutdown ({})", type(error).__name__)
+    _wake()
+
+
+async def _cancel_work(work: asyncio.Task[None]) -> None:
+    work.cancel()
+    _, pending = await asyncio.wait({work}, timeout=_CANCEL_WAIT_SECONDS)
+    if pending:
+        # Keep counting the owner against backend capacity until it exits.
+        # Its submission can be fenced and the room can move on independently.
+        _closing.add(work)
+        work.add_done_callback(_closed)
+    else:
+        _closed(work)
+
+
 async def _run(submission_id: UUID, room_id: UUID) -> None:
     async with get_db_session() as db:
         token = await db.scalar(select(DeepSubmission.lease_token).where(
@@ -738,21 +960,57 @@ async def _run(submission_id: UUID, room_id: UUID) -> None:
         ))
     if token is None:
         return
+    loop = asyncio.get_running_loop()
+    last_progress = loop.time()
+    waiting_for_capacity = False
+    stop_since: float | None = None
+
+    def progress() -> None:
+        nonlocal last_progress
+        last_progress = loop.time()
+
+    @contextmanager
+    def wait_for_runtime_capacity() -> Generator[None]:
+        nonlocal waiting_for_capacity
+        waiting_for_capacity = True
+        try:
+            yield
+        finally:
+            progress()
+            waiting_for_capacity = False
+
     tool_lock = asyncio.Lock()
-    work = asyncio.create_task(_send(submission_id, room_id, token, tool_lock))
+    work = asyncio.create_task(_send(submission_id, room_id, token, tool_lock, progress, wait_for_runtime_capacity))
     try:
         while not work.done():
-            done, _ = await asyncio.wait({work}, timeout=2)
+            done, _ = await asyncio.wait({work}, timeout=_HEARTBEAT_SECONDS)
             if done:
                 await work
                 return
             heartbeat = await _heartbeat(submission_id, token)
-            if heartbeat == "stop" and tool_lock.locked():
+            now = loop.time()
+            if heartbeat == "stop" and stop_since is None:
+                stop_since = now
+            busy = tool_lock.locked()
+            stuck_stop = heartbeat == "stop" and busy and stop_since is not None and now - stop_since >= _STOP_TOOL_GRACE_SECONDS
+            stalled = (heartbeat == "running" and not waiting_for_capacity
+                       and now - last_progress >= _PROGRESS_TIMEOUT_SECONDS)
+            if stuck_stop or stalled:
+                failure = DeepFailureInfo(code="effect_unknown" if busy else "timeout")
+                # Revoke the lease before interrupting work with no confirmed
+                # outcome. Existing delivery and approval receipts still win.
+                try:
+                    await _persist(submission_id, room_id, [], state="failed", failure=failure,
+                                   lease_token=token, recover_interrupted=True)
+                finally:
+                    await _cancel_work(work)
+                return
+            if heartbeat == "stop" and busy:
                 continue
             if heartbeat != "running":
-                work.cancel()
-                await asyncio.gather(work, return_exceptions=True)
-                await _persist(submission_id, room_id, [], state="interrupted", lease_token=token)
+                await _cancel_work(work)
+                await _persist(submission_id, room_id, [], state="interrupted", lease_token=token,
+                               recover_interrupted=True)
                 return
             try:
                 await _steer_next(submission_id, room_id)
@@ -760,20 +1018,18 @@ async def _run(submission_id: UUID, room_id: UUID) -> None:
                 logger.warning("Could not check queued Deep input for {} ({})", submission_id, type(exc).__name__)
         await work
     except asyncio.CancelledError:
-        work.cancel()
-        await asyncio.gather(work, return_exceptions=True)
-        await _persist(submission_id, room_id, [], state="interrupted", lease_token=token)
+        await _cancel_work(work)
+        await _persist(submission_id, room_id, [], state="interrupted", lease_token=token, recover_interrupted=True)
         raise
     except Exception as exc:
         if not work.done():
-            work.cancel()
-            await asyncio.gather(work, return_exceptions=True)
-            await _persist(submission_id, room_id, [], state="interrupted", lease_token=token)
+            await _cancel_work(work)
+            await _persist(submission_id, room_id, [], state="interrupted", lease_token=token, recover_interrupted=True)
             return
         logger.warning("Deep submission {} failed ({})", submission_id, type(exc).__name__)
         await _persist(submission_id, room_id, [], state="failed", failure=describe_deep_failure(
             classify_execution_error(exc), error_type=type(exc).__name__, message=str(exc),
-        ), lease_token=token)
+        ), lease_token=token, recover_interrupted=True)
     finally:
         _wake()
 
@@ -784,7 +1040,7 @@ async def _loop() -> None:
     while True:
         wakeup.clear()
         try:
-            while len(_workers) < _MAX_ACTIVE and (work := await _claim()) is not None:
+            while len(_workers) + len(_closing) < _MAX_ACTIVE and (work := await _claim()) is not None:
                 task = asyncio.create_task(_run(*work), name=f"deep:{work[0]}")
                 _workers.add(task)
                 task.add_done_callback(_workers.discard)
@@ -813,6 +1069,8 @@ async def stop_deep() -> None:
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
+    if _closing:
+        await asyncio.wait(set(_closing), timeout=_CANCEL_WAIT_SECONDS)
     _supervisor = None
     _wakeup = None
 

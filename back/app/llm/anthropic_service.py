@@ -12,8 +12,8 @@ Design invariants, driven by the Claude Code client contract:
   response; the client echoes them in `tool_result`, and the request
   translation passes them through verbatim, so upstream assistant/tool
   messages always match inside a single (stateless) upstream request;
-- `usage.input_tokens` and `count_tokens` both derive from the same estimator
-  over the same translated body, so the numbers can never diverge;
+- `count_tokens` and provisional streaming usage use the same estimator.
+  Final usage reflects the provider's counters when available;
 - the stream is never ended without `message_stop` or an `error` event —
   the two legal endings; a silence of `_PING_SECONDS` emits a `ping` frame so
   idling upstreams do not trip reverse-proxy read timeouts.
@@ -34,7 +34,9 @@ from typing import Any, AsyncIterator, cast
 from uuid import UUID, uuid4
 
 import anyio
+import httpx
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic_ai.exceptions import ModelHTTPError
 
 from app.agent import conversation_reply_text
 from core.i18n import tr
@@ -57,6 +59,9 @@ from .protocol_inference import proxy_chat_completion
 from .correlation import deep_inference_scope
 from .embedded_runtime import EmbeddedInferenceOrigin, embedded_lineage
 from .provider_facade import ReasoningEffort
+from .proxy_service import provider_stream_error_status
+from .request_parameters import EFFORT_ORDER
+from .trace import usage_counters
 
 
 _PING_SECONDS = 15.0
@@ -68,6 +73,8 @@ _OPENAI_ERROR_STATUS_TYPES = {
     403: "permission_error",
     404: "not_found_error",
     429: "rate_limit_error",
+    504: "timeout_error",
+    529: "overloaded_error",
 }
 _STOP_REASONS = {
     "stop": "end_turn",
@@ -204,6 +211,18 @@ def _block_images(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return images
 
 
+def _cache_control(value: object) -> dict[str, str]:
+    control = _as_dict(value)
+    if control.get("type") != "ephemeral":
+        return {}
+    return {"type": "ephemeral", **({"ttl": control["ttl"]} if control.get("ttl") in ("5m", "1h") else {})}
+
+
+def _text_part(text: str, cache_control: object) -> dict[str, Any]:
+    control = _cache_control(cache_control)
+    return {"type": "text", "text": text, **({"cache_control": control} if control else {})}
+
+
 def _blocks_to_content(blocks: list[ContentBlock], *, filter_turns: bool = False) -> Any:
     """Translate text and inline media while preserving their association and order."""
     raw = [block.model_dump() for block in blocks]
@@ -219,13 +238,13 @@ def _blocks_to_content(blocks: list[ContentBlock], *, filter_turns: bool = False
         kind = block.get("type")
         source = _as_dict(block.get("source"))
         if kind == "text" and block.get("text"):
-            parts.append({"type": "text", "text": block["text"]})
+            parts.append(_text_part(block["text"], block.get("cache_control")))
         elif kind == "image":
             parts.extend(_block_images([block]))
         elif (kind == "document" and source.get("type") == "base64" and source.get("media_type") == "application/pdf"
               and isinstance(data := source.get("data"), str) and data):
             parts.append({"type": "file", "file": {"filename": "attachment.pdf", "file_data": f"data:application/pdf;base64,{data}"}})
-    return parts if any(part["type"] != "text" for part in parts) else text or None
+    return parts if any(part["type"] != "text" or "cache_control" in part for part in parts) else text or None
 
 
 def _tool_result_content(block: ContentBlock) -> Any:
@@ -308,7 +327,10 @@ def translate_to_openai(request: MessageRequest, *, filter_assistant_turns: bool
             ]
         )
         if system_text:
-            messages.append({"role": "system", "content": system_text})
+            cached_parts = [_text_part(block.text, block.cache_control) for block in _as_blocks(system_blocks)
+                            if block.type == "text" and block.text]
+            messages.append({"role": "system", "content": cached_parts
+                             if any("cache_control" in part for part in cached_parts) else system_text})
 
     for message in request.messages:
         blocks = _as_blocks(message.content)
@@ -381,6 +403,23 @@ def translate_to_openai(request: MessageRequest, *, filter_assistant_turns: bool
     if tools:
         body["tools"] = tools
         body["tool_choice"] = _translate_tool_choice(request.tool_choice)
+        if _as_dict(request.tool_choice).get("disable_parallel_tool_use") is True:
+            body["parallel_tool_calls"] = False
+    if cache := _cache_control(request.cache_control):
+        body["cache_control"] = cache
+    thinking = _as_dict(request.thinking)
+    mode, tokens = thinking.get("type"), thinking.get("budget_tokens")
+    if mode in ("enabled", "adaptive", "disabled"):
+        native_thinking: dict[str, object] = {"type": mode}
+        compatible_reasoning: dict[str, object] = {"enabled": mode != "disabled"}
+        if mode == "enabled" and type(tokens) is int and 0 < tokens < request.max_tokens:
+            native_thinking["budget_tokens"] = tokens
+            compatible_reasoning["max_tokens"] = tokens
+        body["thinking"] = native_thinking
+        body["reasoning"] = compatible_reasoning
+    effort = _as_dict(request.output_config).get("effort")
+    if effort in EFFORT_ORDER and (mode != "disabled" or effort == "none"):
+        body["reasoning_effort"] = effort
     return body
 
 
@@ -424,6 +463,15 @@ def _parse_arguments(arguments: Any) -> dict[str, Any]:
     if isinstance(arguments, dict):
         return _as_dict(arguments)
     return {}
+
+
+def _input_usage(usage: dict[str, Any]) -> dict[str, int]:
+    if "prompt_tokens" not in usage and "input_tokens" not in usage:
+        return {}
+    counters = usage_counters(usage)
+    read, written = counters["cache_read_tokens"], counters["cache_write_tokens"]
+    return {"input_tokens": max(0, counters["input_tokens"] - read - written),
+            "cache_read_input_tokens": read, "cache_creation_input_tokens": written}
 
 
 def translate_completion(
@@ -477,6 +525,7 @@ def translate_completion(
         _stop_reason(finish_reason, has_tools=bool(content and content[-1]["type"] == "tool_use")),
         input_tokens,
         output_tokens,
+        _input_usage(usage),
     )
 
 
@@ -495,6 +544,7 @@ class AnthropicStreamTranslator:
         self.input_tokens = input_tokens
         self.stop_reason: str | None = None
         self.output_tokens: int | None = None
+        self.input_usage: dict[str, int] = {}
         self._next_index = 0
         self._text_open = False
         self._text_index = 0
@@ -565,6 +615,7 @@ class AnthropicStreamTranslator:
 
         usage = _as_dict(chunk.get("usage"))
         if usage:
+            self.input_usage.update(_input_usage(usage))
             completion = usage.get("completion_tokens")
             if completion is not None:
                 self.output_tokens = int(completion)
@@ -651,6 +702,7 @@ class AnthropicStreamTranslator:
             self.message_id,
             self.stop_reason or ("tool_use" if self._tools else "end_turn"),
             max(output_tokens, 0),
+            self.input_usage,
         ))
         events.append(message_stop_event(self.message_id))
         return events
@@ -685,19 +737,22 @@ async def translate_proxy_stream(
     finalization); the queue simply stays empty and we ping instead.
     """
     upstream = stream_response.body_iterator
-    queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+    queue: asyncio.Queue[bytes | Exception | None] = asyncio.Queue(maxsize=1)
 
     async def consume() -> None:
-        async for item in upstream:
-            await queue.put(_chunk_bytes(item))
-        await queue.put(None)
+        try:
+            async for item in upstream:
+                await queue.put(_chunk_bytes(item))
+        except Exception as exc:
+            await queue.put(exc)
+        else:
+            await queue.put(None)
 
     consumer = asyncio.create_task(consume())
+    pending = bytearray()
     try:
         yield translator.start()
         while True:
-            if consumer.done() and queue.empty():
-                break
             try:
                 item = await asyncio.wait_for(queue.get(), timeout=_PING_SECONDS)
             except asyncio.TimeoutError:
@@ -705,16 +760,30 @@ async def translate_proxy_stream(
                 continue
             if item is None:
                 break
-            chunks = _parse_openai_sse_chunks(item.decode("utf-8", errors="replace"))
+            if isinstance(item, Exception):
+                raise item
+            complete_lines, separator, tail = item.rpartition(b"\n")
+            if not separator:
+                pending.extend(item)
+                continue
+            pending.extend(complete_lines)
+            chunks = _parse_openai_sse_chunks(pending.decode("utf-8", errors="replace"))
+            pending = bytearray(tail)
             for chunk in chunks:
+                if (error := chunk.get("error")) is not None:
+                    status = provider_stream_error_status(error) or 502
+                    yield error_event(await tr("anthropic_api.errors.stream_interrupted"), error_status_type(status))
+                    return
                 for event in translator.feed(chunk):
                     yield event
-        if consumer.done():
-            consumer.result()  # propagate upstream errors after the queue drained
-        else:
-            await consumer
+        await consumer
+        if pending:
+            raise RuntimeError("The provider stream ended with an incomplete SSE line.")
         for event in translator.finish():
             yield event
+    except (httpx.TimeoutException, ModelHTTPError) as exc:
+        status = exc.status_code if isinstance(exc, ModelHTTPError) else 504
+        yield error_event(await tr("anthropic_api.errors.stream_interrupted"), error_status_type(status))
     except Exception:
         # Upstream failed mid-generation: emit the only legal non-success
         # ending and end the stream gracefully (no message_stop after error).
@@ -776,7 +845,7 @@ async def call_proxy(
             messenger_origin=lineage.task_id is None,
         ):
             return await proxy_chat_completion(
-                body,
+                {**body, "model": embedded_origin.model_code},
                 llm_override=llm,
                 route_executor_model=False,
                 task_id=lineage.task_id,

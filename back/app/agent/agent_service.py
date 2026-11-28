@@ -252,7 +252,7 @@ async def create(agent_data: AgentCreate, *, actor_user_id: int | None = None) -
     driver = resolve_driver(agent_data.agent_driver)
     if driver.transport != "embedded":
         raise ValueError(
-            "Create the agent with its internal Harness, then install another Harness "
+            "Create the agent with an embedded Harness, then install another Harness "
             "through /harnesses/agents/{id}."
         )
     # Verify title exists

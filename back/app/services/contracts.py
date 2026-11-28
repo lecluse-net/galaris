@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -18,6 +19,8 @@ from .mcp_presentation import (
 
 EXECUTION_META_KEY = "galaris.execution/v1"
 TOOL_ARGUMENTS_META_KEY = "galaris.tool-arguments/v1"
+type McpDispatchClaim = Callable[[str, UUID], Awaitable[None]]
+EditorToolSurface = Literal["document", "process"]
 
 FileIndexingMode = Literal["excluded", "known_uris", "recursive"]
 FILE_INDEXING_PARAM = "services.fileindexing"
@@ -58,6 +61,9 @@ class ToolExecutionContext:
     wait_for_children: bool = False
     permission_rejected: bool = False
     arguments_rejected: bool = False
+    reconciliation_read: bool = False
+    durable_mcp_receipt: bool = False
+    track_mcp_dispatch: bool = False
 
 
 _execution: ContextVar[ToolExecutionContext | None] = ContextVar("tool_execution", default=None)

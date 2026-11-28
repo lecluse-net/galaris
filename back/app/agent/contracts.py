@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from asyncio import Lock
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -1247,6 +1248,10 @@ class ChildWaitRequested(RuntimeError):
     """The completed tool batch created a durable coordination wait."""
 
 
+class ToolAuthorizationPending(RuntimeError):
+    """The active attempt must settle a recorded tool authorization before inference."""
+
+
 WAITING_FOR_CONSOLE_RECEIPT = "waiting_for_console_receipt"
 
 
@@ -1513,6 +1518,7 @@ class AgentRunControl:
     conversation_tool_lock: Lock | None = None
     admit_conversation_inference: Callable[[ResolvedModel], Awaitable[ScopedInferenceAdmission]] | None = None
     reserve_conversation_tool: Callable[[int], Awaitable[bool]] | None = None
+    wait_for_runtime_capacity: Callable[[], AbstractContextManager[None]] | None = None
 
 
 @dataclass(frozen=True)

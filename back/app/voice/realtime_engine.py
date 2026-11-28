@@ -14,10 +14,7 @@ from uuid import UUID, uuid4
 from loguru import logger
 from app.agent import AIMessage
 from app.conversation import ConversationRuntimeStream
-from app.llm import tts_service
-
 from app.llm.provider_facade import (
-    NativeVoiceSynthesis,
     RealtimeConversationProvider,
     RealtimeConversationEvent,
     RealtimeConversationSession,
@@ -95,8 +92,8 @@ class _TextSegmenter:
 
 async def _configuration_for_agent(
     agent_id: int,
-) -> _RealtimeConfiguration | tts_service.CallSpeechVoice | None:
-    from app.agent import conversation_driver_for_agent, get_agent_record, parse_voice_selection
+) -> _RealtimeConfiguration | None:
+    from app.agent import get_agent_record, parse_voice_selection
     from app.llm import llm_provider_service, llm_service
     from app.llm.resource_discovery import provider_connection
 
@@ -123,16 +120,6 @@ async def _configuration_for_agent(
             f"provider {model_resource.provider.name} has no realtime conversation bridge"
         )
     assert selection.voice_code is not None
-    if await conversation_driver_for_agent(agent_id) == "claude_embedded":
-        from app.llm import transcription_service
-
-        voice = selection.voice_code.removeprefix("voice:")
-        model = service.speech_model_for_voice(voice) if isinstance(service, NativeVoiceSynthesis) else None
-        if model is None or connection.provider_type != "openai_compatible" or not connection.api_key:
-            raise RuntimeError("The selected realtime voice does not support speech synthesis for Claude Agent.")
-        if not await transcription_service.transcription_available_for_agent(agent_id):
-            raise RuntimeError("Claude Agent voice calls require a configured transcription model.")
-        return tts_service.CallSpeechVoice(connection, model, voice)
     return _RealtimeConfiguration(
         service=service,
         connection=connection,
@@ -238,16 +225,16 @@ class RealtimeAgentVoiceEngine:
         contact_memory_item_id: UUID | None = None,
         conversation_id: str | None = None,
         requester_user_id: int | None = None,
-    ) -> RealtimeAgentVoiceEngine | tts_service.CallSpeechVoice | None:
+    ) -> RealtimeAgentVoiceEngine | None:
         async with get_db_session():
             configuration = await _configuration_for_agent(agent_id)
-            if isinstance(configuration, _RealtimeConfiguration) and requester_user_id is not None:
+            if configuration is not None and requester_user_id is not None:
                 from app.llm import budget_limited
 
                 if await budget_limited(requester_user_id):
                     return None  # Fall back to the metered text inference path.
-        if not isinstance(configuration, _RealtimeConfiguration):
-            return configuration
+        if configuration is None:
+            return None
         return cls(
             transport=transport,
             handle=handle,

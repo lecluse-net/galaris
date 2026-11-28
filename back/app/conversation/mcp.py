@@ -542,6 +542,14 @@ async def _create_conversation_task(
     )
 
 
+def _ignored_task_run_arguments(ctx: McpToolContext, arguments: dict[str, Any]) -> tuple[str, ...]:
+    if not ctx.conversation_only:
+        return ()
+    if arguments.get("disposition", "CREATE_NEW") == "CREATE_NEW":
+        return ("effort", "document_access", "target_task_id", "expected_revision", "reason")
+    return ("effort", "document_access")
+
+
 def _validate_task_run_arguments(ctx: McpToolContext, arguments: dict[str, Any]) -> None:
     agent_id = arguments["agent_id"]
     if agent_id is None and not ctx.conversation_only:
@@ -549,8 +557,6 @@ def _validate_task_run_arguments(ctx: McpToolContext, arguments: dict[str, Any])
     if agent_id is not None and ctx.conversation_only:
         raise ToolArgumentsRejectedError("Omit agent_id in conversation. A running Task can delegate to another agent.")
     if agent_id is None:
-        if arguments["effort"] is not None or arguments["document_access"] != "read":
-            raise ToolArgumentsRejectedError("Effort and document_access are only available for delegation.")
         if arguments["mode"] not in (None, "auto", "exec", "plan"):
             raise ToolArgumentsRejectedError("Conversation mode must be auto, exec or plan.")
         if not arguments["objective"].strip():
@@ -567,6 +573,7 @@ def _validate_task_run_arguments(ctx: McpToolContext, arguments: dict[str, Any])
 @mcp_tool("task", approval="ask", approval_reason="Admits background work or delegates a Task within the caller's scope",
     name="task_run",
     conversation_policy="deferred",
+    ignored_arguments=_ignored_task_run_arguments,
     validate_arguments=_validate_task_run_arguments,
     description=(
         "In conversation, omit agent_id, effort and document_access to submit background work to the current agent. Compare recent "

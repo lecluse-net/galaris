@@ -169,8 +169,11 @@ Une erreur d’outil observée donne en v4 `started → error_reported`, avec so
 structuré et une issue `rejected` ou `unknown`. Elle revient au modèle, qui décide de
 poursuivre ou de s’arrêter ; elle ne termine pas le run et ne consomme pas de retry de
 correction de schéma. La reprise restitue cette erreur sans réexécuter l’appel.
-Un rejet historique prouvé avant effet donne `started → failed` ; une coupure sans réponse
-enregistrée donne `started → outcome_unknown`. `ModelRetry` seul n’est pas une preuve de rejet.
+Un rejet historique prouvé avant effet donne `started → failed`. Une coupure sans réponse
+enregistrée donne `started → outcome_unknown` tant que l’envoi reste incertain. Après remplacement
+du bail, la reprise relance l’appel MCP suivi sans prise en charge avec son identité d’origine.
+Elle réutilise une demande d’accord déjà persistée, y compris si le checkpoint a été interrompu
+avant de l’enregistrer. `ModelRetry` seul n’est pas une preuve de rejet.
 Un reçu console v2 autorise `outcome_unknown → completed` par réconciliation sur la même cible.
 Sans reçu ni politique rejouable, la tâche échoue avec un diagnostic. Le retry manuel conserve
 le journal et les écritures d’une tentative remplacée ou expirée sont rejetées.
@@ -181,7 +184,7 @@ Si le contrat natif courant corrige explicitement une ancienne classification co
 modèle à rappeler l'outil. Les outils inconnus et non idempotents ne bénéficient jamais de ce repli.
 Une annulation Pydantic AI ou asyncio persiste en plus l'historique du run avec le statut
 `interrupted`. Cet historique permet de poursuivre une réponse partielle et de fermer les appels
-d'outils incomplets, mais ne rend jamais reprenable un effet non idempotent resté `started`.
+d’outils incomplets. La reprise d’un effet non idempotent exige une preuve distincte.
 
 Statuts d’une tentative : `CLAIMED`, `SUCCESS`, `ERROR`, `RETRY`, `CANCELLED`,
 `WAITING_CHILDREN`.

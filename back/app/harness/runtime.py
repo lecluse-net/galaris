@@ -46,6 +46,7 @@ from pydantic_ai.models.openai import (
 
 from app.llm import LLM, LLMCallPurpose, thinking_content
 from app.llm import model_usages
+from app.llm.facade import EmbeddedRoundInference
 from app.llm.provider_facade import ReasoningEffort
 from core.i18n import render_prompt, t
 from core.params import runtime_settings
@@ -931,6 +932,7 @@ class AgentRuntime(ABC):
         on_model_activity: Callable[[], Awaitable[None]] | None = None,
         native_history: str | None = None,
         save_native_history: Callable[[str], None] | None = None,
+        media_inference_origin: EmbeddedRoundInference | None = None,
     ) -> AsyncGenerator[AIMessage, None]:
         """Run the agent and stream messages until exhausted or closed by its owner.
 
@@ -1305,6 +1307,7 @@ class Agent(AgentRuntime):
         on_model_activity: Callable[[], Awaitable[None]] | None = None,
         native_history: str | None = None,
         save_native_history: Callable[[str], None] | None = None,
+        media_inference_origin: EmbeddedRoundInference | None = None,
     ) -> AsyncGenerator[AIMessage, None]:  # type: ignore
         """Run in streaming mode and yield each partial or tool message in real time."""
 
@@ -1330,7 +1333,8 @@ class Agent(AgentRuntime):
                     self.authorization_requests = [pending.request_id]
                     return
         native_inputs: dict[str, NativeInput] = {}
-        if self._agent_id is not None and not (active_checkpoint is not None and active_checkpoint.history):
+        direct_deep = active_checkpoint is not None and active_checkpoint.request.deep_session_id is not None
+        if not direct_deep and self._agent_id is not None and not (active_checkpoint is not None and active_checkpoint.history):
             from app.file_share import ResourceContext
             from pydantic_ai import Tool
             input_tools: list[dict[str, Any]] = []
@@ -1344,6 +1348,10 @@ class Agent(AgentRuntime):
                 current_messages or (), message_history or (),
                 prompt=prompt, system_prompt=self.system_prompt, tools=input_tools,
             )
+            if media_inference_origin is not None:
+                # A specialist can wait for capacity while the round loses its lease.
+                # Recheck before passing any prepared attachment to the main model.
+                await media_inference_origin.authorize()
             if native_inputs:
                 from core.database import release_db_transaction
                 await release_db_transaction()
@@ -1381,7 +1389,10 @@ class Agent(AgentRuntime):
             agent_input = f"{prior_tools}\n\nUpdated task and conversation context:\n{prompt}"
         input_parts: list[Any] = []
         for current_message in current_messages or ():
-            input_parts.extend(message_native_parts(current_message, native_inputs))
+            if direct_deep:
+                input_parts.extend(current_message.resource_references)
+            else:
+                input_parts.extend(message_native_parts(current_message, native_inputs))
         if input_files:
             input_parts.extend(await self._build_file_input_parts(input_files))
         if images:
@@ -1399,10 +1410,13 @@ class Agent(AgentRuntime):
         tool_call_limit = runtime_settings.TASK_AGENT_MAX_TOOL_CALLS
         if active_checkpoint is not None and active_checkpoint.request.task_id is not None:
             tool_call_limit = active_checkpoint.request.limits.tool_call_limit or tool_call_limit
-            # The SDK counts calls from the resumed approval batch when it runs
-            # them. Seed only the prior calls it will not count again.
+            # The SDK counts deferred executions in this run. Seed only prior
+            # calls that are neither being resumed nor proven undispatched.
             resumed_calls = len(deferred_results.approvals) if deferred_results is not None else 0
-            run_usage.tool_calls = len(active_checkpoint.effects) - resumed_calls
+            run_usage.tool_calls = sum(effect.get("status") != "not_dispatched"
+                                       for effect in active_checkpoint.effects) - (
+                resumed_calls - len(active_checkpoint.deferred_mcp_dispatches)
+            )
         try:
             while True:
                 try:

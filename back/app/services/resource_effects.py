@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import PurePosixPath
 from typing import Any, cast
 from uuid import UUID
 
+from loguru import logger
+
 from app.agent.contracts import WorkingResource
 from app.agent.task_port import task_port
-from app.file_share import ResourceUriError, parse_resource_uri
+from app.file_share import ResourceContext, ResourceMutation, ResourceUriError, parse_resource_uri, recover_native_file_creation
+from core.database import get_db_session
 
-from .mcp_loader import McpToolContext
+from .contracts import current_tool_execution
+from .mcp_loader import McpToolContext, list_enabled_native_mcp_definitions
 
 
 def _result_mapping(result: Any) -> Mapping[str, Any]:
@@ -60,6 +64,71 @@ async def _record(ctx: McpToolContext, resource: WorkingResource) -> None:
     if ctx.task_id is None:
         return
     await task_port.upsert_working_resource(ctx.task_id, resource)
+
+
+async def record_recovered_file_creation(agent_id: int, task_id: UUID, receipt: dict[str, object]) -> None:
+    """Restore a missing working-set entry after recovering a verified native receipt."""
+    uri = receipt.get("uri")
+    if current_tool_execution() is None and isinstance(uri, str):
+        from app.task.facade import complete_task_file_link
+
+        revision, name = receipt.get("revision"), receipt.get("name")
+        await complete_task_file_link(
+            task_id, uri, name if isinstance(name, str) and name else uri,
+            revision if type(revision) is int else None, "internal",
+        )
+        return
+    working_set = await task_port.get_working_set(task_id)
+    if any(resource.reference == uri and resource.metadata.get("produced") is True
+           for resource in working_set.active()):
+        return
+    await record_tool_resources(McpToolContext(agent_id, "internal", task_id), "file_create", {}, receipt)
+
+
+async def recover_authorized_task_file_creation(
+    agent_id: int, runtime: str, task_id: UUID, operation_id: UUID, *,
+    resources: dict[str, Any] | None = None, conversation_only: bool = False,
+) -> ResourceMutation | None:
+    """Resolve the original receipt under the current tool binding and document ACL."""
+    if not await list_enabled_native_mcp_definitions(
+        agent_id, runtime=runtime, task_id=task_id, conversation_only=conversation_only,
+        resources=resources, allowed_tool_names={"file_create"},
+    ):
+        return None
+    return await recover_native_file_creation(ResourceContext(agent_id, runtime, task_id), operation_id)
+
+
+async def recover_dispatched_file_creation(ctx: McpToolContext, path: object, operation_id: UUID) -> str | None:
+    """Verify a native creation after a tool error and retry the Task working-set update."""
+    if ctx.task_id is None:
+        return None
+    try:
+        root = parse_resource_uri(path, allow_empty=True)
+    except ResourceUriError:
+        return None
+    if root.scheme not in {"document", "data"} or root.locator:
+        return None
+
+    guard = cast(Callable[[], Awaitable[None]] | None, ctx.resource("before_tool_effect"))
+    try:
+        if guard is not None:
+            await guard()
+        async with get_db_session():
+            created = await recover_authorized_task_file_creation(
+                ctx.agent_id, ctx.runtime, ctx.task_id, operation_id,
+                resources=ctx.resources, conversation_only=ctx.conversation_only,
+            )
+    except Exception as exc:
+        logger.warning("Native file creation receipt lookup failed for operation {} ({})", operation_id, type(exc).__name__)
+        return None
+    if created is None:
+        return None
+
+    try:
+        await record_recovered_file_creation(ctx.agent_id, ctx.task_id, created.model_dump(mode="json", exclude_none=True))
+    except Exception as exc:
+        logger.warning("Task resource link recovery failed for operation {} ({})", operation_id, type(exc).__name__)
+    return created.model_dump_json(exclude_none=True)
 
 
 async def record_tool_resources(
@@ -179,6 +248,18 @@ async def record_tool_resources(
             and scheme not in {"console", "document", "memory"}
         )
         label = str(payload.get("name") or PurePosixPath(normalized.partition("://")[2].rstrip("/")).name)
+        execution = current_tool_execution() if tool_name == "file_create" else None
+        if (execution is not None and execution.tool_name == "file_create" and scheme in {"data", "document"}
+                and payload.get("operation") == "create" and payload.get("state") == "created"
+                and len(parse_resource_uri(normalized).segments) == 1):
+            from app.task.facade import complete_task_file_link
+
+            revision = payload.get("revision")
+            await complete_task_file_link(
+                ctx.task_id, normalized, str(payload.get("name") or arguments.get("name") or label),
+                revision if type(revision) is int else None, ctx.runtime, operation_id=execution.operation_id,
+            )
+            return
         role = "final_artifact" if is_delivery else _file_role(normalized)
         if scheme == "document":
             working_set = await task_port.get_working_set(ctx.task_id)

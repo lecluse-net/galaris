@@ -39,6 +39,8 @@ services:
 
   # One-shot backend dedicated to tests.
   backend:
+    tmpfs:
+      - /run/galaris-claude:size=256m,mode=1777,nosuid,nodev,noexec
     build:
       context: ./back
       additional_contexts:

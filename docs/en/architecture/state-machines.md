@@ -162,8 +162,11 @@ In v4, an observed tool error gives `started → error_reported`, preserving a s
 result with a `rejected` or `unknown` outcome. The model receives that error and decides
 whether to continue or stop; it does not terminate the run or consume schema-correction
 retries. Resumption returns the recorded error without executing the call again.
-Historical proven rejection before effects gives `started → failed`; disconnection without
-a recorded response gives `started → outcome_unknown`. `ModelRetry` alone does not prove rejection. A console v2 receipt
+Historical proven rejection before effects gives `started → failed`. Disconnection without
+a recorded response gives `started → outcome_unknown` while dispatch remains uncertain.
+After lease replacement, recovery resumes a tracked MCP call without a dispatch claim
+under its original identity. It reuses an approval request already persisted even when
+the checkpoint was interrupted before recording it. `ModelRetry` alone does not prove rejection. A console v2 receipt
 allows `outcome_unknown → completed` through reconciliation on the same target. Without a receipt
 or replay-safe policy the Task fails explicitly. Manual retry retains the journal, and replaced
 or expired attempts cannot overwrite checkpoints.
@@ -174,7 +177,7 @@ If the current native contract explicitly corrects an earlier conservative class
 the model to call the tool again. Unknown and non-idempotent tools never benefit from this fallback.
 A Pydantic AI or asyncio cancellation additionally persists the run history with the status
 `interrupted`. This history allows a partial response to continue and incomplete tool calls to be
-closed, but never makes a non-idempotent effect that remained `started` resumable.
+closed. Resuming a non-idempotent effect requires independent evidence.
 
 Attempt statuses: `CLAIMED`, `SUCCESS`, `ERROR`, `RETRY`, `CANCELLED`,
 `WAITING_CHILDREN`.

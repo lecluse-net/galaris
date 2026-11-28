@@ -28,6 +28,7 @@ export interface ExecutorDriverInfo {
     available: boolean
     manages_runtime: boolean
     transport: string
+    default_for_creation: boolean
 }
 
 // Agent group interfaces

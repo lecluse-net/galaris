@@ -442,7 +442,8 @@ async def _remember_configuration_fingerprint(action: AuthorizationAction) -> st
         "reason": action.configuration.get("reason", definition.approval_reason if definition else None)})
 
 
-async def claim_action(action: AuthorizationAction, *, enabled_only: bool = False) -> UUID | None:
+async def claim_action(action: AuthorizationAction, *, enabled_only: bool = False,
+                       on_dispatch: Callable[[], Awaitable[None]] | None = None) -> UUID | None:
     """Commit a one-use claim. Pending calls raise a control signal without keeping a session."""
     if not action.name or len(action.name.encode("utf-8")) > (2000 if action.kind == "resource" else 255):
         raise ToolCallRejectedError("Invalid bounded action identity")
@@ -496,6 +497,8 @@ async def claim_action(action: AuthorizationAction, *, enabled_only: bool = Fals
             raise AuthorizationClosed(continuation_request, "invalidated")
         if row is None:
             if mode == "enabled":
+                if on_dispatch is not None:
+                    await on_dispatch()
                 return None
             refused = await db.scalar(select(ActionAuthorization.id).where(
                 ActionAuthorization.agent_id == action.agent_id,
@@ -568,6 +571,8 @@ async def claim_action(action: AuthorizationAction, *, enabled_only: bool = Fals
             if not runtime_ready or not await _dispatch_available(action.agent_id, action.context_key):
                 pending = row.id
             else:
+                if on_dispatch is not None:
+                    await on_dispatch()
                 row.status = "executing"
                 row.claimed_at = now
                 row.notification_due_at = None

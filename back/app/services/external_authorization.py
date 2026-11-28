@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
+from functools import partial
 from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 from jsonschema import validators  # pyright: ignore[reportMissingTypeStubs]
@@ -16,9 +17,10 @@ from mcp import MCPError
 from mcp.types import CallToolRequestParams, GetPromptRequestParams, ReadResourceRequestParams
 
 from .authorization import AUTHORIZATION_META_KEY, AuthorizationAction, AuthorizationClosed, AuthorizationRequired, claim_action, finish_action, tool_authorization_configuration
-from .contracts import EXECUTION_META_KEY, current_tool_execution
+from .contracts import EXECUTION_META_KEY, McpDispatchClaim, ToolCallRejectedError, current_tool_execution
 from .mcp_loader import resolve_live_connection
 from .mcp_presentation import McpPresentation, McpPresentationSink, app_read_tool, app_resource_uri, presented_table
+from .task_mcp_receipts import forwarded_receipt_operation, record_forwarded_receipt
 
 
 @contextmanager
@@ -39,16 +41,21 @@ class ExternalAuthorizationMiddleware(Middleware):
     def __init__(self, agent_id: int, connection_id: int, service_id: int, *, runtime: str,
                  context_key: str, conversation_only: bool, runtime_grant_id: UUID | None = None,
                  presentation_sink: McpPresentationSink | None = None, source_label: str = "",
-                 before_tool_effect: Callable[[], Awaitable[None]] | None = None) -> None:
+                 before_tool_effect: Callable[[], Awaitable[None]] | None = None,
+                 claim_dispatch: McpDispatchClaim | None = None,
+                 task_id: UUID | None = None, namespace: str = "") -> None:
         self.agent_id, self.connection_id, self.service_id = agent_id, connection_id, service_id
         self.runtime, self.context_key, self.conversation_only = runtime, context_key, conversation_only
         self.runtime_grant_id = runtime_grant_id
         self.presentation_sink = presentation_sink
         self.source_label = source_label
         self.before_tool_effect = before_tool_effect
+        self.claim_dispatch = claim_dispatch
+        self.task_id, self.namespace = task_id, namespace
 
     async def _claim(self, context: MiddlewareContext[Any], name: str, arguments: dict[str, Any],
-                     kind: Literal["tool", "resource", "prompt"], schema: object, *, policy_name: str | None = None) -> UUID | None:
+                     kind: Literal["tool", "resource", "prompt"], schema: object, *, policy_name: str | None = None,
+                     on_dispatch: Callable[[], Awaitable[None]] | None = None) -> UUID | None:
         if self.conversation_only and kind != "tool":
             raise PermissionError("This MCP capability is not available in conversations")
         tool, params, _ = await resolve_live_connection(
@@ -76,7 +83,7 @@ class ExternalAuthorizationMiddleware(Middleware):
             runtime_grant_id=self.runtime_grant_id,
             preview=f"{tool.label}: {kind} {name}",
             continuation=str(continuation) if continuation else None,
-        ))
+        ), on_dispatch=on_dispatch)
 
     @staticmethod
     def _control(exc: AuthorizationRequired | AuthorizationClosed) -> dict[str, Any]:
@@ -96,7 +103,17 @@ class ExternalAuthorizationMiddleware(Middleware):
             if tool is None:
                 raise PermissionError("External MCP tool is unavailable")
             cast(Any, validators).validator_for(tool.parameters)(tool.parameters).validate(context.message.arguments or {})
-            identifier = await self._claim(context, context.message.name, context.message.arguments or {}, "tool", tool.parameters)
+            request = context.fastmcp_context.request_context
+            meta = request.meta if request is not None else context.message.meta
+            name = context.message.name
+            qualified_name = f"{self.namespace}_{name}"
+            on_dispatch = None
+            if (operation_id := forwarded_receipt_operation(meta, flag="track_dispatch")) is not None:
+                if self.claim_dispatch is None:
+                    raise ToolCallRejectedError("This MCP mount cannot admit a tracked operation.")
+                on_dispatch = partial(self.claim_dispatch, qualified_name, operation_id)
+            identifier = await self._claim(context, name, context.message.arguments or {}, "tool", tool.parameters,
+                                           on_dispatch=on_dispatch)
             if self.before_tool_effect is not None:
                 await self.before_tool_effect()
             with _remote_request_metadata(context):
@@ -105,6 +122,10 @@ class ExternalAuthorizationMiddleware(Middleware):
             if result.meta:
                 result.meta.pop(AUTHORIZATION_META_KEY, None)
                 result.meta.pop(EXECUTION_META_KEY, None)
+            if self.task_id is not None and self.runtime_grant_id is None and not result.is_error:
+                operation_id = forwarded_receipt_operation(meta)
+                if operation_id is not None:
+                    await record_forwarded_receipt(self.agent_id, self.task_id, qualified_name, operation_id)
             await finish_action(identifier, receipt=result, outcome="outcome_unknown" if result.is_error else "completed")
             if self.presentation_sink is not None and not result.is_error:
                 table = presented_table(result.structured_content)

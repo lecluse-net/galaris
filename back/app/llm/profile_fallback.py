@@ -71,7 +71,11 @@ def provider_failure_allows_fallback(exc: Exception, *, allow_subscription_fallb
     ):
         return True
     # Some SSE adapters/SDKs discard the HTTP code. Keep this boundary narrow.
-    message = str(exc).lower()
+    return provider_reports_overload(str(exc))
+
+
+def provider_reports_overload(message: str) -> bool:
+    message = message.lower()
     return any(marker in message for marker in (
         "servers are currently overloaded", "overloaded_error", "provider_overloaded",
     ))

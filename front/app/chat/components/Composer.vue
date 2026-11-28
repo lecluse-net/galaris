@@ -308,6 +308,7 @@ const props = withDefaults(defineProps<{
   sending: boolean
   beforeSend?: () => Promise<boolean>
   commands?: readonly ChatCommandCode[]
+  deepMode?: boolean
   replyTo?: MessengerMessage | null
   topicId?: string | null
   canSelectTopic?: boolean
@@ -321,7 +322,7 @@ const props = withDefaults(defineProps<{
   agentId: null,
 })
 const emit = defineEmits<{
-  send: [text: string, files: File[] | undefined, reasoningEffortOverride: ReasoningEffort | undefined, taskRequested: boolean, acknowledge: (accepted: boolean) => void, resourceUris: string[], draft?: DraftSend]
+  send: [text: string, files: File[] | undefined, reasoningEffortOverride: ReasoningEffort | undefined, taskRequested: boolean, acknowledge: (accepted: boolean) => void, resourceUris: string[], draft: DraftSend | undefined, expectedDeep: boolean]
   error: [error: unknown]
   'cancel-reply': []
   'update:topicId': [value: string | null]
@@ -361,21 +362,20 @@ const dragActive = ref(false)
 const commandHelpOpen = ref(false)
 const commandHelpAvailable = computed(() => props.commands.length > 0 || props.canSelectTopic)
 const commandHelpId = useId()
-const topicSelectOpen = computed(() => props.canSelectTopic && hasTopicDirective(text.value))
-const effortSelectOpen = computed(() => hasEffortDirective(text.value))
+const directDeep = computed(() => props.deepMode || (
+  props.commands.includes('deep') && /^\s*@deep(?:\s|$)/i.test(text.value)
+))
+const topicSelectOpen = computed(() => !directDeep.value && props.canSelectTopic && hasTopicDirective(text.value))
+const effortSelectOpen = computed(() => !directDeep.value && hasEffortDirective(text.value))
 const taskRequested = computed(() => (
-  hasTaskDirective(text.value) || hasPlanDirective(text.value) || effortSelectOpen.value
+  !directDeep.value && (hasTaskDirective(text.value) || hasPlanDirective(text.value) || effortSelectOpen.value)
 ))
 const reasoningEffort = computed<ReasoningEffort>(() => (
   REASONING_LEVELS.find(level => level.value === reasoningEffortIndex.value)?.effort
   ?? 'medium'
 ))
-const outgoingText = computed(() => {
-  const withoutTopic = props.canSelectTopic ? stripTopicDirectives(text.value) : text.value
-  return withoutTopic.trim()
-})
 const canSubmit = computed(() => (
-  !props.sending && !submitting.value && !dictationBusy.value && Boolean(outgoingText.value || files.value.length || resources.value.length)
+  !props.sending && !submitting.value && !dictationBusy.value && Boolean(text.value.trim() || files.value.length || resources.value.length)
 ))
 type MessageInputRef = {
   getNativeElement: () => HTMLInputElement | HTMLTextAreaElement
@@ -943,13 +943,6 @@ function hasEffortDirective(value: string): boolean {
   return /(^|[^\p{L}\p{N}_])@effort(?=$|[^\p{L}\p{N}_])/iu.test(value)
 }
 
-function stripTopicDirectives(value: string): string {
-  return value.replace(
-    /(^|[^\p{L}\p{N}_])@topic(?=$|[^\p{L}\p{N}_])(?:[ \t]+)?/giu,
-    '$1',
-  )
-}
-
 function updateReasoningEffortIndex(value: number | null): void {
   if (value !== null && Number.isInteger(value)) reasoningEffortIndex.value = value
 }
@@ -979,6 +972,7 @@ async function submit(): Promise<void> {
   const oversized = files.value.find(rejectOversized)
   if (oversized) return
   const generation = roomGeneration
+  const expectedDeep = props.deepMode ?? false
   submitting.value = true
   try {
     if (props.beforeSend) {
@@ -997,9 +991,9 @@ async function submit(): Promise<void> {
     const submittedResources = [...resources.value]
     const submittedEffort = reasoningEffortIndex.value
     const accepted = await new Promise<boolean>(acknowledge => emit(
-      'send', outgoingText.value, savedDraft ? savedDraft.files.length ? savedDraft.files : undefined : submittedFiles.length ? submittedFiles : undefined,
+      'send', submittedText, savedDraft ? savedDraft.files.length ? savedDraft.files : undefined : submittedFiles.length ? submittedFiles : undefined,
       effortSelectOpen.value ? reasoningEffort.value : undefined, taskRequested.value,
-      acknowledge, submittedResources.map(resource => resource.uri), savedDraft?.token,
+      acknowledge, submittedResources.map(resource => resource.uri), savedDraft?.token, expectedDeep,
     ))
     const clear = (): void => {
       if (generation !== roomGeneration) return

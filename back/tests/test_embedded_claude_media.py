@@ -63,6 +63,7 @@ async def test_current_and_historical_media_require_access(
     db.add(profile)
     await db.flush()
     agent.agent_driver = driver
+    expected_driver = driver if entry == "deep" else "internal"
     agent.profile_id = profile.id
     if document:
         source = tmp_path / "synthetic-report.pdf"
@@ -94,9 +95,9 @@ async def test_current_and_historical_media_require_access(
             assert result["state"] == "completed" and result["response_message_id"], result
             session = await db.get(DeepSession, UUID(result["session_id"]), populate_existing=True)
             assert session is not None and session.native_history is not None
-            assert session.driver_code == driver
+            assert session.driver_code == expected_driver
             history = get_encryption_service().decrypt(session.native_history)
-            if driver == "claude_embedded":
+            if expected_driver == "claude_embedded":
                 history = ClaudeSession.from_deep_history(history, session.id).transcript
             histories.append(history)
             return UUID(result["id"]), session.id
@@ -104,7 +105,7 @@ async def test_current_and_historical_media_require_access(
         assert round_ is not None and round_.room_id == room_id and round_.lease_token is not None
         round_.response_only = True
         turn = await build_turn(round_.id, lease_token=round_.lease_token)
-        assert turn.driver_code == driver
+        assert turn.driver_code == expected_driver
         await db.commit()
         outcome = await HarnessConversationController().run(turn)
         assert outcome.text == "Bonjour !"
@@ -120,9 +121,9 @@ async def test_current_and_historical_media_require_access(
 
     assert len(requests) == 3
     first_wire, second_wire, third_wire = map(json.dumps, requests)
-    # Legacy Pydantic Deep carries the canonical URI in its history. Chat and
+    # Pydantic Deep carries the canonical URI as a separate input. Chat and
     # Claude Deep also supply authorized native content to the model.
-    supplies_native_media = entry != "deep" or driver == "claude_embedded"
+    supplies_native_media = entry != "deep" or expected_driver == "claude_embedded"
     if entry == "chat-budget":
         assert all(encoded not in item for item in (first_wire, second_wire))
         assert "exceeds the remaining native media byte budget" in first_wire
@@ -137,7 +138,7 @@ async def test_current_and_historical_media_require_access(
         for body in requests[:2]:
             parts = [part for item in body["messages"] if isinstance(item["content"], list) for part in item["content"]]
             assert [part["image_url"]["url"] for part in parts if part["type"] == "image_url"] == [f"data:image/png;base64,{encoded}"]
-        if driver == "claude_embedded":
+        if expected_driver == "claude_embedded":
             assert "Current message attachments" in first_wire and "Historical message attachments" in second_wire
     assert encoded not in third_wire
     if supplies_native_media:
@@ -157,13 +158,15 @@ async def test_current_and_historical_media_require_access(
         assert call.agent_run_id == origin
         if entry == "deep":
             assert call.deep_session_id == session_id and call.conversation_round_id is None
-            if driver == "claude_embedded":
+            if expected_driver == "claude_embedded":
                 assert call.deep_submission_id == origin
                 assert call.correlation_ref == f"deep:{session_id}:submission:{origin}"
         else:
             assert call.conversation_round_id == origin
             assert call.deep_submission_id is None and call.deep_session_id is None
-            if driver == "claude_embedded":
+            if expected_driver == "claude_embedded":
                 assert call.correlation_ref == f"round:{origin}:attempt:{attempts[origin]}"
-    assert all(encoded not in history and "[Galaris media for this attempt]" not in history for history in histories)
+    retained_media = [line for history in histories for line in history.splitlines()
+                      if encoded in line or "[Galaris media for this attempt]" in line]
+    assert not retained_media
     assert list(workspace.iterdir()) == []

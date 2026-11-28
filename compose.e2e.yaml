@@ -41,7 +41,9 @@ services:
     volumes:
       - ./back:/repo/back:ro
       - ./e2e/fixtures/browser-token:/run/galaris-browser/token:ro
-    tmpfs: [ '/data:uid=1000,gid=1000,mode=0700' ]
+    tmpfs:
+      - /data:uid=1000,gid=1000,mode=0700
+      - /run/galaris-claude:size=256m,mode=1777,nosuid,nodev,noexec
     working_dir: /repo/back
     command: [ bash, -c, "python -m core.dbadmin synchronize --mode test && exec uvicorn tests.e2e_app:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips '*'" ]
     networks:

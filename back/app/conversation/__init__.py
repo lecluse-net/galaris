@@ -88,10 +88,10 @@ from .service import (
 )
 from .contact_authorization import pause_for_contact_authorization as pause_for_contact_authorization
 from .deep import (
-    DeepActivityEvent, DeepRoomInfo, admit_deep_input, authorize_deep_runtime, authorize_embedded_deep_inference,
+    ChatModeConflict, DeepActivityEvent, DeepRoomInfo, admit_deep_input, authorize_deep_runtime, authorize_embedded_deep_inference,
     deep_events, deep_room_info, deep_session_agent,
-    deep_running, register_deep_listener, register_deep_workspace_access, start_deep, stop_deep,
-    stop_deep_submission,
+    deep_running, register_deep_listener, register_deep_workspace_access, start_deep, stop_deep, verify_chat_input_mode,
+    stop_deep_submission, terminal_deep_submission_ids,
 )
 
 __all__ = [
@@ -106,10 +106,10 @@ __all__ = [
     "ConversationLeaseLostError",
     "RoundCheckpointWriter",
     "DeepSession",
-    "DeepActivityEvent", "DeepRoomInfo", "admit_deep_input", "authorize_deep_runtime", "authorize_embedded_deep_inference",
+    "ChatModeConflict", "DeepActivityEvent", "DeepRoomInfo", "admit_deep_input", "authorize_deep_runtime", "authorize_embedded_deep_inference", "verify_chat_input_mode",
     "deep_events", "deep_room_info",
     "deep_session_agent", "deep_running", "register_deep_listener", "register_deep_workspace_access",
-    "start_deep", "stop_deep", "stop_deep_submission",
+    "start_deep", "stop_deep", "stop_deep_submission", "terminal_deep_submission_ids",
     "delete_round",
     "control_round", "ConversationControlAction", "ConversationControlConflict", "ConversationControlResult",
     "register_repository_display_publisher",

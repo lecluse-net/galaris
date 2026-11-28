@@ -36,6 +36,13 @@ CONVERSATION_TASK_TOOLS = (*CONVERSATION_ONLY_TASK_TOOLS, "task_run", "task_get"
 CONVERSATION_PROCESS_TOOLS = (
     "process_start_conversation", "process_prepare", "process_pending", "process_respond",
 )
+PROCESS_EDITOR_TOOLS = (
+    "process_create", "process_update", "process_validate", "process_history",
+    "process_restore", "process_archive", "process_share",
+)
+EDITOR_FILE_WRITE_TOOLS = (
+    "file_create", "file_write", "file_append", "file_edit", "file_rename", "file_copy", "file_move",
+)
 IMAGE_TOOLS = ("image_generate", "image_read", "image_from_pdf")
 AUDIO_TOOLS = ("audio_transcribe",)
 SEARCH_TOOLS = ("search_web",)
@@ -49,8 +56,7 @@ GOAL_SELF_SERVICE_TOOLS = (
 PROCESS_SELF_SERVICE_TOOLS = (
     "process_start", "process_analyze_run",
     "process_activity_complete", "process_activity_question",
-    "process_create", "process_update", "process_validate",
-    "process_history", "process_restore", "process_archive", "process_share",
+    *PROCESS_EDITOR_TOOLS,
     "process_run_occurrence", "process_run_children", "process_run_metrics", "process_run_control", "process_run_cancel", "process_run_retry", "process_run_signal",
 )
 

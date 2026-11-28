@@ -12,6 +12,7 @@ from core.database import get_db
 from .access import agent_task_filter as agent_task_filter
 from .agent_adapter import authorize_internal_task_inference as authorize_internal_task_inference
 from .agent_adapter import authorize_task_inference as authorize_task_inference
+from .agent_adapter import authorize_task_tool_dispatch as authorize_task_tool_dispatch
 from .mcp import inspect_agent_task as inspect_agent_task, mcp_run_task as _run_task, stop_task as _stop_task
 from .work_projection import (
     TaskWorkSnapshot as TaskWorkSnapshot,
@@ -22,6 +23,11 @@ from .input_requests import (
     answer_task_input as answer_task_input,
     consume_task_input as consume_task_input,
     replace_legacy_input_wait as replace_legacy_input_wait,
+)
+from .file_links import (
+    TaskFileLink as TaskFileLink,
+    complete_task_file_link as complete_task_file_link,
+    process_task_file_links as process_task_file_links,
 )
 
 stop_agent_task = _stop_task
@@ -71,6 +77,28 @@ async def root_task_requester_user(task_id: UUID, *, agent_id: int) -> int | Non
         Task.parent_id.is_(None),
         Task.deleted_at.is_(None),
     ))
+
+
+async def goal_task_requester_user(task_id: UUID, *, agent_id: int) -> int | None:
+    """Return the requester carried by work in the agent's Goal context."""
+    from .models import Task
+
+    return await get_db().scalar(select(Task.requester_user_id).where(
+        Task.id == task_id, Task.agent_id == agent_id, Task.goal_id.is_not(None), Task.deleted_at.is_(None),
+    ))
+
+
+async def task_origin_requester_user(task_id: UUID, *, agent_id: int) -> int | None:
+    """Resolve the original requester through the executing agent's Task lineage."""
+    from .models import Task
+
+    owned = await get_db().scalar(select(Task.id).where(
+        Task.id == task_id, Task.agent_id == agent_id, Task.deleted_at.is_(None),
+    ))
+    if owned is None:
+        return None
+    origin = (await task_admission_roots({owned})).get(owned)
+    return origin[1] if origin is not None else None
 
 
 def memory_capture_blocked_tasks() -> Select[tuple[UUID]]:

@@ -1,12 +1,15 @@
 import { test, expect, jsonRoute, mount } from './fixtures.mjs'
 
-for (const width of [1280, 390]) {
-test(`Deep follows and restores the direct stream at ${width}px`, async ({ page }, testInfo) => {
+test.use({ permissions: ['microphone'], launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] } })
+
+for (const { width, editorPanel } of [{ width: 1280 }, { width: 390 }, { width: 1280, editorPanel: true }]) {
+test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor panel' : `Chat at ${width}px`}`, async ({ page }, testInfo) => {
   await page.setViewportSize({ width, height: 844 })
   const room = { id: 'room-deep', label: 'Synthetic Deep conversation', kind: 'direct',
     agent_id: 7, agent_name: 'Alice', agent_active: false, source: null, writable: true,
     members: [], muted: false, archived: false, unread_count: 0, conversation_type: 'text' }
   const messages = []
+  const postedBodies = []
   const streamReads = []
   const fragments = [
     { sequence: 1, kind: 'text', payload: { content: 'Synthetic ' } },
@@ -20,6 +23,7 @@ test(`Deep follows and restores the direct stream at ${width}px`, async ({ page 
     { sequence: 4, kind: 'text', payload: { content: 'response.' } },
   ]
   let enabled = false
+  let staleMode = null
   let submission = null
   let includeSubmission = true
   for (const [url, value] of [
@@ -39,7 +43,7 @@ test(`Deep follows and restores the direct stream at ${width}px`, async ({ page 
     body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#16425b"/><text x="16" y="22" text-anchor="middle" fill="white" font-size="16">A</text></svg>',
   }))
   await page.route('**/api/chat/rooms/room-deep/deep', route =>
-    route.fulfill({ json: { enabled, submissions: includeSubmission && submission ? [submission] : [] } }))
+    route.fulfill({ json: { enabled: staleMode ?? enabled, submissions: includeSubmission && submission ? [submission] : [] } }))
   await page.route('**/api/chat/rooms/room-deep/deep/*/events?*', route => {
     const after = Number(new URL(route.request().url()).searchParams.get('after'))
     streamReads.push(after)
@@ -49,14 +53,20 @@ test(`Deep follows and restores the direct stream at ${width}px`, async ({ page 
     route.fulfill({ json: { items: messages, total: messages.length, page: 1 } }))
   await page.route('**/api/chat/rooms/room-deep/messages', route => {
     const body = route.request().postDataJSON()
+    postedBodies.push(body)
+    const text = body.text.trim()
+    const explicitDeep = /^@deep\s/i.test(text)
+    if (!explicitDeep && body.expected_deep !== enabled) {
+      staleMode = null
+      return route.fulfill({ status: 409, json: { detail: { code: 'chat_mode_changed', deep_enabled: enabled } } })
+    }
     const message = { id: body.client_message_id, external_id: body.client_message_id, room_id: room.id,
       direction: 'inbound', text: body.text, created_at: new Date().toISOString(),
       sender: null, files: [], is_mine: true, status: 'admitted' }
     messages.push(message)
-    const text = body.text.trim()
     if (text === '@deep') enabled = !enabled
-    else {
-      if (text.startsWith('@deep ')) enabled = true
+    else if (enabled || explicitDeep) {
+      if (explicitDeep) enabled = true
       submission = { id: 'submission-one', session_id: 'session-one', message_id: message.id,
         response_message_id: null, state: 'running', sequence: 0, stop_requested: false, has_activity: false, approvals: [] }
     }
@@ -64,8 +74,16 @@ test(`Deep follows and restores the direct stream at ${width}px`, async ({ page 
   })
 
   const open = async () => {
+    if (editorPanel) {
+      await mount(page, 'app/chat/components/DocumentConversationPanel.vue', {
+        privileges: ['CHAT_SEND'], containerStyle: { height: '740px' },
+      })
+      await page.getByRole('combobox', { name: 'Open a conversation' }).click()
+      await page.getByRole('option', { name: room.label }).click()
+      return
+    }
     await mount(page, 'app/chat/pages/index.vue', {
-      route: '/chat?room=room-deep', browserHistory: true, privileges: ['CHAT_SEND'], shell: true, dark: width < 1024,
+      route: '/chat?room=room-deep', browserHistory: true, privileges: ['CHAT_SEND', 'TOPIC_ACCESS'], shell: true, dark: width < 1024,
     })
     if (width < 1024) {
       const backdrop = page.locator('.q-drawer__backdrop')
@@ -76,26 +94,78 @@ test(`Deep follows and restores the direct stream at ${width}px`, async ({ page 
   }
   const socket = (name, data) => page.evaluate(({ name, data }) => window.testApp.emitSocket(name, { data }), { name, data })
   await open()
-  const header = page.locator('.conversation-toolbar')
+  const header = page.locator(editorPanel ? '.document-conversation-header' : '.conversation-toolbar')
   const deepIndicator = header.getByText(/^Deep(?: off)?$/)
   await expect(deepIndicator).toHaveCount(0)
   const composer = page.getByPlaceholder('Write a message…')
+  const transcript = 'Transcribed synthetic request @task.'
+  await page.route('**/api/chat/rooms/room-deep/dictation', route => {
+    expect(route.request().headers()['content-type']).toContain('multipart/form-data')
+    return route.fulfill({ json: { text: transcript } })
+  })
   const send = () => width >= 1024 ? composer.press('Enter') : page.getByRole('button', { name: 'Post', exact: true }).click()
-  await page.getByRole('button', { name: 'Show @ commands' }).click()
-  await page.getByText('@deep', { exact: true }).click()
+  const conflictNotice = page.getByText('The conversation mode changed. Check the displayed mode, then send your message again.')
+  const expectBlocked = async (previousMode, literal) => {
+    const acceptedBefore = messages.length
+    const postedBefore = postedBodies.length
+    await send()
+    await expect(conflictNotice).toBeVisible()
+    await expect(composer).toHaveValue(literal)
+    await expect(deepIndicator).toHaveCount(previousMode ? 0 : 1)
+    expect(postedBodies).toHaveLength(postedBefore + 1)
+    expect(postedBodies.at(-1).expected_deep).toBe(previousMode)
+    expect(postedBodies.at(-1).text).toBe(literal)
+    expect(messages).toHaveLength(acceptedBefore)
+  }
+  if (editorPanel) {
+    await composer.fill('@deep')
+  } else {
+    await page.getByRole('button', { name: 'Show @ commands' }).click()
+    await page.getByText('@deep', { exact: true }).click()
+  }
   await expect(composer).toHaveValue('@deep')
+  let literal
   if (width >= 1024) {
+    if (!editorPanel) {
+      // An enable from another tab must not turn this standalone command into a disable.
+      enabled = true
+      staleMode = false
+      await expectBlocked(false, '@deep')
+      await send()
+      await expect(deepIndicator).toHaveCount(0)
+      await expect(composer).toHaveValue('')
+      expect(postedBodies.at(-1).expected_deep).toBe(true)
+      await composer.fill('@deep')
+    }
     await send()
     await expect(header.getByText('Deep', { exact: true })).toBeVisible()
-    await composer.fill('Run the synthetic checks')
+    await page.getByRole('button', { name: 'Start voice dictation' }).click()
+    await page.getByRole('button', { name: 'Stop voice dictation' }).click()
+    await expect(composer).toHaveValue(transcript)
+    literal = transcript
+    if (editorPanel) {
+      enabled = false
+      staleMode = true
+      await expectBlocked(true, literal)
+      literal = `@deep ${literal}`
+      await composer.fill(literal)
+    }
   } else {
-    await composer.press('End')
-    await composer.press('Space')
-    await composer.pressSequentially('Run the synthetic checks')
-    await expect(composer).toHaveValue('@deep Run the synthetic checks')
+    // Deep was enabled elsewhere and this tab still shows standard Chat.
+    enabled = true
+    staleMode = false
+    literal = '  @topic   Run the synthetic checks\n    preserve indentation  '
+    await composer.fill(literal)
+    await expect(composer).toHaveValue(literal)
+    await expect(deepIndicator).toHaveCount(0)
+    await expectBlocked(false, literal)
   }
   await send()
   await expect(header.getByText('Deep', { exact: true })).toBeVisible()
+  expect(postedBodies.at(-1).text).toBe(literal)
+  expect(postedBodies.at(-1).expected_deep).toBe(!editorPanel)
+  expect(postedBodies.at(-1).text_format).toBe(editorPanel ? 'composer' : 'composer_with_topic')
+  expect(postedBodies.at(-1).task_requested ?? false).toBe(false)
   const reply = page.locator('.message-row').filter({ has: page.getByText('Details', { exact: true }) })
   const details = reply.getByRole('button', { name: 'Details', exact: true })
   await expect(reply.getByRole('button', { name: 'Stop this execution' })).toBeVisible()
@@ -160,6 +230,30 @@ test(`Deep follows and restores the direct stream at ${width}px`, async ({ page 
   await historicalReply.screenshot({ path: testInfo.outputPath(`deep-history-${width}.png`), animations: 'disabled' })
 })
 }
+
+test('Deep sends multiline text with an attachment through the browser unchanged', async ({ page }) => {
+  const literal = '  @topic   Run the sample.\n    Keep indentation.  '
+  let posted
+  await jsonRoute(page, '**/api/chat/emojis/frequent', { items: [] })
+  await page.route('**/api/chat/rooms/room-deep/attachments', async route => {
+    const request = route.request()
+    const form = await new Request(request.url(), {
+      method: 'POST', headers: { 'content-type': request.headers()['content-type'] }, body: request.postDataBuffer(),
+    }).formData()
+    const encoded = form.get('composer_text')
+    posted = encoded === null ? form.get('text') : JSON.parse(encoded)
+    expect(form.get('files').name).toBe('sample.txt')
+    expect(form.get('expected_deep')).toBe('true')
+    return route.fulfill({ status: 201, json: {} })
+  })
+  await mount(page, 'app/chat/components/Composer.vue', { props: { roomId: 'room-deep', sending: false } })
+  await page.evaluate(async text => {
+    const { chatService } = await import('/app/chat/services/chatService.ts')
+    await chatService.upload('room-deep', [new File(['Synthetic attachment.'], 'sample.txt')], text,
+      null, null, 'client-a', null, false, null, 'en', null, null, [], undefined, null, 'composer_with_topic', true)
+  }, literal)
+  expect(posted).toBe(literal)
+})
 
 test('Deep failures explain the cause without offering empty Details', async ({ page }) => {
   await jsonRoute(page, '**/api/chat/rooms/room/speech/status*', { available_agent_ids: [] })

@@ -402,6 +402,7 @@ class Benchmark:
         purpose = "conversation.text" if is_chat else "agent.exec"
         execution: dict[str, Any] = record.get("execution_result") or {}
         metadata: dict[str, Any] = execution.get("metadata") or {}
+        expected_driver = "internal" if is_chat else driver
         calls = [Call.model_validate(row) for row in await self.request("GET", "/api/llm-calls", params={
             owner_field: str(operation_id), "limit": MAX_CALL_ROWS,
         })]
@@ -415,26 +416,21 @@ class Benchmark:
         self.calls_seen.update(identities)
         primary = [call for call in calls if call.purpose == purpose]
         run = metadata.get("run_id")
-        if not primary or not run or metadata.get("driver_code") != driver or metadata.get("agent_id") != self.agents[driver]:
-            raise BenchmarkMismatch(f"Cannot prove execution by {driver} for {operation_id}")
+        if not primary or not run or metadata.get("driver_code") != expected_driver or metadata.get("agent_id") != self.agents[driver]:
+            raise BenchmarkMismatch(f"Cannot prove execution by {expected_driver} for {operation_id}")
         if is_chat and str(operation_id) != run:
             raise BenchmarkMismatch(f"Chat round {operation_id} has a different run identity")
         for call in primary:
-            attempt_ref = (f"round:{operation_id}:attempt:" if is_chat else f"task:{operation_id}:attempt:{call.task_attempt_id}")
             if (call.agent_id != self.agents[driver] or str(call.agent_run_id) != run
                 or call.llm_id != self.campaign.model_id
                 or call.reasoning_effort != self.campaign.reasoning_effort):
                 raise BenchmarkMismatch(f"Incompatible run identity or model settings for {call.id}")
             if not is_chat and call.task_attempt_id is None:
                 raise BenchmarkMismatch(f"Task call {call.id} has no owning attempt")
-            if driver == "claude_embedded":
-                try:
-                    if is_chat and call.correlation_ref and call.correlation_ref.startswith(attempt_ref):
-                        UUID(call.correlation_ref.removeprefix(attempt_ref))
-                    elif is_chat or call.correlation_ref != attempt_ref:
-                        raise ValueError("Unexpected embedded origin")
-                except ValueError as exc:
-                    raise BenchmarkMismatch(f"Claude call {call.id} lacks its exact origin") from exc
+            if expected_driver == "claude_embedded":
+                attempt_ref = f"task:{operation_id}:attempt:{call.task_attempt_id}"
+                if call.correlation_ref != attempt_ref:
+                    raise BenchmarkMismatch(f"Claude call {call.id} lacks its exact origin")
             binding = call.binding()
             if self.model_binding is not None and binding != self.model_binding:
                 raise BenchmarkMismatch(f"Physical model binding changed at {call.id}")

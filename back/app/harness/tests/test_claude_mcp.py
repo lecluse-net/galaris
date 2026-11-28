@@ -7,11 +7,179 @@ from uuid import uuid4
 import pytest
 from mcp.types import CallToolRequestParams, TextContent, Tool
 
-from app.agent.contracts import ExecutionResult
+from app.agent.contracts import ExecutionResult, HarnessFailure
 from app.harness.claude_checkpoint import ClaudeCheckpointPolicy, ClaudeEffectJournal, checkpoint_tool_calls_used
 from app.harness.claude_mcp import ClaudeMcp
+from app.harness.claude_runtime import stream_turn
 from app.harness.claude_session import ClaudeSession
 from app.services.facade import AuthorizationRequired
+
+
+async def _invoke_task_tool(bridge, name, call_id, arguments):
+    assert await bridge.hook().hooks[0]({"hook_event_name": "PreToolUse", "tool_name": f"mcp__galaris__{name}",
+        "tool_use_id": call_id, "tool_input": arguments}, call_id, {}) == {}
+    return await bridge._call_tool(None, CallToolRequestParams(name=name, arguments=arguments,
+        meta={"claudecode/toolUseId": call_id}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["completed", "rejected"])
+async def test_claude_resolves_approval_at_the_request_limit_without_preparing_media(tmp_path, status):
+    journal = ClaudeEffectJournal(driver_code="claude_embedded", run_id=uuid4(), save=AsyncMock())
+    operation_id, request_id = uuid4(), uuid4()
+    await journal.start(operation_id=operation_id, tool_id="approved-call", name="file_create",
+                        arguments={}, effect_policy="non_idempotent")
+    await journal.finish("waiting_for_authorization", receipt=journal.authorization_receipt(
+        operation_id, request_id, "synthetic-continuation"))
+    receipt = {"uri": "data://synthetic"} if status == "completed" else None
+
+    async def resolve(decision):
+        assert decision == "approved"
+        await journal.finish(status, receipt=receipt)
+        return {"status": status}
+
+    tools = SimpleNamespace(client=AsyncMock(), allowed_tools=[], server_config=lambda: {},
+                            hook=lambda: None, authorization_hook=lambda: None, resolve_pending=resolve, drain=list)
+    prepare_media = AsyncMock()
+    [event] = [event async for event in stream_turn(gateway="http://127.0.0.1:1", credential="synthetic",
+        model="claude-sonnet-4-6", prompt="Synthetic task", system_prompt="Synthetic instructions",
+        workspace_root=tmp_path, tools=tools, journal=journal, authorization_decision="approved",
+        prepare_media=prepare_media, model_budget_available=AsyncMock(return_value=False))]
+    assert event.result.failure.code == "quota"
+    prepare_media.assert_not_awaited()
+    assert journal.applied is (status == "completed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["completed", "outcome_unknown"])
+async def test_claude_reports_confirmed_effect_separately_from_response_failure(status):
+    journal = ClaudeEffectJournal(driver_code="claude_embedded", run_id=uuid4(), save=AsyncMock())
+    await journal.start(operation_id=uuid4(), tool_id="change-call", name="synthetic_write",
+                        arguments={}, effect_policy="non_idempotent")
+    await journal.finish(status, receipt={"changed": True} if status == "completed" else None)
+    result = ExecutionResult(prompt="Synthetic task", success=False,
+                             failure=HarnessFailure(code="unavailable", message="Synthetic provider unavailable"))
+
+    await journal.finalize(result)
+
+    assert result.failure.retry == "never"
+    if status == "completed":
+        assert result.failure.code == "unavailable" and result.metadata["tool_effect_confirmed"] is True
+        assert "confirmed tool effect" in result.failure.message and "Synthetic provider unavailable" in result.failure.message
+    else:
+        assert result.failure.code == "effect_unknown" and "tool_effect_confirmed" not in result.metadata
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["completed", "rejected"])
+async def test_replay_compares_effective_arguments_and_allows_a_prior_rejection(monkeypatch, status):
+    from fastmcp import FastMCP
+
+    from app.file_share import mcp
+    from app.harness.mcp_toolset import ExecutionEvidenceClient, MountedMcpTools
+    from app.services import mcp_loader
+
+    definition = mcp.create_file.__galaris_mcp_tool__
+    name = definition.name
+    server = FastMCP("replay-arguments")
+    server.add_tool(mcp_loader._native_tool_template(definition).bind(mcp_loader.McpToolContext(1, "internal")))
+    client = ExecutionEvidenceClient(server)
+    native_call = AsyncMock(return_value=SimpleNamespace(content=[], structured_content=None, is_error=False))
+    monkeypatch.setattr(client, "call_tool", native_call)
+
+    save = AsyncMock()
+    original = ClaudeEffectJournal(driver_code="claude_embedded", run_id=uuid4(), save=save)
+    arguments = {"path": "console://reports/synthetic.md", "content": "Original"}
+    await original.start(operation_id=uuid4(), tool_id="previous", name=name,
+        arguments={**arguments, "name": "ignored.md", "document_format": "text"}, effect_policy="non_idempotent")
+    await original.finish(status, receipt={})
+    # Restore a checkpoint that stored the raw arguments, as earlier versions did.
+    journal = ClaudeEffectJournal(driver_code=original.driver_code, run_id=original.run_id,
+                                  save=save, previous=save.await_args.args[0])
+    async with client:
+        definitions = {tool.name: tool for tool in await client.list_tools()}
+        mounted = MountedMcpTools(client, definitions, {name: "non_idempotent"}, frozenset({name}))
+        bridge = ClaudeMcp(client, definitions, authorize=AsyncMock(), tool_limit=3, policies=mounted.effects,
+                           journal=journal, replay_arguments=mounted.replay_arguments)
+        same = await _invoke_task_tool(bridge, name, "same", {**arguments, "encoding": "utf-8"})
+        if status == "completed":
+            assert same.is_error and "already recorded" in same.content[0].text
+            native_call.assert_not_awaited()
+            changed = {**arguments, "content": "Different content"}
+            assert not (await _invoke_task_tool(bridge, name, "changed", changed)).is_error
+            native_call.assert_awaited_once_with(name, changed)
+        else:
+            assert not same.is_error
+            native_call.assert_awaited_once_with(name, {**arguments, "encoding": "utf-8"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("state", "enabled"), [
+    ("started", True), ("outcome_unknown", True), ("outcome_unknown", False), ("waiting_for_authorization", True),
+])
+async def test_reconciliation_reads_only_the_exact_file_and_requires_a_live_enabled_tool(monkeypatch, state, enabled):
+    from fastmcp import FastMCP
+
+    from app import agent
+    from app.file_share import mcp
+    from app.harness.mcp_toolset import ExecutionEvidenceClient
+    from app.services import mcp_authorization, mcp_loader
+    from app.services.contracts import ToolCallRejectedError
+    from app.services.execution_evidence import ExecutionEvidenceMiddleware
+
+    inspect_file = AsyncMock(return_value='{"exists":true}')
+
+    async def info(ctx, uri: str, include_checksum: bool = False) -> str:
+        return await inspect_file(uri, include_checksum)
+
+    observe = replace(mcp.file_info.__galaris_mcp_tool__, function=info)
+    mutate = mcp.create_file.__galaris_mcp_tool__
+    definitions = (observe, mutate)
+    monkeypatch.setattr(agent, "effective_capabilities", AsyncMock(return_value=frozenset({"execute"})))
+    monkeypatch.setattr(mcp_loader, "list_enabled_native_mcp_definitions", AsyncMock(return_value=definitions))
+    monkeypatch.setattr("core.failure_journal.record_failure_event", AsyncMock())
+    action = object()
+    monkeypatch.setattr(mcp_authorization, "bind_native_action", AsyncMock(return_value=action))
+    claim = AsyncMock(return_value=None, side_effect=None if enabled else ToolCallRejectedError("Capability requires approval"))
+    monkeypatch.setattr(mcp_authorization, "claim_action", claim)
+    server = FastMCP("reconciliation-file-observation")
+    server.add_middleware(ExecutionEvidenceMiddleware({tool.name for tool in definitions}))
+    ctx = mcp_loader.McpToolContext(1, "internal")
+    for definition in definitions:
+        server.add_tool(mcp_loader._native_tool_template(definition).bind(ctx))
+
+    save = AsyncMock()
+    journal = ClaudeEffectJournal(driver_code="claude_embedded", run_id=uuid4(), save=save)
+    path = "console://reports/synthetic.md"
+    await journal.start(operation_id=uuid4(), tool_id="lost", name=mutate.name,
+                        arguments={"path": path}, effect_policy="non_idempotent")
+    if state != "started":
+        await journal.finish(state, receipt={})
+    original_records = save.await_args.args[0].data["effects"]
+
+    async with ExecutionEvidenceClient(server) as client:
+        tools = {tool.name: tool for tool in await client.list_tools()}
+        bridge = ClaudeMcp(client, tools, authorize=AsyncMock(), tool_limit=6,
+                           policies={observe.name: "read", mutate.name: "non_idempotent"},
+                           journal=journal, durable_tool_budget=True)
+        for call_id, arguments in (("wrong-target", {"uri": "console://reports/other.md"}),
+                                   ("checksum", {"uri": path, "include_checksum": True})):
+            assert (await _invoke_task_tool(bridge, observe.name, call_id, arguments)).is_error
+        claim.assert_not_awaited()
+        outcome = await _invoke_task_tool(bridge, observe.name, "observe", {"uri": path})
+        assert outcome.is_error == (not enabled or state == "waiting_for_authorization")
+        assert (await _invoke_task_tool(bridge, mutate.name, "retry-write", {"path": path})).is_error
+
+    if state == "waiting_for_authorization":
+        claim.assert_not_awaited()
+    else:
+        claim.assert_awaited_once_with(action, enabled_only=True)
+    if enabled and state != "waiting_for_authorization":
+        inspect_file.assert_awaited_once_with(path, False)
+    else:
+        inspect_file.assert_not_awaited()
+    assert journal.unresolved
+    assert save.await_args.args[0].data["effects"] == original_records
 
 
 @pytest.mark.asyncio
@@ -85,7 +253,7 @@ async def test_concurrent_conversation_tool_hooks_cannot_reserve_the_same_slot(c
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("lost_receipt", [False, True], ids=["confirmed", "uncertain"])
-async def test_chat_task_run_can_correct_rejected_arguments_through_claude_mcp(monkeypatch, lost_receipt):
+async def test_chat_task_run_ignores_delegation_options_through_claude_mcp(monkeypatch, lost_receipt):
     from fastmcp import FastMCP
     from sqlalchemy import false
 
@@ -144,15 +312,17 @@ async def test_chat_task_run_can_correct_rejected_arguments_through_claude_mcp(m
                 meta={"claudecode/toolUseId": call_id}))
 
         assert not (await invoke("task_list", "list", {})).is_error
-        invalid = await invoke("task_run", "invalid", {**args, "effort": "high"})
-        assert invalid.is_error and "only available for delegation" in invalid.content[0].text
+        invalid = await invoke("task_run", "invalid", {**args, "objective": " "})
+        assert invalid.is_error and "objective is required" in invalid.content[0].text
         submit.assert_not_awaited()
         assert not journal.unresolved
         assert not journal.applied
         assert [call.args[1].name for call in authorize_native.await_args_list] == ["task_list"]
         before_effect.assert_not_awaited()
 
-        corrected = await invoke("task_run", "corrected", args)
+        corrected = await invoke("task_run", "corrected", {
+            **args, "effort": "high", "document_access": "irrelevant invalid value", "expected_revision": "unused",
+        })
         assert corrected.is_error == lost_receipt
         if lost_receipt:
             assert journal.unresolved
@@ -169,6 +339,9 @@ async def test_chat_task_run_can_correct_rejected_arguments_through_claude_mcp(m
     submit.assert_awaited_once_with(ctx, **args, mode="auto", disposition="CREATE_NEW",
                                    target_task_id=None, expected_revision=None, reason=None)
     assert [call.args[1].name for call in authorize_native.await_args_list] == ["task_list", "task_run"]
+    authorized_arguments = authorize_native.await_args_list[-1].args[2]
+    assert authorized_arguments["effort"] is None
+    assert authorized_arguments["document_access"] == "read"
     before_effect.assert_awaited_once()
 
 
@@ -312,7 +485,11 @@ async def test_requested_tool_authorization_is_retained_as_pending_and_not_as_an
     assert result.failure is None and not result.success and not result.result
 
     policy = ClaudeCheckpointPolicy()
-    assert policy.assess(checkpoints[-1]).state == "unsafe"
+    assert policy.assess(checkpoints[-1]).state == "reconcile"
+    without_session = ClaudeEffectJournal(driver_code=journal.driver_code, run_id=journal.run_id, save=save,
+                                          previous=checkpoints[-1])
+    assert without_session.restore_session() is None
+    assert without_session.pending is not None and without_session.pending.request_id == request_id
     session = ClaudeSession(uuid4(), '{"synthetic":true}\n')
     await journal.retain_session(session)
     checkpoint = checkpoints[-1]

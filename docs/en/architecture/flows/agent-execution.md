@@ -457,7 +457,7 @@ The scheduler counts unexpired leases under the agent's transaction lock. The in
 harness carries explicit `task_id` and `agent_run_id`. The LLM service derives the room's
 round and Process from the Task. See [0304](../../../../project/decisions/0304-runtime-llm-call-attribution.md).
 The embedded conversation controller retains the `conversation_round_id` on calls without a Task.
-For the Claude Agent SDK, an attempt credential binds the round, agent, model and run to the
+For a historical Claude round, an attempt credential binds the round, agent, model and run to the
 local gateway. The gateway checks the attempt before sending the request to the provider.
 The voice transcription and synthesis pipeline uses the same admission rule as Chat.
 See [0327](../../../../project/decisions/0327-embedded-conversation-inference-origin.md).
@@ -730,10 +730,11 @@ Internal checkpoint version 5 logs each call before execution and then its resul
 deferred authorization calls with their original identities. Unknown tools
 are considered non-idempotent and exclusive. Standard MCP annotations
 `readOnlyHint` and `idempotentHint` from an external server supplement the native tool policy,
-without ever making a tool marked destructive replayable. Only tools whose contract explicitly
-attests to a read or idempotent operation may be retried after interruption; only those marked
-`safe` may share a bounded concurrency window. A non-idempotent call left `started` becomes
-`outcome_unknown` and requires a visible resolution rather than automatic replay.
+without ever making a tool marked destructive replayable. Reads and idempotent operations can
+be retried after interruption. Only tools marked `safe` may share a bounded concurrency window.
+After the lease is replaced, the harness resumes the original tracked MCP call with no
+dispatch claim before requesting another model response.
+A claimed non-idempotent call without a receipt requires reconciliation.
 The console helper v2 can resolve this state using a remote receipt linked to the UUID recorded
 before execution. Reconciliation remains bounded and keeps the same SSH target. Manual retries
 preserve the journal; a replaced or expired attempt cannot write checkpoints. The latest state
@@ -741,7 +742,7 @@ is also archived in `TaskAttempt.data.agent_checkpoint`.
 See [ADR 0093](../../../../project/decisions/0093-tool-outcome-evidence-and-console-recovery.md).
 A previous conservative classification may be repaired on resumption when the current native
 contract now explicitly declares the same tool `read` or `idempotent`; the interrupted call is
-then closed as retryable. A tool that remains unknown or non-idempotent stays blocked.
+then closed as retryable. An unknown or non-idempotent effect without evidence stays blocked.
 
 The execution barrier allows multiple safe readers to progress together, but gives priority to a
 waiting writer and returns results to the model in invocation order. This policy remains
@@ -750,10 +751,10 @@ its name.
 
 A Claude Task retains the tool call limit set when its run was admitted. Each call admitted to
 dispatch reserves a slot in the checkpoint, including reads. A resumed run inherits the limit
-and its used slots. Human approval continues the call under its original reservation.
-Claude Chat and voice keep these values on the round attempt. Deep keeps them on the
-submission, including across a lease change. Each new call reserves its slot under its
-owner's lock. The next round or submission takes the current setting.
+and its used slots. Direct recovery and continuation after human approval both reuse the
+original call's reservation.
+Historical Claude conversation admissions keep these values on the round attempt or the
+Deep submission.
 
 Before each model request, history is compacted according to the resolved context window.
 Service call/return pairs remain atomic units, and the most recent elements are retained within the
@@ -921,8 +922,9 @@ See [ADR 0062](../../../../project/decisions/0062-identified-message-streams.md)
 
 A human Messenger message is linked directly to a round in its `Room` by `app.conversation`.
 Its scheduler claims only the round and uses the effective agent profile's `low` text level.
-Admission fixes the round's engine. Agents assigned to Claude Agent use the Claude SDK.
-Other assignments use Pydantic AI for these rounds. The MCP relay checks the call identity, active attempt and Service
+New rounds use Pydantic AI. The selected harness executes Tasks. Earlier rounds without a
+checkpoint or effect also move to Pydantic AI. Rounds with a checkpoint or effect close with
+their records preserved. The MCP relay checks the call identity, active attempt and Service
 permissions before forwarding a read or action available in the conversation catalog.
 An invented dialogue turn invalidates that response's tool calls and is removed from the
 assistant history sent back to the provider.
@@ -951,13 +953,15 @@ loaded skill. Every load or read checks current permissions. When an SDK session
 Galaris preserves tool call pairing in the transcript and replaces the old skill result
 content so the engine can consult the current catalog.
 
-A Claude Task can suspend while it waits for a Service authorization. Its checkpoint binds the
-sealed SDK session and original tool call to the run. A pending decision produces no model calls
-on retry. The attempt resuming an approval revalidates its lease and current Service permissions,
-dispatches the original operation, and continues the SDK session with the receipt. New model
-calls belong to the resuming attempt.
+A Claude tool authorization blocks the next inference as soon as the wait is durable. The
+checkpoint binds the original tool call to the run and can carry the sealed SDK session. The
+attempt resuming an approval revalidates its lease and current Service permissions, dispatches
+the original operation, and continues with the receipt. When the SDK session is unavailable, it
+rebuilds the context from the original message and earlier receipts. Attachments are prepared if
+resuming calls the model again. If a tool effect was confirmed before the reply failed, the result
+reports both the confirmed effect and the original failure. New model calls belong to the resuming attempt.
 
-Chat stores the same journal in the round's encrypted checkpoint. A newer message can invalidate
+In ordinary Chat, Pydantic AI stores its journal in the round's encrypted checkpoint. A newer message can invalidate
 a pending authorization. A tool already running settles before the earlier turn stops. Messages
 and model calls retain their original round.
 
@@ -1201,10 +1205,8 @@ prompt authorizes speech and bounded consultations. Any other action must launch
 Process asynchronously through `process_start_conversation`, or a self-contained Task through
 `task_run`; the conversational runtime never performs this action directly.
 
-The voice pipeline selects its harness at the opening of each round using the same rule as
-Chat. With embedded Claude, the voice transport holds a lease on the attempt. Every SDK call
-is logged as `conversation.audio` with its round, attempt, and requester. Interruption or
-closure revokes the previous attempt's authority.
+The voice pipeline uses Pydantic AI for each new round. Calls are logged as `conversation.audio`
+with their round and requester.
 
 The `realtime` voice mode does not split audio into text executions. `app.agent` composes the
 identity, shared prompt, and context providers once in a `RealtimeAgentContext`. `app.voice` then
@@ -1233,22 +1235,50 @@ opens an audio → audio session; no artificial transcript is created. Both vari
 same context, the same conversational policy, a tool surface bounded to conversations, and the
 same voice-session persistence.
 
-New calls routed to embedded Claude Agent use the STT → Claude → TTS pipeline. A compatible
-OpenAI voice retains its provider account and voice code for the Speech API. The profile's
-**Transcription** model receives the audio. The OpenAI bridge can open a separate transcription
-WebSocket, and Galaris chooses when to commit speech. Claude's call ownership and lease remain
-attached to the conversation round.
-
 ### Deep Mode
 
-The `@deep` mode uses the agent's assigned harness. With embedded Claude, each submission
-owns a lease and an admitted model. Claude calls carry the `conversation.deep` purpose and the
-`deep_session_id` and `deep_submission_id` references. Claude resumes the encrypted SDK history
-of that session on the next submission. Other rooms have their own history.
+A running submission fails after 15 minutes without progress. Deep renews the lease
+and accepts stop requests while waiting for a Claude process slot. The inactivity timer
+restarts when a slot is acquired. When a stop is requested during a governed tool call,
+the tool has 15 seconds to return an outcome. After that,
+Deep records an uncertain effect and revokes the lease. It retains partial activity,
+honors an already recorded reply, and allows the next message to start. Deep does not
+replay the effect.
+
+Final publication and Stop contend for the submission lock in the Messenger journal
+transaction. A committed stop rolls back the tentative reply. A committed reply
+remains attached to the turn. After a crash, reconciliation releases provider
+reservations when their leases expire. If a terminal Deep submission still has
+an open call at that point, reconciliation closes it and retains recorded trace
+and usage data.
+
+`@deep` sends typed or dictated text directly to the agent’s assigned harness, removing
+the optional `@deep` activation prefix. The browser sends the original input and the
+mode it displayed when the user sent it. The journal transaction checks the mode under
+the room lock. On a mismatch, the server returns the current mode and rolls back the
+message. A request prefixed with `@deep` explicitly selects the harness. A standalone
+`@deep` command checks the mode and switches from the verified state. The journal records
+the choice at acceptance. A retry with the same identifier resumes that submission even
+after a mode change. Under the room lock, a newer mode command that has already been
+applied takes precedence over a recovered command. A recovered direct request still
+goes to the selected harness. Standard Chat text
+normalization follows the mode decision. In Deep, a short publication deadline flushes pending fragments even if the
+harness pauses. After an assignment change, Claude submissions
+already admitted keep their target until completion, including while waiting for approval.
+The next message admitted after they settle opens a session on the new harness.
+
+If the worker stops after Messenger records the reply, Deep attaches the message
+to its submission and completes the turn. Harnesses with native sessions resume from
+their own history. If that history is unavailable, they start a new native session with
+the current input. Earlier exchanges remain visible in Chat.
 
 A tool authorization belongs to one submission. Deep releases its lease while it waits and
 keeps later submissions in order. After the decision, Deep restores the encrypted checkpoint
-under a new lease. Stopping a waiting submission cancels its authorization and releases the queue.
+under a new lease. If the worker is interrupted after recording the wait, Deep recovers that
+wait from the checkpoint. Stopping a waiting submission cancels its authorization and releases the queue.
+
+For an earlier ordinary Chat round with a checkpoint or effect, lease expiry closes the
+round and preserves its evidence. The next round uses its own input messages.
 
 ## Execution Matrix
 

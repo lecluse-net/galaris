@@ -51,16 +51,16 @@ from core.i18n import render_prompt, t, tr
 from core.database import get_db
 from core.params import runtime_settings
 
-from .contracts import (MANAGEMENT_SCOPE_OPTIONS, ScopePreflightRejected, ToolArgumentsRejectedError, ToolCallRejectedError,
+from .contracts import (EditorToolSurface, MANAGEMENT_SCOPE_OPTIONS, McpDispatchClaim, ScopePreflightRejected, ToolArgumentsRejectedError, ToolCallRejectedError,
                         ToolPermissionRejectedError, current_tool_execution)
 from .management_scope import EXECUTION_INSPECTION_SCOPE_SERVICE
 from .execution_evidence import ExecutionEvidenceMiddleware
 from .mandatory_services import (
-    AGENT_DISCOVERY_TOOLS, CONVERSATION_PROCESS_TOOLS, CONVERSATION_TASK_TOOLS,
+    AGENT_DISCOVERY_TOOLS, CONVERSATION_PROCESS_TOOLS, CONVERSATION_TASK_TOOLS, EDITOR_FILE_WRITE_TOOLS, PROCESS_EDITOR_TOOLS,
     SERVICE_DISCOVERY_TOOLS, SPECIALIST_MEDIA_TOOLS, VOICE_TOOLS,
 )
 from .mcp_presentation import MCP_APP_EXTENSION, McpPresentation, McpPresentationSink, McpTable, app_tool_visible_to
-from .tool_arguments import ToolArgumentsMiddleware
+from .tool_arguments import ToolArgumentsMiddleware, normalize_mcp_arguments
 from .schemas import ConversationToolSource, McpConfig, Service as ServiceConfiguration
 
 ToolFunc = TypeVar("ToolFunc", bound=Callable[..., Any])
@@ -173,6 +173,12 @@ class McpToolContext:
         """Return a server-resolved run resource never exposed to the model."""
         return self.resources.get(name)
 
+    @property
+    def editor_tool_surface(self) -> EditorToolSurface | None:
+        if self.conversation_only:
+            return getattr(self.resource("conversation_turn"), "editor_tool_surface", None)
+        return None
+
 
 async def context_language(ctx: McpToolContext) -> str:
     """Prefer the user language, preserving Task and conversation context."""
@@ -217,7 +223,14 @@ class McpToolDefinition:
     authorization_preflight: Callable[[McpToolContext, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
     effect_descriptor: EffectDescriptorV1 | None = None
     execution_inspection: bool = False
+    ignored_arguments: Callable[[McpToolContext, dict[str, Any]], Collection[str]] | None = None
     validate_arguments: Callable[[McpToolContext, dict[str, Any]], None] | None = None
+
+    def applicable_arguments(self, ctx: McpToolContext, arguments: dict[str, Any]) -> dict[str, Any]:
+        if self.ignored_arguments is None:
+            return arguments
+        ignored = self.ignored_arguments(ctx, arguments)
+        return {key: value for key, value in arguments.items() if key not in ignored}
 
     @property
     def management_scope_service(self) -> str | None:
@@ -296,11 +309,23 @@ BUILTIN_CONVERSATION_TOOLS: dict[str, frozenset[str]] = {
 }
 
 
-def conversation_tool_names(service: ServiceConfiguration, *, source: ConversationToolSource) -> Collection[str]:
+def _editor_tool_names(code: str, surface: EditorToolSurface | None) -> frozenset[str]:
+    if code == "file_sharing" and surface in {"document", "process"}:
+        return frozenset(EDITOR_FILE_WRITE_TOOLS)
+    if code == "process" and surface == "process":
+        return frozenset(PROCESS_EDITOR_TOOLS)
+    return frozenset()
+
+
+def conversation_tool_names(
+    service: ServiceConfiguration, *, source: ConversationToolSource, editor_tool_surface: EditorToolSurface | None = None,
+) -> Collection[str]:
     from .assertions import service_can_edit
 
     if not service.can_disable or not service_can_edit(service.code):
-        return BUILTIN_CONVERSATION_TOOLS.get(service.code, ()) if source == "native" else ()
+        if source == "native":
+            return BUILTIN_CONVERSATION_TOOLS.get(service.code, frozenset()) | _editor_tool_names(service.code, editor_tool_surface)
+        return ()
     return service.conversation_tools.get(source, ())
 
 
@@ -325,11 +350,12 @@ def mcp_tool(
     authorization_preflight: Callable[[McpToolContext, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
     effect_descriptor: EffectDescriptorV1 | None = None,
     execution_inspection: bool = False,
+    ignored_arguments: Callable[[McpToolContext, dict[str, Any]], Collection[str]] | None = None,
     validate_arguments: Callable[[McpToolContext, dict[str, Any]], None] | None = None,
 ) -> Callable[[ToolFunc], ToolFunc]:
     """Mark an ``mcp.py`` function as a native MCP tool.
 
-    The decorated function takes ``ctx`` first; the loader injects it and hides it from the model.
+    The loader injects ``ctx``. Contextually inapplicable arguments are removed before type validation.
     """
 
     def decorator(func: ToolFunc) -> ToolFunc:
@@ -354,6 +380,7 @@ def mcp_tool(
             authorization_preflight=authorization_preflight,
             effect_descriptor=effect_descriptor,
             execution_inspection=execution_inspection,
+            ignored_arguments=ignored_arguments,
             validate_arguments=validate_arguments,
             function=func,
         )
@@ -578,6 +605,8 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
         language: str | None = None
         execution = current_tool_execution()
         authorization_id: UUID | None = None
+        dispatched = False
+        arguments: dict[str, Any] = {}
         if execution is not None:
             execution.entered = True
         try:
@@ -613,6 +642,7 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
                         if await administration_level(ctx.agent_id, EXECUTION_INSPECTION_SCOPE_SERVICE) == "usage":
                             raise ToolPermissionRejectedError("Execution inspection requires delegation on the Services connection.")
                     try:
+                        kwargs = definition.applicable_arguments(ctx, kwargs)
                         bound = inspect.signature(definition.function).bind(ctx, *args, **kwargs)
                     except TypeError as error:
                         raise ToolArgumentsRejectedError("Arguments do not match this Tool's declared signature") from error
@@ -667,30 +697,53 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
                     before_effect = cast(Callable[[], Awaitable[None]] | None, call_ctx.resource("before_tool_effect"))
                     if definition.effect_policy == "read":
                         before_effect = None
+                    elif before_effect is None and definition.name in _editor_tool_names(definition.service_code, call_ctx.editor_tool_surface):
+                        guard = cast(Callable[[], Awaitable[bool]] | None,
+                            getattr(call_ctx.resource("conversation_turn"), "assert_fresh_before_effect", None))
+
+                        async def require_fresh_editor_turn() -> None:
+                            if guard is None or not await guard():
+                                raise ToolPermissionRejectedError("This editor conversation round no longer authorizes the action.")
+
+                        before_effect = require_fresh_editor_turn
                     if definition.authorization_boundary == "prepared":
                         from .authorization import prepared_authorization
                         with prepared_authorization(await bind_native_action(call_ctx, definition, arguments),
                                                     before_effect=before_effect) as prepared:
                             try:
                                 await recheck_scope()
+                                dispatched = True
                                 result = definition.function(call_ctx, *args, **kwargs)
                                 if inspect.isawaitable(result):
                                     result = await result
                             finally:
                                 authorization_id = prepared.request_id
                     else:
-                        authorization_id = await authorize_native_call(call_ctx, definition, arguments)
+                        on_dispatch = None
+                        if execution is not None and execution.track_mcp_dispatch:
+                            claim_dispatch = cast(McpDispatchClaim | None, call_ctx.resource("claim_mcp_dispatch"))
+                            if claim_dispatch is None:
+                                raise ToolCallRejectedError("This MCP mount cannot admit a tracked operation.")
+                            on_dispatch = functools.partial(claim_dispatch, definition.name, execution.operation_id)
+                        authorization_id = await authorize_native_call(call_ctx, definition, arguments, on_dispatch=on_dispatch)
                         from .authorization import authorized_request
                         with authorized_request(authorization_id):
                             await recheck_scope()
                             if before_effect is not None:
                                 await before_effect()
+                            dispatched = True
                             result = definition.function(call_ctx, *args, **kwargs)
                             if inspect.isawaitable(result):
                                 result = await result
                     from .resource_effects import record_tool_resources
 
                     await record_tool_resources(call_ctx, definition.name, arguments, result)
+                if (ctx.task_id is not None and ctx.resources.get("runtime_grant_id") is None
+                        and execution is not None and execution.durable_mcp_receipt and not execution.wait_for_children
+                        and not (isinstance(result, ToolResult) and result.is_error)):
+                    from .task_mcp_receipts import record_task_mcp_receipt
+
+                    await record_task_mcp_receipt(ctx.agent_id, ctx.task_id, definition.name, execution.operation_id)
                 await get_db().commit()
             from .authorization import finish_action
             await finish_action(authorization_id, receipt=result)
@@ -708,7 +761,6 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
             if isinstance(exc, (AuthorizationRequired, AuthorizationClosed)):
                 if execution is not None:
                     execution.outcome = "rejected"
-                from fastmcp.tools import ToolResult
                 from .authorization import AUTHORIZATION_META_KEY
                 pending = isinstance(exc, AuthorizationRequired)
                 return ToolResult(content=str(exc), is_error=True, meta={AUTHORIZATION_META_KEY: {
@@ -716,8 +768,22 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
                     "disposition": "authorization_required" if pending else "authorization_closed",
                     "continuation": exc.continuation if pending else None,
                 }})
-            await finish_action(authorization_id, outcome="failed" if isinstance(exc, ToolCallRejectedError) else "outcome_unknown")
-            if isinstance(exc, ToolCallRejectedError) and execution is not None:
+            rejected = not dispatched or isinstance(exc, ToolCallRejectedError)
+            recovered = None
+            if not rejected and execution is not None and definition.name == "file_create":
+                from .resource_effects import recover_dispatched_file_creation
+
+                recovered = await recover_dispatched_file_creation(ctx, arguments.get("path"), execution.operation_id)
+                if recovered is not None:
+                    try:
+                        await finish_action(authorization_id, receipt=recovered)
+                    except Exception as finalization_error:
+                        logger.warning("Authorization finalization failed for recovered file creation {} ({})",
+                                       execution.operation_id, type(finalization_error).__name__)
+                    execution.outcome = "returned"
+            if recovered is None:
+                await finish_action(authorization_id, outcome="failed" if rejected else "outcome_unknown")
+            if rejected and execution is not None:
                 execution.outcome = "rejected"
                 execution.permission_rejected = isinstance(exc, ToolPermissionRejectedError)
                 execution.arguments_rejected = isinstance(exc, ToolArgumentsRejectedError)
@@ -773,13 +839,13 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
                     "exceptions": exception_diagnostic(exc),
                 }},
             ))
+            if recovered is not None:
+                return recovered
             # FastMCP validates successful return values against the function's annotated
             # output schema. Returning this message as a string breaks every tool annotated
             # with a structured result and masks the original recoverable tool error behind
             # a protocol validation failure. ToolError produces a proper MCP error result.
             if definition.service_code == "agent" and definition.name not in AGENT_DISCOVERY_TOOLS:
-                from fastmcp.tools import ToolResult
-
                 kind = ("access_denied" if isinstance(exc, (PermissionError, ToolCallRejectedError))
                         else "not_found" if isinstance(exc, LookupError)
                         else "conflict" if "Conflict" in type(exc).__name__ or
@@ -790,8 +856,6 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
                     "success": False, "error": {"kind": kind, "reference": error_reference},
                 })
             if execution is not None:
-                from fastmcp.tools import ToolResult
-
                 return ToolResult(content=message, is_error=True)
             raise ToolError(message) from exc
 
@@ -809,6 +873,13 @@ class _NativeFunctionTool(FunctionTool):
     """Bind each mount to its run while sharing FastMCP's parsed callable."""
 
     _run_context: McpToolContext = PrivateAttr()
+    _definition: McpToolDefinition = PrivateAttr()
+
+    @classmethod
+    def from_definition(cls, definition: McpToolDefinition) -> "_NativeFunctionTool":
+        tool = cast(_NativeFunctionTool, cls.from_function(_wrap_tool(definition, None)))
+        tool._definition = definition
+        return tool
 
     def bind(self, context: McpToolContext) -> "_NativeFunctionTool":
         tool = self.model_copy(deep=True)
@@ -821,14 +892,17 @@ class _NativeFunctionTool(FunctionTool):
     async def run(self, arguments: dict[str, Any]) -> ToolResult:
         token = _active_native_context.set(self._run_context)
         try:
-            return await super().run(arguments)
+            return await super().run(self.applicable_arguments(arguments))
         finally:
             _active_native_context.reset(token)
+
+    def applicable_arguments(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return self._definition.applicable_arguments(self._run_context, arguments)
 
 
 @lru_cache(maxsize=512)
 def _native_tool_template(definition: McpToolDefinition) -> _NativeFunctionTool:
-    return cast(_NativeFunctionTool, _NativeFunctionTool.from_function(_wrap_tool(definition, None)))
+    return _NativeFunctionTool.from_definition(definition)
 
 
 def add_galaris_tools(
@@ -861,6 +935,8 @@ def add_galaris_tools(
         if isinstance(mcp, _MediaFilteredFastMCP):
             mcp.add_tool(_native_tool_template(definition).bind(ctx))
             mcp.native_execution_names.add(definition.name)
+        elif isinstance(mcp, FastMCP):
+            mcp.add_tool(_native_tool_template(definition).bind(ctx))
         else:
             mcp.tool()(_wrap_tool(definition, ctx))
 
@@ -914,7 +990,9 @@ class _NativePolicy:
     allowed: frozenset[str] | None
 
 
-async def _native_policies(bindings: ActiveServiceBindings, *, conversation_only: bool) -> frozenset[_NativePolicy]:
+async def _native_policies(
+    bindings: ActiveServiceBindings, *, conversation_only: bool, editor_tool_surface: EditorToolSurface | None = None,
+) -> frozenset[_NativePolicy]:
     from app.connection.facade import get_disabled_function_names_many
 
     eligible: list[tuple[ActiveConnectionRef, frozenset[str], frozenset[str] | None]] = []
@@ -922,7 +1000,9 @@ async def _native_policies(bindings: ActiveServiceBindings, *, conversation_only
     names = frozenset(tool.name for tool in registry)
     families = frozenset(tool.service_code for tool in registry)
     for ref, service in bindings:
-        allowed = names.intersection(conversation_tool_names(service, source="native")) if conversation_only else None
+        allowed = names.intersection(conversation_tool_names(
+            service, source="native", editor_tool_surface=editor_tool_surface,
+        )) if conversation_only else None
         if allowed is not None and not allowed:
             continue
         codes = families & await native_service_codes_for_agent_connection(service, ref.id)
@@ -993,7 +1073,13 @@ async def list_enabled_native_mcp_definitions(
                          if not families.isdisjoint(native_service_codes_for_service(service)))
     if not bindings:
         return ()
-    policies = await _native_policies(bindings, conversation_only=conversation_only)
+    ctx = McpToolContext(
+        agent_id=agent_id, runtime=runtime, resources=dict(resources or {}), task_id=task_id,
+        conversation_only=conversation_only,
+    )
+    policies = await _native_policies(
+        bindings, conversation_only=conversation_only, editor_tool_surface=ctx.editor_tool_surface,
+    )
     base = _native_catalog(registry, policies, conversation_only)
     if allowed_names is not None:
         base = tuple(item for item in base if item.name in allowed_names)
@@ -1012,10 +1098,6 @@ async def list_enabled_native_mcp_definitions(
 
         if await inbound_task_connection(task_id, agent_id=agent_id, platform="mail") is not None:
             definitions = [definition for definition in definitions if definition.service_code != "messenger"]
-    ctx = McpToolContext(
-        agent_id=agent_id, runtime=runtime, resources=dict(resources or {}), task_id=task_id,
-        conversation_only=conversation_only,
-    )
     from app.agent.facade import admin_available
     from .management_scope import administration_scope
 
@@ -1101,7 +1183,7 @@ async def execute_native_mcp_tool(
     # Recovery receives JSON arguments just like MCP. Materialize typed inputs
     # before authorization/execution instead of passing dictionaries to models.
     validated = validate_call(config=ConfigDict(arbitrary_types_allowed=True))(_wrap_tool(definition, ctx))
-    return await validated(**arguments)
+    return await validated(**definition.applicable_arguments(ctx, arguments))
 
 
 async def build_agent_galaris_fastmcp(
@@ -1279,9 +1361,33 @@ class MountedAgentMcp(FastMCP):
     native_server: FastMCP
     initial_conversation_names: frozenset[str] | None = None
     initial_task_context: str | None = None
+    claim_dispatch: McpDispatchClaim | None = None
+
+    def tracks_dispatch(self, name: str) -> bool:
+        # Prepared tools can have a separate domain authorization and effect boundary.
+        return self.claim_dispatch is not None and not any(
+            definition.name == name and definition.authorization_boundary == "prepared" for definition in load_mcp_tools()
+        )
 
     async def native_tool_names(self) -> frozenset[str]:
         return frozenset(tool.name for tool in await self.native_server.list_tools())
+
+
+async def mcp_replay_arguments(
+    server: FastMCP, name: str, arguments: dict[str, Any], schema: dict[str, Any],
+) -> dict[str, Any]:
+    """Apply the mounted server's argument omissions when comparing durable effects."""
+    local = server.native_server if isinstance(server, MountedAgentMcp) else server
+    tool = await local.get_tool(name)
+    native = isinstance(tool, _NativeFunctionTool)
+    applicable, _ = normalize_mcp_arguments(name, arguments, schema, native=native)
+    if isinstance(tool, _NativeFunctionTool):
+        applicable = tool.applicable_arguments(applicable)
+        # Use native defaults for omitted arguments, just as the authorization binding does.
+        defaults = {key: field["default"] for key, field in cast(dict[str, dict[str, Any]],
+                    schema.get("properties", {})).items() if "default" in field}
+        return {**defaults, **applicable}
+    return applicable
 
 
 async def request_mcp_presentation(
@@ -1352,6 +1458,7 @@ async def build_agent_mcp(
     before_tool_effect = cast(Callable[[], Awaitable[None]] | None, (resources or {}).get("before_tool_effect"))
 
     mcp = MountedAgentMcp(f"Galaris — Agent {agent_id}")
+    mcp.claim_dispatch = cast(McpDispatchClaim | None, (resources or {}).get("claim_mcp_dispatch"))
     server_ref = weakref.ref(mcp)
 
     async def run_tool_names() -> frozenset[str]:
@@ -1407,6 +1514,8 @@ async def build_agent_mcp(
                 presentation_sink=presentation_sink if tool.mcp.type == "http" else None,
                 source_label=tool.label,
                 before_tool_effect=before_tool_effect,
+                claim_dispatch=mcp.claim_dispatch,
+                task_id=task_id, namespace=tool.code,
             ))
             # Capture identities only. An old run must not capture old credentials.
             def live_factory(agent: int, connection_id: int, service_id: int, conversational: bool,

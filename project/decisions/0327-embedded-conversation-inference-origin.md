@@ -2,6 +2,9 @@
 
 Status: Accepted
 
+The ordinary Chat and turn-based voice bindings below describe the retired Claude
+route. The direct Deep and Task bindings remain active under [ADR 0328](0328-retire-containerized-claude-harness.md).
+
 The embedded Claude SDK sends model requests through the backend's Anthropic gateway.
 Each invocation receives an authenticated credential bound to the agent, round or Task,
 attempt, run and model. The gateway resolves the requester from the owning operation and
@@ -9,7 +12,7 @@ rejects client-supplied routing metadata. A Task credential must match the admit
 model recorded on both the Task and its attempt. For a round, the driver is stored at
 admission and the model code, model ID and reasoning effort are stored on the claimed
 attempt before the SDK starts. A credential must match these values, the round's run and
-conversation mode. Reassigning the agent affects future rounds. Old rounds default to `internal`.
+conversation mode. Rounds stored without a driver default to `internal`.
 
 Durable inference carries the origin to the provider admission step. After acquiring provider
 capacity, the worker checks the original lease and any applicable contact authorization again
@@ -171,7 +174,7 @@ assignment on every call. The CLI reads the current system prompt in its tempora
 and disables prompt snapshots. When restoring native SDK history, Galaris preserves skill call
 IDs and replaces their previous outputs. The model can load currently authorized content again.
 
-[SDK skill qualification](../../back/tests/test_embedded_claude_skills.py)
+[SDK skill qualification](../../back/tests/test_embedded_claude_specialists.py)
 
 Embedded Claude shares authorized attachment materialization with Pydantic AI. Input blocks
 carry native images and PDFs when supported. Text prepared from sources and their native bytes

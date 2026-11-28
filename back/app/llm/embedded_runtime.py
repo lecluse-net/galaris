@@ -5,13 +5,12 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import ClassVar, Self
+from typing import ClassVar, Literal, Self
 from uuid import UUID
 
 from cryptography.fernet import InvalidToken
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.agent.contracts import ExecutionEffort
 from core.util import get_encryption_service
 
 from .purposes import LLMCallPurpose
@@ -38,8 +37,13 @@ class _EmbeddedInference(BaseModel, ABC):
     run_id: UUID
     model_id: int = Field(gt=0)
     model_code: str = Field(min_length=1)
+    wire_model: str | None = Field(default=None, min_length=1)
     reasoning_effort: ReasoningEffort | None = None
     request_limit: int | None = Field(default=None, ge=1)
+
+    @property
+    def gateway_model(self) -> str:
+        return self.wire_model or self.model_code
 
     @property
     @abstractmethod
@@ -47,7 +51,7 @@ class _EmbeddedInference(BaseModel, ABC):
         """Purpose of the runtime's model loop, distinct from auxiliary inference."""
 
     @abstractmethod
-    async def authorize(self) -> int | None:
+    async def authorize(self, *, model_loop: bool = False) -> int | None:
         """Resolve the requester from the live owner of this inference."""
 
     def credential(self) -> str:
@@ -89,13 +93,14 @@ class EmbeddedRoundInference(_EmbeddedInference):
     def correlation_ref(self) -> str:
         return f"round:{self.round_id}:attempt:{self.attempt_id}"
 
-    async def authorize(self) -> int | None:
+    async def authorize(self, *, model_loop: bool = False) -> int | None:
         from app.conversation import authorize_round_inference
 
         return await authorize_round_inference(
             self.round_id, self.attempt_id, self.agent_id, run_id=self.run_id, audio=self.audio,
             driver_code=self.driver_code, model_id=self.model_id, model_code=self.model_code,
             reasoning_effort=self.reasoning_effort, request_limit=self.request_limit,
+            model_loop=model_loop,
         )
 
 
@@ -104,7 +109,12 @@ class EmbeddedTaskInference(_EmbeddedInference):
     payload_prefix = "galaris:embedded-task:v1:"
 
     task_id: UUID
-    executor_profile_effort: ExecutionEffort | None = None
+    executor_profile_effort: Literal["standard", "high"] | None = None
+
+    async def authorize_tool_dispatch(self) -> None:
+        from app.task.facade import authorize_task_tool_dispatch
+
+        await authorize_task_tool_dispatch(self.task_id, self.attempt_id, self.agent_id, run_id=self.run_id)
 
     @property
     def purpose(self) -> LLMCallPurpose:
@@ -138,13 +148,14 @@ class EmbeddedDeepInference(_EmbeddedInference):
     def correlation_ref(self) -> str:
         return f"deep:{self.session_id}:submission:{self.run_id}"
 
-    async def authorize(self) -> int:
+    async def authorize(self, *, model_loop: bool = False) -> int:
         from app.conversation import authorize_embedded_deep_inference
 
         return await authorize_embedded_deep_inference(
             self.session_id, self.run_id, self.agent_id, claim_id=self.attempt_id,
             model_id=self.model_id, model_code=self.model_code, reasoning_effort=self.reasoning_effort,
             request_limit=self.request_limit,
+            model_loop=model_loop,
         )
 
 
@@ -218,7 +229,7 @@ async def authenticate_embedded_inference(
     credential: str,
 ) -> tuple[EmbeddedInferenceOrigin, int | None]:
     if credential.startswith(EMBEDDED_ROUND_TOKEN_PREFIX):
-        return await EmbeddedRoundInference.authenticate(credential)
+        raise PermissionError("The embedded Claude runtime is unavailable for ordinary conversation rounds.")
     if credential.startswith(EMBEDDED_DEEP_TOKEN_PREFIX):
         return await EmbeddedDeepInference.authenticate(credential)
     return await EmbeddedTaskInference.authenticate(credential)

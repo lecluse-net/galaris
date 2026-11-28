@@ -52,6 +52,7 @@ def test_driver_policies_are_explicit_and_immutable() -> None:
     assert hermes_spec.execution_strategy_for("standard") == "direct"
     assert hermes_spec.execution_strategy_for("high") == "direct"
     assert "checkpoints" in internal_spec.execution_capabilities
+    assert "taskless_runs" not in get_driver_spec("claude_embedded").execution_capabilities
     assert "normalized_usage" in hermes_spec.execution_capabilities
     assert "update" in hermes_spec.management_capabilities
     assert "update" not in internal_spec.management_capabilities

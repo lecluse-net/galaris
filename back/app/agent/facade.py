@@ -8,7 +8,7 @@ import asyncio
 import hashlib
 import traceback
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import aclosing
+from contextlib import AbstractContextManager, aclosing
 from dataclasses import replace
 from typing import Any, Literal, cast
 from uuid import UUID, uuid4
@@ -512,15 +512,13 @@ async def resolve_conversation_model(agent: Any, language: str = "en") -> Resolv
 
 
 async def conversation_driver_for_agent(agent_id: int) -> str:
-    """Resolve a new round against the persisted Harness assignment."""
+    """Resolve the shared conversation driver for an existing agent."""
     from .agent_service import get
-    from .registry import CLAUDE_EMBEDDED_HARNESS, INTERNAL_HARNESS
+    from .registry import INTERNAL_HARNESS
 
     agent = await get(agent_id)
     if agent is None:
         raise LookupError(f"Agent {agent_id} not found.")
-    if agent.agent_driver == CLAUDE_EMBEDDED_HARNESS.code:
-        return CLAUDE_EMBEDDED_HARNESS.code
     return INTERNAL_HARNESS.code
 
 
@@ -1272,21 +1270,25 @@ async def stream(request: AgentRunRequest) -> AsyncIterator[AgentEvent]:
 
 
 def deep_execution_target(target: ResolvedExecutionTarget) -> ResolvedExecutionTarget:
-    """Keep skill synchronization receipts out of the identity of a Deep session."""
-    return target.model_copy(update={"metadata": {
+    """Normalize the identity of a Deep session across compatible runtime updates."""
+    capabilities = target.capabilities
+    if target.provider_code == "claude_embedded" and "taskless_runs" in capabilities.execution:
+        # Deep has its own admission path. Older targets included the general taskless flag.
+        capabilities = capabilities.model_copy(update={"execution": capabilities.execution - {"taskless_runs"}})
+    return target.model_copy(update={"capabilities": capabilities, "metadata": {
         key: value for key, value in target.metadata.items() if not key.startswith("skill_")
     }})
 
 
-async def deep_harness_target(agent_id: int) -> tuple[str, ResolvedExecutionTarget]:
-    """Resolve the agent's assigned harness without dispatching any work."""
+async def deep_harness_target(agent_id: int, *, admitted_claude: bool = False) -> tuple[str, ResolvedExecutionTarget]:
+    """Resolve the assigned harness, honoring work already admitted to embedded Claude."""
     from .agent_service import get
     from .harness_port import harness_selection_port
 
     agent = await get(agent_id)
     if agent is None:
         raise PermissionError("The conversation agent is unavailable.")
-    spec = resolve_driver(agent.agent_driver)
+    spec = resolve_driver("claude_embedded" if admitted_claude else agent.agent_driver)
     if spec.deep_model_source is None:
         raise PermissionError("The selected harness does not expose direct Deep sessions.")
     selected = await harness_selection_port.resolve(agent)
@@ -1317,6 +1319,7 @@ async def stream_deep_submission(
     resume_checkpoint: AgentRunCheckpoint | None = None,
     save_checkpoint: Callable[[AgentRunCheckpoint], Awaitable[None]] | None = None,
     tool_lock: asyncio.Lock | None = None,
+    wait_for_runtime_capacity: Callable[[], AbstractContextManager[None]] | None = None,
 ) -> AsyncGenerator[AgentEvent, None]:
     """Send an input directly to the session's harness with its normal tools and skills."""
     from .agent_service import get
@@ -1325,7 +1328,8 @@ async def stream_deep_submission(
     agent = await get(agent_id)
     if agent is None:
         raise PermissionError("The conversation agent is unavailable.")
-    if (driver_code, target) != await deep_harness_target(agent_id):
+    admitted_claude = driver_code == "claude_embedded" and admit_inference is not None
+    if (driver_code, target) != await deep_harness_target(agent_id, admitted_claude=admitted_claude):
         raise PermissionError("The Deep session's harness assignment has changed.")
     spec = resolve_driver(driver_code)
     external_model = target.metadata.get("model")
@@ -1343,11 +1347,6 @@ async def stream_deep_submission(
         personality=agent.personality, job_description=agent.job_description, job_title=agent.job_title,
         driver_config=await _execution_driver_configuration(agent, driver_code) if spec.manages_runtime else {},
     )
-    if message_data.get("console_cwd"):
-        objective += (
-            f"\n\nLinked checkout: {message_data['displayed_repository_uri']} "
-            f"(Galaris Console cwd={message_data['console_cwd']!r})."
-        )
     request = AgentRunRequest(
         run_id=submission_id, task_id=None, attempt_id=admission.attempt_id if admission else None,
         limits=AgentRunLimitsV1(request_limit=admission.request_limit if admission else None,
@@ -1358,7 +1357,8 @@ async def stream_deep_submission(
         deep_native_history=native_history, resume_checkpoint=resume_checkpoint,
         control=AgentRunControl(save_native_history=save_native_history, save_checkpoint=save_checkpoint,
                                 conversation_tool_lock=tool_lock,
-                                reserve_conversation_tool=admission.reserve_tool if admission else None),
+                                reserve_conversation_tool=admission.reserve_tool if admission else None,
+                                wait_for_runtime_capacity=wait_for_runtime_capacity),
         agent=snapshot, model=model, effort="standard", objective=objective, driver_code=driver_code,
         target=target, message_group_id=str(room_id), message_platform="internal",
         messenger_connection_id=connection_id, conversation_history=history, attachments=attachments,
@@ -1596,18 +1596,15 @@ async def stream_conversation_turn_events(
     if len(normalized_room_locator) > 512:
         raise ValueError("room_locator must not exceed 512 characters")
 
-    driver_spec = resolve_driver(round_driver_code)
+    from .registry import INTERNAL_HARNESS
+
+    if round_driver_code not in (None, INTERNAL_HARNESS.code):
+        raise PermissionError("The previous voice conversation harness was retired.")
+    driver_spec = INTERNAL_HARNESS
     driver_code = driver_spec.code
     effort: Literal["standard"] = "standard"
     model = await resolve_conversation_model(agent, language)
     control = control or AgentRunControl()
-    admission = None
-    if driver_spec.scoped_inference:
-        admit = control.admit_conversation_inference
-        if (conversation_round_id is None or voice_session_id is None or admit is None
-                or run_id != conversation_round_id):
-            raise PermissionError("This voice runtime requires an admitted round in the live call.")
-        admission = await admit(model)
     title = getattr(agent, "title", None)
     snapshot = AgentSnapshot(
         id=int(agent.id),
@@ -1680,9 +1677,6 @@ async def stream_conversation_turn_events(
     request = AgentRunRequest(
         run_id=run_id or uuid4(),
         task_id=None,
-        attempt_id=admission.attempt_id if admission else None,
-        limits=AgentRunLimitsV1(request_limit=admission.request_limit if admission else None,
-                               tool_call_limit=admission.tool_call_limit if admission else None),
         agent=snapshot,
         driver_code=driver_code,
         effort=effort,
@@ -1696,7 +1690,7 @@ async def stream_conversation_turn_events(
         task_data=task_data,
         approval_action="ask",
         resume_checkpoint=resume_checkpoint,
-        control=replace(control, reserve_conversation_tool=admission.reserve_tool) if admission else control,
+        control=control,
         system_instructions=contributed_context.system_instructions,
         shared_context=contributed_context.shared_context,
         memory_context=contributed_context.memory_context,

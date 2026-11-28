@@ -87,6 +87,8 @@ async def test_complete_human_decision_journey(inference_db, monkeypatch, langua
     agent_id, owner_id, outsider_id, room_id = agent.id, owner.id, outsider.id, room.id
     profile_id = profile.id
     connection_id = room.connection_id
+    if approval_tool == "messenger_send_message_to_user":
+        await connections.set_connection_function_state(connection_id, approval_tool, "ask")
     initial_documents = await db.scalar(select(func.count()).select_from(Document))
     user_service.set_current_user(owner)
     try:

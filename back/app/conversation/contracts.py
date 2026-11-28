@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, JsonValue, model_validator, SerializeAsAn
 from app.agent import AIMessage, AIResult
 from app.agent.contracts import AgentRunCheckpoint, ReasoningEffort, ResolvedModel, ScopedInferenceAdmission
 from app.process import ProcessRunRead
-from app.services.contracts import McpPresentation
+from app.services.contracts import EditorToolSurface, McpPresentation
 from app.task import TaskRead
 
 from .trace_projection import public_mapping, public_text
@@ -190,6 +190,7 @@ class ConversationTurn:
     produced_document_references: Callable[[], tuple[str, ...]] | None = None
     # Server-rendered annotations for the newest input, kept separate from the full source.
     display_context: str = ""
+    editor_tool_surface: EditorToolSurface | None = None
     desktop_screen_session: UUID | None = None
     driver_code: str = "internal"
     admit_inference: Callable[[ResolvedModel], Awaitable[ScopedInferenceAdmission]] | None = None

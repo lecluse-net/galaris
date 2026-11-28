@@ -19,6 +19,12 @@ from .models import ConversationRound
 _MAX_DELTAS = 31
 
 
+def checkpoint_waits_for_authorization(stored: str) -> bool:
+    """Read the latest encrypted snapshot or delta without rebuilding the checkpoint."""
+    latest = json.loads(get_encryption_service().decrypt(stored.rsplit("\n", 1)[-1]))
+    return latest.get("checkpoint", latest).get("status") == "waiting_for_authorization"
+
+
 def read_checkpoint_payload(stored: str) -> dict[str, Any]:
     cipher = get_encryption_service()
     records = stored.split("\n")

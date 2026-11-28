@@ -93,7 +93,7 @@ async def test_memory_remember_requires_structured_facts_and_preserves_typed_val
         assert rejected["memory_id"] is None
     memory_ids = set()
     for predicate, value in [("report_frequency", "weekly"), ("wants_email_reports", True), ("report_limit", 3)]:
-        stored = json.loads(await mcp.memory_remember(ctx, fact={"subject_ref": f"memory://{contact}",
+        stored = json.loads(await mcp.memory_remember(ctx, expected_revision=1, fact={"subject_ref": f"memory://{contact}",
             "predicate": predicate, "value": value}))
         assert stored["status"] == "stored"
         memory_ids.add(stored["memory_id"])

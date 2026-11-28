@@ -6,20 +6,22 @@ import asyncio
 from collections.abc import AsyncGenerator, Collection
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, cast
 from uuid import UUID
 
 import anyio
 from anyio.lowlevel import RunVar
 from loguru import logger
-from fastmcp import Client
+from fastmcp import Client, FastMCP
 from mcp.shared.exceptions import MCPError
 from mcp.types import Tool as McpTool
 from mcp.types import CONNECTION_CLOSED, TextContent
 from core import settings
 
 from app.agent.contracts import ToolEffectPolicy, normalize_tool_name
-from app.services.contracts import EXECUTION_META_KEY, TOOL_ARGUMENTS_META_KEY, current_tool_execution
+from app.llm.facade import EmbeddedTaskInference
+from app.services.contracts import EXECUTION_META_KEY, McpDispatchClaim, TOOL_ARGUMENTS_META_KEY, current_tool_execution
 from app.services.agent_registry import (
     AgentToolAdvertisement,
     build_agent_galaris_fastmcp,
@@ -31,6 +33,12 @@ from app.services.agent_registry import (
 _MCP_TOOL_MAX_RETRIES = 3
 _task_mount_slots = RunVar[anyio.CapacityLimiter]("galaris_task_mcp_mount_slots")
 _conversation_mount_slots = RunVar[anyio.CapacityLimiter]("galaris_conversation_mcp_mount_slots")
+
+
+def task_mcp_dispatch_claim(origin: EmbeddedTaskInference) -> McpDispatchClaim:
+    from app.services.facade import claim_task_mcp_dispatch
+
+    return partial(claim_task_mcp_dispatch, origin.agent_id, origin.task_id, origin.authorize_tool_dispatch)
 
 
 @asynccontextmanager
@@ -61,6 +69,22 @@ class ExecutionEvidenceClient(Client[Any]):
 
     def __init__(self, server: Any) -> None:
         super().__init__(server, init_timeout=5, timeout=300)
+        self._mounted_server: FastMCP | None = server if isinstance(server, FastMCP) else None
+
+    def tracks_dispatch(self, name: str) -> bool:
+        from app.services.facade import MountedAgentMcp
+
+        server = self._mounted_server
+        return isinstance(server, MountedAgentMcp) and server.tracks_dispatch(name)
+
+    async def replay_arguments(
+        self, name: str, arguments: dict[str, Any], *, schema: dict[str, Any],
+    ) -> dict[str, Any]:
+        from app.services.facade import mcp_replay_arguments
+
+        if self._mounted_server is None:
+            return arguments
+        return await mcp_replay_arguments(self._mounted_server, name, arguments, schema)
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any] | None = None, **kwargs: Any
@@ -71,7 +95,10 @@ class ExecutionEvidenceClient(Client[Any]):
         if execution is not None:
             kwargs["meta"] = {
                 **(kwargs.get("meta") or {}),
-                EXECUTION_META_KEY: {"operation_id": str(execution.operation_id)},
+                EXECUTION_META_KEY: {"operation_id": str(execution.operation_id),
+                                     **({"durable_receipt": True} if execution.durable_mcp_receipt else {}),
+                                     **({"track_dispatch": True} if execution.track_mcp_dispatch else {}),
+                                     **({"reconciliation_read": True} if execution.reconciliation_read else {})},
                 **({AUTHORIZATION_META_KEY: {"continuation": execution.authorization_continuation}}
                    if execution.authorization_continuation else {}),
             }
@@ -178,6 +205,10 @@ class MountedMcpTools:
     definitions: dict[str, McpTool]
     effects: dict[str, ToolEffectPolicy]
     native_names: frozenset[str]
+
+    async def replay_arguments(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        tool = self.definitions.get(name)
+        return await self.client.replay_arguments(name, arguments, schema=tool.input_schema) if tool is not None else arguments
 
 
 async def build_mounted_mcp_client(

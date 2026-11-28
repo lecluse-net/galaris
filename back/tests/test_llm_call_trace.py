@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from app.llm import call_router, llm_service, model_usages, proxy_service
 from app.llm import llm_call_service
+from app.llm.models import LLMCall
 from app.llm.proxy_service import (
     parse_proxy_model,
     resolve_proxy_llm,
@@ -1216,7 +1217,6 @@ async def test_adapted_responses_stream_persists_reconstructed_final_result() ->
 async def test_run_usage_aggregates_gateway_cost_with_quality(
     db, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.llm.models import LLMCall
     from app.task.tests.test_resource_facade import _agents
     owner, _, _ = await _agents(db)
     run_id = uuid4()
@@ -1377,7 +1377,7 @@ async def test_stream_trace_finalization_error_does_not_abort_sse(monkeypatch, t
             return None
 
     async def fake_create_running_call(**kwargs):
-        return SimpleNamespace(id=call_id)
+        return LLMCall(id=call_id)
 
     async def fake_finalize_call(*args, **kwargs):
         assert kwargs["status"] == ("error" if terminal == "missing" else "completed")
@@ -1500,7 +1500,7 @@ async def test_cancelled_stream_finalizes_trace_before_transport_cleanup(monkeyp
         return FakeProvider(), "secret"
 
     async def fake_create_running_call(**kwargs):
-        return SimpleNamespace(id=call_id)
+        return LLMCall(id=call_id)
 
     async def fake_finalize_call(*args, **kwargs):
         observed.update(kwargs)

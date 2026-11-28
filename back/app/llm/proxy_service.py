@@ -14,6 +14,7 @@ import httpx
 import anyio
 from fastapi.responses import JSONResponse, StreamingResponse
 from loguru import logger
+from pydantic_ai.exceptions import ModelHTTPError
 
 from app.agent.contracts import ChildWaitRequested
 from core.database import get_db_session
@@ -23,6 +24,7 @@ from core.util import as_dict, as_list
 from .call_capture import text_call_capture
 from .embedded_runtime import EmbeddedRequestLimitExceeded
 from .models import LLMCall
+from .profile_fallback import provider_reports_overload
 from .provider_models import LLM
 from .correlation import current_deep_session
 from .provider_facade import (
@@ -57,6 +59,22 @@ from .stream_updates import StreamUpdates
 
 PROXY_TIMEOUT = httpx.Timeout(connect=10.0, read=600.0, write=60.0, pool=10.0)
 _EMPTY_EMBEDDED_ANSWER = "The provider ended the turn without an answer or a tool call."
+_STREAM_ERROR_STATUSES = {"rate_limit_error": 429, "timeout_error": 504, "overloaded_error": 529}
+
+
+def provider_stream_error_status(error: object) -> int | None:
+    payload = as_dict(error)
+    for key in ("code", "status", "status_code"):
+        value = payload.get(key)
+        if isinstance(value, str) and len(value) == 3 and value.isascii() and value.isdecimal():
+            value = int(value)
+        if type(value) is int and 400 <= value <= 599:
+            return value
+    for key in ("type", "code"):
+        category = payload.get(key)
+        if isinstance(category, str) and (status := _STREAM_ERROR_STATUSES.get(category)) is not None:
+            return status
+    return 529 if provider_reports_overload(json.dumps(error, ensure_ascii=False)) else None
 
 
 async def require_managed_runtime_context(managed_runtime_request: bool, task_id: UUID | None) -> None:
@@ -653,6 +671,9 @@ async def proxy_chat_completion(
                 upstream = await _send_best_effort(
                     client, endpoint, headers, forwarded, stream=upstream_stream, before_retry=before_retry,
                 )
+            if stream and call.deep_submission_id is not None and upstream.is_success:
+                if receipt := upstream.headers.get("x-request-id"):
+                    await llm_call_service.record_provider_receipt(call.id, receipt)
     except asyncio.CancelledError:
         await _finish_cancelled_request(client, call.id, llm)
         raise
@@ -814,11 +835,13 @@ async def proxy_chat_completion(
 
         async def track_payload(payload: dict[str, Any]) -> None:
             nonlocal first_token_at
-            if payload.get("error") is not None:
+            if (failure := payload.get("error")) is not None:
                 # HTTP 200 can still end with an SSE provider error. Fail the
                 # physical call before forwarding it, so accounting and failover
                 # see the same terminal outcome as the SDK.
-                raise RuntimeError(json.dumps(payload["error"], ensure_ascii=False))
+                if status_code := provider_stream_error_status(failure):
+                    raise ModelHTTPError(status_code, llm.llm_name, "The provider sent an error during generation.")
+                raise RuntimeError("The provider sent an unclassified error during generation.")
             changed = trace.add_payload(payload)
             if first_token_at is None and changed:
                 first_token_at = datetime.now(timezone.utc)

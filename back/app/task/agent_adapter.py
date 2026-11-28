@@ -24,6 +24,7 @@ from app.agent.contracts import (
     TaskMessage,
     TaskPhase,
     TaskTransition,
+    ToolAuthorizationPending,
     WorkingResource,
     WorkingSet,
     WAITING_FOR_CONSOLE_RECEIPT,
@@ -822,10 +823,10 @@ async def _live_runtime_task_attempt(
 
 
 async def _task_model_admission(task_id: UUID, attempt_id: UUID, agent_id: int, *, run_id: UUID,
-                                model_loop: bool) -> tuple[Task, dict[str, object]]:
+                                model_loop: bool, lock_attempt: bool = False) -> tuple[Task, dict[str, object]]:
     # Keep model admission and journal insertion under the same Task and attempt
     # locks. No lock is held while the provider generates a response.
-    row = await _live_runtime_task_attempt(task_id, attempt_id, agent_id, lock=model_loop)
+    row = await _live_runtime_task_attempt(task_id, attempt_id, agent_id, lock=model_loop or lock_attempt)
     if row is None:
         raise PermissionError("The task inference attempt is no longer active.")
     task, attempt = row
@@ -844,7 +845,14 @@ async def _task_model_admission(task_id: UUID, attempt_id: UUID, agent_id: int, 
                     raise ChildWaitRequested("The task is waiting for contributions from its children.")
                 if archived.get("status") == WAITING_FOR_CONSOLE_RECEIPT:
                     raise ConsoleReceiptRequired("The task needs its original Console receipt before another model request.")
+                if identity.get("driver_code") == "claude_embedded" and archived.get("status") == "waiting_for_authorization":
+                    raise ToolAuthorizationPending("Galaris is waiting for a tool authorization.")
     return task, identity
+
+
+async def authorize_task_tool_dispatch(task_id: UUID, attempt_id: UUID, agent_id: int, *, run_id: UUID) -> None:
+    """Hold the active Task lease in the same transaction as a tool dispatch claim."""
+    await _task_model_admission(task_id, attempt_id, agent_id, run_id=run_id, model_loop=False, lock_attempt=True)
 
 
 async def authorize_task_inference(

@@ -1,15 +1,20 @@
 # Deux harnais internes et routage des conversations par agent
 
-Statut `in-progress`. La sélection du harnais par agent détermine le moteur des nouveaux rounds texte et voix ainsi que celui des tâches admises depuis ces rounds. Le modèle LLM reste résolu par Galaris selon le profil et l’usage.
+Statut `in-progress`. Le harnais sélectionné par agent exécute les tâches et reçoit les échanges
+directs en mode `@deep`. Chat en mode standard et la voix par tours utilisent Pydantic AI.
+Une voix audio vers audio ouvre la session native du fournisseur.
+Le modèle LLM reste résolu par Galaris selon le profil et l’usage.
 
 | Harnais sélectionné | Boucle conversationnelle | Exécution de la tâche |
 |---|---|---|
 | Pydantic AI embarqué | Pydantic AI embarqué | Pydantic AI embarqué |
-| Claude Agent embarqué | Claude Agent embarqué | Claude Agent embarqué |
+| Claude Agent embarqué | Pydantic AI embarqué | Claude Agent embarqué |
 | DSH (DeepSeek Harness) | Pydantic AI embarqué | DSH |
 | Codex | Pydantic AI embarqué | Codex |
 
-Résoudre cette table à l’admission et conserver le moteur effectif avec le round, y compris pour sa reprise. Deep utilise le harnais sélectionné sur l’agent s’il prend en charge ce mode. En cas d’indisponibilité du moteur prévu, rendre l’échec visible et conserver la provenance. [Décision sur l’affectation](../decisions/0328-retire-containerized-claude-harness.md)
+Les reprises conversationnelles des anciens harnais sont retirées. Les campagnes de comparaison
+entre deux moteurs de conversation ci-dessous décrivent le comportement antérieur.
+[Décision sur l’affectation](../decisions/0328-retire-containerized-claude-harness.md)
 
 **Condition de bascule** : pour chaque requête modèle issue de l’un ou l’autre moteur, Galaris doit pouvoir remonter de l’appel physique à l’opération précise qui l’a déclenché et retrouver l’appel depuis cette opération. La preuve doit tenir après concurrence, annulation et redémarrage. Un seul appel orphelin, ambigu, attribué au mauvais round ou compté deux fois bloque la bascule.
 
@@ -57,7 +62,7 @@ Pour chacune des familles ci-dessous, compléter les preuves manquantes recensé
 
 - [ ] Rassembler un dossier de réception sur la candidate exacte avec la matrice de parité, les rapports backend et navigateur, le rapprochement physique, la comparaison, les résultats d’installation, de charge, de montée et de retour arrière. Indiquer les cas non exécutés et les divergences acceptées explicitement. Une modification de la candidate rend nécessaire la relecture des preuves et la reprise des contrôles touchés.
 - [ ] L’utilisateur lance `make validate` sur les sources finales. Vérifier son rapport complet dans `artifacts/validation/`. Si l’utilisateur demande une publication, vérifier séparément la condition `make release-check RELEASE_REF=<commit>` et le workflow Security du commit exact. La validation, la publication et l’activation en production sont des opérations distinctes.
-- [ ] Consigner le verdict et mettre à jour le statut dans l’index des plans. Décider séparément si Claude devient le défaut pour les nouvelles tâches ou conversations et comment l’activer ou le désactiver en conservant les admissions et historiques. La suppression de Pydantic AI et le portage Rust gardent leurs propres décisions et recettes.
+- [ ] Consigner le verdict et mettre à jour le statut dans l’index des plans. Décider si Claude devient le défaut pour les nouvelles tâches et comment l’activer ou le désactiver en conservant les admissions et historiques. La suppression de Pydantic AI et le portage Rust gardent leurs propres décisions et recettes.
 
 ## Point de départ et périmètre
 
@@ -132,7 +137,7 @@ Une tâche planifiée utilise le Dispatcher, l’arbre de tâches et la synthès
 
 L’arrêt d’une tâche Claude via la façade et l’arrêt d’une soumission Deep via Chat sont testés pendant une requête fournisseur. Le SDK ferme son exécution locale et libère son espace de travail. L’appel déjà envoyé garde sa filiation. Deep conserve l’historique chiffré du dernier tour terminé. [Arrêt d’une tâche](../../back/tests/test_embedded_claude_lineage.py) · [Arrêt dans Deep](../../back/tests/test_embedded_claude_deep.py)
 
-Claude utilise les mêmes affectations de compétences que Pydantic. Les guides immédiats et le catalogue différé sont recalculés au démarrage de chaque exécution. Les lectures sont autorisées à chaque appel, et les résultats de compétences sont remplacés dans le transcript restauré. Le parcours de qualification Deep observe le fournisseur avant et après chargement, lecture d’une section et révocation, puis vérifie la filiation des appels aux deux soumissions. [Essai avec le SDK](../../back/tests/test_embedded_claude_skills.py)
+Claude utilise les mêmes affectations de compétences que Pydantic. Les guides immédiats et le catalogue différé sont recalculés au démarrage de chaque exécution. Les lectures sont autorisées à chaque appel, et les résultats de compétences sont remplacés dans le transcript restauré. Le parcours de qualification Deep observe le fournisseur avant et après chargement, lecture d’une section et révocation, puis vérifie la filiation des appels aux deux soumissions. [Essai avec le SDK](../../back/tests/test_embedded_claude_specialists.py)
 
 Une étape planifiée par Galaris expose à Claude les outils sélectionnés et leurs outils complémentaires au premier appel. Le catalogue commun permet de découvrir un outil natif ou externe, puis de vérifier ses droits courants au moment de l’appel. L’autorisation, le journal et la reprise gardent le nom et les arguments de l’outil réel. Les essais observent les requêtes soumises au modèle, les effets sur un Service MCP HTTP et les `LLMCall` de chaque tentative. [Essais de découverte et de filiation](../../back/tests/test_embedded_claude_lineage.py)
 

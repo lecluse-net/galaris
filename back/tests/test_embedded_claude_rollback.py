@@ -1,4 +1,4 @@
-"""Exercise per-agent routing and live reassignment through authenticated APIs."""
+"""Exercise Chat independently of Task harness reassignment through authenticated APIs."""
 
 import asyncio
 from uuid import UUID, uuid4
@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from app.agent import Agent, Title
 from app.connection import Connection
-from app.conversation import ConversationRound, ConversationRoundAttempt, ConversationRoundMessage
+from app.conversation import ConversationRound, ConversationRoundMessage
 from app.conversation.service import build_turn, claim_next_round, complete_round
 from app.harness import claude_driver
 from app.harness.conversation import HarnessConversationController
@@ -30,7 +30,7 @@ from tests.test_inference_lifecycle import runtime  # noqa: F401 - shared provid
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("assignment", ["claude_embedded", "codex", "deepseek_harness"])
-async def test_conversation_uses_agent_assignment_and_preserves_admitted_rounds(
+async def test_chat_uses_pydantic_during_task_harness_reassignment(
     runtime, committed_database, monkeypatch, tmp_path, assignment,
 ):
     db, model, requests, mode = runtime
@@ -114,15 +114,15 @@ async def test_conversation_uses_agent_assignment_and_preserves_admitted_rounds(
             assert (await client.get(f"/api/harnesses/agents/{agent.id}")).raise_for_status().json() == selection
             return
 
-        first = await submit("Synthetic Claude in-flight")
-        queued = await submit("Synthetic Claude queued")
-        assert first.driver_code == queued.driver_code == "claude_embedded"
-        first_worker = asyncio.create_task(run_next(first.id, "claude_embedded"))
+        first = await submit("Synthetic Chat in-flight")
+        queued = await submit("Synthetic Chat queued")
+        assert first.driver_code == queued.driver_code == "internal"
+        first_worker = asyncio.create_task(run_next(first.id, "internal"))
         try:
             while not requests:
                 if first_worker.done():
                     await first_worker
-                    pytest.fail("Claude finished without visiting the provider")
+                    pytest.fail("Chat finished without visiting the provider")
                 await asyncio.sleep(0.01)
             await select_harness("internal")
             assert not first_worker.done()
@@ -136,22 +136,18 @@ async def test_conversation_uses_agent_assignment_and_preserves_admitted_rounds(
                 first_worker.cancel()
                 await asyncio.gather(first_worker, return_exceptions=True)
 
-        await run_next(queued.id, "claude_embedded")
+        await run_next(queued.id, "internal")
         await run_next(new.id, "internal")
-        for round_, expected_driver in ((first, "claude_embedded"), (queued, "claude_embedded"), (new, "internal")):
+        for round_ in (first, queued, new):
             await db.refresh(round_)
-            assert round_.driver_code == expected_driver and round_.status == "SUCCEEDED"
+            assert round_.driver_code == "internal" and round_.status == "SUCCEEDED"
             call = await db.scalar(select(LLMCall).where(
                 LLMCall.conversation_round_id == round_.id, LLMCall.purpose == "conversation.text",
             ))
             assert call is not None and call.agent_run_id == round_.id and call.task_id is None
-            if expected_driver == "claude_embedded":
-                attempt = await db.scalar(select(ConversationRoundAttempt).where(ConversationRoundAttempt.round_id == round_.id))
-                assert attempt is not None and call.correlation_ref == f"round:{round_.id}:attempt:{attempt.id}"
-            else:
-                assert call.correlation_ref is None
+            assert call.correlation_ref is None
 
         await select_harness("claude_embedded")
-        reassigned = await submit("Synthetic Claude after reassignment")
-        assert reassigned.driver_code == "claude_embedded"
-        await run_next(reassigned.id, "claude_embedded")
+        reassigned = await submit("Synthetic Chat after task harness reassignment")
+        assert reassigned.driver_code == "internal"
+        await run_next(reassigned.id, "internal")

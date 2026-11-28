@@ -20,6 +20,8 @@ default: dict[str, object] = {
         "task_directive_conflicting_route": "Choisis exactement un mode parmi @exec ou @plan pour cette tâche.",
         "task_directive_conflicting_effort": "Choisis soit @standard, soit @high, et ne combine pas @standard avec @plan.",
         "task_stopped": "C’est arrêté. La tâche en cours ne continuera pas.",
+        "claude_approval_completed_at_limit": "L’action autorisée a été exécutée. Le plafond de requêtes du modèle est atteint.",
+        "claude_approval_rejected_at_limit": "L’action n’a pas été exécutée. Le plafond de requêtes du modèle est atteint.",
         "failure_notification": {
             "message": (
                 "Désolé, je n’ai pas pu terminer le traitement de ce message.\n\n"

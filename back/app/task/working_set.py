@@ -228,6 +228,45 @@ async def upsert_working_resource(
     root = await _root_task(task_id, lock=True)
     if root is None:
         raise LookupError(f"Task {task_id} not found while recording a working resource.")
+    return await _upsert_working_resource(root, task_id, resource)
+
+
+async def record_created_file(
+    task_id: UUID, uri: str, name: str, revision: int | None, runtime: str,
+) -> None:
+    """Attach a confirmed creation without displacing newer resources or reviving a retired link."""
+    root = await _root_task(task_id, lock=True)
+    if root is None:
+        return
+    working_set = parse_working_set(root)
+    is_document = uri.startswith("document://")
+    matches = [entry for entry in working_set.resources if entry.reference == uri or (
+        is_document and entry.resource_type == "memory_document"
+        and entry.reference == uri.removeprefix("document://")
+    )]
+    existing = next((entry for entry in matches if entry.state == "active"), None)
+    if existing is not None:
+        if existing.metadata.get("produced") is True:
+            return
+        role = existing.role
+        name = existing.label or name
+        revision = existing.revision if existing.revision is not None else revision
+    elif matches:
+        return
+    elif is_document and not working_set.active("primary_working_document"):
+        role = "primary_working_document"
+    elif is_document and not working_set.active(f"referenced_document:{name[:8]}"):
+        role = f"referenced_document:{name[:8]}"
+    else:
+        role = f"file:{uri}"
+    await _upsert_working_resource(root, task_id, WorkingResource(
+        resource_type="memory_document" if is_document else "artifact",
+        role=role, reference=uri, label=name, revision=revision, producer_task_id=task_id,
+        metadata={"runtime": runtime, "last_operation": "file_create", "produced": True},
+    ))
+
+
+async def _upsert_working_resource(root: Task, task_id: UUID, resource: WorkingResource) -> WorkingResource:
     current = parse_working_set(root)
     normalized = resource.model_copy(
         update={"producer_task_id": resource.producer_task_id or task_id}

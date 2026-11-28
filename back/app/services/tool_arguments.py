@@ -31,6 +31,20 @@ def normalize_tool_arguments(
     return ({key: value for key, value in arguments.items() if key not in ignored}, ignored)
 
 
+def normalize_mcp_arguments(
+    name: str, arguments: dict[str, Any], schema: dict[str, Any], *, native: bool,
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    if native:
+        properties = schema.get("properties", {})
+        retired_service = {"connection_id", "connection_ids", "referrer_connection_id", "service_id", "tool_id"}
+        retired_process = {"process_workflow_id", "process_definition_id", "process_id", "workflow_id"}
+        if ("service_code" in properties and retired_service.intersection(arguments)
+                or name in {"calendar_create_event", "calendar_update_event"} and retired_process.intersection(arguments)):
+            # Keep retired selectors for strict validation and execution evidence.
+            return arguments, ()
+    return normalize_tool_arguments(arguments, schema)
+
+
 def parameter_advice(schema: dict[str, Any]) -> dict[str, Any]:
     return {
         "available_parameters": sorted(cast(dict[str, Any], schema.get("properties", {}))),
@@ -61,16 +75,10 @@ class ToolArgumentsMiddleware(Middleware):
         tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
         if tool is None:
             return await call_next(context)
-        if self.native_names is not None and context.message.name in self.native_names:
-            properties = tool.parameters.get("properties", {})
-            retired_service = {"connection_id", "connection_ids", "referrer_connection_id", "service_id", "tool_id"}
-            retired_process = {"process_workflow_id", "process_definition_id", "process_id", "workflow_id"}
-            if ("service_code" in properties and retired_service.intersection(context.message.arguments)
-                    or context.message.name in {"calendar_create_event", "calendar_update_event"}
-                    and retired_process.intersection(context.message.arguments)):
-                # Preserve the unknown selector for strict validation and execution evidence.
-                return await call_next(context)
-        arguments, ignored = normalize_tool_arguments(context.message.arguments, tool.parameters)
+        arguments, ignored = normalize_mcp_arguments(
+            context.message.name, context.message.arguments, tool.parameters,
+            native=self.native_names is not None and context.message.name in self.native_names,
+        )
         if not ignored:
             return await call_next(context)
         normalized = context.copy(message=context.message.model_copy(update={"arguments": arguments}))

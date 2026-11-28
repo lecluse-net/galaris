@@ -16,6 +16,7 @@ from openai.types.chat.completion_create_params import CompletionCreateParamsNon
 from openai.types.responses.response_create_params import ResponseCreateParamsNonStreaming, ResponseCreateParamsStreaming
 
 from app.llm import proxy_service
+from app.llm.models import LLMCall
 from app.llm.provider_catalog import PROVIDER_CATALOG, get_provider_profile
 from app.llm.provider_facade import (
     ProviderConnection, adapt_request_parameters, request_parameter_policy_for,
@@ -227,6 +228,12 @@ async def test_provider_request_preserves_work_and_sends_compatible_controls(
         assert_endpoint_contract(code, protocol, sent)
         if active_probe in CONTRACTS["providers"][code]["preserve"].split() and model != "gpt-unknown-future":
             assert sent[active_probe] == CONTRACTS["controls"][active_probe]
+        if active_probe == "cache_control":
+            accepts_cache = code == "openrouter" and protocol == "chat" and model.startswith("anthropic/claude")
+            if accepts_cache:
+                assert sent["cache_control"] == CONTRACTS["controls"]["cache_control"]
+            else:
+                assert "cache_control" not in sent
         # Simulate a strict endpoint: this is the production failure, at the HTTP boundary.
         assert sent.get("temperature") == temperature
         actual_effort = sent.get("reasoning_effort", sent.get("reasoning", {}).get("effort"))
@@ -271,7 +278,7 @@ async def test_provider_request_preserves_work_and_sends_compatible_controls(
     monkeypatch.setattr(proxy_service, "get_db_session", session)
     monkeypatch.setattr(proxy_service, "enforce_subscription_access", AsyncMock(return_value=1))
     monkeypatch.setattr(proxy_service.llm_provider_service, "get_provider_with_decrypted_key", AsyncMock(return_value=(provider, "test-key")))
-    monkeypatch.setattr(proxy_service.llm_call_service, "create_running_call", AsyncMock(return_value=SimpleNamespace(id=uuid4())))
+    monkeypatch.setattr(proxy_service.llm_call_service, "create_running_call", AsyncMock(return_value=LLMCall(id=uuid4())))
     monkeypatch.setattr(proxy_service.llm_call_service, "finalize_call", AsyncMock())
     monkeypatch.setattr(proxy_service.llm_call_service, "update_running_call", AsyncMock())
     if code == "openai-codex":
@@ -384,6 +391,17 @@ def test_unsupported_thinking_toggle_cannot_reenable_sampling_on_astra():
     policy = request_parameter_policy_for(connection("openai-api"), "gpt-6-astra")
     body = {"temperature": 0, "reasoning": {"enabled": False}, "thinking": {"type": "disabled"}}
     assert adapt_request_parameters(body, policy, "responses") == {}
+
+
+@pytest.mark.parametrize("budget,enabled", [(None, False), (1023, False), (1024, True), (2048, False)])
+def test_anthropic_removes_sampling_only_for_an_admitted_thinking_budget(budget, enabled):
+    policy = request_parameter_policy_for(connection("anthropic-api"), "claude-sonnet-4-6")
+    adapted = adapt_request_parameters(
+        {"max_tokens": 2048, "temperature": 0.2, "thinking": {"type": "enabled", "budget_tokens": budget}},
+        policy, "chat",
+    )
+    assert adapted.get("thinking") == ({"type": "enabled", "budget_tokens": budget} if enabled else None)
+    assert adapted.get("temperature") == (None if enabled else 0.2)
 
 
 @pytest.mark.parametrize("model", ["anthropic/claude-sonnet-4.6", "deepseek/new-model", "opaque-preset"])
@@ -540,7 +558,7 @@ async def test_sdk_inference_composes_with_provider_contract(
     monkeypatch.setattr(proxy_service, "get_db_session", session)
     monkeypatch.setattr(proxy_service, "enforce_subscription_access", AsyncMock(return_value=1))
     monkeypatch.setattr(proxy_service.llm_provider_service, "get_provider_with_decrypted_key", AsyncMock(return_value=(provider, "test-key")))
-    create_trace = AsyncMock(return_value=SimpleNamespace(id=uuid4()))
+    create_trace = AsyncMock(return_value=LLMCall(id=uuid4()))
     monkeypatch.setattr(proxy_service.llm_call_service, "create_running_call", create_trace)
     monkeypatch.setattr(proxy_service.llm_call_service, "finalize_call", AsyncMock())
     monkeypatch.setattr(proxy_service.llm_call_service, "update_running_call", AsyncMock())
@@ -615,7 +633,7 @@ async def test_sdk_transport_preserves_errors_timeouts_cancellation_and_resolved
     monkeypatch.setattr(proxy_service, "enforce_subscription_access", AsyncMock(return_value=1))
     monkeypatch.setattr(proxy_service.llm_provider_service, "get_provider_with_decrypted_key",
         AsyncMock(return_value=(provider, "test-key")))
-    create = AsyncMock(return_value=SimpleNamespace(id=uuid4()))
+    create = AsyncMock(return_value=LLMCall(id=uuid4()))
     finalize = AsyncMock()
     monkeypatch.setattr(proxy_service.llm_call_service, "create_running_call", create)
     monkeypatch.setattr(proxy_service.llm_call_service, "finalize_call", finalize)

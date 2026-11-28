@@ -6,6 +6,9 @@
       <div class="galaris-dialog-body">
         <slot />
       </div>
+      <q-card-actions v-if="closeActionLabel" align="right" class="galaris-dialog-actions">
+        <q-btn v-close-popup color="primary" :label="closeActionLabel" />
+      </q-card-actions>
     </q-card>
   </q-dialog>
 </template>
@@ -17,6 +20,7 @@ const emit = defineEmits<{ hide: [] }>()
 defineProps<{
   title: string
   closeLabel: string
+  closeActionLabel?: string
   icon: string
   width?: string
 }>()

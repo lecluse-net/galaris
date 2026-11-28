@@ -1,4 +1,4 @@
-"""Run native Process admission through both embedded Chat loops and the provider journal."""
+"""Run native Process admission through Chat with either selected Task harness and the provider journal."""
 
 import asyncio
 import json
@@ -112,7 +112,7 @@ async def test_model_proposals_cannot_expand_the_human_process_request(
     assert decision["history"] == [] and decision["already_launched_in_this_round"] == []
     async with get_db_session() as reader:
         round_ = await reader.get(ConversationRound, round_id)
-        assert round_ is not None and round_.status == "SUCCEEDED" and round_.driver_code == driver
+        assert round_ is not None and round_.status == "SUCCEEDED" and round_.driver_code == "internal"
         assert round_.process_launch_admission is not None
         assert round_.process_launch_admission["plan"]["launches"] == [{**arguments, "typed_values": False}] * requested
         [attempt] = await reader.scalars(select(ConversationRoundAttempt).where(ConversationRoundAttempt.round_id == round_id))
@@ -146,5 +146,3 @@ async def test_model_proposals_cannot_expand_the_human_process_request(
     assert [call.purpose for call in calls].count(LLMCallPurpose.CONVERSATION_PROCESS_ADMISSION) == 1
     loop_calls = [call for call in calls if call.purpose == LLMCallPurpose.CONVERSATION_TEXT]
     assert len(loop_calls) == len(calls) - 1
-    if driver == "claude_embedded":
-        assert {call.correlation_ref for call in loop_calls} == {f"round:{round_id}:attempt:{attempt.id}"}

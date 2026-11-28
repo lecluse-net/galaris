@@ -6,7 +6,7 @@ from typing import cast
 
 from app.agent.contracts import AIMessage, AgentRunCheckpoint, CheckpointAssessment
 
-from .tool_results import decode_tool_result
+from .tool_results import decode_tool_result, mcp_dispatch_attempt, mcp_receipt_operation, native_document_creation_operation
 
 
 AMENDMENT_RESUME_KEY = "amendment_resume"
@@ -27,7 +27,8 @@ class InternalCheckpointPolicy:
             if not isinstance(item, Mapping):
                 return CheckpointAssessment(state="unsafe", reason="Invalid internal effect record.")
             effect = cast(Mapping[str, object], item)
-            if (effect.get("status") not in {"started", "outcome_unknown", "completed", "failed", "error_reported", "interrupted", "waiting_for_authorization"}
+            if (effect.get("status") not in {"started", "outcome_unknown", "completed", "failed", "error_reported",
+                                           "interrupted", "waiting_for_authorization", "not_dispatched"}
                 or effect.get("effect_policy", "non_idempotent") not in {"read", "idempotent", "non_idempotent"}):
                 return CheckpointAssessment(state="unsafe", reason="Unknown effect state or safety policy.")
             # prepare_resume persists this state after closing a retryable call.
@@ -35,6 +36,9 @@ class InternalCheckpointPolicy:
             if (effect.get("status") == "interrupted"
                 and effect.get("effect_policy") not in {"read", "idempotent"}):
                 return CheckpointAssessment(state="unsafe", reason="Interrupted effect is not replay-safe.")
+            if effect.get("status") == "not_dispatched" and (version != 5 or mcp_dispatch_attempt(effect) is None
+                                                            or effect.get("outcome") != "rejected"):
+                return CheckpointAssessment(state="unsafe", reason="Invalid undispatched effect.")
             if effect.get("status") == "error_reported":
                 result = effect.get("result")
                 reported: Mapping[str, object] = (
@@ -53,12 +57,20 @@ class InternalCheckpointPolicy:
         unresolved = [effect for effect in effects
             if effect.get("effect_policy", "non_idempotent") == "non_idempotent"
             and (effect.get("status") in {"started", "outcome_unknown"}
-                 or (effect.get("status") == "failed" and effect.get("outcome") != "rejected"))]
+                 or (effect.get("status") == "failed" and effect.get("outcome") != "rejected")
+                 or (effect.get("status") == "error_reported" and native_document_creation_operation(effect) is not None))]
         if unresolved:
-            recoverable = (version in {3, 4, 5} and data.get("resume_reconcilable") is True
-                and all(effect.get("tool_name") in {"console_exec", "console_start"}
-                    and effect.get("operation_id") and effect.get("recovery_scope")
-                    for effect in unresolved))
+            recovery_marked = data.get("resume_reconcilable") is True
+            recoverable = (version in {3, 4, 5}
+                and all(
+                    (recovery_marked and effect.get("tool_name") in {"console_exec", "console_start"}
+                     and effect.get("operation_id") and effect.get("recovery_scope"))
+                    or (version == 5 and native_document_creation_operation(effect) is not None
+                        and (recovery_marked or effect.get("status") == "error_reported"))
+                    or (version == 5 and recovery_marked and mcp_receipt_operation(effect) is not None)
+                    or (version == 5 and recovery_marked and mcp_dispatch_attempt(effect) is not None)
+                    for effect in unresolved
+                ))
             return CheckpointAssessment(
                 state="reconcile" if recoverable else "unsafe",
                 reason="Unacknowledged effects require reconciliation.",

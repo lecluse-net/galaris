@@ -85,7 +85,7 @@ se vérifie lors d’autres séances.
 
 | Plan | Statut | Portée |
 |---|---|---|
-| [deux-harnais-internes.md](deux-harnais-internes.md) | `in-progress` | Chaque harnais embarqué gère sa conversation. DSH et Codex confient leurs rounds à Claude. Filiation exacte des appels LLM, parité et benchmark pour décider du maintien de Pydantic AI, indépendamment du portage Rust. |
+| [deux-harnais-internes.md](deux-harnais-internes.md) | `in-progress` | Pydantic AI gère les conversations standard. Le choix du harnais détermine l’exécution des tâches et les sessions directes `@deep`. Filiation des appels LLM, parité et benchmark des tâches embarquées. |
 | [fluidite-droits-et-montee-en-charge.md](fluidite-droits-et-montee-en-charge.md) | `in-progress` | Montage MCP, streaming et contrôle des droits de dialogue. Admission Chat testée avec une seule connexion SQL, charge mixte à 30 et 50 comptes avec mesure dans Chromium. Restauration des ressources et endurance à qualifier. |
 | [travaux-et-fusion-des-objectifs.md](travaux-et-fusion-des-objectifs.md) | `design` | Pilotage des Travaux, orientation des entrées, reprise des attentes, articulation avec Process, coûts et fusion des Objectifs. |
 | [declencheurs-evenementiels-et-dream.md](declencheurs-evenementiels-et-dream.md) | `design` | Dream comme gestionnaire d’événements, catalogue, graphe de branchement, tableau de bord et historique. Pilote Mail et Fichier avant l’automatisation des Travaux. |

@@ -65,6 +65,12 @@ from .embedded_runtime import EmbeddedInferenceOrigin as EmbeddedInferenceOrigin
 from .embedded_runtime import embedded_media_inference as embedded_media_inference
 
 
+async def embedded_request_available(origin: EmbeddedInferenceOrigin) -> bool:
+    from .llm_call_service import embedded_request_available as available
+
+    return await available(origin)
+
+
 async def proxy_chat_completion(body: dict[str, Any], **options: Any) -> JSONResponse | StreamingResponse:
     from .protocol_inference import proxy_chat_completion as proxy
     return await proxy(body, **options)

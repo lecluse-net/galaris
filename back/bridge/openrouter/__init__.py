@@ -32,13 +32,15 @@ from app.llm.facade import register_decision_provider
 
 def _request_parameters(model: str) -> RequestParameterPolicy:
     # OpenRouter translates this unified vocabulary for the selected upstream.
+    claude_cache = model.startswith(("anthropic/", "~anthropic/"))
     return RequestParameterPolicy(
-        chat=CHAT_PARAMETERS,
+        chat=CHAT_PARAMETERS | {"cache_control"} if claude_cache else CHAT_PARAMETERS,
         responses=RESPONSES_PARAMETERS | {"store"},
         chat_token_limit="max_tokens", thinking_toggle=False, chat_reasoning_object=True,
         efforts=("none", "low", "medium", "high", "xhigh", "max"),
         reasoning_fields=frozenset({"effort", "enabled", "exclude", "max_tokens"}),
         chat_supports_tools=True,
+        chat_cache_breakpoints=claude_cache,
     )
 
 PROFILE = ProviderProfile(

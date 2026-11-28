@@ -290,6 +290,7 @@ async def test_file_create_returns_the_assigned_complete_uri(
         *,
         name: str,
         document_format: str | None,
+        operation_id: object = None,
     ) -> ResourceMutation:
         captured.update(ctx=ctx, path=path, content=content, name=name, document_format=document_format)
         return ResourceMutation(

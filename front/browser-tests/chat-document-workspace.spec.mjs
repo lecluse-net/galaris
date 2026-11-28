@@ -313,6 +313,7 @@ for (const editable of [true, false]) {
     await draft.fill('Improve this passage')
     await page.getByRole('button', { name: 'Post', exact: true }).click()
     await expect.poll(() => state.writes.length).toBe(1)
+    expect(state.writes[0]).not.toHaveProperty('document_editor')
     const focus = state.writes[0].document_focus
     expect(focus.selection.text).toBe('Section 50')
     expect(focus.cursor.before).toContain('Section 50')

@@ -21,6 +21,7 @@ CONTROL_PARAMETERS = SAMPLING_PARAMETERS | frozenset({
     "metadata", "service_tier", "prediction", "reasoning_effort", "reasoning",
     "max_tokens", "max_completion_tokens", "max_output_tokens", "verbosity",
     "prompt_cache_key", "prompt_cache_retention", "prompt_cache_options",
+    "cache_control",
     "background", "truncation", "context_management", "safety_identifier", "thinking",
 })
 # Content/envelope fields are preserved, never treated as optional generation tuning.
@@ -64,6 +65,8 @@ class RequestParameterPolicy:
     # DeepSeek Chat uses a separate thinking toggle; effort='none' is not a wire enum.
     thinking_toggle: bool = False
     chat_reasoning_object: bool = False
+    chat_thinking_budget: bool = False
+    chat_cache_breakpoints: bool = False
     effort_aliases: tuple[tuple[str, str], ...] = ()
     chat_supports_tools: bool = True
     forced_tools_when_reasoning: bool = True
@@ -102,6 +105,27 @@ def _map_effort(value: object, supported: tuple[str, ...]) -> str | None:
     return next((item for item in candidates if EFFORT_ORDER.index(item) >= target), candidates[-1])
 
 
+def _remove_chat_cache_breakpoints(body: dict[str, Any]) -> None:
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        return
+    for message in cast(list[object], messages):
+        if not isinstance(message, dict):
+            continue
+        entry = cast(dict[str, Any], message)
+        raw_content = entry.get("content")
+        if not isinstance(raw_content, list):
+            continue
+        content = cast(list[object], raw_content)
+        parts = [cast(dict[str, Any], part) for part in content if isinstance(part, dict)]
+        if not any("cache_control" in part for part in parts):
+            continue
+        for part in parts:
+            part.pop("cache_control", None)
+        if len(parts) == len(content) and all(part.get("type") == "text" for part in parts):
+            entry["content"] = "\n".join(str(part.get("text") or "") for part in parts)
+
+
 def adapt_request_parameters(
     body: dict[str, Any], policy: RequestParameterPolicy, protocol: RequestProtocol,
 ) -> dict[str, Any]:
@@ -135,13 +159,11 @@ def adapt_request_parameters(
     ):
         active = True
     choice = result.get("tool_choice")
-    if active and not policy.forced_tools_when_reasoning and (
-        choice == "required" or isinstance(choice, dict)
-    ):
-        raise ValueError("This model does not support forced tool_choice while reasoning is enabled.")
 
     for key in CONTROL_PARAMETERS - supported:
         result.pop(key, None)
+    if protocol == "chat" and not policy.chat_cache_breakpoints:
+        _remove_chat_cache_breakpoints(result)
     # A budget is functional: translate its spelling, preserving the stricter cap if
     # a client supplied multiple aliases, instead of silently losing it in the adapter.
     limits: list[int] = []
@@ -157,6 +179,24 @@ def adapt_request_parameters(
     if limits and (limit_key in supported or "max_tokens" in supported):
         result[limit_key] = min(limits)
 
+    if protocol == "chat" and "thinking" in supported and isinstance(thinking, dict):
+        if policy.thinking_toggle:
+            result["thinking"] = {"type": "disabled" if thinking.get("type") == "disabled" else "enabled"}
+        elif policy.chat_thinking_budget:
+            budget = thinking.get("budget_tokens")
+            if (requested_effort != "none" and thinking.get("type") == "enabled"
+                    and type(budget) is int and 1024 <= budget < result.get(limit_key, 0)
+                    and choice != "required" and not isinstance(choice, dict)):
+                result["thinking"] = {"type": "enabled", "budget_tokens": budget}
+                active = True
+            else:
+                result.pop("thinking", None)
+
+    if active and not policy.forced_tools_when_reasoning and (
+        choice == "required" or isinstance(choice, dict)
+    ):
+        raise ValueError("This model does not support forced tool_choice while reasoning is enabled.")
+
     result.pop("reasoning_effort", None)
     result.pop("reasoning", None)
     if efforts:
@@ -170,6 +210,9 @@ def adapt_request_parameters(
             reasoning = {key: value for key, value in reasoning.items() if key in policy.reasoning_fields}
             if effort is not None:
                 reasoning["effort"] = wire_effort
+                if protocol == "chat" and policy.chat_reasoning_object:
+                    # The unified Chat API accepts an effort or a reasoning budget.
+                    reasoning.pop("max_tokens", None)
                 if "enabled" in reasoning:
                     reasoning["enabled"] = effort != "none"
             if reasoning:

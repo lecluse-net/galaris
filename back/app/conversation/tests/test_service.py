@@ -921,6 +921,55 @@ async def test_build_turn_includes_only_the_latest_chat_document_in_the_prompt(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("platform, include_snapshot, admitted_editor", [
+    ("internal", True, True), ("internal", True, False),
+    ("internal", False, True), ("telegram", True, True),
+])
+async def test_build_turn_uses_only_the_current_internal_process_editor_snapshot(
+    db: AsyncSession, platform: str, include_snapshot: bool, admitted_editor: bool,
+) -> None:
+    from app.messenger.contracts import EDITOR_TOOL_SURFACE_KEY, PROCESS_EDITOR_CONTEXT_KEY, ProcessEditorContext
+    from core.user import UserModel
+
+    agent, connection, room = await _scope(db)
+    requester = UserModel(email=f"process-editor-{uuid4()}@example.test", hashed_password="unused", is_active=True)
+    db.add(requester)
+    await db.flush()
+    snapshot = ProcessEditorContext(
+        title="Synthetic draft", description="", scope_path=["subprocess"],
+        selected_node_id="review", selected_node_title="Review request", selected_node_kind="human_task",
+        diagram='{"nodes":[{"id":"review","title":"Review request"}]}', diagram_format="graph",
+    )
+    old = await _message(db, connection, room, 1, "Analyze the draft")
+    old.platform = "internal"
+    old.requester_user_id = requester.id
+    old.metadata_ = {PROCESS_EDITOR_CONTEXT_KEY: {
+        **snapshot.model_dump(mode="json"), "selected_node_id": "previous-node",
+    }}
+    old.metadata_[EDITOR_TOOL_SURFACE_KEY] = "process"
+    latest = await _message(db, connection, room, 2, "Complete this step")
+    latest.platform = platform
+    latest.requester_user_id = requester.id
+    latest.metadata_ = {PROCESS_EDITOR_CONTEXT_KEY: snapshot.model_dump(mode="json")} if include_snapshot else {}
+    if admitted_editor:
+        latest.metadata_[EDITOR_TOOL_SURFACE_KEY] = "process"
+    await db.flush()
+    for message in (old, latest):
+        assert await admit_message(message, agent_id=agent.id, connection_id=connection.id)
+    round_ = await claim_next_round("process-editor-worker")
+    assert round_ is not None
+    turn = await build_turn(round_.id, lease_token=round_.lease_token)
+    expected = platform == "internal" and include_snapshot
+    assert ("Process editor snapshot" in turn.display_context) is expected
+    assert turn.editor_tool_surface == ("process" if expected and admitted_editor else None)
+    assert ('"selected_node_id":"review"' in turn.objective) is expected
+    assert ('"scope_path":["subprocess"]' in str(turn.messages[-1]["text"])) is expected
+    assert "previous-node" not in turn.objective
+    assert "Review request" not in turn.source_request
+    assert latest.text == "Complete this step"
+
+
+@pytest.mark.asyncio
 async def test_build_turn_treats_plan_directive_as_a_direct_task(
     db: AsyncSession,
 ) -> None:
@@ -1856,7 +1905,7 @@ async def test_expired_round_heartbeat_cannot_resurrect_its_owner(db):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("driver_code", ["internal", "claude_embedded"])
-async def test_recovered_round_keeps_its_admitted_engine_after_agent_reassignment(db, driver_code):
+async def test_recovered_round_uses_pydantic_after_harness_retirement(db, driver_code):
     agent, connection, room = await _scope(db)
     agent.agent_driver = driver_code
     inbound = await _message(db, connection, room, 1, "Answer this synthetic message")
@@ -1864,6 +1913,7 @@ async def test_recovered_round_keeps_its_admitted_engine_after_agent_reassignmen
     first_claim = await claim_next_round("first-worker")
     assert first_claim is not None and first_claim.lease_token is not None
     old_lease = first_claim.lease_token
+    first_claim.driver_code = driver_code
 
     agent.agent_driver = "internal" if driver_code == "claude_embedded" else "claude_embedded"
     first_claim.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
@@ -1872,7 +1922,40 @@ async def test_recovered_round_keeps_its_admitted_engine_after_agent_reassignmen
     assert recovered is not None and recovered.lease_token is not None
     assert recovered.id == first_claim.id and recovered.lease_token != old_lease
     turn = await build_turn(recovered.id, lease_token=recovered.lease_token)
-    assert turn.driver_code == driver_code
+    assert turn.driver_code == "internal"
+
+
+@pytest.mark.asyncio
+async def test_expired_retired_round_keeps_its_checkpoint_and_excludes_its_input_from_the_successor(db):
+    from app.agent.contracts import AgentRunCheckpoint
+    from app.services.facade import canonical_authorization_snapshot
+    from core.util import get_encryption_service
+
+    agent, connection, room = await _scope(db)
+    first = await _message(db, connection, room, 1, "Historical synthetic instruction")
+    assert await admit_message(first, agent_id=agent.id, connection_id=connection.id)
+    old = await claim_next_round("old-claude-worker")
+    assert old is not None and old.lease_token is not None
+    checkpoint = AgentRunCheckpoint(driver_code="claude_embedded", runtime_run_id=str(old.id), status="running",
+                                    data={"format": "galaris.claude-effects/v1", "effects": []})
+    encrypted = get_encryption_service().encrypt(canonical_authorization_snapshot(checkpoint))
+    old.driver_code = "claude_embedded"
+    old.encrypted_checkpoint = encrypted
+    second = await _message(db, connection, room, 2, "New synthetic instruction")
+    assert await admit_message(second, agent_id=agent.id, connection_id=connection.id)
+    old.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    await db.commit()
+
+    assert await claim_next_round("retire-expired-worker") is None
+    successor = await claim_next_round("new-pydantic-worker")
+
+    assert successor is not None and successor.id != old.id and successor.lease_token is not None
+    assert [message_id for message_id in await db.scalars(select(ConversationRoundMessage.message_id).where(
+        ConversationRoundMessage.round_id == successor.id, ConversationRoundMessage.role == "input",
+    ))] == [second.id]
+    await db.refresh(old)
+    assert old.status == "ERROR_RESOLVED" and old.driver_code == "claude_embedded"
+    assert old.encrypted_checkpoint == encrypted and old.lease_token is None
 
 
 @pytest.mark.asyncio

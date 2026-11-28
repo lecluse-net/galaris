@@ -1,11 +1,16 @@
 """Stable configuration read port consumed by connection resolution."""
 
+from __future__ import annotations
+
 from .legacy_names import canonical_service_call as canonical_service_call
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 from collections.abc import Collection
 from .schemas import ConnectedExternalService, Service
+
+if TYPE_CHECKING:
+    from app.file_share import ResourceMutation
 from .runtime_principals import RuntimePrincipal, register_runtime_principal_port
 from .mcp_authorization import (
     bind_native_action,
@@ -39,7 +44,21 @@ from .service_catalog import (
 
 from .rest_contracts import RestAuth, RestConfig, RestEffectIntent, RestError, RestRequest, RestRequestRejected, RestResponse
 from .rest import execute_rest_request, find_rest_effect
-from .mcp_loader import request_mcp_presentation as request_mcp_presentation
+from .mcp_loader import (
+    MountedAgentMcp as MountedAgentMcp,
+    mcp_replay_arguments as mcp_replay_arguments,
+    request_mcp_presentation as request_mcp_presentation,
+)
+from .task_mcp_receipts import (
+    TaskMcpEffect as TaskMcpEffect,
+    claim_task_mcp_dispatch as claim_task_mcp_dispatch,
+    mcp_acknowledgement as mcp_acknowledgement,
+    mcp_effect_confirmation as mcp_effect_confirmation,
+    register_task_mcp_effect_probe as register_task_mcp_effect_probe,
+    recover_task_mcp_receipt as recover_task_mcp_receipt,
+    task_mcp_dispatch_status as task_mcp_dispatch_status,
+    verify_task_mcp_effect as verify_task_mcp_effect,
+)
 
 
 async def has_active_admin_function(agent_id: int, function: str) -> bool:
@@ -248,6 +267,20 @@ async def has_completed_workflow_tool_receipt(*, request_id: UUID, agent_id: int
     expected = fingerprint((agent_id, "internal", f"task:{task_id}", str(operation_id),
                             "mcp", "tool", tool_name, row.connection_id))
     return row.operation_key == expected
+
+
+async def record_recovered_file_creation(agent_id: int, task_id: UUID, receipt: dict[str, object]) -> None:
+    from .resource_effects import record_recovered_file_creation as record
+
+    await record(agent_id, task_id, receipt)
+
+
+async def recover_authorized_task_file_creation(
+    agent_id: int, runtime: str, task_id: UUID, operation_id: UUID,
+) -> ResourceMutation | None:
+    from .resource_effects import recover_authorized_task_file_creation as recover
+
+    return await recover(agent_id, runtime, task_id, operation_id)
 
 
 async def execute_workflow_tool(

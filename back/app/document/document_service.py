@@ -6,7 +6,7 @@ from .document_cloning import DocumentCloneSource, PreparedDocumentClone
 
 import re
 import base64
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 from sqlalchemy.orm.exc import StaleDataError
@@ -26,6 +26,9 @@ from .schemas import (
     DocumentPayload,
     DocumentSourceCreate,
 )
+
+if TYPE_CHECKING:
+    from app.task.facade import TaskFileLink
 
 
 DocumentAccess = Literal["read", "edit", "none"]
@@ -179,6 +182,8 @@ async def create_document(
     binary_content: bytes | None = None,
     defer_commit: bool = False,
     agent_authored: bool = False,
+    creation_key: str | None = None,
+    task_file_link: TaskFileLink | None = None,
 ) -> Document:
     """Create a private, mutable, non-deduplicated working document."""
     if document_format in {"data", "dataset"}:
@@ -189,13 +194,16 @@ async def create_document(
         normalized_folder = _normalize_document_path(folder)
         if normalized_folder:
             values["document_path"] = normalized_folder
-        creation_key = values.pop("creation_command", None) if workflow_metadata else None
+        workflow_key = values.pop("creation_command", None) if workflow_metadata else None
         created = await create(owner_agent_id, title=title, content=content or "[]", metadata=values,
-            creation_key=str(creation_key) if creation_key else None, keywords=keywords)
+            creation_key=creation_key or (str(workflow_key) if workflow_key else None), keywords=keywords,
+            task_file_link=task_file_link)
         if document_format == "dataset":
             from .data.models import DatasetAlias
-            get_db().add(DatasetAlias(legacy_document_id=created.id, dataset_id=created.id,
-                source_revision=created.revision, source_hash=created.content_hash, manifest={}))
+            if creation_key is None or await get_db().scalar(select(DatasetAlias.id).where(
+                    DatasetAlias.legacy_document_id == created.id)) is None:
+                get_db().add(DatasetAlias(legacy_document_id=created.id, dataset_id=created.id,
+                    source_revision=created.revision, source_hash=created.content_hash, manifest={}))
         await get_db().commit()
         loaded = await service.item_record(created.id)
         assert loaded is not None
@@ -245,6 +253,8 @@ async def create_document(
         prepared_clone=prepared_clone,
         defer_commit=defer_commit,
         agent_authored=agent_authored,
+        creation_key=creation_key,
+        task_file_link=task_file_link,
     )
     return item
 

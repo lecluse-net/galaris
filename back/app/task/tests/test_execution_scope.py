@@ -337,7 +337,7 @@ async def test_goal_creation_with_task_needs_no_future_uri_and_rechecks_manageme
             Connection.agent_id == agent_id, ServiceModel.code == "chat"))
         user_id = (await db.get(Agent, agent_id)).user_id
         before = await db.scalar(select(func.count()).select_from(Goal))
-    arguments = {"agent_id": agent_id, "referrer_connection_id": chat_connection.id,
+    arguments = {"agent_id": agent_id, "service_code": "chat",
         "referrer_user_id": f"user:{user_id}", "referrer_display_name": "Synthetic supervisor",
         "title": "Synthetic durable objective", "description": "<p>Synthetic ongoing work.</p>", "active": False}
     async with Client(server) as client:
@@ -346,6 +346,7 @@ async def test_goal_creation_with_task_needs_no_future_uri_and_rechecks_manageme
         async with get_db_session() as db:
             goal = await db.scalar(select(Goal).where(Goal.title == arguments["title"]))
             assert goal.agent_id == agent_id and goal.status == GoalStatus.PAUSED
+            assert goal.referrer_connection_id == chat_connection.id
             assert await db.scalar(select(func.count()).select_from(Goal)) == before + 1
             assert not parse_scope((await db.get(Task, task_id)).data).grants
             management = await db.scalar(select(Connection).join(ServiceModel).where(
@@ -611,7 +612,8 @@ async def test_native_wrapper_persists_refusal_before_any_effect(scoped_task, mo
     monkeypatch.setattr(task_port, "record_scope_preflight", SqlAlchemyAgentTaskAdapter().record_scope_preflight)
     authorize = AsyncMock(return_value=None)
     if change_after_admission:
-        async def amend_during_authorization(*args):
+        async def amend_during_authorization(_ctx, _definition, _arguments, *, on_dispatch=None):
+            assert on_dispatch is None
             async with get_db_session() as db:
                 task = await db.get(Task, task_id)
                 updated = amend_scope(parse_scope(task.data), "<p>Add a new requirement.</p>", "galaris://task/amendment/2")

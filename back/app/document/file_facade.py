@@ -10,8 +10,9 @@ import base64
 from hashlib import sha256
 from core.database import get_db
 from sqlalchemy import select, func, or_
-from .models import Document
+from .models import Document, DocumentRevision
 from .access import readable_item_clause
+from .creation_keys import task_file_creation_key
 from .formats import document_format_definition
 from .tool_access import require_document_tool_scope
 
@@ -110,9 +111,17 @@ async def create_document_file_resource(
     content: str,
     document_format: DocumentFormat = "text",
     binary_content: bytes | None = None,
+    operation_id: UUID | None = None,
+    runtime: str = "internal",
 ) -> dict[str, object]:
     """Create a private working document from an explicit text-file copy."""
 
+    task_link = None
+    if task_id is not None and operation_id is not None:
+        from app.task.facade import TaskFileLink
+
+        task_link = TaskFileLink(task_id, operation_id, agent_id, runtime)
+    creation_key = task_file_creation_key(task_link.agent_id, task_link.task_id, task_link.operation_id) if task_link else None
     item = await document_service.create_document(
         owner_agent_id=agent_id,
         title=title,
@@ -121,8 +130,27 @@ async def create_document_file_resource(
         task_id=task_id,
         binary_content=binary_content,
         agent_authored=True,
+        creation_key=creation_key,
+        task_file_link=task_link,
     )
-    return {"id": str(item.id), "size": item.size_bytes, "revision": item.revision}
+    return {"id": str(item.id), "size": item.size_bytes if creation_key is None or item.revision == 1 else None,
+            "revision": 1 if creation_key is not None else item.revision}
+
+
+async def recover_document_file_creation(agent_id: int, task_id: UUID, operation_id: UUID) -> dict[str, object] | None:
+    """Read the initial receipt for this task operation through the current document ACL."""
+    row = (await get_db().execute(select(Document.id, Document.document_format, DocumentRevision.title).join(
+        DocumentRevision, DocumentRevision.document_id == Document.id,
+    ).where(
+        Document.creation_key == task_file_creation_key(agent_id, task_id, operation_id),
+        Document.provider_code == "native", DocumentRevision.revision == 1,
+        Document.deleted_at.is_(None), readable_item_clause(agent_id),
+    ))).one_or_none()
+    if row is None:
+        return None
+    identity, document_format, name = row
+    scheme = "data" if document_format == "data" else "document"
+    return {"uri": f"{scheme}://{identity}", "operation": "create", "state": "created", "revision": 1, "name": name}
 
 async def list_document_attachment_file_resources(
     document_id: UUID,

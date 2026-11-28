@@ -103,12 +103,14 @@ async def test_task_run_refuses_cross_context_arguments(monkeypatch) -> None:
         await conversation_mcp.task_run(chat, objective="Delegate", label="Synthetic", agent_id=8)
     with pytest.raises(ToolArgumentsRejectedError, match="Omit agent_id only"):
         await conversation_mcp.task_run(task, objective="Submit")
-    with pytest.raises(ToolArgumentsRejectedError, match="only available for delegation"):
-        await conversation_mcp.task_run(chat, objective="Submit", effort="high")
     with pytest.raises(ToolArgumentsRejectedError, match="only available in conversation"):
         await conversation_mcp.task_run(task, objective="Amend", label="Synthetic",
                                         agent_id=8, disposition="AMEND_CURRENT")
     submit.assert_not_awaited()
+    delegate.assert_not_awaited()
+    await conversation_mcp.task_run(chat, objective="Submit", effort="high")
+    submit.assert_awaited_once_with(chat, objective="Submit", label="", mode="auto", disposition="CREATE_NEW",
+                                   target_task_id=None, expected_revision=None, reason=None)
     delegate.assert_not_awaited()
 
 

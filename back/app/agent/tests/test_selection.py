@@ -60,7 +60,7 @@ async def test_selection_scopes_and_task_management_follow_authenticated_authori
         initial_agent_ids = list(await db.scalars(select(Agent.id)))
         privileges = list((await db.scalars(select(Privilege).where(Privilege.code.in_([
             'AGENT_ACCESS', 'AGENT_EDIT', 'TASK_ACCESS', 'TASK_EDIT', 'TEAM_ACCESS', 'CHAT_ACCESS',
-            'SKILL_ACCESS', 'MAIL_ACCESS',
+            'PROCESS_READ', 'SKILL_ACCESS', 'MAIL_ACCESS',
         ])))).all())
         role = Role(code=f"selection-{uuid4().hex}", display_name="Local manager", privileges=privileges)
         title = Title(label="Mx", gender="M")
@@ -111,13 +111,15 @@ async def test_selection_scopes_and_task_management_follow_authenticated_authori
     assert (await client.put(f'/api/agents/{ids[1]}', headers=human, json={'job_title': 'Denied'})).status_code == 403
     assert (await client.delete(f'/api/agents/{ids[1]}', headers=human)).status_code == 403
     for path, parameter, outsider_status in [
-        ('/api/tasks/recent', 'agent_id', 200),
+        ('/api/tasks/recent', 'agent_id', 200), ('/api/processes/runs', 'agent_id', 404),
         ('/api/mail/outbound', 'agent_id', 404), ('/api/skills/personal', 'owner_agent_id', 404),
     ]:
         assert (await client.get(path, params={parameter: ids[2]}, headers=human)).status_code == outsider_status
         filtered = await client.get(path, params={parameter: ids[1]}, headers=human)
         assert filtered.status_code == 200, filtered.text
         assert filtered.json()['items'] == []
+    operations = await client.get('/api/processes/operations', params={'agent_id': ids[1]}, headers=human)
+    assert operations.status_code == 200 and operations.json()['status_counts'] == {}
     for scope, expected in [('management', ids[:1]), ('catalogue', ids[:2]), ('dialogue', ids[:2]), ('teams', initial_agent_ids + ids)]:
         response = await client.get('/api/agents/selection', params={'scope': scope}, headers=human)
         assert response.status_code == 200
@@ -168,9 +170,9 @@ async def test_selection_scopes_and_task_management_follow_authenticated_authori
     assert (await client.post(f'/api/tasks/{task_ids[2]}/cancel', headers=admin, json={'expected_revision': 1})).status_code == 200
     async with get_db_session():
         await set_human_membership(team_id, user_id, False)
-    response = await client.get('/api/agents/selection', params={'scope': 'dialogue'}, headers=human)
-    assert [item['id'] for item in response.json()] == ids[:1]
     assert (await client.get(f'/api/agents/{ids[1]}', headers=human)).status_code == 404
     assert [item['id'] for item in (await client.get('/api/agents', headers=human)).json()] == ids[:1]
     assert [item['id'] for item in (await client.get('/api/agents/selection', headers=human)).json()] == ids[:1]
+    response = await client.get('/api/agents/selection', params={'scope': 'dialogue'}, headers=human)
+    assert [item['id'] for item in response.json()] == ids[:1]
     assert (await client.get('/api/agents/selection')).status_code == 401

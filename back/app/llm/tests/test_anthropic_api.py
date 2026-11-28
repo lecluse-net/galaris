@@ -11,8 +11,9 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
-from httpx import AsyncClient
+from httpx import AsyncClient, ReadTimeout
 
+from app.agent import AIResult
 from app.llm.anthropic_schemas import MessageRequest
 from app.llm.anthropic_service import (
     AnthropicStreamTranslator,
@@ -23,6 +24,7 @@ from app.llm.anthropic_service import (
     translate_completion,
     translate_to_openai,
 )
+from app.llm.protocol_inference import _raise_failure
 
 import app.llm.anthropic_router as anthropic_router_module
 
@@ -79,6 +81,44 @@ def test_translate_request_carries_system_prompt_and_stream_flags() -> None:
         "type": "function",
         "function": {"name": "recherche"},
     }
+
+
+def test_anthropic_controls_follow_the_provider_capabilities() -> None:
+    from app.llm.request_parameters import adapt_request_parameters, compatible_parameter_policy
+    from bridge.anthropic.parameters import model_parameter_policy
+    from bridge.openrouter import _request_parameters
+
+    cached = {"type": "ephemeral", "ttl": "5m"}
+    body = translate_to_openai(MessageRequest.model_validate({
+        **BASIC_REQUEST, "max_tokens": 4096,
+        "system": [{"type": "text", "text": "Synthetic system prompt", "cache_control": cached}],
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "Synthetic input", "cache_control": cached}]}],
+        "thinking": {"type": "enabled", "budget_tokens": 1500},
+        "output_config": {"effort": "high"},
+        "tools": [{"name": "lookup"}], "tool_choice": {"type": "auto", "disable_parallel_tool_use": True},
+    }))
+    openrouter = _request_parameters("anthropic/claude-sonnet-4-6")
+    routed = adapt_request_parameters(body, openrouter, "chat")
+    assert [message["content"][0]["cache_control"] for message in routed["messages"]] == [cached, cached]
+    assert routed["reasoning"] == {"enabled": True, "effort": "high"}
+    budget_only = {key: value for key, value in body.items() if key != "reasoning_effort"}
+    assert adapt_request_parameters(budget_only, openrouter, "chat")["reasoning"] == {"enabled": True, "max_tokens": 1500}
+    assert routed["parallel_tool_calls"] is False
+
+    compatible = adapt_request_parameters(body, compatible_parameter_policy(), "chat")
+    assert compatible["messages"] == [
+        {"role": "system", "content": "Synthetic system prompt"},
+        {"role": "user", "content": "Synthetic input"},
+    ]
+    assert compatible["reasoning_effort"] == "high" and "thinking" not in compatible
+    native_compatibility = adapt_request_parameters(body, model_parameter_policy("claude-sonnet-4-6"), "chat")
+    assert native_compatibility["thinking"] == {"type": "enabled", "budget_tokens": 1500}
+    adaptive = adapt_request_parameters({**body, "thinking": {"type": "adaptive"}},
+                                         model_parameter_policy("claude-sonnet-4-6"), "chat")
+    assert "thinking" not in adaptive
+    direct_policy = model_parameter_policy("claude-sonnet-4-6")
+    assert "thinking" not in adapt_request_parameters({**body, "tool_choice": "required"}, direct_policy, "chat")
+    assert "thinking" not in adapt_request_parameters({**body, "reasoning_effort": "none"}, direct_policy, "chat")
 
 
 def test_tool_use_ids_pass_through_verbatim() -> None:
@@ -245,6 +285,16 @@ def test_stream_text_sequence_follows_anthropic_order() -> None:
     delta = by_event["message_delta"][0]
     assert delta["delta"]["stop_reason"] == "end_turn"
     assert delta["usage"]["output_tokens"] == 3
+
+
+def test_stream_and_nonstream_expose_actual_cache_counters() -> None:
+    usage = {"prompt_tokens": 50, "completion_tokens": 4,
+             "prompt_tokens_details": {"cached_tokens": 30, "cache_write_tokens": 5}}
+    sse, _ = _feed([{"choices": [{"delta": {"content": "Synthetic answer"}, "finish_reason": "stop"}]},
+                    {"choices": [], "usage": usage}])
+    expected = {"input_tokens": 15, "cache_read_input_tokens": 30, "cache_creation_input_tokens": 5, "output_tokens": 4}
+    assert _event_data(sse)["message_delta"][0]["usage"] == expected
+    assert translate_completion({"usage": usage}, model="m", input_tokens=12)["usage"] == expected
 
 
 def test_stream_tool_use_keeps_stable_ids_and_partial_json_order() -> None:
@@ -550,14 +600,17 @@ async def test_stream_route_emits_ordered_events(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("upstream_status,expected_status", [(502, 502), (200, 502)])
 async def test_upstream_error_becomes_anthropic_envelope(
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
+    upstream_status: int,
+    expected_status: int,
 ) -> None:
     _patch_auth(monkeypatch)
     _patch_proxy(monkeypatch, JSONResponse(
         content={"error": {"message": "provider exploded"}},
-        status_code=502,
+        status_code=upstream_status,
     ))
 
     response = await client.post(
@@ -565,11 +618,64 @@ async def test_upstream_error_becomes_anthropic_envelope(
         json={**BASIC_REQUEST, "stream": True},
     )
 
-    assert response.status_code == 502
+    assert response.status_code == expected_status
     payload = response.json()
     assert payload["type"] == "error"
     assert payload["error"]["type"] == "api_error"
     assert payload["error"]["message"] == "provider exploded"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("failure_type", "status", "error_type"), [
+    ("ProviderUnavailableError", 503, "api_error"),
+    ("ReadTimeout", 504, "timeout_error"),
+    ("ModelHTTPError", 529, "overloaded_error"),
+])
+async def test_provider_errors_keep_their_status_after_durable_relay(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, failure_type: str, status: int, error_type: str,
+) -> None:
+    _patch_auth(monkeypatch)
+
+    async def failed_proxy(*_args: Any, **_kwargs: Any) -> None:
+        _raise_failure(AIResult(prompt="", success=False, metadata={
+            "provider_unavailable": True, "error_type": failure_type, "error_status": status,
+            "error": "private provider detail",
+        }))
+
+    _patch_proxy(monkeypatch, None).side_effect = failed_proxy
+
+    response = await client.post("/api/llm/anthropic/v1/messages", json=BASIC_REQUEST)
+
+    assert response.status_code == status
+    assert response.json()["error"]["type"] == error_type
+    assert "private provider detail" not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("timeout", "error_type"), [(True, "timeout_error"), (False, "overloaded_error")])
+async def test_provider_stream_failure_has_one_error_and_no_success_event(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, timeout: bool, error_type: str,
+) -> None:
+    _patch_auth(monkeypatch)
+
+    async def upstream() -> AsyncIterator[bytes]:
+        yield b'data: {"choices": [{"delta": {"content": "R\xc3'
+        yield b'\xa9ponse partielle"}}]}\n\n'
+        if timeout:
+            raise ReadTimeout("private provider detail")
+        yield b'data: {"error": {"code": 5'
+        yield b'29, "message": "private provider detail"}}\n\n'
+        yield b'data: [DONE]\n\n'
+
+    _patch_proxy(monkeypatch, StreamingResponse(upstream(), media_type="text/event-stream"))
+    response = await client.post("/api/llm/anthropic/v1/messages", json={**BASIC_REQUEST, "stream": True})
+
+    assert response.status_code == 200
+    assert "Réponse partielle" in response.text
+    assert response.text.count("event: error\n") == 1
+    assert f'"type":"{error_type}"' in response.text
+    assert "event: message_stop" not in response.text
+    assert "private provider detail" not in response.text
 
 
 @pytest.mark.asyncio

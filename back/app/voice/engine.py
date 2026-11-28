@@ -15,9 +15,8 @@ from uuid import UUID, uuid4
 from loguru import logger
 
 from app.agent.contracts import TaskMessage as Message
-from app.agent.contracts import ScopedInferenceAdmission
-from app.agent import ExecutionResult, ResolvedModel
-from app.conversation import ConversationRuntimeStream, RoundCheckpointWriter, admit_round_inference, mark_effect_if_fresh
+from app.agent import ExecutionResult
+from app.conversation import ConversationRuntimeStream, RoundCheckpointWriter, mark_effect_if_fresh
 from app.llm import tts_service
 from core.database import get_db_session
 from core.i18n import render_prompt, t
@@ -269,7 +268,6 @@ class AgentVoiceEngine:
         self._pending_turn_indexes: set[int] = set()
         self._pending_message_ids: set[UUID] = set()
         self._pending_transcription_id: UUID | None = None
-        self._call_speech_voice: tts_service.CallSpeechVoice | None = None
 
     async def run(self) -> None:
         from .runtime_control import own_session
@@ -294,9 +292,7 @@ class AgentVoiceEngine:
             language=self._language,
             stop_requested=self._stop_requested,
         )
-        if isinstance(route, tts_service.CallSpeechVoice):
-            self._call_speech_voice = route
-        elif route is not None:
+        if route is not None:
             await route.run()
             return
 
@@ -354,8 +350,6 @@ class AgentVoiceEngine:
 
     async def _synthesize(self, text: str) -> tts_service.GeneratedSpeech:
         options = tts_service.TTSOptions(language=self._language)
-        if self._call_speech_voice is not None:
-            return await self._call_speech_voice.generate(text, options)
         async with get_db_session():
             return await tts_service.generate_for_agent(self._agent_id, text, options)
 
@@ -734,12 +728,6 @@ class AgentVoiceEngine:
                         and await mark_effect_if_fresh(conversation_round.id, lease_token=round_lease_token)
                         and generation == self._response_generation)
 
-            async def admit_inference(model: ResolvedModel) -> ScopedInferenceAdmission:
-                if round_lease_token is None or round_driver_code is None:
-                    raise PermissionError("The voice runtime does not own this conversation round.")
-                return await admit_round_inference(conversation_round.id, lease_token=round_lease_token,
-                    driver_code=round_driver_code, model=model, voice_session_id=self._session_id)
-
             self._pending_message_ids.add(message_id)
             await self._update_transcription_progress(transcription_id, transcript)
             await self._finish_transcription_progress(
@@ -799,7 +787,6 @@ class AgentVoiceEngine:
                                 save_checkpoint=writer.save if writer is not None else save_checkpoint,
                                 before_conversation_effect=before_effect if tool_lock is not None else None,
                                 conversation_tool_lock=tool_lock,
-                                admit_conversation_inference=admit_inference if round_lease_token is not None else None,
                             ),
                             topic_id=conversation_round.topic_id,
                             contact_memory_item_id=getattr(
@@ -878,12 +865,11 @@ class AgentVoiceEngine:
 
                 speech_stream = None
                 try:
-                    if self._call_speech_voice is None:
-                        async with get_db_session():
-                            speech_stream = await tts_service.create_realtime_speech_stream_for_agent(
-                                self._agent_id,
-                                tts_service.TTSOptions(language=self._language),
-                            )
+                    async with get_db_session():
+                        speech_stream = await tts_service.create_realtime_speech_stream_for_agent(
+                            self._agent_id,
+                            tts_service.TTSOptions(language=self._language),
+                        )
                 except tts_service.TTSStreamingUnavailable:
                     logger.opt(exception=True).warning(
                         "Voice agent: realtime TTS setup unavailable turn={} room={} "

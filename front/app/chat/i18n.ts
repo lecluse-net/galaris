@@ -311,6 +311,7 @@ export default {
       deep: {
         mode: "Deep",
         toggleHint: "Envoyez {command} seul pour basculer le mode, ou suivi d’une demande pour l’envoyer directement au harnais.",
+        modeChanged: "Le mode de la conversation a changé. Vérifiez le mode affiché, puis renvoyez votre message.",
         activity: "Activité Deep",
         approval: "Autorisation en attente",
         detail: "Détails d’exécution",
@@ -743,6 +744,7 @@ export default {
       deep: {
         mode: "Deep",
         toggleHint: "Send {command} alone to switch modes, or follow it with a request to send directly to the harness.",
+        modeChanged: "The conversation mode changed. Check the displayed mode, then send your message again.",
         activity: "Deep activity",
         approval: "Approval requested",
         detail: "Execution details",
@@ -998,6 +1000,7 @@ export default {
       deep: {
         mode: "Deep",
         toggleHint: "单独发送 {command} 可切换模式，也可以在命令后输入请求，直接发送给执行环境。",
+        modeChanged: "对话模式已更改。请确认当前显示的模式，然后重新发送消息。",
         activity: "Deep 活动",
         approval: "等待授权",
         detail: "执行详情",

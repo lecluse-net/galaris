@@ -6,12 +6,13 @@ import asyncio
 import math
 from collections.abc import Collection, Sequence
 from datetime import date, datetime, time, timedelta, timezone
+from time import monotonic
 from typing import Any, Optional, TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from loguru import logger
 from pydantic import TypeAdapter
-from sqlalchemy import Select, and_, exists, false, func, or_, select
+from sqlalchemy import Select, and_, exists, false, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 from sqlalchemy.sql.elements import ColumnElement
@@ -23,7 +24,7 @@ from core.params import runtime_settings
 from core.user import get_current_token_label, get_current_user_id
 from .correlation import current_llm_correlation_ref
 from .embedded_runtime import (
-    EmbeddedInferenceOrigin, EmbeddedRequestLimitExceeded, EmbeddedTaskInference, bind_embedded_call,
+    EmbeddedInferenceOrigin, EmbeddedRequestLimitExceeded, bind_embedded_call, embedded_lineage,
     current_media_inference_origin,
 )
 from .accounting_scope import record_persisted_call_cost
@@ -728,11 +729,12 @@ async def reconcile_stale_running_calls(
 ) -> int:
     """Close abandoned traces, never deleting their usage or partial response.
 
-    A trace is eligible immediately for a deleted Task or a terminal execution.
-    Otherwise it must be stale and have no live provider permit. A stream without
-    observers may have no partial trace writes for its entire lifetime.
+    A trace is eligible immediately for a deleted Task or a terminal Task execution.
+    A terminal Deep submission only needs to outlive its provider permit. Other
+    traces must be stale. Silent streams and live permits do not imply abandonment.
     """
 
+    from app.conversation import terminal_deep_submission_ids
     from app.task.models import Task, TaskStatus
     from .provider_scheduler import active_call_ids
     from .models import LLMProviderPermit
@@ -742,9 +744,14 @@ async def reconcile_stale_running_calls(
     idle_limit = stale_after or _default_stale_after()
     stale_before = current_time - idle_limit
     active_calls = active_call_ids()
+    deep_finished = LLMCall.deep_submission_id.in_(terminal_deep_submission_ids())
+    permit_is_live = LLMProviderPermit.expires_at > func.clock_timestamp()
+    live_permit = select(LLMProviderPermit.call_id).where(
+        LLMProviderPermit.call_id == LLMCall.id, permit_is_live,
+    ).exists()
     rows = (
         await get_db().execute(
-            select(LLMCall, Task.deleted_at, Task.status)
+            select(LLMCall, Task.deleted_at, Task.status, deep_finished.label("deep_finished"))
             .outerjoin(Task, Task.id == LLMCall.task_id)
             .where(
                 LLMCall.status == "running",
@@ -757,9 +764,8 @@ async def reconcile_stale_running_calls(
                         LLMCall.purpose == LLMCallPurpose.AGENT_EXEC,
                         Task.status.in_((TaskStatus.SUCCESS, TaskStatus.ERROR)),
                     ),
-                    and_(LLMCall.updated_at <= stale_before, LLMCall.id.not_in(active_calls),
-                         ~select(LLMProviderPermit.call_id).where(LLMProviderPermit.call_id == LLMCall.id,
-                             LLMProviderPermit.expires_at > func.clock_timestamp()).exists()),
+                    and_(or_(deep_finished, LLMCall.updated_at <= stale_before),
+                         LLMCall.id.not_in(active_calls), ~live_permit),
                 ),
             )
             .order_by(LLMCall.updated_at.asc(), LLMCall.id.asc())
@@ -773,25 +779,24 @@ async def reconcile_stale_running_calls(
         return 0
 
     calls: list[LLMCall] = []
-    for call, deleted_at, task_status in rows:
+    for call, deleted_at, task_status, deep_ended in rows:
+        if deep_ended and await get_db().scalar(
+            select(permit_is_live).where(LLMProviderPermit.call_id == call.id).with_for_update(of=LLMProviderPermit)
+        ):
+            # Renewal may have occurred between the candidate scan and the lock.
+            continue
         call.status = "cancelled"
         call.completed_at = current_time
         call.duration = max(0.0, (current_time - call.started_at).total_seconds())
         if call.error is None:
-            call.error = (
-                "LLM trace stopped because its Task was deleted."
-                if deleted_at is not None
-                else (
-                    "LLM trace stopped after its Task reached terminal status "
-                    f"{task_status.value}."
-                    if task_status in (TaskStatus.SUCCESS, TaskStatus.ERROR)
-                    and call.purpose == LLMCallPurpose.AGENT_EXEC
-                    else (
-                        "LLM trace stopped after no persisted activity for "
-                        f"{int(idle_limit.total_seconds())} seconds."
-                    )
-                )
-            )
+            if deleted_at is not None:
+                call.error = "LLM trace stopped because its Task was deleted."
+            elif task_status in (TaskStatus.SUCCESS, TaskStatus.ERROR) and call.purpose == LLMCallPurpose.AGENT_EXEC:
+                call.error = f"LLM trace stopped after its Task reached terminal status {task_status.value}."
+            elif deep_ended:
+                call.error = "LLM trace stopped after its Deep submission ended and its provider permit expired."
+            else:
+                call.error = f"LLM trace stopped after no persisted activity for {int(idle_limit.total_seconds())} seconds."
         calls.append(call)
     await get_db().flush()
     await discard_expired_permits()
@@ -1008,6 +1013,15 @@ def _merge_tool_results(
     return merged
 
 
+async def record_provider_receipt(call_id: UUID, request_id: str) -> None:
+    """Persist provider acceptance before an embedded Deep stream can be interrupted."""
+    async with AsyncSessionLocal() as db:
+        await db.execute(update(LLMCall).where(
+            LLMCall.id == call_id, LLMCall.status == "running", LLMCall.upstream_request_id.is_(None),
+        ).values(upstream_request_id=request_id[:300]))
+        await db.commit()
+
+
 async def update_running_call(
     call_id: UUID,
     *,
@@ -1048,7 +1062,7 @@ async def update_running_call(
         )
         call.finish_reason = trace.get("finish_reason")
         _update_call_cost(call, usage, input_rate, cached_input_rate, output_rate)
-        call.upstream_request_id = trace.get("upstream_request_id")
+        call.upstream_request_id = trace.get("upstream_request_id") or call.upstream_request_id
         call.first_token_at = first_token_at or call.first_token_at
         call.duration = max(0.0, (now - call.started_at).total_seconds())
         await db.commit()
@@ -1296,6 +1310,7 @@ async def _admit_running_call(
         raise LookupError("LLM provider is unavailable.")
     provider_id, limit = provider.id, provider.effective_max_concurrent_calls
     await release_db_transaction()
+    queued_at = monotonic()
     permit = await provider_scheduler.acquire_call(
         provider_id, limit, context.priority, owner=context.owner, requester=context.requester, mission=context.mission,
     )
@@ -1305,10 +1320,9 @@ async def _admit_running_call(
         # subscription authority has been revoked while it waited.
         from .provider_permits import lock_capacity
         provider = await lock_capacity(provider_id, context.priority)
-        if isinstance(embedded_origin, EmbeddedTaskInference) and call.purpose == embedded_origin.purpose:
-            call.requester_user_id = await embedded_origin.authorize(model_loop=True)
-        elif embedded_origin is not None:
-            call.requester_user_id = await embedded_origin.authorize()
+        waited = monotonic() - queued_at
+        if embedded_origin is not None:
+            call.requester_user_id = await embedded_origin.authorize(model_loop=call.purpose == embedded_origin.purpose)
         elif verify_internal_attempt:
             from app.task.facade import authorize_internal_task_inference
 
@@ -1323,9 +1337,12 @@ async def _admit_running_call(
             process_run_id=call.process_run_id,
         )
         if embedded_origin is not None and call.purpose == embedded_origin.purpose:
-            await _enforce_embedded_request_limit(call, embedded_origin)
+            await _enforce_embedded_request_limit(embedded_origin)
         await _persist_running_call(call, capture, provider_id=provider_id, priority=context.priority)
         persisted = True
+        if embedded_origin is not None and call.purpose == embedded_origin.purpose:
+            logger.debug("Embedded provider slot acquired after {embedded_provider_wait_seconds:.3f}s (call={llm_call_id})",
+                         embedded_provider_wait_seconds=waited, llm_call_id=str(call.id))
         provider_scheduler.bind_call(call.id, permit)
         from .provider_permits import start_renewal
         start_renewal()
@@ -1343,20 +1360,28 @@ async def _admit_running_call(
             permit.release()
 
 
-async def _enforce_embedded_request_limit(call: LLMCall, origin: EmbeddedInferenceOrigin) -> None:
+async def _enforce_embedded_request_limit(origin: EmbeddedInferenceOrigin) -> None:
     """Reserve against the logical run, including after a change of worker or attempt."""
-    db = get_db()
-    await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(f"app.llm.embedded:{origin.run_id}", 0))))
-    count = await db.scalar(select(func.count()).select_from(LLMCall).where(
+    await get_db().execute(select(func.pg_advisory_xact_lock(func.hashtextextended(f"app.llm.embedded:{origin.run_id}", 0))))
+    if not await embedded_request_available(origin):
+        raise EmbeddedRequestLimitExceeded("The embedded execution has reached its model request limit.")
+
+
+async def embedded_request_available(origin: EmbeddedInferenceOrigin) -> bool:
+    """Read the logical run budget without admitting another provider call."""
+    lineage = embedded_lineage(origin)
+    query = select(func.count()).select_from(LLMCall).where(
         LLMCall.agent_run_id == origin.run_id,
         LLMCall.agent_id == origin.agent_id,
         LLMCall.purpose == origin.purpose,
-        LLMCall.task_id == call.task_id,
-        LLMCall.conversation_round_id == call.conversation_round_id,
-        LLMCall.deep_session_id == call.deep_session_id,
-    ).execution_options(include_historized=True))
-    if count is not None and count >= (origin.request_limit or runtime_settings.TASK_AGENT_MAX_REQUESTS):
-        raise EmbeddedRequestLimitExceeded("The embedded execution has reached its model request limit.")
+        LLMCall.task_id == lineage.task_id,
+        LLMCall.deep_session_id == lineage.deep_session_id,
+    )
+    # A Task can retain the source round's lineage as well as its own identity.
+    if lineage.round_id is not None:
+        query = query.where(LLMCall.conversation_round_id == lineage.round_id)
+    count = await get_db().scalar(query.execution_options(include_historized=True))
+    return (count or 0) < (origin.request_limit or runtime_settings.TASK_AGENT_MAX_REQUESTS)
 
 
 async def _persist_running_call(call: LLMCall, capture: TextCallCapture | None, *, provider_id: int, priority: int) -> None:

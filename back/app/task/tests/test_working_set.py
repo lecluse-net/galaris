@@ -25,6 +25,7 @@ from app.task.working_set import (
     interlocutor_context_candidates,
     render_working_set,
     upsert_working_resource,
+    record_created_file,
     working_set_context_provider,
 )
 
@@ -302,6 +303,24 @@ async def test_replacement_supersedes_previous_role_without_losing_provenance(
         resource.reference == str(first) and resource.state == "superseded"
         for resource in working_set.resources
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_repaired_creation_respects_a_retired_link(db: AsyncSession, legacy: bool) -> None:
+    task = _task()
+    db.add(task)
+    await db.flush()
+    uri = f"document://{uuid4()}"
+    await upsert_working_resource(task.id, WorkingResource(
+        resource_type="memory_document", role="primary_working_document",
+        reference=uri.removeprefix("document://") if legacy else uri, state="stale",
+    ))
+    previous = await get_working_set(task.id)
+
+    await record_created_file(task.id, uri, "Synthetic draft", 1, "internal")
+
+    assert await get_working_set(task.id) == previous
 
 
 def test_rendered_working_set_requires_exact_reuse() -> None:

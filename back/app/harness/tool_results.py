@@ -8,6 +8,8 @@ from collections.abc import Mapping
 from typing import cast
 from uuid import UUID
 
+from core.util import parse_resource_uri
+
 TOOL_ERROR_SCHEMA = "galaris.tool-error/v1"
 
 # Control fields often follow a large data field in external MCP results. Their
@@ -32,12 +34,70 @@ def decode_tool_result(value: object) -> object:
     return value
 
 
+def native_document_creation_path(arguments: object) -> bool:
+    path = cast(dict[str, object], arguments).get("path") if isinstance(arguments, dict) else None
+    if not isinstance(path, str):
+        return False
+    try:
+        reference = parse_resource_uri(path, allow_empty=True)
+    except ValueError:
+        return False
+    return reference.scheme in {"document", "data"} and not reference.locator
+
+
+def native_document_creation_operation(effect: Mapping[str, object]) -> UUID | None:
+    """Read the operation key of an unresolved creation with a durable receipt contract."""
+    identifier, status = effect.get("operation_id"), effect.get("status")
+    unresolved = status in ("started", "outcome_unknown") or (
+        status == "error_reported" and effect.get("outcome") == "unknown"
+    )
+    if (effect.get("native_document_creation") is not True or effect.get("tool_name") != "file_create"
+            or not unresolved or not isinstance(identifier, str)
+            or not native_document_creation_path(effect.get("arguments"))):
+        return None
+    try:
+        return UUID(identifier)
+    except ValueError:
+        return None
+
+
+def mcp_operation_id(effect: Mapping[str, object]) -> UUID | None:
+    identifier = effect.get("operation_id")
+    if not isinstance(identifier, str) or not isinstance(effect.get("tool_name"), str):
+        return None
+    try:
+        return UUID(identifier)
+    except ValueError:
+        return None
+
+
+def mcp_receipt_operation(effect: Mapping[str, object]) -> UUID | None:
+    return mcp_operation_id(effect) if effect.get("mcp_receipt") is True else None
+
+
+def mcp_dispatch_attempt(effect: Mapping[str, object]) -> UUID | None:
+    value = effect.get("mcp_dispatch_attempt")
+    if not isinstance(value, str) or mcp_operation_id(effect) is None:
+        return None
+    try:
+        return UUID(value)
+    except ValueError:
+        return None
+
+
+def undispatched_mcp_result() -> dict[str, object]:
+    return {
+        "status": "not_dispatched",
+        "retryable": True,
+        "instruction": "Galaris verified that this tool call did not start. Call it again if still needed.",
+    }
+
+
 def document_creation_receipt(effect: Mapping[str, object]) -> tuple[str, dict[str, object]] | None:
     """Read the durable receipt for a completed native document creation."""
     if effect.get("status") != "completed" or effect.get("tool_name") != "file_create":
         return None
-    arguments = effect.get("arguments")
-    if not isinstance(arguments, dict) or cast(dict[str, object], arguments).get("path") not in ("data://", "document://"):
+    if not native_document_creation_path(effect.get("arguments")):
         return None
     raw = decode_tool_result(effect.get("result"))
     if isinstance(raw, dict):

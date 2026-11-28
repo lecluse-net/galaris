@@ -10,6 +10,7 @@ qualification=(docker run --rm --network none --user "$(id -u):$(id -g)" --entry
   -v "$RELEASE_DIR:/evidence" "$candidate_id" /qualification.py)
 "${qualification[@]}" check-upgrade /evidence
 EMBEDDED_HARNESS_IMAGE="$candidate_id" EMBEDDED_HARNESS_REVISION="$(<"$RELEASE_DIR/SOURCE_COMMIT")" \
+  EMBEDDED_HARNESS_MODE=full EMBEDDED_HARNESS_LOAD_ROOMS=5 CLAUDE_MAX_PROCESSES=4 \
   bash bin/test-embedded-harness-image.sh
 bash bin/test-e2e.sh
 while read -r image_id image_tag; do

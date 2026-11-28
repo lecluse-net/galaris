@@ -103,12 +103,11 @@ from core.database import get_db
 from core.team import notify_team_access_changed
 from .admin_authorization import delegated_admin
 from .admin_schemas import AdminAgentCreate, AdminAgentUpdate
-from .registry import INTERNAL_HARNESS
 from . import admin_service, agent_service, title_service, agent_group_service
 from .schemas import Title as TitleRead, TitleCreate, TitleUpdate, AgentGroup as GroupRead, AgentGroupCreate, AgentGroupUpdate
 
 
-@mcp_tool("agent", approval="ask", approval_reason="Mutation, disclosure, paid processing or execution requires one-action approval", name="agent_create", description="Create an internally harnessed agent with a human manager and HTML personality/job description.")
+@mcp_tool("agent", approval="ask", approval_reason="Mutation, disclosure, paid processing or execution requires one-action approval", name="agent_create", description="Create an agent with an embedded Harness (Claude Agent by default), a human manager and HTML personality/job description.")
 async def agent_create(ctx: McpToolContext, configuration: AdminAgentCreate) -> dict[str, Any]:
     async with delegated_admin(ctx.agent_id, "agent_create", "AGENT_EDIT") as grant:
         assert configuration.user_id is not None
@@ -117,8 +116,6 @@ async def agent_create(ctx: McpToolContext, configuration: AdminAgentCreate) -> 
             raise PermissionError("A new agent must belong to a delegated team")
         for team_id in configuration.team_ids:
             await grant.team(team_id)
-        if configuration.agent_driver != INTERNAL_HARNESS.code:
-            raise ValueError("Create with the internal Harness before selecting another")
         created = await agent_service.create(configuration, actor_user_id=grant.manager.id)
         return await admin_service.projection(created.id)
 

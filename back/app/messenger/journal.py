@@ -6,6 +6,7 @@ import base64
 import binascii
 import hashlib
 import json
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any, Literal, cast
 from uuid import UUID, uuid4
@@ -21,6 +22,7 @@ from ._observations import (
     ObservedMessengerFile,
     ObservedMessengerMessage,
 )
+from .contracts import CHAT_EXPECTED_DEEP_KEY, InternalReplyRejected
 from .interface import HistoryPage
 from .models import (
     ListenerState,
@@ -316,6 +318,22 @@ async def record(
         .returning(Message.id)
     )
     inserted_id = (await get_db().execute(statement)).scalar_one_or_none()
+    if platform == "internal" and direction == "inbound" and isinstance(expected_deep := canonical_metadata.get(CHAT_EXPECTED_DEEP_KEY), bool):
+        if inserted_id is not None and messenger_room_id is not None and message.room is not None:
+            # Room resolution holds its row lock until the journal transaction commits.
+            from app.conversation import verify_chat_input_mode
+
+            await verify_chat_input_mode(
+                messenger_room_id, text=message.text, expected_deep=expected_deep,
+                direct=message.room.kind == "direct",
+                has_attachments=bool(message.attachments or canonical_metadata.get("resource_uris")),
+            )
+        elif inserted_id is None and not await get_db().scalar(select(Message.id).where(
+            Message.connection_id == connection_id, Message.remote_message_id == _bounded(message.id, 512),
+            Message.direction == "inbound", Message.messenger_room_id == messenger_room_id,
+            Message.requester_user_id == requester_user_id,
+        )):
+            raise PermissionError("The incoming message ID is unavailable in this conversation.")
     if inserted_id is not None:
         files = await _synchronize_files(inserted_id, connection_id, message.attachments)
         await observe_file_catalogue(connection_id, room_id, files)
@@ -421,10 +439,11 @@ async def persist_outbound(
     platform: str,
     status: str = "accepted",
     metadata: dict[str, Any] | None = None,
+    commit_guard: Callable[[], Awaitable[bool]] | None = None,
 ) -> bool:
     """Persist an outbound platform response in an independent transaction."""
     async with get_db_session():
-        return await record(
+        inserted = await record(
             message,
             connection_id=connection_id,
             platform=platform,
@@ -432,6 +451,10 @@ async def persist_outbound(
             status=status,
             metadata=metadata,
         )
+        if commit_guard is not None and not await commit_guard():
+            # Roll back the tentative message and journal changes together.
+            raise InternalReplyRejected("The internal reply lost its publication authority.")
+        return inserted
 
 
 def _message_from_record(

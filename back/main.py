@@ -100,6 +100,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         register_replacement_blocker("process", replacement_blocked_task_ids)
         register_replacement_coordinator("process", coordinate_replacement)
         task_scheduler.register_periodic_job("task-replacements", reconcile_replacements, interval=2.0)
+        from app.task.facade import process_task_file_links
+        task_scheduler.register_periodic_job("task-file-links", process_task_file_links, interval=2.0)
         register_llm_scheduler_jobs(task_scheduler.register_periodic_job)
         from app.services.authorization_notifications import deliver_authorization_notifications, reconcile_authorizations
         task_scheduler.register_periodic_job("action-authorization-notifications", deliver_authorization_notifications, interval=2.0)

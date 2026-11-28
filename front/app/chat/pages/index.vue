@@ -62,7 +62,7 @@
             <q-scroll-area ref="messageScrollArea" class="message-scroll" @scroll="onMessageScroll" @wheel.passive="beginConversationHistoryNavigation" @touchstart.passive="beginConversationHistoryNavigation"><div v-if="store.loadingOlderMessages" class="history-loader"><q-spinner color="primary" size="20px" /></div><MessageTimeline ref="messageTimeline" :room-id="store.selectedRoom.id" :messages="store.messages" :activity="store.activity" :live-round="store.liveRound" :pending-transcriptions="store.pendingVoiceTranscriptions" :deep-submissions="deepRoom?.submissions" :deep-events="deepEvents" @deep-stop="stopDeep" @deep-inspect="deep.openActivity" :agent-id="store.selectedRoom.agent_id" :agent-name="store.selectedRoom.agent_name" :loading="store.loadingSelectedRoom" :viewer-agent-id="store.viewerAgentId" :show-agent-avatars="!store.selectedRoom.source" :allow-reply="canWriteSelectedRoom" @controlled="store.refreshSelected" :can-insert-mcp-table="canInsertMcpTable" @insert-mcp-table="insertMcpTable" :can-read-documents="canReadDocuments" :can-edit-documents="canEditDocuments" @open-document="openConversationDocument" @open-repository="openRepository" @open-directory="openDirectory" @reply="message => replyingTo = message" @topic-changed="refreshMessageTopics" @history-navigation="beginConversationHistoryNavigation" @block-rendered="scrollRenderedConversationToBottom" @layout-changed="keepConversationAtBottom" @message-visible="markVisibleMessageRead" /></q-scroll-area>
             <ScrollToBottomButton :visible="showScrollToBottom" @click="scrollConversationToBottom" />
           </div>
-          <template v-if="canWriteSelectedRoom"><q-separator /><Composer :before-send="prepareMessage" :room-id="store.selectedRoom.id" :agent-id="store.selectedRoom.agent_id" :sending="store.sending" :commands="store.commands" :reply-to="replyingTo" :topic-id="selectedTopicId" :can-select-topic="canSelectTopic" :max-attachment-bytes="store.status?.max_attachment_bytes ?? 0" @send="sendMessage" @cancel-reply="replyingTo=null" @update:topic-id="selectedTopicId=$event" @error="reportError" /></template>
+          <template v-if="canWriteSelectedRoom"><q-separator /><Composer :before-send="prepareMessage" :room-id="store.selectedRoom.id" :agent-id="store.selectedRoom.agent_id" :sending="store.sending" :commands="store.commands" :deep-mode="deepRoom?.enabled" :reply-to="replyingTo" :topic-id="selectedTopicId" :can-select-topic="canSelectTopic" :max-attachment-bytes="store.status?.max_attachment_bytes ?? 0" @send="sendMessage" @cancel-reply="replyingTo=null" @update:topic-id="selectedTopicId=$event" @error="reportError" /></template>
         </template>
       </main>
           <div v-if="integratedWorkspace" class="document-resizer" :class="{ 'document-resizer--rows': effectiveDocumentLayout === 'rows' }"
@@ -749,15 +749,19 @@ async function prepareMessage(): Promise<boolean> {
   }
   return store.selectedRoom?.id === roomId
 }
-async function sendMessage(text:string,files:File[]|undefined,reasoningEffortOverride:ReasoningEffort|undefined,taskRequested:boolean,acknowledge:(accepted:boolean)=>void,resourceUris:string[],draft?:{revision:number;clientMessageId:string}){
+async function sendMessage(text:string,files:File[]|undefined,reasoningEffortOverride:ReasoningEffort|undefined,taskRequested:boolean,acknowledge:(accepted:boolean)=>void,resourceUris:string[],draft:{revision:number;clientMessageId:string}|undefined,expectedDeep:boolean){
   let accepted = false
   const roomId = store.selectedRoom?.id
   try {
     const documentId = integratedDocument.value?.id === displayedDocumentId.value
       ? displayedDocumentId.value : null
-    accepted = await store.send(text,files,replyingTo.value?.id ?? null,selectedTopicId.value,reasoningEffortOverride ?? null,taskRequested,documentId,locale.value,documentId ? documentPane.value?.captureFocus() ?? null : null, codeStore.active?.loaded && !codeStore.active.error ? selectedCodeId.value : null,resourceUris,draft)
+    accepted = await store.send(text,files,replyingTo.value?.id ?? null,selectedTopicId.value,reasoningEffortOverride ?? null,taskRequested,documentId,locale.value,documentId ? documentPane.value?.captureFocus() ?? null : null, codeStore.active?.loaded && !codeStore.active.error ? selectedCodeId.value : null,resourceUris,draft,null,canSelectTopic.value ? 'composer_with_topic' : 'composer',expectedDeep)
     if (accepted && store.selectedRoom?.id === roomId) { replyingTo.value=null;selectedTopicId.value=null;deep.scheduleRefresh() }
-  } catch(error) { reportError(error) }
+  } catch (error) {
+    if (deep.applyModeConflict(roomId, error)) {
+      if (store.selectedRoom?.id === roomId) $q.notify({ type: 'warning', message: t('chat.deep.modeChanged') })
+    } else reportError(error)
+  }
   finally { acknowledge(accepted) }
 }
 async function onMessageScroll(info:MessageScrollInfo){const atBottom=info.verticalSize-info.verticalContainerSize-info.verticalPosition<=conversationBottomThreshold;showScrollToBottom.value=historyScrollEnabled&&!atBottom;if(!historyScrollEnabled||restoringHistoryPosition)return;if(atBottom&&(info.verticalPosition>120||!store.hasOlderMessages))void store.loadRecentMessages().catch(()=>undefined);if(!historyNavigationRequested||info.verticalPosition>120||store.loadingOlderMessages||!store.hasOlderMessages)return;restoringHistoryPosition=true;const roomId=store.selectedRoom?.id;const previousSize=info.verticalSize;const previousPosition=info.verticalPosition;try{await store.loadOlderMessages();await nextTick();if(store.selectedRoom?.id!==roomId)return;const currentSize=messageScrollArea.value?.getScroll().verticalSize ?? previousSize;messageScrollArea.value?.setScrollPosition('vertical',previousPosition+currentSize-previousSize);await nextAnimationFrame();await nextAnimationFrame()}finally{restoringHistoryPosition=false}}

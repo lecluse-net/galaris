@@ -1,9 +1,7 @@
 """Pydantic shapes and SSE serialization for the Anthropic-compatible API.
 
-The request models are deliberately tolerant: Claude Code (and other Anthropic
-clients) sends fields we ignore (`anthropic_beta`, `thinking`, `resume`,
-`cache_control` blocks, …) and we must never reject a request for them. Unknown
-fields are dropped; content types accept both string and block forms.
+The request models accept string and block content. The translator projects
+known controls onto the selected provider's capabilities.
 
 The serialization helpers emit the exact Anthropic SSE grammar the CLI
 enforces: `event:`/`data:` pairs, `message_start` → block events →
@@ -57,6 +55,7 @@ class ContentBlock(BaseModel):
     content: Any = None
     is_error: bool = False
     source: SourceBlock | None = None
+    cache_control: Any = None
     # Tolerant catch-all for fields we do not model (server_tool_use, …).
     extra_fields: dict[str, Any] = {}
 
@@ -100,6 +99,9 @@ class MessageRequest(BaseModel):
     temperature: float | None = None
     top_p: float | None = None
     top_k: int | None = None
+    cache_control: Any = None
+    thinking: Any = None
+    output_config: Any = None
 
 
 class CountTokensRequest(BaseModel):
@@ -172,6 +174,7 @@ def message_delta_event(
     message_id: str,
     stop_reason: str | None,
     output_tokens: int,
+    input_usage: dict[str, int] | None = None,
 ) -> str:
     return sse_event("message_delta", {
         "type": "message_delta",
@@ -179,7 +182,7 @@ def message_delta_event(
             "stop_reason": stop_reason,
             "stop_sequence": None,
         },
-        "usage": {"output_tokens": output_tokens},
+        "usage": {**(input_usage or {}), "output_tokens": output_tokens},
     })
 
 
@@ -210,6 +213,7 @@ def message_response(
     stop_reason: str,
     input_tokens: int,
     output_tokens: int,
+    input_usage: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Anthropic-shaped non-streamed message result."""
     return {
@@ -224,6 +228,7 @@ def message_response(
             "input_tokens": input_tokens,
             "cache_creation_input_tokens": 0,
             "cache_read_input_tokens": 0,
+            **(input_usage or {}),
             "output_tokens": output_tokens,
         },
     }

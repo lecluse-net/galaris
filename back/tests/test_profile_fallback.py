@@ -88,7 +88,6 @@ def sse(delta, finish=None):
     pytest.param("internal", 422, id="pydantic-ineligible"),
     pytest.param("claude_embedded", 429, id="claude-eligible"),
     pytest.param("claude_embedded", 422, id="claude-ineligible"),
-    pytest.param("claude_embedded", "empty", id="claude-reasoning-only"),
 ])
 async def test_chat_preserves_call_origin_when_a_profile_can_fail_over(
     attachment_context, runtime, monkeypatch, tmp_path, driver, status,
@@ -132,7 +131,7 @@ async def test_chat_preserves_call_origin_when_a_profile_can_fail_over(
                                               "text": "Give a short greeting in French."})
         assert submitted.status_code == 201, submitted.text
         round_ = await claim_next_round("paired-profile-test")
-        assert round_ is not None and round_.lease_token is not None and round_.driver_code == driver
+        assert round_ is not None and round_.lease_token is not None and round_.driver_code == "internal"
         assert round_.room_id == context["room_id"]
         round_.response_only = True
         round_id, lease = round_.id, round_.lease_token
@@ -153,12 +152,10 @@ async def test_chat_preserves_call_origin_when_a_profile_can_fail_over(
     assert all(call.agent_id == agent.id and call.agent_run_id == round_id and call.task_id is None for call in calls)
     attempt = await db.scalar(select(ConversationRoundAttempt).where(ConversationRoundAttempt.round_id == round_id))
     assert attempt is not None
-    if driver == "claude_embedded":
-        assert {call.correlation_ref for call in calls} == {f"round:{round_id}:attempt:{attempt.id}"}
     assert calls[0].status == "error"
     if can_fail_over:
         assert record["status"] == "SUCCEEDED" and record["response_text"] == "Bonjour !"
-        assert record["execution_result"]["metadata"]["driver_code"] == driver
+        assert record["execution_result"]["metadata"]["driver_code"] == "internal"
         if status == "empty":
             assert calls[0].finish_reason == "stop" and calls[0].reasoning and not calls[0].response_text
             assert [call.upstream_request_id for call in calls] == provider_receipts

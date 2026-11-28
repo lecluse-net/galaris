@@ -7,8 +7,8 @@ import type { MessengerInteraction } from '../types'
 import type { McpTable } from '../mcpApps'
 import { isAxiosError } from 'axios'
 import type { CodeWorkspace } from '../code/types'
-import type { DeepEvent, DeepRoom } from '../types'
-import type { ActiveCall, ChatCommandCatalog, ChatIdentityMapping, ChatInboxSummary, ChatViewerAgent, ConversationActivityPage, ConversationActivityDetail, ConversationDocumentDetail, ConversationDocumentList, ConversationDocumentReference, ConversationDocumentUpdate, ConversationProcessList, ConversationTaskTree, DictationResult, FrequentEmojiList, MessagePage, MessageResourcePreview, MessageSpeechStatus, MessageTopicChangeScope, MessageTopicUpdateResult, MessengerMessage, MessengerRoom, MessengerStatus, Page, PushConfiguration, PushSubscriptionPayload, PushSubscriptionRead, ReasoningEffort, RecipientCatalog, VoiceCallStatus, WebRtcIceCandidate } from '../types'
+import type { ComposerTextFormat, DeepEvent, DeepRoom } from '../types'
+import type { ChatEditorContext, ActiveCall, ChatCommandCatalog, ChatIdentityMapping, ChatInboxSummary, ChatViewerAgent, ConversationActivityPage, ConversationActivityDetail, ConversationDocumentDetail, ConversationDocumentList, ConversationDocumentReference, ConversationDocumentUpdate, ConversationProcessList, ConversationTaskTree, DictationResult, FrequentEmojiList, MessagePage, MessageResourcePreview, MessageSpeechStatus, MessageTopicChangeScope, MessageTopicUpdateResult, MessengerMessage, MessengerRoom, MessengerStatus, Page, PushConfiguration, PushSubscriptionPayload, PushSubscriptionRead, ReasoningEffort, RecipientCatalog, VoiceCallStatus, WebRtcIceCandidate } from '../types'
 
 const base = '/chat'
 const previewReads = createSessionReadCache<MessageResourcePreview[]>({
@@ -32,6 +32,12 @@ export class DictationNotConfiguredError extends Error {
 function draftFileUnavailable(error: unknown): boolean {
   return isAxiosError<{ detail?: { code?: string } }>(error)
     && error.response?.status === 409 && error.response.data.detail?.code === 'draft_file_unavailable'
+}
+
+export function deepModeFromConflict(error: unknown): boolean | undefined {
+  if (!isAxiosError<{ detail?: { code?: string; deep_enabled?: boolean } }>(error) || error.response?.status !== 409) return
+  const detail = error.response.data?.detail
+  if (detail?.code === 'chat_mode_changed' && typeof detail.deep_enabled === 'boolean') return detail.deep_enabled
 }
 
 export const chatService = {
@@ -131,15 +137,15 @@ export const chatService = {
   async document(documentId: string, agentId: number): Promise<ConversationDocumentDetail> { return (await api.get<ConversationDocumentDetail>(`/memory/items/${documentId}`, { params: { agent_id: agentId } })).data },
   async updateDocument(documentId: string, agentId: number, data: ConversationDocumentUpdate): Promise<void> { await api.put(`/memory/items/${documentId}`, data, { headers: { 'X-Editorial-Profile-Version': '1' }, params: { actor_agent_id: agentId } }) },
   async processes(roomId: string, fromMessageId: string, page = 1, pageSize = 50, agentId: number | null = null): Promise<ConversationProcessList> { return (await api.get<ConversationProcessList>(`${base}/rooms/${roomId}/processes`, { params: { from_message_id: fromMessageId, page, page_size: pageSize, agent_id: agentId } })).data },
-  async send(roomId: string, text: string, replyToMessageId: string | null = null, topicId: string | null = null, clientMessageId: string = crypto.randomUUID(), reasoningEffortOverride: ReasoningEffort | null = null, taskRequested = false, displayedDocumentId: string | null = null, language = '', documentFocus: DocumentFocus | null = null, displayedRepositoryId: string | null = null, resourceUris: readonly string[] = [], draft?: DraftSend): Promise<MessengerMessage> {
+  async send(roomId: string, text: string, replyToMessageId: string | null = null, topicId: string | null = null, clientMessageId: string = crypto.randomUUID(), reasoningEffortOverride: ReasoningEffort | null = null, taskRequested = false, displayedDocumentId: string | null = null, language = '', documentFocus: DocumentFocus | null = null, displayedRepositoryId: string | null = null, resourceUris: readonly string[] = [], draft?: DraftSend, editor: ChatEditorContext | null = null, textFormat?: ComposerTextFormat, expectedDeep?: boolean): Promise<MessengerMessage> {
     const generation = sessionGeneration()
     try {
-      return (await api.post<MessengerMessage>(`${base}/rooms/${roomId}/messages`, { client_message_id: draft?.clientMessageId ?? clientMessageId, ...(draft ? { draft_revision: draft.revision, draft_file_keys: draft.fileKeys } : {}), text, language, ...(resourceUris.length ? { resource_uris: resourceUris } : {}), topic_id: topicId, reply_to_message_id: draft ? draft.replyToMessageId ?? replyToMessageId : replyToMessageId, reasoning_effort_override: reasoningEffortOverride, task_requested: taskRequested, ...(displayedRepositoryId ? { displayed_repository_id: displayedRepositoryId } : {}), ...(displayedDocumentId ? { displayed_document_id: displayedDocumentId, ...(documentFocus ? { document_focus: documentFocus } : {}) } : {}) })).data
+      return (await api.post<MessengerMessage>(`${base}/rooms/${roomId}/messages`, { client_message_id: draft?.clientMessageId ?? clientMessageId, ...(draft ? { draft_revision: draft.revision, draft_file_keys: draft.fileKeys } : {}), text, ...(textFormat ? { text_format: textFormat } : {}), ...(expectedDeep === undefined ? {} : { expected_deep: expectedDeep }), language, ...(resourceUris.length ? { resource_uris: resourceUris } : {}), topic_id: topicId, reply_to_message_id: draft ? draft.replyToMessageId ?? replyToMessageId : replyToMessageId, reasoning_effort_override: reasoningEffortOverride, task_requested: taskRequested, ...(displayedRepositoryId ? { displayed_repository_id: displayedRepositoryId } : {}), ...(displayedDocumentId ? { displayed_document_id: displayedDocumentId, ...(documentFocus ? { document_focus: documentFocus } : {}) } : {}), ...editor })).data
     } catch (error) {
       if (!draft?.fallbackFiles?.length || !draftFileUnavailable(error) || generation !== sessionGeneration()) throw error
       return chatService.upload(roomId, draft.fallbackFiles, text, replyToMessageId, topicId, clientMessageId,
         reasoningEffortOverride, taskRequested, displayedDocumentId, language, documentFocus, displayedRepositoryId,
-        resourceUris, { ...draft, fileKeys: [], fallbackFiles: undefined })
+        resourceUris, { ...draft, fileKeys: [], fallbackFiles: undefined }, editor, textFormat, expectedDeep)
     }
   },
   async transcribeDictation(roomId: string, audio: Blob, language: string): Promise<DictationResult> {
@@ -157,7 +163,7 @@ export const chatService = {
       throw error
     }
   },
-  async upload(roomId: string, files: readonly File[], text = '', replyToMessageId: string | null = null, topicId: string | null = null, clientMessageId: string = crypto.randomUUID(), reasoningEffortOverride: ReasoningEffort | null = null, taskRequested = false, displayedDocumentId: string | null = null, language = '', documentFocus: DocumentFocus | null = null, displayedRepositoryId: string | null = null, resourceUris: readonly string[] = [], draft?: DraftSend): Promise<MessengerMessage> {
+  async upload(roomId: string, files: readonly File[], text = '', replyToMessageId: string | null = null, topicId: string | null = null, clientMessageId: string = crypto.randomUUID(), reasoningEffortOverride: ReasoningEffort | null = null, taskRequested = false, displayedDocumentId: string | null = null, language = '', documentFocus: DocumentFocus | null = null, displayedRepositoryId: string | null = null, resourceUris: readonly string[] = [], draft?: DraftSend, editor: ChatEditorContext | null = null, textFormat?: ComposerTextFormat, expectedDeep?: boolean): Promise<MessengerMessage> {
     const generation = sessionGeneration()
     const form = new FormData()
     if (draft) { form.append('draft_revision', String(draft.revision)); for (const key of draft.fileKeys ?? []) form.append('draft_file_keys', key) }
@@ -165,20 +171,32 @@ export const chatService = {
     if (displayedRepositoryId) form.append('displayed_repository_id', displayedRepositoryId)
     for (const file of files) form.append('files', file)
     form.append('client_message_id', draft?.clientMessageId ?? clientMessageId)
-    form.append('language', language); form.append('text', text)
+    form.append('language', language)
+    if (expectedDeep !== undefined) form.append('expected_deep', String(expectedDeep))
+    if (textFormat) {
+      // Multipart serialization can normalize line breaks in string fields.
+      form.append('composer_text', JSON.stringify(text))
+      form.append('text_format', textFormat)
+    } else {
+      form.append('text', text)
+    }
     if (topicId) form.append('topic_id', topicId)
     const reply = draft?.replyToMessageId ?? replyToMessageId
     if (reply) form.append('reply_to_message_id', reply)
     if (reasoningEffortOverride) form.append('reasoning_effort_override', reasoningEffortOverride)
     if (taskRequested) form.append('task_requested', 'true')
     if (displayedDocumentId) { form.append('displayed_document_id', displayedDocumentId); if (documentFocus) form.append('document_focus', JSON.stringify(documentFocus)) }
+    if (editor) {
+      if ('document_editor' in editor) form.append('document_editor', 'true')
+      else form.append('process_editor_context', JSON.stringify(editor.process_editor_context))
+    }
     try {
       return (await api.post<MessengerMessage>(`${base}/rooms/${roomId}/attachments`, form)).data
     } catch (error) {
       if (!draft?.fallbackFiles?.length || !draftFileUnavailable(error) || generation !== sessionGeneration()) throw error
       return chatService.upload(roomId, draft.fallbackFiles, text, replyToMessageId, topicId, clientMessageId,
         reasoningEffortOverride, taskRequested, displayedDocumentId, language, documentFocus, displayedRepositoryId,
-        resourceUris, { ...draft, fileKeys: [], fallbackFiles: undefined })
+        resourceUris, { ...draft, fileKeys: [], fallbackFiles: undefined }, editor, textFormat, expectedDeep)
     }
   },
   async markRead(roomId: string, messageId: string | null = null): Promise<void> { await api.post(`${base}/rooms/${roomId}/read`, { message_id: messageId }) },

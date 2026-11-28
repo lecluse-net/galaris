@@ -1,12 +1,13 @@
 <template>
   <section class="document-conversation" :class="{ 'document-conversation--dark': $q.dark.isActive }" :aria-label="t('chat.documentPanel.title')">
-    <q-toolbar class="document-conversation-header">
-      <q-icon name="forum" color="primary" />
+    <q-toolbar :class="inDialog ? 'galaris-dialog-title' : 'document-conversation-header'">
+      <q-icon name="forum" :color="inDialog ? undefined : 'primary'" />
       <q-toolbar-title class="text-subtitle1">{{ t('chat.documentPanel.title') }}</q-toolbar-title>
+      <StatusBadge v-if="deepRoom?.enabled" role="status" tone="active" :label="t('chat.deep.mode')" />
       <q-btn v-if="canCreate" flat round dense icon="add" :aria-label="t('chat.newRoom')" :disable="openingCreate" @click="openCreate">
         <q-tooltip>{{ t('chat.newRoom') }}</q-tooltip>
       </q-btn>
-      <q-btn flat round dense icon="close" :aria-label="t('chat.documentPanel.hide')" @click="emit('close')" />
+      <q-btn v-close-popup="inDialog" flat round dense icon="close" :aria-label="t('chat.documentPanel.hide')" @click="emit('close')" />
     </q-toolbar>
     <q-banner v-if="error" dense role="alert">
       {{ error }}
@@ -14,6 +15,7 @@
     </q-banner>
     <q-linear-progress v-if="initializing || restoring" indeterminate />
     <template v-if="store.enabled">
+      <slot name="context" />
       <div class="document-conversation-filter q-pa-sm">
         <q-select :model-value="store.selectedRoom" :options="roomOptions" option-label="label" option-value="id"
           outlined dense use-input input-debounce="250" :label="t('chat.documentPanel.choose')"
@@ -43,6 +45,8 @@
         <q-scroll-area ref="scrollArea" class="document-conversation-messages" @scroll="onScroll">
           <MessageTimeline :room-id="store.selectedRoom.id" :messages="store.messages" :activity="store.activity"
             :live-round="store.liveRound" :pending-transcriptions="store.pendingVoiceTranscriptions"
+            :deep-submissions="deepRoom?.submissions" :deep-events="deepEvents"
+            @deep-stop="stopDeep" @deep-inspect="deep.openActivity"
             :agent-id="store.selectedRoom.agent_id" :agent-name="store.selectedRoom.agent_name"
             :loading="store.loadingSelectedRoom" :allow-reply="canSend" :can-read-documents="canReadDocuments"
             :can-edit-documents="false" @reply="replyingTo = $event" @controlled="refresh"
@@ -51,6 +55,7 @@
         </q-scroll-area>
         <q-separator />
         <Composer v-if="canSend" :room-id="store.selectedRoom.id" :agent-id="store.selectedRoom.agent_id" :sending="store.sending" :commands="store.commands"
+          :deep-mode="deepRoom?.enabled"
           :reply-to="replyingTo" :before-send="prepare" :max-attachment-bytes="store.status?.max_attachment_bytes ?? 0"
           @cancel-reply="replyingTo = null" @send="send" @error="reportError" />
         <div v-else class="q-pa-sm text-caption">{{ t('chat.readOnly') }}</div>
@@ -66,27 +71,39 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { isAxiosError } from 'axios'
-import type { QScrollArea } from 'quasar'
+import { useQuasar, type QScrollArea } from 'quasar'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { sessionGeneration } from '@/core/api'
 import { websocket } from '@/core/websocket'
-import { ListPagination, type DocumentFocus } from '@/core/util'
+import { ListPagination, StatusBadge, type DocumentFocus, type ProcessEditorContext } from '@/core/util'
 import { useChatState } from '../stores/chat'
 import { chatService } from '../services/chatService'
 import { useConversationVisibility } from '../useConversationVisibility'
+import { useDeepConversation } from '../useDeepConversation'
 import MessageTimeline from './MessageTimeline.vue'
 import Composer from './Composer.vue'
 import RoomCreateDialog from './RoomCreateDialog.vue'
 import InternalAgentAvatar from './InternalAgentAvatar.vue'
-import type { MessengerAgent, MessengerMessage, MessengerRoom, ReasoningEffort } from '../types'
+import type { ChatEditorContext, MessengerAgent, MessengerMessage, MessengerRoom, ReasoningEffort } from '../types'
 
-const { documentId = null, beforeSend, captureDocumentFocus, visible = true } = defineProps<{
-  documentId?: string | null; beforeSend: () => Promise<boolean>; captureDocumentFocus?: () => DocumentFocus | null; visible?: boolean
+const { documentId = null, beforeSend, captureDocumentFocus, captureProcessContext, visible = true, inDialog = false } = defineProps<{
+  documentId?: string | null
+  beforeSend?: () => Promise<boolean>
+  captureDocumentFocus?: () => DocumentFocus | null
+  captureProcessContext?: () => ProcessEditorContext
+  visible?: boolean
+  inDialog?: boolean
 }>()
 const emit = defineEmits<{ close: []; 'open-document': [id: string] }>()
 const { t, locale } = useI18n()
+const $q = useQuasar()
 const privilegeStore = usePrivilegeStore()
 const store = reactive(useChatState(() => documentId))
+const deep = useDeepConversation(() => {
+  const room = store.selectedRoom
+  return visible && room?.source === null && room.kind === 'direct' && store.viewerAgentId === null ? room.id : null
+})
+const { room: deepRoom, events: deepEvents } = deep
 const { markVisibleMessageRead: markVisibleRead } = useConversationVisibility({
   roomId: () => store.selectedRoom?.id ?? null,
   visible: () => visible,
@@ -112,6 +129,7 @@ let contextGeneration = 0, contextDocumentId: string | null = documentId, restor
 let preferenceWrites: Promise<void> = Promise.resolve()
 let following = true, preparedDocumentId: string | null = null
 let preparedDocumentFocus: DocumentFocus | null = null
+let preparedProcessContext: ProcessEditorContext | null = null
 let retryAction: () => Promise<unknown> = initialize
 
 function reportError(): void { if (!disposed) error.value = t('chat.error') }
@@ -230,6 +248,14 @@ async function loadRooms(search = roomSearch, page = roomsPage.value, pageSize =
 function changePage(page: number): void { void loadRooms(roomSearch, page) }
 function changePageSize(size: number): void { void loadRooms(roomSearch, 1, size) }
 function refresh(): void { void run(() => store.refreshSelected()) }
+async function stopDeep(submissionId: string): Promise<void> {
+  const roomId = store.selectedRoom?.id
+  if (!roomId) return
+  await run(async () => {
+    await chatService.stopDeep(roomId, submissionId)
+    if (store.selectedRoom?.id === roomId) deep.scheduleRefresh()
+  })
+}
 async function openCreate(): Promise<void> {
   if (!canCreate.value || openingCreate.value) return
   const id = documentId, generation = contextGeneration, session = sessionGeneration()
@@ -266,7 +292,9 @@ async function prepare(): Promise<boolean> {
   const room = store.selectedRoom?.id, id = documentId
   preparedDocumentId = null
   preparedDocumentFocus = null
-  if (!await beforeSend() || disposed || room !== store.selectedRoom?.id || id !== documentId) return false
+  preparedProcessContext = captureProcessContext?.() ?? null
+  if (beforeSend && !await beforeSend()) return false
+  if (disposed || room !== store.selectedRoom?.id || id !== documentId) return false
   if (room && id) {
     try { await chatService.room(room, null, id) }
     catch (failure) {
@@ -285,16 +313,28 @@ async function prepare(): Promise<boolean> {
   preparedDocumentFocus = id ? captureDocumentFocus?.() ?? null : null
   return true
 }
-async function send(text: string, files: File[] | undefined, effort: ReasoningEffort | undefined, taskRequested: boolean, acknowledge: (accepted: boolean) => void, resourceUris: string[], draft?: { revision: number; clientMessageId: string }): Promise<void> {
+async function send(text: string, files: File[] | undefined, effort: ReasoningEffort | undefined, taskRequested: boolean, acknowledge: (accepted: boolean) => void, resourceUris: string[], draft: { revision: number; clientMessageId: string } | undefined, expectedDeep: boolean): Promise<void> {
   let accepted = false
   const roomId = store.selectedRoom?.id
   error.value = ''
   try {
+    if (disposed) return
+    const id = documentId === preparedDocumentId ? preparedDocumentId : null
+    const editor: ChatEditorContext | null = id ? { document_editor: true }
+      : preparedProcessContext ? { process_editor_context: preparedProcessContext } : null
     accepted = await store.send(text, files, replyingTo.value?.id ?? null, null, effort ?? null, taskRequested,
-      documentId === preparedDocumentId ? preparedDocumentId : null, locale.value,
-      documentId === preparedDocumentId ? preparedDocumentFocus : null, null, resourceUris, draft)
-    if (accepted && store.selectedRoom?.id === roomId) { replyingTo.value = null; following = true; followBottom() }
-  } catch { reportError() }
+      id, locale.value, id ? preparedDocumentFocus : null, null, resourceUris, draft, editor, 'composer', expectedDeep)
+    if (accepted && store.selectedRoom?.id === roomId) {
+      replyingTo.value = null
+      following = true
+      followBottom()
+      deep.scheduleRefresh()
+    }
+  } catch (failure) {
+    if (deep.applyModeConflict(roomId, failure)) {
+      if (!disposed && visible && store.selectedRoom?.id === roomId) $q.notify({ type: 'warning', message: t('chat.deep.modeChanged') })
+    } else reportError()
+  }
   finally { acknowledge(accepted) }
 }
 function followBottom(): void {

@@ -68,7 +68,7 @@ CLAUDE_EMBEDDED_HARNESS = AgentDriverSpec(
     supports_cancellation=True,
     checkpoint_policy_path="app.harness.claude_checkpoint:create_policy",
     execution_capabilities=frozenset({
-        "streaming", "checkpoints", "semantic_events", "structured_tool_events", "normalized_usage", "taskless_runs",
+        "streaming", "checkpoints", "semantic_events", "structured_tool_events", "normalized_usage",
     }),
 )
 

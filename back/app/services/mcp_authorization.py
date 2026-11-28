@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any, TYPE_CHECKING
 from uuid import UUID, uuid4
 
@@ -58,7 +59,9 @@ async def bind_native_action(ctx: McpToolContext, definition: McpToolDefinition,
         raise ToolCallRejectedError("The exact Service connection for this action must be resolved before authorization")
     connection, tool = candidates[0]
     if ctx.conversation_only and (definition.conversation_policy == "forbidden"
-            or definition.name not in conversation_tool_names(tool, source="native")):
+            or definition.name not in conversation_tool_names(
+                tool, source="native", editor_tool_surface=ctx.editor_tool_surface,
+            )):
         raise ToolCallRejectedError("This tool is not enabled for conversations on the selected Service")
     _, params = await connections.get_params_as_dict(connection.id)
     preflight: dict[str, Any] = {}
@@ -95,5 +98,11 @@ async def bind_native_action(ctx: McpToolContext, definition: McpToolDefinition,
     return action
 
 
-async def authorize_native_call(ctx: McpToolContext, definition: McpToolDefinition, arguments: dict[str, Any]) -> UUID | None:
-    return await claim_action(await bind_native_action(ctx, definition, arguments))
+async def authorize_native_call(ctx: McpToolContext, definition: McpToolDefinition, arguments: dict[str, Any],
+                                *, on_dispatch: Callable[[], Awaitable[None]] | None = None) -> UUID | None:
+    execution = current_tool_execution()
+    if execution is not None and execution.reconciliation_read:
+        if definition.name != "file_info" or definition.effect_policy != "read":
+            raise ToolCallRejectedError("Reconciliation requires a read-only file_info call")
+        return await claim_action(await bind_native_action(ctx, definition, arguments), enabled_only=True)
+    return await claim_action(await bind_native_action(ctx, definition, arguments), on_dispatch=on_dispatch)

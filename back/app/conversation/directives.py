@@ -28,6 +28,17 @@ _DIRECTIVE_RE = re.compile(
     r"(?<!\w)@(?P<tag>task|exec|plan|standard|high|effort|approve)\b",
     re.IGNORECASE,
 )
+_TOPIC_DIRECTIVE_RE = re.compile(r"(?<!\w)@topic(?!\w)[ \t]*", re.IGNORECASE)
+
+
+def standard_composer_text(value: str, *, strip_topic: bool, has_attachments: bool) -> str:
+    """Apply the standard Chat composer rules to a message already routed to standard Chat."""
+    text = value.strip()
+    if not strip_topic:
+        return text
+    normalized = _TOPIC_DIRECTIVE_RE.sub("", text).strip()
+    # A standalone @topic still carries a message when there are no attachments.
+    return normalized if normalized or has_attachments else text
 
 
 @dataclass(frozen=True)

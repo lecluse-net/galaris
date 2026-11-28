@@ -10,12 +10,12 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from loguru import logger
-from sqlalchemy import ColumnElement, and_, or_, select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.conversation import (
-    LEASE_SECONDS, VOICE_LEASE_PREFIX, ConversationLeaseLostError, ConversationRound, ConversationRoundMessage,
-    open_round_attempt, release_round_attempt, renew_round_lease,
+    LEASE_SECONDS, ConversationLeaseLostError, ConversationRound, ConversationRoundMessage,
+    release_round_attempt, renew_round_lease,
 )
 from core import websocket
 from core.database import get_db
@@ -573,12 +573,10 @@ async def start_turn(
 
     _, owner_agent, _ = await message_context(session)
     driver_code = await conversation_driver_for_agent(owner_agent)
-    previous_status: ColumnElement[bool] = ConversationRound.status == "WAITING_APPROVAL"
-    if driver_code == "claude_embedded":
-        previous_status = or_(previous_status, and_(
-            ConversationRound.driver_code == "claude_embedded",
-            ConversationRound.status.in_(("RUNNING", "CLAIMED", "FROZEN")),
-        ))
+    previous_status = or_(ConversationRound.status == "WAITING_APPROVAL", and_(
+        ConversationRound.driver_code == "claude_embedded",
+        ConversationRound.status.in_(("RUNNING", "CLAIMED", "FROZEN")),
+    ))
     waiting = list(
         (
             await db.scalars(
@@ -622,8 +620,6 @@ async def start_turn(
     session.next_sequence += 1
     db.add(round_)
     await db.flush()
-    if driver_code == "claude_embedded":
-        open_round_attempt(round_, f"{VOICE_LEASE_PREFIX}{session.id}")
     if source is not None:
         source.resolved_by_round_id = round_.id
 

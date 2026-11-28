@@ -8,7 +8,7 @@ from copy import deepcopy
 from datetime import datetime
 import hashlib
 import json
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select, update, inspect
@@ -23,7 +23,11 @@ from .contracts import DataActor, DatasetAccess, DatasetConflictError, DatasetNo
 from .models import Dataset, DatasetRevision, DatasetWriteBudget
 from .library import LibraryFilters
 from ..contracts import DatasetCreationContentError
+from ..creation_keys import lock_creation_key
 from ..effective_sharing import project_document_access
+
+if TYPE_CHECKING:
+    from app.task.facade import TaskFileLink
 
 MAX_BYTES = 2_000_000
 MAX_WRITES = 30
@@ -86,7 +90,8 @@ def _description(dataset: Dataset, permissions: DatasetAccess, *, content: bool,
 
 async def create(actor: DataActor, *, title: str, content: str = "[]", owner_agent_id: int | None = None,
                  creation_key: str | None = None, metadata: dict[str, Any] | None = None,
-                 identity: UUID | None = None, keywords: list[str] | None = None) -> Dataset:
+                 identity: UUID | None = None, keywords: list[str] | None = None,
+                 task_file_link: TaskFileLink | None = None) -> Dataset:
     try:
         parse_json(content)
     except ValueError as exc:
@@ -102,7 +107,7 @@ async def create(actor: DataActor, *, title: str, content: str = "[]", owner_age
     requested = fingerprint({"title": title.strip(), "content": content, "owner_agent": owner_agent_id,
         "owner_user": owner_user_id, "metadata": metadata or {}, **({"keywords": keywords} if keywords is not None else {})})
     if creation_key:
-        await get_db().execute(select(func.pg_advisory_xact_lock(int.from_bytes(hashlib.sha256(creation_key.encode()).digest()[:8], "big", signed=True))))
+        await lock_creation_key(creation_key)
         existing = await get_db().scalar(select(Dataset).where(Dataset.creation_key == creation_key).with_for_update())
         if existing is not None:
             if existing.creation_fingerprint != requested:
@@ -121,10 +126,12 @@ async def create(actor: DataActor, *, title: str, content: str = "[]", owner_age
     await get_db().flush()
     from .resource_summaries import refresh_pending
     refresh_pending(dataset)
-    get_db().add(DatasetRevision(dataset_id=dataset.id, revision=1, content=content, **actor_keys(actor)))
+    get_db().add(DatasetRevision(dataset_id=dataset.id, revision=1, title=dataset.title, content=content, **actor_keys(actor)))
     await project_document_access(get_db(), (dataset.share_id,))
     from .projection import changed
     await changed(dataset)
+    if task_file_link is not None:
+        await task_file_link.stage()
     return dataset
 
 

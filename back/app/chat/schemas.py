@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
 
 from app.agent.contracts import ReasoningEffort
 from app.conversation import ConversationControlAction
-from app.messenger.contracts import DocumentFocus
+from app.messenger.contracts import ComposerTextFormat, DocumentFocus, ProcessEditorContext
 from app.messenger import (
     ChatViewerAgent,
     NativeMessengerAgent,
@@ -109,6 +109,8 @@ class MessageCreate(BaseModel):
     draft_revision: int | None = Field(default=None, ge=0)
     draft_file_keys: list[UUID] | None = Field(default=None, max_length=20)
     text: str = Field(default="", max_length=100_000)
+    text_format: ComposerTextFormat | None = None
+    expected_deep: bool | None = None
     resource_uris: list[str] = Field(default_factory=list[str], max_length=20)
     language: str = Field(default="", max_length=10)
     topic_id: UUID | None = None
@@ -118,6 +120,8 @@ class MessageCreate(BaseModel):
     displayed_document_id: UUID | None = None
     displayed_repository_id: UUID | None = None
     document_focus: DocumentFocus | None = None
+    process_editor_context: ProcessEditorContext | None = None
+    document_editor: bool = False
 
     @model_validator(mode="after")
     def require_content(self) -> MessageCreate:

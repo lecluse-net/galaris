@@ -51,18 +51,26 @@ async def _agent_id(db: AsyncSession) -> int:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("effect_started", [True, False])
 async def test_expired_direct_voice_round_is_retired_without_claiming_text_work(db, monkeypatch, effect_started):
+    from app.conversation import VOICE_LEASE_PREFIX
     from app.conversation.service import claim_next_round
 
     agent_id = await _agent_id(db)
-    agent = await db.get(Agent, agent_id)
-    agent.agent_driver = "claude_embedded"
     session = await _start_test_session(db, monkeypatch, agent_id=agent_id, room_id="synthetic-lease-room")
     turn = await conversation_service.start_turn(
         session_id=session.id, transcript="Synthetic first objective", run_id=uuid4(),
     )
-    assert turn.lease_token is not None
+    assert turn.driver_code == "internal" and turn.lease_token is None
+    # Recreate the persisted shape of a direct Claude voice round predating standard routing.
+    turn.driver_code = "claude_embedded"
+    turn.lease_token = uuid4()
+    turn.lease_owner = f"{VOICE_LEASE_PREFIX}{session.id}"
     turn.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    turn.attempt_count = 1
     turn.effect_started = effect_started
+    db.add(ConversationRoundAttempt(
+        round_id=turn.id, attempt_number=turn.attempt_count,
+        worker_id=turn.lease_owner, lease_token=turn.lease_token,
+    ))
     await db.commit()
     assert await claim_next_round("text-worker") is None
     await db.refresh(turn)

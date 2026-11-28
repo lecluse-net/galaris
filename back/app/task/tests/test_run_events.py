@@ -1,3 +1,4 @@
+import asyncio
 from uuid import uuid4
 import json
 
@@ -40,11 +41,14 @@ async def test_live_run_projection_is_room_scoped_and_bounded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     emitted: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    delivered = asyncio.Event()
 
     async def emit(*args: object, **kwargs: object) -> None:
         emitted.append((args, kwargs))
+        delivered.set()
 
     monkeypatch.setattr(run_events.websocket, "emit", emit)
+    monkeypatch.setattr(run_events.websocket, "has_event_interest", lambda *_args, **_kwargs: True)
     task_id = uuid4()
     await run_events.publish_task_run(
         AgentLiveEvent(
@@ -63,14 +67,18 @@ async def test_live_run_projection_is_room_scoped_and_bounded(
         )
     )
 
+    await asyncio.wait_for(delivered.wait(), timeout=2)
     args, kwargs = emitted[0]
     assert args[:2] == ("agent_run", "event")
     assert str(kwargs["room"]) == f"TaskRunRoom:{task_id}"
     data = args[2]
     assert isinstance(data, dict)
-    message = data["message"]
+    snapshot = data["snapshot"]
+    assert snapshot["sequence"] == 2
+    assert "message" not in data
+    message, = snapshot["result"]["messages"]
     assert isinstance(message, dict)
-    assert len(message["content"]) == 8_000
+    assert len(message["content"]) == 4_000
     assert message["stream_id"] == "codex:reasoning:r1:0"
     assert message["tool_arguments"] == {"query": "synthetic query", "secret": "[REDACTED]"}
     assert message["tool_result"] == {"count": 2, "nested": {"token": "[REDACTED]"}}
@@ -81,11 +89,14 @@ async def test_terminal_projection_keeps_authoritative_bounded_tool_messages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     emitted: list[object] = []
+    delivered = asyncio.Event()
 
     async def emit(*args: object, **kwargs: object) -> None:
         emitted.append(args[2])
+        delivered.set()
 
     monkeypatch.setattr(run_events.websocket, "emit", emit)
+    monkeypatch.setattr(run_events.websocket, "has_event_interest", lambda *_args, **_kwargs: True)
     result = ExecutionResult(
         prompt="Test",
         system_prompt="Private system instructions",
@@ -105,14 +116,18 @@ async def test_terminal_projection_keeps_authoritative_bounded_tool_messages(
         task_id=uuid4(), run_id=uuid4(), sequence=3, kind="result", result=result,
     ))
 
+    await asyncio.wait_for(delivered.wait(), timeout=2)
     data = emitted[0]
     assert isinstance(data, dict)
-    assert data["result"]["prompt"] == ""
-    assert data["result"]["system_prompt"] == ""
-    messages = data["result"]["messages"]
+    snapshot = data["snapshot"]
+    assert snapshot["sequence"] == 3
+    assert "result" not in data
+    assert snapshot["result"]["prompt"] == ""
+    assert snapshot["result"]["system_prompt"] == ""
+    messages = snapshot["result"]["messages"]
     assert len(messages) == 2
     assert messages[0]["tool_call_external_id"] == "call-1"
-    assert len(messages[0]["content"]) == 8_000
+    assert len(messages[0]["content"]) == 4_000
     assert messages[1]["tool_name"] == "file_info"
     assert messages[0]["tool_arguments"] == {"prompt": "Synthetic image", "secret": "[REDACTED]"}
     assert messages[0]["tool_result"] == {"uri": "synthetic://image", "secret": "[REDACTED]"}

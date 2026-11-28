@@ -20,6 +20,8 @@ default: dict[str, object] = {
         "task_directive_conflicting_route": "Choose exactly one of @exec or @plan for this Task.",
         "task_directive_conflicting_effort": "Choose either @standard or @high, and do not combine @standard with @plan.",
         "task_stopped": "Stopped. The current Task will not continue.",
+        "claude_approval_completed_at_limit": "The approved action completed. The model request limit has been reached.",
+        "claude_approval_rejected_at_limit": "The action was not executed. The model request limit has been reached.",
         "failure_notification": {
             "message": (
                 "Sorry, I could not finish processing this message.\n\n"

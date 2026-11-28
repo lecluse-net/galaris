@@ -481,7 +481,7 @@ leases non expirés. Le harnais interne transporte explicitement `task_id` et `a
 Le service LLM redérive le round et le Process depuis la Tâche.
 Voir [0304](../../../../project/decisions/0304-runtime-llm-call-attribution.md).
 Le contrôleur conversationnel embarqué conserve le `conversation_round_id` pour ses appels
-sans tâche. Pour Claude Agent SDK, le jeton de la tentative lie le round, l'agent, le modèle
+sans tâche. Pour un round historique Claude, le jeton de la tentative lie le round, l'agent, le modèle
 et l'exécution à la passerelle locale. Celle-ci contrôle la tentative avant l'envoi au fournisseur.
 Le pipeline vocal transcription et synthèse utilise la même règle d’admission que Chat.
 Voir [0327](../../../../project/decisions/0327-embedded-conversation-inference-origin.md). La configuration
@@ -767,11 +767,12 @@ Le checkpoint interne version 5 journalise chaque appel avant son exécution, pu
 et conserve les appels en attente d'autorisation avec leurs identités d'origine.
 Les outils inconnus sont considérés non idempotents et exclusifs. Les annotations MCP standard
 `readOnlyHint` et `idempotentHint` d'un serveur externe complètent la politique des outils natifs,
-sans jamais rendre rejouable un outil marqué destructif. Seuls les outils dont le contrat
-atteste explicitement une lecture ou une opération idempotente peuvent être
-réessayés après interruption ; seuls ceux marqués `safe` peuvent partager une fenêtre de concurrence
-bornée. Un appel non idempotent resté `started` devient `outcome_unknown` et exige une résolution
-visible plutôt qu'un rejeu automatique.
+sans jamais rendre rejouable un outil marqué destructif. Une lecture ou une opération
+idempotente peut être réessayée après interruption. Seuls les outils marqués `safe` peuvent
+partager une fenêtre de concurrence bornée. Après remplacement du bail, le harnais reprend
+l’appel MCP suivi dont l’envoi n’a pas été admis avant toute nouvelle requête au modèle.
+Un appel non idempotent pris
+en charge sans reçu exige une réconciliation.
 Le helper console v2 peut fournir cette résolution par un reçu distant lié à l’UUID enregistré
 avant lancement. Une tentative de réconciliation reste bornée et conserve la même cible SSH.
 Les retries manuels préservent le journal, et une tentative remplacée ou expirée ne peut plus
@@ -779,7 +780,7 @@ Les retries manuels préservent le journal, et une tentative remplacée ou expir
 Voir [ADR 0093](../../../../project/decisions/0093-tool-outcome-evidence-and-console-recovery.md).
 Une ancienne classification conservatrice peut être réparée à la reprise lorsque le contrat natif
 courant déclare désormais explicitement le même outil `read` ou `idempotent`; l'appel interrompu
-est alors fermé comme retryable. Un outil encore inconnu ou non idempotent reste bloqué.
+est alors fermé comme retryable. Un effet inconnu ou non idempotent sans preuve reste bloqué.
 
 La barrière d'exécution laisse plusieurs lecteurs sûrs progresser ensemble, mais donne la priorité
 à un writer en attente et restitue les résultats au modèle dans l'ordre d'invocation. Cette
@@ -788,11 +789,10 @@ pas une inférence depuis son nom.
 
 Une tâche Claude conserve le plafond d’outils fixé à l’admission de son run. Chaque appel
 admis en exécution réserve un emplacement dans le checkpoint, y compris une lecture. La
-reprise hérite du compteur et du plafond. Un accord humain poursuit l’appel déjà réservé.
-Pour Chat et la voix avec Claude, ces valeurs sont conservées sur la tentative du round.
-Deep les conserve sur la soumission, y compris quand celle-ci change de bail. Chaque nouvel
-appel réserve sa place sous le verrou du propriétaire. Le round ou la soumission suivante
-prend le réglage courant.
+reprise hérite du compteur et du plafond. La reprise de l’appel original et la continuation
+après accord humain utilisent la réservation initiale.
+Les admissions conversationnelles historiques de Claude conservent ces valeurs sur la tentative
+du round ou sur la soumission Deep.
 
 Avant chaque requête modèle, l'historique est compacté selon la fenêtre de contexte résolue. Les
 paires appel/retour d'outil restent des unités atomiques et les éléments les plus récents sont
@@ -966,8 +966,9 @@ Voir [ADR 0062](../../../../project/decisions/0062-identified-message-streams.md
 
 Un message humain Messenger est relié directement à un round de sa `Room` par `app.conversation`.
 Son scheduler réclame le round seul et utilise le niveau texte `low` du profil effectif de
-l’agent. L’admission fixe le moteur du round. Les agents affectés à Claude Agent utilisent
-le SDK Claude. Les autres affectations utilisent Pydantic AI pour ces rounds. Le relais MCP contrôle
+l’agent. Les nouveaux rounds utilisent Pydantic AI. Le harnais sélectionné exécute les tâches.
+Les anciens tours sans checkpoint ni effet passent aussi sur Pydantic AI. Un tour avec des
+effets ou un checkpoint est clos en conservant ses données. Le relais MCP contrôle
 l’identifiant de l’appel, la tentative active et les droits du Service avant de transmettre une
 lecture ou une action affichée dans le catalogue conversationnel. Un tour inventé dans la
 réponse du modèle invalide ses appels d’outils et est retiré de l’historique renvoyé au fournisseur.
@@ -998,13 +999,16 @@ Chaque ouverture ou lecture vérifie les droits courants. À la reprise d’une 
 Galaris conserve l’appariement des appels dans le transcript et remplace le contenu des anciens
 résultats de compétence pour que le moteur puisse consulter le catalogue courant.
 
-Une tâche Claude peut suspendre son exécution en attendant une autorisation de Service. Le
-checkpoint associe la session SDK chiffrée et l’appel d’outil à cette exécution. À la reprise,
-une décision encore en attente ne produit aucun appel modèle. La tentative qui reprend un accord
-revalide le bail et les droits courants, transmet l’opération d’origine au Service, puis poursuit
-la session SDK avec le reçu. Les nouveaux appels modèle appartiennent à la tentative de reprise.
+Une demande d’autorisation Claude bloque la prochaine inférence dès que l’attente est durable.
+Le checkpoint associe l’appel d’outil à l’exécution et peut conserver la session SDK chiffrée.
+La tentative qui reprend un accord revalide le bail et les droits courants, transmet l’opération
+d’origine au Service, puis continue avec le reçu. Si la session SDK est indisponible, elle
+reconstruit le contexte avec le message d’origine et les reçus antérieurs. Les pièces jointes
+sont préparées si la reprise appelle de nouveau le modèle. Si un effet a été confirmé avant
+l’échec de la réponse, le résultat conserve le motif d’échec et signale l’effet confirmé.
+Les nouveaux appels modèle appartiennent à la tentative de reprise.
 
-Dans Chat, le même journal est stocké dans le checkpoint chiffré du round. Un nouveau message peut
+Dans Chat ordinaire, Pydantic AI stocke son journal dans le checkpoint chiffré du round. Un nouveau message peut
 invalider son autorisation encore en attente. Une action déjà en cours se termine avant l’arrêt du
 tour précédent. Les messages et les appels modèle gardent leur rattachement à leur round d’origine.
 
@@ -1258,10 +1262,8 @@ autorise la parole et les consultations bornées. Toute autre action doit lancer
 Process affecté via `process_start_conversation`, ou une tâche autosuffisante via
 `task_run`; le runtime conversationnel ne réalise jamais cette action directement.
 
-Le pipeline vocal sélectionne son harnais à l’ouverture de chaque round, selon la même règle
-que Chat. Avec Claude embarqué, le transport vocal possède un bail sur la tentative. Chaque
-appel du SDK est journalisé en `conversation.audio` avec le round, sa tentative et le demandeur.
-Une interruption ou une clôture retire l’autorité de la tentative précédente.
+Le pipeline vocal utilise Pydantic AI à chaque nouveau round. Les appels sont journalisés
+en `conversation.audio` avec leur round et le demandeur.
 
 Le mode vocal `realtime` ne découpe pas l’audio en exécutions textuelles. `app.agent` compose une
 fois l’identité, le prompt commun et les providers de contexte dans un
@@ -1291,22 +1293,54 @@ ouvre une session audio → audio ; aucun faux transcript n'est créé. Les deux
 conservent le même contexte, la même politique conversationnelle, une surface d’outils bornée aux
 conversations et la même persistance de session vocale.
 
-Pour les nouveaux appels routés vers Claude Agent embarqué, Galaris utilise le pipeline
-STT → Claude → TTS. Une voix OpenAI compatible conserve son compte et son identifiant de voix
-pour l’API Speech. Le modèle **Transcription** du profil reçoit l’audio. Le bridge OpenAI peut
-ouvrir une session WebSocket dédiée à la transcription et Galaris décide quand valider la parole.
-Le bail et la filiation des appels Claude restent attachés au round conversationnel.
-
 ### Mode Deep
 
-Le mode `@deep` utilise le harnais affecté à l’agent. Avec Claude embarqué, chaque soumission
-possède un bail et un modèle admis. Les appels Claude portent la finalité `conversation.deep`
-et les références `deep_session_id` et `deep_submission_id`. Claude reprend l’historique SDK
-chiffré de cette session lors de la soumission suivante. Les autres salles ont leur propre historique.
+Le mode `@deep` transmet directement au harnais affecté à l’agent le texte saisi ou
+issu de la dictée, en retirant uniquement le préfixe `@deep` lorsqu’il ouvre le mode.
+Le navigateur envoie la saisie brute et le mode qu’il affichait lors de l’envoi.
+Dans la transaction du journal, le serveur vérifie ce mode sous le verrou du salon.
+En cas d’écart, il retourne le mode actuel et annule l’inscription du message.
+Une demande préfixée par `@deep` choisit explicitement le harnais. Une commande `@deep`
+envoyée seule passe par la vérification du mode et bascule à partir de l’état confirmé.
+Le journal fige le choix lors de l’acceptation. Une nouvelle tentative avec le même
+identifiant reprend cet envoi même après une bascule. Sous le verrou du salon, une
+commande de mode plus récente déjà appliquée garde la priorité sur une commande reprise.
+Une demande directe reprise reste adressée au harnais sélectionné.
+La normalisation du texte du Chat standard intervient après ce choix.
+En Deep, une courte échéance de publication vide les fragments en attente même si le
+harnais fait une pause. Après un changement de harnais,
+les soumissions Claude déjà admises conservent leur cible jusqu’à la fin du traitement,
+y compris lorsqu’elles attendent une autorisation. Le prochain message admis après leur
+clôture ouvre une session avec le nouveau harnais.
+
+Une soumission en cours qui reste 15 minutes sans progression passe en échec. Deep
+renouvelle le bail et accepte l’arrêt pendant l’attente d’une place Claude. Le délai
+d’inactivité repart à l’obtention de la place. Si un outil gouverné est encore en cours
+lors d’une demande d’arrêt, il dispose de 15 secondes
+pour rendre son résultat. Au-delà, Deep clôt la soumission avec un résultat d’effet
+incertain et révoque le bail. Il conserve l’activité partielle, honore une réponse
+déjà enregistrée et permet au message suivant de démarrer. Deep ne rejoue pas l’effet.
+
+La publication finale et la commande Arrêter s’arbitrent sous le verrou de la
+soumission, dans la transaction du journal Messenger. Un arrêt validé en premier
+annule la publication. Une réponse déjà inscrite reste attachée au tour.
+Après un crash, le rapprochement libère la réservation fournisseur à l’expiration
+de son bail. Si l’appel d’une soumission terminale est encore ouvert à ce moment,
+il le clôt en conservant la trace et l’usage déjà enregistrés.
+
+Si le worker est interrompu après l’enregistrement de la réponse dans Messenger,
+Deep rattache ce message à sa soumission et clôt le tour. Les harnais à session native
+reprennent leur contexte depuis leur propre historique. Si cet historique est indisponible,
+ils ouvrent une nouvelle session avec le texte courant. Les échanges antérieurs restent lisibles dans Chat.
 
 Une autorisation d’outil concerne une soumission précise. Deep libère son bail pendant l’attente
 et garde les soumissions suivantes dans l’ordre. Après la décision, Deep restaure le checkpoint
-chiffré sous un nouveau bail. Un arrêt pendant l’attente annule l’autorisation et débloque la file.
+chiffré sous un nouveau bail. Si le worker est interrompu après avoir enregistré l’attente,
+Deep récupère celle-ci depuis le checkpoint. Un arrêt pendant l’attente annule l’autorisation
+et débloque la file.
+
+Pour un ancien tour Chat ordinaire avec un checkpoint ou un effet, l’expiration du bail
+clôt le tour en conservant ses traces. Le tour suivant travaille sur ses propres messages.
 
 ## Matrice d’exécution
 

@@ -7,6 +7,7 @@ maps connection/tool data to the correct bridge without coupling this facade to 
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Collection, Dict, List, Mapping, Optional, Protocol, Type, Union, cast
 from uuid import UUID
@@ -28,6 +29,7 @@ from app.messenger.models import (
     MessengerUser,
 )
 from .contact_access import require_internal_peer_contact as require_internal_peer_contact
+from .contracts import InternalReplyRejected
 
 
 # Bridge registry: kind to factory and specification.
@@ -325,6 +327,7 @@ class MessengerFacade:
         user_id: str | None = None,
         publish_event: bool = True,
         journal_metadata: dict[str, Any] | None = None,
+        commit_guard: Callable[[], Awaitable[bool]] | None = None,
     ) -> Message:
         from app.messenger import journal
         from app.messenger.events import message_sent
@@ -353,6 +356,7 @@ class MessengerFacade:
                 connection_id=self._connection_id,
                 platform=canonical.platform,
                 metadata=journal_metadata,
+                commit_guard=commit_guard,
             )
             stored = await journal.stored_message(
                 connection_id=self._connection_id,
@@ -364,6 +368,8 @@ class MessengerFacade:
             if publish_event:
                 await message_sent.send_async(stored)
             return stored
+        except InternalReplyRejected:
+            raise
         except Exception as exc:
             logger.exception(
                 "Could not journal outbound message connection={} message={}",
@@ -579,10 +585,13 @@ class MessengerFacade:
         publish_event: bool = True,
         journal_metadata: dict[str, Any] | None = None,
         release_dispatch_transaction: bool = False,
+        commit_guard: Callable[[], Awaitable[bool]] | None = None,
     ) -> Message:
-        """Release SQL connections between send stages only for a worker that owns its transaction."""
+        """Send a reply, with an optional journal commit guard for local Chat."""
         from core.database import get_db
 
+        if commit_guard is not None and self.kind != "internal":
+            raise ValueError("A journal commit guard requires the internal Messenger.")
         external_room_id = await self._authorized_external_room_id(room_id)
         if release_dispatch_transaction:
             await get_db().commit()
@@ -596,6 +605,7 @@ class MessengerFacade:
             room_id=external_room_id,
             publish_event=publish_event,
             journal_metadata=journal_metadata,
+            commit_guard=commit_guard,
         )
 
     async def send_to_user(

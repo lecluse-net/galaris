@@ -1,12 +1,12 @@
 from types import SimpleNamespace
 import asyncio
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.contracts import TaskMessage
@@ -1068,6 +1068,62 @@ async def test_preempt_running_agent_tasks_requeues_exec(
     assert running.status == TaskStatus.DISPATCH
     db.commit.assert_awaited_once()
     assert emit.await_args.args[2]["id"] == str(running.id)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_preemption_signals_the_same_claim_only_once(committed_database, monkeypatch):
+    from app.agent.models import Agent, Title
+    from app.task import scheduler
+    from core.database import get_db_session
+    from core.user.models import User
+
+    async with get_db_session() as db:
+        owner = User(email=f"preemption-{uuid4()}@example.test", hashed_password="synthetic")
+        title = Title(label="Synthetic preemption", gender="X")
+        db.add_all([owner, title])
+        await db.flush()
+        agent = Agent(code=f"preemption-{uuid4()}", first_name="Synthetic", last_name="Preemption",
+                      user_id=owner.id, title_id=title.id)
+        db.add(agent)
+        await db.flush()
+        running = _task(agent_id=agent.id, status=TaskStatus.EXEC, lease_token=uuid4(),
+                        lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=2))
+        db.add(running)
+        agent_id, task_id = agent.id, running.id
+
+    cancelled = []
+    emit = AsyncMock()
+
+    def cancel(identifier):
+        cancelled.append(identifier)
+        return True
+
+    monkeypatch.setattr(scheduler, "cancel", cancel)
+    monkeypatch.setattr(task_service.websocket, "emit", emit)
+    writers: set[int] = set()
+
+    async def preempt():
+        async with get_db_session() as writer:
+            writers.add(await writer.scalar(select(func.pg_backend_pid())))
+            return await task_service.preempt_running_agent_tasks(agent_id, exclude_task_id=uuid4())
+
+    async with asyncio.TaskGroup() as work:
+        async with get_db_session() as guard:
+            await guard.execute(select(Task.id).where(Task.id == task_id).with_for_update())
+            attempts = [work.create_task(preempt()) for _ in range(2)]
+            # Both writers reach a contested row before the guard releases it.
+            async with asyncio.timeout(10):
+                while len(writers) < 2 or not all([
+                    await guard.scalar(select(func.cardinality(func.pg_blocking_pids(pid)))) for pid in writers
+                ]):
+                    await asyncio.sleep(0.02)
+
+    assert sorted(attempt.result() for attempt in attempts) == [[], [task_id]]
+    assert cancelled == [task_id]
+    emit.assert_awaited_once()
+    async with get_db_session() as db:
+        current = await db.get(Task, task_id)
+        assert current is not None and current.status == TaskStatus.DISPATCH and current.cancel_requested
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import socket
 from contextlib import aclosing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -10,27 +9,20 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
-import uvicorn
 from httpx import AsyncClient
 from sqlalchemy import select
 
-from app.agent import Agent, Title, executor_service
-from app.agent.execution_errors import HarnessProtocolError
-from app.agent.facade import build_run_request, cancel, stream
+from app.agent import Agent, Title
+from app.agent.facade import build_run_request, stream
 from app.connection import Connection
 from app.connection.models import ConnectionFunctionState
-from app.conversation import (
-    ConversationRound, ConversationRoundAttempt, ConversationRoundMessage, ConversationTaskLink,
-)
-from app.conversation.service import admit_message, build_turn, claim_next_round, complete_round
 from app.document.data.models import Dataset
 from app.harness import claude_driver
-from app.harness.conversation import HarnessConversationController
 from app.harness.tests.test_ssh_checkpoint_recovery import ssh_with_lost_acknowledgement  # noqa: F401 - shared SSH fixture
-from app.llm.embedded_runtime import EmbeddedRoundInference, EmbeddedTaskInference
+from app.llm.embedded_runtime import EmbeddedTaskInference
 from app.llm.models import LLMCall, LLMCallEvent
 from app.llm.profile_models import LlmProfile
-from app.messenger import Message, MessengerUser, Room, RoomUser
+from app.messenger import MessengerUser
 from app.services import ServiceModel
 from app.services.authorization_models import ActionAuthorization
 from app.services.facade import answer_action, wake_authorization_context
@@ -146,15 +138,20 @@ async def test_agent_openai_completion_keeps_the_selected_harness_and_exact_line
 async def test_claude_does_not_report_an_unusable_provider_answer_as_success(tmp_path, content, finish_reason):
     from fastapi import FastAPI
     from fastapi.responses import Response
+    from unittest.mock import AsyncMock
 
     from app.harness.claude_runtime import stream_turn
     from app.llm.anthropic_service import AnthropicStreamTranslator
 
     provider = FastAPI()
-    model = "synthetic-terminal"
+    model = "claude-sonnet-4-6"
+    prepare_media = AsyncMock(return_value=[])
+    requests = 0
 
     @provider.post("/v1/messages")
     async def complete() -> Response:
+        nonlocal requests
+        requests += 1
         translator = AnthropicStreamTranslator(model, input_tokens=7)
         events = [translator.start()]
         events.extend(translator.feed({"choices": [{"delta": {"content": content}, "finish_reason": finish_reason}],
@@ -165,10 +162,12 @@ async def test_claude_does_not_report_an_unusable_provider_answer_as_success(tmp
     async with _http_server(provider) as origin, asyncio.timeout(25):
         events = [event async for event in stream_turn(gateway=origin, credential="synthetic-key", model=model,
                   prompt="Reply with a complete synthetic answer.", system_prompt="You are a test agent.",
-                  workspace_root=tmp_path)]
+                  workspace_root=tmp_path, prepare_media=prepare_media)]
     [result] = [event.result for event in events if event.result is not None]
     assert events[-1].result is result
     assert not result.success and result.failure is not None
+    assert requests > 0
+    prepare_media.assert_awaited_once()
     assert list(tmp_path.iterdir()) == []
 
 
@@ -762,13 +761,19 @@ async def test_embedded_preserves_provider_lineage_when_the_task_attempt_is_repl
 @pytest.mark.asyncio
 @pytest.mark.parametrize("driver", ["internal", "claude_embedded"], ids=["pydantic", "claude"])
 @pytest.mark.parametrize("scenario", [
-    "confirmed", "text-confirmed", "unconfirmed", "document-removed", "tool-disabled", "tool-budget", "approved-budget",
+    "confirmed", "text-confirmed", "unconfirmed", "text-unconfirmed", "before-creation", "after-commit",
+    "document-removed", "unconfirmed-document-removed", "tool-disabled", "unconfirmed-tool-disabled",
+    "tool-budget", "approved-budget", "explicit-default", "unconfirmed-ignored-argument", "changed-content",
+    "live-link-error", "live-link-unavailable", "live-text-link-unavailable", "live-missing-receipt", "live-tool-disabled",
 ])
 async def test_embedded_resumes_a_durable_document_creation_without_creating_it_twice(
     runtime, committed_database, monkeypatch, tmp_path, scenario, driver,
 ):
     from app.agent import HarnessCheckpointError, has_resumable_run_checkpoint
     from app.document import Document
+    from app.file_share import ResourceContext, recover_native_file_creation, resource_create
+    from app.services import resource_effects
+    from app.task import parse_working_set
 
     db, model, requests, mode = runtime
     monkeypatch.setattr(middleware, "AsyncSessionLocal", committed_database)
@@ -810,7 +815,15 @@ async def test_embedded_resumes_a_durable_document_creation_without_creating_it_
     request = await build_run_request(task)
     await db.commit()
     title = "Synthetic receipt inventory"
-    text_document = scenario == "text-confirmed"
+    text_document = scenario in {"text-confirmed", "text-unconfirmed", "live-text-link-unavailable"}
+    before_creation = scenario == "before-creation"
+    before_working_set = scenario == "after-commit"
+    changed_content = scenario == "changed-content"
+    live_failure = scenario.startswith("live-")
+    link_unavailable = scenario in {"live-link-unavailable", "live-text-link-unavailable"}
+    revoke_tool = scenario == "live-tool-disabled"
+    proof_missing = scenario == "live-missing-receipt" or revoke_tool
+    missing_receipt = scenario.startswith("unconfirmed") or scenario in {"text-unconfirmed", "after-commit"}
     resource = Document if text_document else Dataset
     scheme = "document" if text_document else "data"
     arguments = {"path": f"{scheme}://", "name": title, "content": "<p>42</p>" if text_document else '{"stock":42}'}
@@ -819,27 +832,88 @@ async def test_embedded_resumes_a_durable_document_creation_without_creating_it_
     lost = False
     continuing = False
     proposal_sent = False
+    retry_proposed = False
+    failed_operations = []
+
+    if live_failure:
+        from app.file_share import mcp as file_tools
+        from app.services.contracts import current_tool_execution
+
+        if scenario == "live-missing-receipt":
+            async def fail_before_creation(*args, **kwargs):
+                execution = current_tool_execution()
+                assert execution is not None
+                failed_operations.append(execution.operation_id)
+                raise OSError("Synthetic loss before creation")
+
+            monkeypatch.setattr(file_tools, "resource_create", fail_before_creation)
+        else:
+            record_tool_resources = resource_effects.record_tool_resources
+
+            async def fail_after_commit(ctx, tool_name, arguments, result):
+                if tool_name == "file_create":
+                    execution = current_tool_execution()
+                    assert execution is not None
+                    failed_operations.append(execution.operation_id)
+                    if revoke_tool:
+                        async with get_db_session() as policy_db:
+                            configured = await policy_db.get(ConnectionFunctionState, policy.id)
+                            assert configured is not None
+                            configured.state, configured.enabled = "disabled", False
+                    if len(failed_operations) == 1 or link_unavailable:
+                        raise OSError("Synthetic working-set write failure")
+                await record_tool_resources(ctx, tool_name, arguments, result)
+
+            monkeypatch.setattr(resource_effects, "record_tool_resources", fail_after_commit)
+
+    if before_working_set:
+        record_tool_resources = resource_effects.record_tool_resources
+
+        async def hold_after_commit(ctx, tool_name, arguments, result):
+            if tool_name == "file_create" and not lost:
+                reached.set()
+                await asyncio.Future()
+            await record_tool_resources(ctx, tool_name, arguments, result)
+
+        monkeypatch.setattr(resource_effects, "record_tool_resources", hold_after_commit)
 
     async def hold_at_receipt(checkpoint):
         if lost:
             return
         effects = checkpoint.data["effects"]
+        if before_creation and effects and effects[-1]["status"] == "started":
+            await request.save_checkpoint(checkpoint)
+            reached.set()
+            await asyncio.Future()
         if not effects or effects[-1]["status"] != "completed":
             await request.save_checkpoint(checkpoint)
             return
-        if scenario != "unconfirmed":
+        if not missing_receipt:
             await request.save_checkpoint(checkpoint)
         reached.set()
         await asyncio.Future()
 
     def choose_tools(body):
-        nonlocal proposal_sent
+        nonlocal proposal_sent, retry_proposed
+        if before_creation and continuing:
+            return []
         tool_name = "file_create" if driver == "internal" else "mcp__galaris__file_create"
         offered_tools = {tool["function"]["name"] for tool in body.get("tools", [])}
-        if proposal_sent or tool_name not in offered_tools:
+        if tool_name not in offered_tools:
+            return []
+        if proposal_sent:
+            if proof_missing and not retry_proposed:
+                retry_proposed = True
+                return [("unsafe-retry", tool_name, arguments)]
             return []
         proposal_sent = True
         tool_arguments = {**arguments, "name": replacement_title} if continuing and capped else arguments
+        if continuing and scenario == "explicit-default":
+            tool_arguments = {**arguments, "encoding": "utf-8"}
+        if continuing and scenario == "unconfirmed-ignored-argument":
+            tool_arguments = {**arguments, "unused_parameter": "ignored"}
+        if continuing and changed_content:
+            tool_arguments = {**arguments, "content": '{"stock":43}'}
         call_id = "resumed-file-request" if continuing else "initial-file-request"
         return [(call_id, tool_name, tool_arguments)]
 
@@ -850,6 +924,88 @@ async def test_embedded_resumes_a_durable_document_creation_without_creating_it_
     mode.update(concurrent=True, tool_calls_for=choose_tools, chat_response_ids=receipts)
     async with _gateway(monkeypatch), asyncio.timeout(30):
         documents = select(resource).where(resource.owner_agent_id == agent.id, resource.title == title)
+        if live_failure:
+            from app.agent import HarnessExecutionError
+            from app.task import file_links
+            from app.task.models import TaskFileLinkRepair
+
+            try:
+                [result] = [event.result for event in await collect(request) if event.result is not None]
+            except HarnessExecutionError as blocked:
+                assert proof_missing
+                failure = blocked.failure
+            else:
+                failure = result.failure
+            await db.refresh(task)
+            [effect] = task.data["_agent_run_checkpoint"]["data"]["effects"]
+            operation_id = UUID(effect["operation_id"])
+            if proof_missing:
+                assert failure is not None and failure.code == "effect_unknown"
+                assert effect["status"] == "outcome_unknown"
+                assert has_resumable_run_checkpoint(task)
+                assert failed_operations == [operation_id]
+                created = await db.scalar(documents)
+                if revoke_tool:
+                    assert created is not None
+                    assert all(f"{scheme}://{created.id}" not in json.dumps(body["messages"]) for body in requests)
+                    assert await file_links.process_task_file_links() == 1
+                    await db.refresh(task)
+                    assert f"{scheme}://{created.id}" not in {item.reference for item in parse_working_set(task).active()}
+                else:
+                    assert created is None
+                assert await db.scalar(select(TaskFileLinkRepair).where(TaskFileLinkRepair.task_id == task.id)) is None
+                return
+            assert failure is None and result.success
+            [created] = (await db.scalars(documents)).all()
+            uri = f"{scheme}://{created.id}"
+            assert effect["status"] == "completed"
+            assert failed_operations == [operation_id, operation_id]
+            assert any(message.type == "tool" and message.success and uri in json.dumps(message.tool_result)
+                       for message in result.messages)
+            assert any(uri in json.dumps(body["messages"]) for body in requests[1:])
+            linked = {item.reference for item in parse_working_set(task).active()}
+            assert (uri in linked) == (scenario == "live-link-error")
+            pending = await db.scalar(select(TaskFileLinkRepair).where(TaskFileLinkRepair.task_id == task.id))
+            if not link_unavailable:
+                assert pending is None
+                return
+
+            assert pending is not None and pending.operation_uuid == operation_id
+            task.status, task.lease_token, task.lease_expires_at = TaskStatus.SUCCESS, None, None
+            if text_document:
+                from app.agent.contracts import WorkingResource
+                from app.task import upsert_working_resource
+
+                newer = await resource_create(ResourceContext(agent.id, "internal", task.id), "document://",
+                                              b"<p>Newer working document</p>", name="Synthetic newer draft")
+                await upsert_working_resource(task.id, WorkingResource(
+                    resource_type="memory_document", role="primary_working_document", reference=newer.uri,
+                ))
+            await db.commit()
+            calls_before_repair = len(requests)
+
+            async def failed_projection(*args, **kwargs):
+                raise OSError("Synthetic Task working-set outage")
+
+            with monkeypatch.context() as outage:
+                outage.setattr(file_links, "record_created_file", failed_projection)
+                assert await file_links.process_task_file_links() == 0
+            await db.refresh(pending)
+            assert pending.available_at > datetime.now(timezone.utc)
+            pending.available_at = datetime.now(timezone.utc)
+            await db.commit()
+
+            assert sum(await asyncio.gather(file_links.process_task_file_links(), file_links.process_task_file_links())) == 1
+            await db.refresh(task)
+            working_set = parse_working_set(task)
+            [restored] = [item for item in working_set.active() if item.reference == uri]
+            assert restored.revision == 1 and restored.producer_task_id == task.id
+            if text_document:
+                assert working_set.active("primary_working_document")[0].reference == newer.uri
+            assert task.status == TaskStatus.SUCCESS and len(requests) == calls_before_repair
+            assert [row.id for row in (await db.scalars(documents)).all()] == [created.id]
+            assert await db.scalar(select(TaskFileLinkRepair).where(TaskFileLinkRepair.task_id == task.id)) is None
+            return
         if approved:
             [pending] = [event.result for event in await collect(request) if event.result is not None]
             assert pending.disposition == "waiting_for_authorization"
@@ -867,19 +1023,18 @@ async def test_embedded_resumes_a_durable_document_creation_without_creating_it_
                 with pytest.raises(asyncio.CancelledError):
                     await worker
         created_before_resume = (await db.scalars(documents)).one_or_none()
-        assert (created_before_resume is None) is approved
+        assert (created_before_resume is None) == (approved or before_creation)
         original_identity = created_before_resume.id if created_before_resume is not None else None
         await db.refresh(task)
+        if before_working_set:
+            assert f"{scheme}://{original_identity}" not in {item.reference for item in parse_working_set(task).active()}
         [original] = task.data["_agent_run_checkpoint"]["data"]["effects"]
-        expected_status = {"unconfirmed": "started", "approved-budget": "waiting_for_authorization"}
-        assert original["status"] == expected_status.get(scenario, "completed")
-        assert has_resumable_run_checkpoint(task) is (scenario != "unconfirmed")
-
-        if scenario == "unconfirmed":
-            return
-        if scenario == "document-removed":
+        expected_status = "started" if before_creation or missing_receipt else "waiting_for_authorization" if approved else "completed"
+        assert original["status"] == expected_status
+        assert has_resumable_run_checkpoint(task)
+        if scenario in {"document-removed", "unconfirmed-document-removed"}:
             created_before_resume.soft_delete()
-        if scenario == "tool-disabled":
+        if scenario in {"tool-disabled", "unconfirmed-tool-disabled"}:
             policy.state, policy.enabled = "disabled", False
         if capped:
             monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_TOOL_CALLS", 4)
@@ -895,7 +1050,7 @@ async def test_embedded_resumes_a_durable_document_creation_without_creating_it_
         previous_calls = len(requests)
         assert resumed.run_id == request.run_id and resumed.attempt_id != request.attempt_id
         continuing, proposal_sent = True, False
-        if scenario in {"document-removed", "tool-disabled"}:
+        if scenario in {"document-removed", "unconfirmed-document-removed", "tool-disabled", "unconfirmed-tool-disabled"}:
             with pytest.raises(HarnessCheckpointError) as blocked:
                 await collect(resumed)
             assert blocked.value.failure.retry == "never"
@@ -905,24 +1060,53 @@ async def test_embedded_resumes_a_durable_document_creation_without_creating_it_
 
     [result] = [event.result for event in events if event.result is not None]
     assert result.success
-    [created] = (await db.scalars(documents)).all()
-    if not approved:
+    creations = (await db.scalars(documents)).all()
+    assert len(creations) == (2 if changed_content else 1)
+    created = next(row for row in creations if approved or before_creation or row.id == original_identity)
+    if not approved and not before_creation:
         assert created.id == original_identity
     uri = f"{scheme}://{created.id}"
+    if missing_receipt:
+        operation_id = UUID(original["operation_id"])
+        ctx = ResourceContext(agent.id, "internal", task.id)
+        recovered = await recover_native_file_creation(ctx, operation_id)
+        assert recovered is not None and recovered.uri == uri and recovered.revision == 1
+        assert await recover_native_file_creation(ResourceContext(agent.id, "internal", uuid4()), operation_id) is None
+        duplicate = await resource_create(ctx, arguments["path"], arguments["content"].encode(),
+                                          name=title, operation_id=operation_id)
+        assert duplicate.uri == uri and duplicate.revision == 1
+        assert [row.id for row in (await db.scalars(documents)).all()] == [created.id]
     assert any(uri in json.dumps(body["messages"]) for body in requests[previous_calls:])
     if capped:
         assert proposal_sent
         assert await db.scalar(select(resource.id).where(resource.owner_agent_id == agent.id,
                                                          resource.title == replacement_title)) is None
         assert resumed.limits.tool_call_limit == request.limits.tool_call_limit == 1
-    elif driver == "claude_embedded":
+    elif driver == "claude_embedded" and not changed_content and not before_creation:
         assert "already recorded" in json.dumps(requests[-1]["messages"])
+    elif scenario in {"explicit-default", "unconfirmed-ignored-argument"}:
+        assert any(message["role"] == "tool" and message.get("tool_call_id") == "resumed-file-request"
+                   and uri in json.dumps(message["content"])
+                   for body in requests[previous_calls:] for message in body["messages"])
     [receipt] = [message for message in result.messages if message.type == "tool" and message.success
                  and uri in json.dumps(message.tool_result)]
     assert receipt.tool_name == "file_create"
     await db.refresh(task)
-    [stored] = task.data["_agent_run_checkpoint"]["data"]["effects"]
+    if before_working_set:
+        assert uri in {item.reference for item in parse_working_set(task).active()}
+    stored, *later_effects = task.data["_agent_run_checkpoint"]["data"]["effects"]
     assert stored["operation_id"] == original["operation_id"]
+    assert len(later_effects) == (1 if changed_content else 0)
+    if before_creation:
+        assert stored["status"] == "completed" and stored["tool_call_id"] == original["tool_call_id"]
+        recovered = await recover_native_file_creation(ResourceContext(agent.id, "internal", task.id), UUID(original["operation_id"]))
+        assert recovered is not None and recovered.uri == uri
+    if changed_content:
+        [second] = later_effects
+        assert second["operation_id"] != original["operation_id"]
+        second_uri = f"{scheme}://{next(row.id for row in creations if row.id != original_identity)}"
+        assert any(message.type == "tool" and message.success and second_uri in json.dumps(message.tool_result)
+                   for message in result.messages)
     calls = (await db.scalars(select(LLMCall).where(LLMCall.task_attempt_id == resumed.attempt_id))).all()
     assert len(calls) == len(requests) - previous_calls > 0
     assert {call.upstream_request_id for call in calls} == set(receipts[previous_calls:])
@@ -930,483 +1114,384 @@ async def test_embedded_resumes_a_durable_document_creation_without_creating_it_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("effect_state", "decision"), [
-    pytest.param(None, None, id="reads"),
-    pytest.param("enabled", None, id="task-write"),
-    pytest.param("ask", None, id="task-pending"),
-    pytest.param("ask", "approved", id="task-approved"),
-    pytest.param("ask", "denied", id="task-denied"),
-    pytest.param("ask", "revoked", id="task-revoked-after-approval"),
+@pytest.mark.parametrize("driver", ["internal", "claude_embedded"])
+@pytest.mark.parametrize("scenario", [
+    "receipt", "unclaimed", "claimed", "legacy", "approval", "approval-before-checkpoint", "newly-required-approval",
 ])
-async def test_embedded_claude_attributes_concurrent_rounds_and_their_task_to_exact_attempts(
-    runtime, committed_database, monkeypatch, tmp_path, effect_state, decision,
+async def test_embedded_recovers_mcp_calls_across_dispatch_boundaries(
+    runtime, committed_database, monkeypatch, tmp_path, driver, scenario,
 ):
+    from app.agent import HarnessCheckpointError, has_resumable_run_checkpoint
+    from app.file_share import ResourceContext, resource_create
+    from app.services import mcp_authorization
+    from app.services.contracts import ToolExecutionContext, tool_execution
+    from app.services.facade import recover_task_mcp_receipt, task_mcp_dispatch_status
+
     db, model, requests, mode = runtime
     monkeypatch.setattr(middleware, "AsyncSessionLocal", committed_database)
     monkeypatch.setattr(claude_driver, "CLAUDE_WORKSPACE_ROOT", tmp_path)
-    mode["concurrent"] = True
-    mode["gate"] = asyncio.Event()
-    # Two text rounds and one background task must overlap while voice retains its reserved slot.
-    model.provider.max_concurrent_calls = 4
-    service = await db.scalar(select(ServiceModel).where(ServiceModel.code == "chat"))
-    assert service is not None
-    user = User(email=f"claude-lineage-{uuid4()}@example.test", hashed_password="unused")
-    profile = LlmProfile(label="Synthetic Claude lineage", text_low_llm_id=model.id,
-                         text_standard_llm_id=model.id, text_high_llm_id=model.id)
+    if scenario == "unclaimed":
+        monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_TOOL_CALLS", 1)
+    user = User(email=f"mcp-receipt-{uuid4().hex}@example.test", hashed_password="unused")
+    profile = LlmProfile(label="Synthetic MCP recovery", text_standard_llm_id=model.id)
     db.add_all([user, profile])
     await db.flush()
-    if decision is not None:
+    agent = Agent(code=f"mcp-receipt-{uuid4().hex}", user_id=user.id, first_name="Synthetic", last_name="MCP",
+                  title_id=await db.scalar(select(Title.id).limit(1)), profile_id=profile.id, agent_driver=driver)
+    db.add(agent)
+    await db.flush()
+    connection = Connection(agent_id=agent.id, active=True,
+                           service_id=await db.scalar(select(ServiceModel.id).where(ServiceModel.code == "file_sharing")))
+    db.add(connection)
+    await db.flush()
+    task = Task(label="Synthetic MCP copy", objective="Copy the synthetic dataset once.", agent=agent,
+                requester_user_id=user.id, status=TaskStatus.EXEC, effort="standard", attempt_count=1,
+                lease_token=uuid4(), lease_owner="first-worker", lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5))
+    db.add_all([task, ConnectionFunctionState(connection_id=connection.id, function_name="file_copy",
+                                             state="enabled", enabled=True)])
+    await db.flush()
+    db.add(TaskAttempt(task_id=task.id, attempt_number=1, phase="EXEC", worker_id=task.lease_owner,
+                       lease_token=task.lease_token))
+    await db.commit()
+    args = {"source": (await resource_create(ResourceContext(agent.id, "internal"), "data://", b'{"stock":42}',
+                                            name="Synthetic MCP inventory")).uri, "destination": "data://"}
+    await db.refresh(agent, attribute_names=["title"])
+    initial = await build_run_request(task)
+    await db.commit()
+    reached = asyncio.Event()
+    proposal = 0
+    acknowledged = scenario == "receipt"
+
+    if scenario == "claimed":
+        authorize_native_call = mcp_authorization.authorize_native_call
+
+        async def interrupt_after_claim(ctx, definition, arguments, **kwargs):
+            result = await authorize_native_call(ctx, definition, arguments, **kwargs)
+            if definition.name == "file_copy":
+                reached.set()
+                await asyncio.Future()
+            return result
+
+        monkeypatch.setattr(mcp_authorization, "authorize_native_call", interrupt_after_claim)
+
+    if scenario in {"approval", "approval-before-checkpoint", "newly-required-approval"}:
+        policy = await db.scalar(select(ConnectionFunctionState).where(
+            ConnectionFunctionState.connection_id == connection.id,
+            ConnectionFunctionState.function_name == "file_copy",
+        ))
+        assert policy is not None
+        if scenario != "newly-required-approval":
+            policy.state, policy.enabled = "ask", False
         privilege = await db.scalar(select(Privilege).where(Privilege.code == "PERMISSION_DECIDE"))
-        role = Role(code=f"claude-approval-{uuid4().hex}", privileges=[privilege])
+        role = Role(code=f"synthetic-recovery-approver-{uuid4().hex}", privileges=[privilege])
         db.add(role)
         await db.flush()
         db.add(Assignment(user_id=user.id, role_id=role.id))
-    agent = Agent(
-        code=f"claude-lineage-{uuid4().hex}", user_id=user.id, first_name="Claude", last_name="Lineage",
-        title_id=await db.scalar(select(Title.id).limit(1)),
-        profile_id=profile.id, agent_driver="claude_embedded",
-    )
-    db.add(agent)
-    await db.flush()
-    connection = Connection(service_id=service.id, agent_id=agent.id, active=True)
-    files = await db.scalar(select(ServiceModel).where(ServiceModel.code == "file_sharing"))
-    assert files is not None
-    file_connection = Connection(service_id=files.id, agent_id=agent.id, active=True)
-    db.add(file_connection)
-    sender = MessengerUser(service_id=service.id, galaris_user_id=user.id, external_id=str(uuid4()))
-    assistant = MessengerUser(service_id=service.id, agent_id=agent.id, external_id=f"agent:{agent.id}", is_ai=True)
-    db.add_all([connection, sender, assistant])
-    await db.flush()
-    if effect_state is not None:
-        db.add(ConnectionFunctionState(connection_id=file_connection.id, function_name="file_create",
-                                       state=effect_state, enabled=effect_state == "enabled"))
-
-    async def create_turn(prompt, *, response_only):
-        room = Room(connection_id=connection.id, external_id=str(uuid4()), label="Synthetic room",
-                    kind="direct", conversation_type="text")
-        db.add(room)
-        await db.flush()
-        inbound = Message(
-            connection_id=connection.id, service_id=service.id, messenger_room_id=room.id, room=room,
-            platform="internal", remote_message_id=str(uuid4()), direction="inbound",
-            requester_user_id=user.id, messenger_user_id=sender.id, sender_messenger_user_id=sender.id,
-            user_id=sender.external_id,
-            text=prompt,
-        )
-        db.add_all([inbound, *(RoomUser(room_id=room.id, user_id=member.id) for member in (sender, assistant))])
-        await db.flush()
-        assert await admit_message(inbound, agent_id=agent.id, connection_id=connection.id)
-        round_ = await claim_next_round("claude-lineage-test")
-        assert round_ is not None and round_.room_id == room.id and round_.lease_token is not None
-        assert round_.driver_code == "claude_embedded"
-        round_.response_only = response_only
         await db.commit()
-        attempt = await db.scalar(select(ConversationRoundAttempt).where(ConversationRoundAttempt.round_id == round_.id))
-        assert attempt is not None and attempt.inference_admission is None
-        turn = await build_turn(round_.id, lease_token=round_.lease_token)
-        await db.commit()
-        return turn, EmbeddedRoundInference(
-            agent_id=agent.id, round_id=round_.id, attempt_id=attempt.id, run_id=round_.id,
-            model_id=model.id, model_code=model.code, driver_code=turn.driver_code,
-            request_limit=runtime_settings.TASK_AGENT_MAX_REQUESTS,
-        )
 
-    round_prompts = ("Synthetic first turn", "Synthetic second turn")
-    turns, origins_by_room = zip(
-        await create_turn(round_prompts[0], response_only=True),
-        await create_turn(round_prompts[1], response_only=False), strict=True,
-    )
-    rounds = list(origins_by_room)
-    lease_token = uuid4()
-    task_prompt = "Synthetic follow-up task"
-    read_ids = ("synthetic-read-first", "synthetic-read-second")
-    label = "Synthetic Claude receipt dataset"
-    contents = {"synthetic": "journal-qualified"}
+    async def interrupt(checkpoint):
+        effects = checkpoint.data["effects"]
+        if scenario == "approval-before-checkpoint" and effects and effects[-1]["status"] == "waiting_for_authorization":
+            reached.set()
+            await asyncio.Future()
+        if scenario in {"receipt", "unclaimed", "legacy", "newly-required-approval"} and effects and effects[-1]["status"] == (
+            "completed" if acknowledged else "started"
+        ):
+            if not acknowledged:
+                if scenario == "legacy":
+                    effects[-1].pop("mcp_dispatch_attempt", None)
+                await initial.save_checkpoint(checkpoint)
+            reached.set()
+            await asyncio.Future()
+        await initial.save_checkpoint(checkpoint)
 
     def choose_tools(body):
-        text = json.dumps(body["messages"])
-        if "Galaris has resolved the earlier tool authorization" in text:
-            if any(item["role"] == "tool" and "already recorded" in str(item["content"]) for item in body["messages"]):
-                return []
-            return [("synthetic-replay", "mcp__galaris__file_create",
-                     {"path": "data://", "name": label, "content": json.dumps(contents)})] if decision != "revoked" else []
-        if not any(prompt in text for prompt in (task_prompt, round_prompts[1])):
+        nonlocal proposal
+        name = "file_copy" if driver == "internal" else "mcp__galaris__file_copy"
+        if proposal != 0 or name not in {tool["function"]["name"] for tool in body.get("tools", [])}:
             return []
-        if any(item["role"] == "tool" for item in body["messages"]):
-            return []
-        if effect_state is not None and task_prompt in text:
-            return [("synthetic-write", "mcp__galaris__file_create",
-                     {"path": "data://", "name": label, "content": json.dumps(contents)})]
-        return [(call_id, "mcp__galaris__file_schemes", {}) for call_id in read_ids]
+        proposal += 1
+        return [(f"synthetic-copy-{len(requests)}", name, args)]
 
-    mode["tool_calls_for"] = choose_tools
-    task = Task(
-        label="Synthetic round follow-up", objective=task_prompt,
-        agent=agent, requester_user_id=user.id, status=TaskStatus.EXEC,
-        effort="high", reasoning_effort_override="medium",
-        lease_token=lease_token, lease_owner="claude-lineage-test", attempt_count=1,
-        lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
-        data={"conversation_round_id": str(rounds[0].round_id)},
-    )
+    async def collect(request):
+        return [event.result async for event in stream(request) if event.result is not None]
+
+    mode.update(concurrent=True, tool_calls_for=choose_tools)
+    async with _gateway(monkeypatch), asyncio.timeout(30):
+        interrupted = replace(initial, control=replace(initial.control, save_checkpoint=interrupt))
+        if scenario == "approval":
+            [waiting] = await collect(interrupted)
+            assert waiting.disposition == "waiting_for_authorization"
+        else:
+            worker = asyncio.create_task(collect(interrupted))
+            try:
+                await reached.wait()
+            finally:
+                worker.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await worker
+        await db.refresh(task)
+        [effect] = task.data["_agent_run_checkpoint"]["data"]["effects"]
+        assert effect["status"] == ("waiting_for_authorization" if scenario == "approval" else "started")
+        assert has_resumable_run_checkpoint(task)
+        operation_id = UUID(effect["operation_id"])
+        assert bool(await recover_task_mcp_receipt(agent.id, task.id, "file_copy", operation_id)) is acknowledged
+        assert await task_mcp_dispatch_status(agent.id, task.id, "file_copy", operation_id) == (
+            "acknowledged" if acknowledged else "claimed" if scenario == "claimed" else "unclaimed"
+        )
+        assert await recover_task_mcp_receipt(agent.id, task.id, "file_create", operation_id) is None
+        assert await recover_task_mcp_receipt(agent.id, uuid4(), "file_copy", operation_id) is None
+        copies = select(Dataset.id).where(Dataset.owner_agent_id == agent.id,
+                                         Dataset.id != UUID(args["source"].removeprefix("data://")))
+        before = (await db.scalars(copies)).all()
+        assert len(before) == int(acknowledged)
+
+        task.lease_token = uuid4()
+        task.lease_owner = "replacement-worker"
+        task.attempt_count = 2
+        if scenario == "newly-required-approval":
+            policy.state, policy.enabled = "ask", False
+        db.add(TaskAttempt(task_id=task.id, attempt_number=2, phase="EXEC", worker_id=task.lease_owner,
+                           lease_token=task.lease_token))
+        await db.commit()
+        await db.refresh(agent, attribute_names=["title"])
+        resumed = await build_run_request(task)
+        await db.commit()
+        previous_calls = len(requests)
+        proposal = 0
+        if scenario == "unclaimed":
+            from app.harness.mcp_toolset import build_mounted_mcp_client, task_mcp_dispatch_claim
+
+            old_origin = EmbeddedTaskInference(agent_id=agent.id, task_id=task.id, attempt_id=initial.attempt_id,
+                run_id=initial.run_id, model_id=model.id, model_code=model.code)
+            old_mount = await build_mounted_mcp_client(agent.id, task_id=task.id, include_effects=True,
+                resources={"claim_mcp_dispatch": task_mcp_dispatch_claim(old_origin)})
+            stale = ToolExecutionContext(operation_id, "file_copy", track_mcp_dispatch=True)
+            async with old_mount.client:
+                with tool_execution(stale):
+                    call = await old_mount.client.call_tool("file_copy", args)
+            assert call.is_error and stale.permission_rejected
+            assert await task_mcp_dispatch_status(agent.id, task.id, "file_copy", operation_id) == "unclaimed"
+        if scenario in {"receipt", "unclaimed"}:
+            if not acknowledged:
+                proposal = 1  # The harness must dispatch before any new model call.
+            [result] = await collect(resumed)
+            assert result.success
+            assert proposal == 1 and len(requests) > previous_calls
+            if not acknowledged:
+                assert await recover_task_mcp_receipt(agent.id, task.id, "file_copy", operation_id) is not None
+                [stored] = (await db.get(Task, task.id, populate_existing=True)).data["_agent_run_checkpoint"]["data"]["effects"]
+                assert stored["tool_call_id"] == effect["tool_call_id"] and stored["operation_id"] == str(operation_id)
+                assert stored["arguments"] == effect["arguments"]
+            evidence = str(operation_id) if acknowledged else effect["tool_call_id"]
+            assert any(evidence in json.dumps(body["messages"]) for body in requests[previous_calls:])
+            if acknowledged:
+                assert any(message.type == "tool" and message.success and message.tool_name == "file_copy"
+                           and str(operation_id) in json.dumps(message.tool_result) for message in result.messages)
+        elif scenario in {"claimed", "legacy"}:
+            with pytest.raises(HarnessCheckpointError):
+                await collect(resumed)
+            assert len(requests) == previous_calls
+        elif scenario in {"approval-before-checkpoint", "newly-required-approval"}:
+            approvals = select(ActionAuthorization.id).where(ActionAuthorization.agent_id == agent.id)
+            previous_approvals = (await db.scalars(approvals)).all()
+            [waiting] = await collect(resumed)
+            assert waiting.disposition == "waiting_for_authorization"
+            [approval_id] = (await db.scalars(approvals)).all()
+            assert previous_approvals == ([approval_id] if scenario == "approval-before-checkpoint" else [])
+            assert waiting.authorization_requests == [approval_id] and len(requests) == previous_calls
+            await db.refresh(task)
+            [stored] = task.data["_agent_run_checkpoint"]["data"]["effects"]
+            assert stored["operation_id"] == str(operation_id) and stored["tool_call_id"] == effect["tool_call_id"]
+        else:
+            approval = await db.scalar(select(ActionAuthorization).where(ActionAuthorization.agent_id == agent.id))
+            assert approval is not None and await answer_action(approval.id, user_id=user.id, approved=True)
+
+            async def interrupt_approved_dispatch(checkpoint):
+                if checkpoint.data["effects"][-1]["status"] == "started":
+                    await resumed.save_checkpoint(checkpoint)
+                    reached.set()
+                    await asyncio.Future()
+                await resumed.save_checkpoint(checkpoint)
+
+            worker = asyncio.create_task(collect(replace(resumed, control=replace(
+                resumed.control, save_checkpoint=interrupt_approved_dispatch,
+            ))))
+            try:
+                await reached.wait()
+            finally:
+                worker.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await worker
+            await db.refresh(task)
+            task.lease_token = uuid4()
+            task.lease_owner = "third-worker"
+            task.attempt_count = 3
+            db.add(TaskAttempt(task_id=task.id, attempt_number=3, phase="EXEC", worker_id=task.lease_owner,
+                               lease_token=task.lease_token))
+            await db.commit()
+            await db.refresh(agent, attribute_names=["title"])
+            third = await build_run_request(task)
+            await db.commit()
+            proposal = 1  # Continuation must call the approved operation itself.
+            [result] = await collect(third)
+            assert result.success
+            assert await recover_task_mcp_receipt(agent.id, task.id, "file_copy", operation_id) is not None
+        after = (await db.scalars(copies)).all()
+        if scenario in {"unclaimed", "approval"}:
+            assert len(after) == 1
+            if scenario == "unclaimed":
+                assert f"data://{after[0]}" in json.dumps(requests[previous_calls]["messages"])
+        else:
+            assert after == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("driver", ["internal", "claude_embedded"])
+@pytest.mark.parametrize("delivery_state", ["sent", "remote-sent", "unconfirmed", "changed-account"])
+async def test_task_recovers_a_lost_mail_result_without_resubmitting(
+    runtime, committed_database, monkeypatch, tmp_path, driver, delivery_state,
+):
+    from email import policy
+    from email.parser import BytesParser
+    from unittest.mock import Mock
+
+    from app.agent import HarnessCheckpointError
+    from app.connection import facade as connections
+    from app.services.facade import recover_task_mcp_receipt
+    from bridge.mail import connection_service as mail_connections, service as mail
+    from bridge.mail.models import MailOutboundDelivery
+    from bridge.mail.tests.test_service import _config, _persist_connection
+
+    db, model, requests, mode = runtime
+    monkeypatch.setattr(middleware, "AsyncSessionLocal", committed_database)
+    monkeypatch.setattr(claude_driver, "CLAUDE_WORKSPACE_ROOT", tmp_path)
+    user = User(email=f"mail-recovery-{uuid4().hex}@example.test", hashed_password="unused")
+    profile = LlmProfile(label="Synthetic Mail recovery", text_standard_llm_id=model.id)
+    db.add_all([user, profile])
+    await db.flush()
+    connection_id, agent_id = await _persist_connection(db, user_id=user.id)
+    agent = await db.get(Agent, agent_id)
+    agent.profile_id, agent.agent_driver = profile.id, driver
+    await connections.set_connection_function_state(connection_id, "mail_send", "enabled")
+    task = Task(label="Synthetic Mail effect", objective="Send a synthetic email once.", agent=agent,
+                requester_user_id=user.id, status=TaskStatus.EXEC, effort="standard", attempt_count=1,
+                lease_token=uuid4(), lease_owner="first-mail-worker",
+                lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5))
     db.add(task)
     await db.flush()
-    db.add_all([
-        ConversationTaskLink(round_id=rounds[0].round_id, task_id=task.id, action_key="synthetic-follow-up"),
-        TaskAttempt(task_id=task.id, attempt_number=1, phase="EXEC", worker_id="claude-lineage-test",
-                    lease_token=lease_token),
-    ])
+    db.add(TaskAttempt(task_id=task.id, attempt_number=1, phase="EXEC", worker_id=task.lease_owner,
+                       lease_token=task.lease_token))
     await db.commit()
     await db.refresh(agent, attribute_names=["title"])
-    task_request = await build_run_request(task)
-    task_attempt_id = task_request.attempt_id
-    assert task_attempt_id is not None
-    assert task_request.effort == "high" and task_request.model.reasoning_effort == "medium"
-    task_origin = EmbeddedTaskInference(
-        agent_id=agent.id, task_id=task.id, attempt_id=task_attempt_id, run_id=task_request.run_id,
-        model_id=model.id, model_code=model.code, reasoning_effort="medium",
-        executor_profile_effort=task_request.model.executor_profile_effort,
-    )
-    origins = [*rounds, task_origin]
+    request = await build_run_request(task)
     await db.commit()
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="warning", access_log=False))
-        gateway = f"http://127.0.0.1:{listener.getsockname()[1]}/api/llm/anthropic"
-        monkeypatch.setattr(claude_driver, "CLAUDE_GATEWAY", gateway)
-        server_task = asyncio.create_task(server.serve(sockets=[listener]))
+
+    config = _config(connection_id, agent_id=agent_id).model_copy(update={"sent_mailbox": "Sent"})
+
+    async def resolve_connection(identifier, *, require_active=False):
+        assert identifier == connection_id and require_active
+        return config
+
+    monkeypatch.setattr(mail, "resolve_connection", resolve_connection)
+    monkeypatch.setattr(mail_connections, "resolve_connection", resolve_connection)
+    mailbox = {}
+
+    def send(raw, *, sender, recipients):
+        if delivery_state == "remote-sent":
+            message_id = BytesParser(policy=policy.default).parsebytes(raw)["Message-ID"]
+            mailbox[str(message_id)] = raw
+        if delivery_state != "sent":
+            raise OSError("Synthetic lost SMTP acknowledgement")
+        return 1, 0
+
+    smtp = Mock(side_effect=send)
+    sent_lookup = Mock(side_effect=lambda folder, identifier: folder == "Sent" and identifier in mailbox)
+    list_mailboxes = Mock(side_effect=AssertionError("The Sent folder is already configured"))
+    monkeypatch.setattr(mail.SmtpClient, "send", smtp)
+    monkeypatch.setattr(mail.ImapClient, "message_id_exists", sent_lookup)
+    monkeypatch.setattr(mail.ImapClient, "status", list_mailboxes)
+    monkeypatch.setattr(mail.ImapClient, "store_sent_message", lambda *_args, **_kwargs: "Sent")
+    submit_delivery = mail._submit_delivery
+    reached = asyncio.Event()
+
+    async def lose_response(config, delivery):
+        await submit_delivery(config, delivery)
+        reached.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(mail, "_submit_delivery", lose_response)
+    call_id = "synthetic-mail-effect"
+    key = "synthetic-mail-once"
+    args = {"to": ["recipient@example.org"], "subject": "Synthetic mail", "body": "Synthetic body",
+            "idempotency_key": key, "service_code": "mail-idempotency-test"}
+    proposed = False
+
+    def choose_tools(body):
+        nonlocal proposed
+        name = "mail_send" if driver == "internal" else "mcp__galaris__mail_send"
+        if proposed or name not in {tool["function"]["name"] for tool in body.get("tools", [])}:
+            return []
+        proposed = True
+        return [(call_id, name, args)]
+
+    async def collect(run):
+        return [event.result async for event in stream(run) if event.result is not None]
+
+    mode.update(concurrent=True, tool_calls_for=choose_tools)
+    async with _gateway(monkeypatch), asyncio.timeout(30):
+        worker = asyncio.create_task(collect(request))
+        entered = asyncio.create_task(reached.wait())
         try:
-            async with asyncio.timeout(10):
-                while not server.started:
-                    await asyncio.sleep(0.01)
-
-            body = {"model": model.code, "max_tokens": 16,
-                    "messages": [{"role": "user", "content": "Must never reach provider"}]}
-            async with AsyncClient() as client:
-                response = await client.get(
-                    f"{gateway}/v1/models", headers={"x-api-key": origins[0].credential()},
-                )
-                assert response.status_code == 403, response.text
-
-            def check_read_receipts(result):
-                receipts = [message for message in result.messages if message.tool_name == "file_schemes"]
-                assert len(receipts) == 2 and all(item.success and "schemes" in item.content for item in receipts)
-                receipt_ids = {message.tool_call_external_id for message in receipts}
-                assert len(receipt_ids) == 2 and None not in receipt_ids
-                return receipt_ids
-
-            async def run(stream_events):
-                events = [event async for event in stream_events]
-                assert len(events) >= 2
-                assert all(event.kind == "message" for event in events[:-1])
-                assert "".join(event.message.content for event in events[:-1] if event.message.type == "text") == "Bonjour !"
-                result = events[-1].result
-                assert result is not None
-                assert result.usage.requests == 2
-                if effect_state == "ask":
-                    assert not result.success and not result.result
-                    assert result.disposition == "waiting_for_authorization" and len(result.authorization_requests) == 1
-                else:
-                    assert result.success and result.result == "Bonjour !", result
-                if effect_state is not None:
-                    receipts = [message for message in result.messages if message.tool_name == "file_create"]
-                    assert len(receipts) == 1 and receipts[0].success is (effect_state == "enabled"), receipts
-                    return {receipts[0].tool_call_external_id}
-                return check_read_receipts(result)
-
-            async def run_round(turn):
-                from dataclasses import replace
-
-                async def publish(message):
-                    if message.type == "text":
-                        fragments.append(message.content)
-                    else:
-                        live_tool_ids.add(message.tool_call_external_id)
-
-                fragments = []
-                live_tool_ids = set()
-                outcome = await HarnessConversationController().run(replace(turn, publish_progress=publish))
-                assert "".join(fragments) == "Bonjour !"
-                assert outcome.text == "Bonjour !"
-                result = outcome.execution_result
-                assert result is not None and result.success
-                assert result.metadata["driver_code"] == "claude_embedded"
-                assert result.usage is not None and result.usage.requests == (1 if turn.force_response else 2)
-                assert live_tool_ids == (set() if turn.force_response else check_read_receipts(result))
-                return outcome, live_tool_ids
-
-            prompts = (*round_prompts, task_prompt)
-
-            async def allow_concurrent_responses():
-                while len(requests) < 3:
-                    await asyncio.sleep(0.02)
-                mode["gate"].set()
-
-            async with asyncio.timeout(60):
-                _, task_receipt_ids, *round_runs = await asyncio.gather(
-                    allow_concurrent_responses(), run(stream(task_request)), *(run_round(turn) for turn in turns),
-                )
-            assert list(tmp_path.iterdir()) == []
-            outcomes, round_receipt_ids = zip(*round_runs, strict=True)
-            receipt_ids_by_prompt = dict(zip(prompts, (*round_receipt_ids, task_receipt_ids), strict=True))
-            assert len(requests) == 5
-            names = {definition["function"]["name"] for body in requests for definition in body.get("tools", [])}
-            assert "mcp__galaris__file_schemes" in names
-            assert all(name.startswith("mcp__galaris__") for name in names), sorted(names)
-            round_names = {item["function"]["name"] for body in requests
-                           if task_prompt not in json.dumps(body["messages"]) for item in body.get("tools", [])}
-            assert "mcp__galaris__file_delete" not in round_names
-            assert "mcp__galaris__file_create" not in round_names
-            observed = [json.dumps(request["messages"]) for request in requests]
-            calls = list(await db.scalars(select(LLMCall).where(LLMCall.agent_id == agent.id)))
-            assert len(calls) == 5
-            for origin, prompt in zip(origins, prompts, strict=True):
-                run_calls = [call for call in calls if call.agent_run_id == origin.run_id]
-                expected = 1 if prompt == round_prompts[0] else 2
-                assert len(run_calls) == sum(prompt in request for request in observed) == expected
-                for call in run_calls:
-                    assert call.correlation_ref == origin.correlation_ref
-                    if isinstance(origin, EmbeddedRoundInference):
-                        assert call.conversation_round_id == origin.round_id
-                        assert call.purpose == "conversation.text"
-                        assert call.task_id is None and call.task_attempt_id is None
-                    else:
-                        assert call.conversation_round_id == rounds[0].round_id
-                        assert call.purpose == "agent.exec"
-                        assert call.task_id == task.id and call.task_attempt_id == task_attempt_id
-                        assert call.reasoning_effort == "medium"
-                    trace = json.dumps(call.request_messages)
-                    assert prompt in trace
-                    assert all(other not in trace for other in prompts if other != prompt)
-                    assert call.inference_attempt_id is not None
-                    assert call.requester_user_id == user.id
-                returned = [message for request in requests if prompt in json.dumps(request["messages"])
-                            for message in request["messages"] if message["role"] == "tool"]
-                if prompt == task_prompt:
-                    assert all(request.get("reasoning_effort") == "medium" for request in requests
-                               if prompt in json.dumps(request["messages"]))
-                assert {message["tool_call_id"] for message in returned} == receipt_ids_by_prompt[prompt]
-                assert len(returned) == len(receipt_ids_by_prompt[prompt])
-                expected_content = {"enabled": "data://", "ask": "requires authorization"}.get(effect_state, "schemes") if prompt == task_prompt else "schemes"
-                assert all(expected_content in str(message["content"]) for message in returned)
-            assert len({call.inference_attempt_id for call in calls}) == 5
-            assert task_receipt_ids.isdisjoint(round_receipt_ids[1])
-            if effect_state is not None:
-                await db.refresh(task)
-                persisted = task.data["_agent_run_checkpoint"]
-                expected_status = "completed" if effect_state == "enabled" else "waiting_for_authorization"
-                assert persisted["status"] == expected_status
-                assert persisted["data"]["tool_calls_used"] == 1
-                effects = persisted["data"]["effects"]
-                assert len(effects) == 1 and effects[0]["status"] == expected_status
-                assert effects[0]["tool_name"] == "file_create"
-                assert effects[0]["tool_call_id"] in task_receipt_ids
-                datasets = list(await db.scalars(select(Dataset).where(Dataset.title == label)))
-                if effect_state == "enabled":
-                    assert len(datasets) == 1 and json.loads(datasets[0].content) == contents
-                else:
-                    assert datasets == []
-                    receipt = effects[0]["result"]
-                    approval = await db.get(ActionAuthorization, UUID(receipt["authorization_request_id"]))
-                    assert approval is not None and approval.status == "pending" and approval.agent_id == agent.id
-                    continuation = receipt["sealed_continuation"]
-                    assert isinstance(continuation, str) and continuation and continuation not in json.dumps(requests)
-                    transcript = persisted["data"]["sdk_session"]
-                    assert isinstance(transcript, str) and task_prompt not in transcript
-                original_attempt = await db.get(TaskAttempt, task_attempt_id, populate_existing=True)
-                assert original_attempt.data["agent_checkpoint"] == persisted
-
-            stale = await db.get(ConversationRound, rounds[0].round_id)
-            assert stale is not None
-            stale.lease_token = uuid4()
-            await db.commit()
-            async with AsyncClient() as client:
-                models = await client.get(f"{gateway}/v1/models", headers={"x-api-key": origins[1].credential()})
-                assert models.status_code == 200, models.text
-                assert [item["id"] for item in models.json()["data"]] == [model.code]
-                denied = await client.post(f"{gateway}/v1/messages", json=body,
-                                           headers={"x-api-key": origins[0].credential()})
-                assert denied.status_code == 403
-                missing = await client.post(f"{gateway}/v1/messages", json=body)
-                assert missing.status_code == 401
-                conflicting = await client.post(
-                    f"{gateway}/v1/messages", json=body,
-                    headers={"x-api-key": origins[1].credential(), "X-Galaris-Conversation-Round-Id": str(stale.id)},
-                )
-                assert conflicting.status_code == 403
-                for mismatch in ({"run_id": uuid4()}, {"audio": True}, {"driver_code": "internal"},
-                                 {"model_id": model.id + 1}, {"model_code": "unadmitted"}, {"reasoning_effort": "high"},
-                                 {"request_limit": runtime_settings.TASK_AGENT_MAX_REQUESTS + 1}):
-                    wrong_round = rounds[1].model_copy(update=mismatch)
-                    denied_round = await client.post(
-                        f"{gateway}/v1/messages", json=body, headers={"x-api-key": wrong_round.credential()},
-                    )
-                    assert denied_round.status_code == 403
-                wrong_effort = "high" if task_origin.executor_profile_effort == "standard" else "standard"
-                for mismatch in ({"run_id": uuid4()}, {"reasoning_effort": "low"}, {"reasoning_effort": None},
-                                 {"executor_profile_effort": wrong_effort}, {"executor_profile_effort": None}):
-                    wrong_task = task_origin.model_copy(update=mismatch)
-                    denied_task = await client.post(
-                        f"{gateway}/v1/messages", json=body,
-                        headers={"x-api-key": wrong_task.credential()},
-                    )
-                    assert denied_task.status_code == 403
-                await db.refresh(task)
-                task.lease_token = uuid4()
-                await db.commit()
-                stale_task = await client.post(
-                    f"{gateway}/v1/messages", json=body, headers={"x-api-key": task_origin.credential()},
-                )
-                assert stale_task.status_code == 403
-                if effect_state == "enabled":
-                    db.add(TaskAttempt(task_id=task.id, attempt_number=2, phase="EXEC", worker_id="recovery-worker",
-                                       lease_token=task.lease_token))
-                    await db.commit()
-                    resumed = await build_run_request(task)
-                    assert resumed.attempt_id != task_attempt_id and resumed.run_id == task_request.run_id
-                    replay = [event async for event in stream(resumed)]
-                    assert len(replay) == 1 and replay[0].result.result == "Bonjour !"
-                    assert len(requests) == 5
-                    assert list(await db.scalars(select(Dataset.id).where(Dataset.title == label))) == [datasets[0].id]
-                elif effect_state == "ask":
-                    task.attempt_count = 2
-                    db.add(TaskAttempt(task_id=task.id, attempt_number=2, phase="EXEC", worker_id="recovery-worker",
-                                       lease_token=task.lease_token))
-                    await db.commit()
-                    resumed = await build_run_request(task)
-                    pending_events = [event async for event in stream(resumed)]
-                    assert len(pending_events) == 1
-                    assert pending_events[0].result.authorization_requests == [approval.id]
-                    assert len(requests) == 5
-                    if decision is not None:
-                        await db.refresh(task)
-                        await executor_service._update_task_after_execution(task, pending_events[0].result, base_cost=0)
-                        await db.commit()
-                        await scheduler._complete_claim(task.id, TaskStatus.DISPATCH, task.lease_token)
-                        await db.refresh(task)
-                        assert task.lease_token is None
-                        assert task_service.is_paused_for(task, task_service.PAUSE_APPROVAL)
-                        wakeups = []
-                        monkeypatch.setattr(runner, "go_next", lambda task_id, *, fast=False: wakeups.append((task_id, fast)))
-                        context_key = f"task:{task.id}"
-                        assert not await wake_authorization_context(agent.id, context_key)
-                        assert wakeups == []
-                        assert await answer_action(approval.id, user_id=user.id, approved=decision != "denied")
-                        if decision == "revoked":
-                            state = await db.scalar(select(ConnectionFunctionState).where(
-                                ConnectionFunctionState.connection_id == file_connection.id,
-                                ConnectionFunctionState.function_name == "file_create",
-                            ))
-                            state.state = "disabled"
-                            state.enabled = False
-                            await db.commit()
-                        assert await wake_authorization_context(agent.id, context_key)
-                        assert wakeups == [(task.id, True)]
-                        claimed = await scheduler._claim_specific(task.id, priority=0)
-                        assert claimed is not None and claimed[1] == TaskStatus.DISPATCH
-                        await db.commit()
-                        await db.refresh(task)
-                        await executor_service._update_task_status(task, executor_service.TaskPhase.EXEC)
-                        await db.commit()
-                        await db.refresh(agent, attribute_names=["title"])
-                        resumed = await build_run_request(task)
-                        assert resumed.run_id == task_request.run_id and resumed.attempt_id != task_attempt_id
-                        resumed_events = [event async for event in stream(resumed)]
-                        result = resumed_events[-1].result
-                        assert result is not None and result.success, result
-                        assert result.result == "Bonjour !"
-                        db_calls = list(await db.scalars(select(LLMCall).where(
-                            LLMCall.task_attempt_id == resumed.attempt_id,
-                        )))
-                        assert len(db_calls) == (1 if decision == "revoked" else 2)
-                        assert all(call.task_id == task.id and call.agent_run_id == task_request.run_id
-                                   and call.conversation_round_id == rounds[0].round_id for call in db_calls)
-                        assert all(task_prompt in json.dumps(call.request_messages) for call in db_calls)
-                        assert any("authorization" in json.dumps(call.request_messages) and
-                                   effects[0]["tool_call_id"] in json.dumps(call.request_messages) for call in db_calls)
-                        await db.refresh(task)
-                        await db.refresh(approval)
-                        after = task.data["_agent_run_checkpoint"]
-                        assert after["status"] == "completed" and "sdk_session" not in after["data"]
-                        assert after["data"]["tool_calls_used"] == 1
-                        resumed_effects = after["data"]["effects"]
-                        assert len(resumed_effects) == 1
-                        assert resumed_effects[0]["operation_id"] == effects[0]["operation_id"]
-                        assert resumed_effects[0]["tool_call_id"] == effects[0]["tool_call_id"]
-                        assert resumed_effects[0]["arguments"] == effects[0]["arguments"]
-                        actual = list(await db.scalars(select(Dataset).where(Dataset.title == label)))
-                        if decision == "approved":
-                            assert len(actual) == 1 and json.loads(actual[0].content) == contents
-                            assert resumed_effects[0]["status"] == approval.status == "completed"
-                        else:
-                            assert actual == []
-                            assert resumed_effects[0]["status"] == "rejected"
-                            if decision == "denied":
-                                assert approval.status == "denied"
-                completed = await db.get(ConversationRound, rounds[1].round_id)
-                assert completed is not None and completed.lease_token is not None
-                completion = await complete_round(completed.id, outcomes[1], lease_token=completed.lease_token)
-                assert completion == "SUCCEEDED", completed.last_error
-                delivered = list(await db.scalars(select(Message.text).join(
-                    ConversationRoundMessage, ConversationRoundMessage.message_id == Message.id,
-                ).where(ConversationRoundMessage.round_id == completed.id, ConversationRoundMessage.role == "output")))
-                assert delivered == ["Bonjour !"]
-                finished_round = await client.post(
-                    f"{gateway}/v1/messages", json=body, headers={"x-api-key": origins[1].credential()},
-                )
-                assert finished_round.status_code == 403
-            assert len(requests) == 5 + (0 if decision is None else 1 if decision == "revoked" else 2)
-            if effect_state is None:
-                # The completed run now returns its checkpoint without starting a worker.
-                # Exercise cancellation on newly admitted work from the same round.
-                stoppable = Task(label="Synthetic cancellation", objective="Wait for a synthetic response.",
-                    agent=agent, requester_user_id=user.id, status=TaskStatus.EXEC, effort="high",
-                    reasoning_effort_override="medium", lease_token=uuid4(), lease_owner="stop-worker",
-                    attempt_count=1, lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
-                    data={"conversation_round_id": str(rounds[0].round_id)})
-                db.add(stoppable)
-                await db.flush()
-                db.add_all([
-                    ConversationTaskLink(round_id=rounds[0].round_id, task_id=stoppable.id, action_key="synthetic-cancel"),
-                    TaskAttempt(task_id=stoppable.id, attempt_number=1, phase="EXEC", worker_id="stop-worker",
-                                lease_token=stoppable.lease_token),
-                ])
-                await db.commit()
-                cancellation = await build_run_request(stoppable)
-                await db.commit()
-                mode["gate"] = asyncio.Event()
-
-                async def execute_stoppable():
-                    async with get_db_session():
-                        return [event async for event in stream(cancellation)]
-
-                running = asyncio.create_task(execute_stoppable())
-                try:
-                    async with asyncio.timeout(20):
-                        while len(requests) < 6 and not running.done():
-                            await asyncio.sleep(0.02)
-                        assert len(requests) == 6 and not running.done()
-                        with pytest.raises(HarnessProtocolError, match="different driver"):
-                            await cancel("internal", cancellation.run_id, task_id=stoppable.id)
-                        await db.refresh(stoppable)
-                        stoppable.cancel_requested = True
-                        await db.commit()
-                        receipt = await cancel("claude_embedded", cancellation.run_id, task_id=stoppable.id)
-                        assert receipt.state == "confirmed" and receipt.scope == "local"
-                        assert receipt == await cancel("claude_embedded", cancellation.run_id, task_id=stoppable.id)
-                        assert isinstance((await asyncio.gather(running, return_exceptions=True))[0], asyncio.CancelledError)
-                        observed_call = await db.scalar(select(LLMCall).where(LLMCall.task_attempt_id == cancellation.attempt_id))
-                        assert observed_call is not None and observed_call.agent_run_id == cancellation.run_id
-                        assert observed_call.task_id == stoppable.id and observed_call.conversation_round_id == rounds[0].round_id
-                        assert len(requests) == 6 and list(tmp_path.iterdir()) == []
-                finally:
-                    mode["gate"].set()
-                    if not running.done():
-                        running.cancel()
-                        await asyncio.gather(running, return_exceptions=True)
+            await asyncio.wait((worker, entered), return_when=asyncio.FIRST_COMPLETED)
+            if worker.done():
+                await worker
+                pytest.fail("The synthetic SMTP operation was never reached")
         finally:
-            mode["gate"].set()
-            server.should_exit = True
-            await server_task
+            entered.cancel()
+            await asyncio.gather(entered, return_exceptions=True)
+            if not worker.done():
+                worker.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await worker
+        smtp.assert_called_once()
+        sent_lookup.assert_not_called()
+        await db.refresh(task)
+        [effect] = task.data["_agent_run_checkpoint"]["data"]["effects"]
+        operation_id = UUID(effect["operation_id"])
+        assert effect["status"] == "started" and effect["mcp_receipt"] is True
+        assert await recover_task_mcp_receipt(agent_id, task.id, "mail_send", operation_id) is None
+        delivery_query = select(MailOutboundDelivery).where(MailOutboundDelivery.idempotency_key == key)
+        delivery = await db.scalar(delivery_query)
+        assert delivery.status == ("sent" if delivery_state == "sent" else "uncertain")
+        if delivery_state == "changed-account":
+            config = config.model_copy(update={"imap": config.imap.model_copy(update={"host": "other.example.test"})})
+            mailbox[delivery.rfc_message_id] = b"Synthetic message on a different mailbox"
+        task.lease_token, task.lease_owner, task.attempt_count = uuid4(), "replacement-mail-worker", 2
+        db.add(TaskAttempt(task_id=task.id, attempt_number=2, phase="EXEC", worker_id=task.lease_owner,
+                           lease_token=task.lease_token))
+        await db.commit()
+        await db.refresh(agent, attribute_names=["title"])
+        resumed = await build_run_request(task)
+        await db.commit()
+        previous_calls = len(requests)
+        if delivery_state in {"sent", "remote-sent"}:
+            [result] = await collect(resumed)
+            assert result.success
+            assert any(message.type == "tool" and message.tool_name == "mail_send"
+                       and message.tool_call_external_id == effect["tool_call_id"]
+                       and message.tool_result is not None and message.tool_result.get("status") == "effect_confirmed"
+                       and message.tool_result.get("operation_id") == str(operation_id) for message in result.messages)
+            assert "effect_confirmed" in json.dumps(requests[previous_calls]["messages"])
+            await db.refresh(delivery)
+            assert delivery.status == "sent"
+        else:
+            with pytest.raises(HarnessCheckpointError):
+                await collect(resumed)
+            assert len(requests) == previous_calls
+        assert sent_lookup.call_count == int(delivery_state in {"remote-sent", "unconfirmed"})
+        list_mailboxes.assert_not_called()
+        smtp.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -1422,6 +1507,7 @@ async def test_planned_claude_task_executes_its_child_through_the_scheduler(
     from app.services import tool_search_service
     from app.services.contracts import EXECUTION_META_KEY
     from app.services.facade import AUTHORIZATION_META_KEY
+    from app.services.models import TaskMcpReceipt
 
     db, model, requests, mode = runtime
     # Keep the language-model transport scripted while FastMCP uses real HTTP.
@@ -1459,9 +1545,14 @@ async def test_planned_claude_task_executes_its_child_through_the_scheduler(
     remote = FastMCP("Synthetic plan Service")
 
     @remote.tool(description="Record one fictional apricot in the synthetic plan ledger.")
-    def record_apricots(value: str, ctx: Context) -> str:
+    async def record_apricots(value: str, ctx: Context) -> str:
         meta = ctx.request_context.meta or {}
         assert AUTHORIZATION_META_KEY not in meta and EXECUTION_META_KEY not in meta
+        async with get_db_session() as receipt_db:
+            states = (await receipt_db.scalars(select(TaskMcpReceipt.acknowledged).where(
+                TaskMcpReceipt.agent_id == agent.id, TaskMcpReceipt.tool_name == tool_name,
+            ))).all()
+            assert states == [False]
         receipts.append(value)
         return "Synthetic apricots recorded."
 
@@ -1581,9 +1672,13 @@ async def test_planned_claude_task_executes_its_child_through_the_scheduler(
             await db.refresh(parent)
         assert parent.status == TaskStatus.SUCCESS and "Synthetic plan completed." in parent.feedback
         assert planner_calls == [(Plan, parent.id), (str, parent.id)]
-        expected_calls = {"eager": 2, "approved": 5}.get(discovery, 4)
+        expected_calls = 2 if discovery == "eager" else 4
         assert len(requests) == expected_calls
         assert receipts == ([] if discovery in {"revoked", "native"} else ["one fictional apricot"])
+        acknowledged_tools = (await db.scalars(select(TaskMcpReceipt.tool_name).where(
+            TaskMcpReceipt.task_id == child.id, TaskMcpReceipt.agent_id == agent.id, TaskMcpReceipt.acknowledged.is_(True),
+        ))).all()
+        assert acknowledged_tools == ([tool_name] if receipts else [])
         initial = {item["function"]["name"] for item in requests[0]["tools"]}
         assert (f"mcp__galaris__{tool_name}" in initial) is (discovery == "eager")
         if discovery != "eager":

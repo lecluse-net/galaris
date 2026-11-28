@@ -1,7 +1,7 @@
 import { test, expect, mount, jsonRoute } from './fixtures.mjs'
 import { agent, document as documentFixture } from './data.mjs'
 
-async function workspace(page, privileges = ['DOCUMENT_EDIT', 'CHAT_ACCESS', 'CHAT_SEND', 'CHAT_MANAGE'], roomCount = 1, notificationSurface = null) {
+async function workspace(page, privileges = ['DOCUMENT_EDIT', 'CHAT_ACCESS', 'CHAT_SEND', 'CHAT_MANAGE'], roomCount = 1, notificationSurface = null, processEditor = false) {
   if (notificationSurface) await page.addInitScript(() => localStorage.setItem('access_token', 'synthetic-notification-session'))
   const id = '00000000-0000-4000-8000-000000000321'
   const state = { item: { ...documentFixture, id, owner_agent_id: null, owner_user_id: 1,
@@ -122,10 +122,14 @@ async function workspace(page, privileges = ['DOCUMENT_EDIT', 'CHAT_ACCESS', 'CH
     state.writes.push({ ...body, room: route.request().url().match(/rooms\/([^/]+)/)[1] })
     return route.fulfill({ json: { ...message, id: 'message-b', text: body.text, external_id: body.client_message_id } })
   })
-  await mount(page, notificationSurface ? 'test-support/browser/ConversationNotificationsHarness.vue' : 'app/document/components/DocumentLibraryPage.vue', {
-    route: notificationSurface === 'chat' ? '/chat?room=room-a' : `/documents?document_id=${id}`, privileges,
+  const component = processEditor ? 'app/process/pages/new-internal.vue'
+    : notificationSurface ? 'test-support/browser/ConversationNotificationsHarness.vue' : 'app/document/components/DocumentLibraryPage.vue'
+  await mount(page, component, {
+    route: processEditor ? '/process/new-internal' : notificationSurface === 'chat' ? '/chat?room=room-a' : `/documents?document_id=${id}`,
+    privileges, shell: processEditor,
   })
-  if (notificationSurface !== 'chat') await expect(page.getByLabel('Title', { exact: true })).toHaveValue(state.item.title)
+  if (processEditor) await expect(page.getByLabel('Title', { exact: true })).toBeEditable()
+  else if (notificationSurface !== 'chat') await expect(page.getByLabel('Title', { exact: true })).toHaveValue(state.item.title)
   else await expect(page.locator('.conversation-pane')).toContainText('Earlier exchange')
   return state
 }
@@ -139,6 +143,52 @@ async function openConversation(page) {
   await expect(panel).toContainText('Earlier exchange')
   return panel
 }
+
+for (const mobile of [false, true]) test(`Process draft conversation follows the selected node (${mobile ? 'mobile' : 'desktop'})`, async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: mobile ? 390 : 1440, height: 940 })
+  await jsonRoute(page, '**/api/processes/internal/agents', [])
+  await jsonRoute(page, '**/api/processes/internal/owner-options', [])
+  const state = await workspace(page, ['PROCESS_EDIT', 'CHAT_ACCESS', 'CHAT_SEND'], 1, null, true)
+  if (mobile) await page.locator('.q-drawer__backdrop').click({ position: { x: 380, y: 200 } })
+  await page.getByRole('textbox', { name: 'Title', exact: true }).fill('Synthetic draft process')
+  const node = page.getByRole('button', { name: /^Start · / })
+  await node.click()
+  const closeSettings = page.getByRole('button', { name: 'Close settings', exact: true })
+  await closeSettings.click()
+  const panel = await openConversation(page)
+  await expect(panel.getByText(/^Selected node:/)).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('process-conversation.png'), animations: 'disabled' })
+  const draft = panel.locator('textarea')
+  const post = panel.getByRole('button', { name: 'Post', exact: true })
+  await draft.fill('Explain this step')
+  await post.click()
+  await expect.poll(() => state.writes.length).toBe(1)
+  const snapshot = state.writes[0].process_editor_context
+  expect(snapshot).toMatchObject({ code: null, revision: null, title: 'Synthetic draft process',
+    scope_path: [], selected_node_kind: 'start', diagram_format: 'graph' })
+  expect(JSON.parse(snapshot.diagram).nodes).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: snapshot.selected_node_id, kind: 'start' }),
+  ]))
+  await expect(draft).toHaveValue('')
+  await panel.getByRole('button', { name: 'Hide conversation' }).click()
+  await expect(panel).toBeHidden()
+  await page.getByRole('button', { name: /^End · / }).click()
+  await closeSettings.click()
+  await page.getByRole('button', { name: 'Conversation', exact: true }).click()
+  await expect(panel).toContainText('Earlier exchange')
+  await draft.fill('Review the end of the process')
+  await post.click()
+  await expect.poll(() => state.writes.length).toBe(2)
+  expect(state.writes[1].process_editor_context).toMatchObject({
+    title: 'Synthetic draft process', selected_node_kind: 'end', selected_flow_id: null,
+  })
+  expect(state.writes[1].process_editor_context.selected_node_id).not.toBe(snapshot.selected_node_id)
+  if (!mobile) {
+    await page.evaluate(() => window.testApp.dark(true))
+    await expect(panel).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('process-conversation-dark.png'), animations: 'disabled' })
+  }
+})
 
 for (const mobile of [false]) test(`Documents saves before conversing and can create another conversation (${mobile ? 'mobile' : 'desktop'})`, async ({ page }, testInfo) => {
   await page.setViewportSize({ width: mobile ? 390 : 1600, height: 1000 })
@@ -156,7 +206,7 @@ for (const mobile of [false]) test(`Documents saves before conversing and can cr
   await panel.getByRole('button', { name: 'Post', exact: true }).click()
   await expect.poll(() => state.writes.length).toBe(1)
   expect(state.operations.indexOf('save')).toBeLessThan(state.operations.indexOf('message'))
-  expect(state.writes[0]).toMatchObject({ displayed_document_id: state.item.id, room: 'room-a' })
+  expect(state.writes[0]).toMatchObject({ displayed_document_id: state.item.id, document_editor: true, room: 'room-a' })
   if (!mobile) {
     const separator = page.getByRole('separator', { name: 'Resize document and conversation', exact: true })
     const width = async () => (await panel.boundingBox()).width

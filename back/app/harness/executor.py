@@ -12,7 +12,9 @@ from uuid import UUID
 from core.i18n import is_supported, render_prompt, t
 from core.database import get_db_session, release_db_transaction
 from core.params import runtime_settings
+from app.file_share import ResourceContext, recover_native_file_creation
 from app.llm import LLM, LLMCallPurpose, llm_service
+from app.llm.facade import EmbeddedTaskInference
 from app.agent import HarnessCheckpointError, aggregate_llm_run_usage, assess_checkpoint
 from app.agent.contracts import (
     AgentEvent,
@@ -27,10 +29,16 @@ from app.services.agent_registry import (
     build_agent_tool_advertisement,
     build_tool_context_instructions,
 )
+from app.services.facade import record_recovered_file_creation, task_mcp_dispatch_status
 from app.process import build_agent_process_advertisement
-from .mcp_toolset import build_agent_mcp_toolset
-from .task_tool_scope import CONSOLE_RECOVERY_TOOLS, recover_console_receipt, task_receipts_are_current, task_tool_scope
-from .tool_results import decode_tool_result, document_creation_receipt
+from .mcp_toolset import build_agent_mcp_toolset, task_mcp_dispatch_claim
+from .task_tool_scope import (
+    CONSOLE_RECOVERY_TOOLS, recover_console_receipt, recover_task_mcp_outcome, task_receipts_are_current, task_tool_scope,
+)
+from .tool_results import (
+    decode_tool_result, document_creation_receipt, mcp_dispatch_attempt, mcp_operation_id,
+    mcp_receipt_operation, native_document_creation_operation,
+)
 from .runtime import AgentRuntime, create_agent
 from .checkpoint import HarnessRunCheckpoint
 from .run_control import RunResources
@@ -122,6 +130,8 @@ class AgentExecutor:
             )
         ]
         self.capabilities = await build_internal_skill_capabilities(self.agent_id)
+        saved_checkpoint = (resources or {}).get("checkpoint")
+        checkpoint = saved_checkpoint if isinstance(saved_checkpoint, HarnessRunCheckpoint) else None
         deep = task is not None and task.deep_session_id is not None
         galaris_tools = ""
         if not deep:
@@ -131,10 +141,14 @@ class AgentExecutor:
                 allowed_tool_names=allowed_tool_names,
                 task_id=task_id,
             )
+            deferred_tools = checkpoint is not None and any(
+                effect.get("status") in {"not_dispatched", "waiting_for_authorization"} for effect in checkpoint.effects
+            )
             process_advertisement = await build_agent_process_advertisement(
                 self.agent_id,
                 tool_advertisement.tool_names,
-                relevance_query=task.objective if task is not None else "",
+                # Semantic ranking can call an embedding model before the SDK drains deferred tools.
+                relevance_query=task.objective if task is not None and not deferred_tools else "",
             )
             galaris_tools = "\n\n".join(filter(None, (tool_advertisement.text, process_advertisement)))
 
@@ -175,12 +189,7 @@ class AgentExecutor:
             reasoning_effort=(
                 task.model.reasoning_effort if task is not None else None
             ),
-            checkpoint=(
-                cast(HarnessRunCheckpoint, resources["checkpoint"])
-                if resources is not None
-                and isinstance(resources.get("checkpoint"), HarnessRunCheckpoint)
-                else None
-            ),
+            checkpoint=checkpoint,
         )
 
 
@@ -340,6 +349,60 @@ async def _stream(
             if not await task_receipts_are_current(task.agent_id, task.task_id, {"file_create"}, set(recorded_documents)):
                 raise HarnessCheckpointError("The internal Task could not verify the recorded document creations.")
 
+    recoveries: dict[UUID, dict[str, object]] = {}
+    pending_mcp: dict[UUID, dict[str, Any]] = {}
+    origin = None
+    if durable_task and task.task_id is not None and task.attempt_id is not None:
+        origin = EmbeddedTaskInference(
+            task_id=task.task_id, agent_id=task.agent_id, attempt_id=task.attempt_id,
+            run_id=task.run_id, model_id=task.model.id, model_code=task.model.code,
+            executor_profile_effort=task.model.executor_profile_effort, reasoning_effort=task.model.reasoning_effort,
+        )
+        interrupted_dispatches = [
+            (identifier, effect) for effect in checkpoint.effects
+            if effect.get("status") in {"started", "outcome_unknown"}
+            and (attempt := mcp_dispatch_attempt(effect)) is not None and attempt != origin.attempt_id
+            and (identifier := mcp_operation_id(effect)) is not None
+        ]
+        if interrupted_dispatches:
+            async with get_db_session():
+                await origin.authorize()
+                for identifier, effect in interrupted_dispatches:
+                    if await task_mcp_dispatch_status(
+                        origin.agent_id, origin.task_id, str(effect["tool_name"]), identifier,
+                    ) == "unclaimed":
+                        checkpoint.restore_undispatched_mcp(effect)
+        pending_documents = [
+            (operation_id, effect) for effect in checkpoint.effects
+            if (operation_id := native_document_creation_operation(effect)) is not None
+        ]
+        pending_mcp = {identifier: effect for effect in checkpoint.effects
+            if effect.get("status") in {"started", "outcome_unknown"}
+            and (identifier := mcp_receipt_operation(effect)) is not None}
+        if pending_documents:
+            context = ResourceContext(task.agent_id, "internal", task.task_id)
+            # Validate before executor setup, which can use inference for Process discovery.
+            async with get_db_session():
+                await origin.authorize()
+                for operation_id, effect in pending_documents:
+                    created = await recover_native_file_creation(context, operation_id)
+                    if created is None or not await task_receipts_are_current(
+                        task.agent_id, task.task_id, {"file_create"}, {created.uri},
+                    ):
+                        raise HarnessCheckpointError("The internal Task could not verify the original document creation.")
+                    recovered_receipt: dict[str, object] = created.model_dump(mode="json")
+                    await record_recovered_file_creation(task.agent_id, task.task_id, recovered_receipt)
+                    recoveries[operation_id] = recovered_receipt
+                    recorded_documents[created.uri] = (effect, recovered_receipt)
+        for operation_id, effect in pending_mcp.items():
+            acknowledgement = await recover_task_mcp_outcome(
+                task.agent_id, task.task_id, str(effect["tool_name"]), operation_id, effect.get("arguments"),
+                authorize=origin.authorize,
+            )
+            if acknowledgement is None:
+                raise HarnessCheckpointError("The internal Task could not verify the original MCP operation.")
+            recoveries[operation_id] = acknowledgement
+
     from app.console import ConsoleRunResource, resolve_ssh_connection
 
     ssh_config = await resolve_ssh_connection(task.agent_id)
@@ -419,6 +482,7 @@ async def _stream(
     run_resources: dict[str, Any] = {
         "run": lifecycle,
         "checkpoint": checkpoint,
+        **({"claim_mcp_dispatch": task_mcp_dispatch_claim(origin)} if origin is not None else {}),
     }
     if ssh_config is not None:
         created_console = ConsoleRunResource(ssh_config)
@@ -452,6 +516,17 @@ async def _stream(
             await created_console.close()
 
         lifecycle.add_cleanup("console", cleanup_console)
+    if recoveries:
+        recover_console = checkpoint.recover_effect
+
+        async def recover_task_effect(effect: dict[str, Any]) -> tuple[bool, Any]:
+            operation_id = native_document_creation_operation(effect) or mcp_receipt_operation(effect)
+            if operation_id is None:
+                return await recover_console(effect) if recover_console is not None else (False, None)
+            receipt = recoveries.get(operation_id)
+            return receipt is not None, receipt
+
+        checkpoint.recover_effect = recover_task_effect
     try:
         # The task's prompt, messaging and console inputs are resolved. Give
         # back their SQL connection before waiting for local catalog capacity.
@@ -643,8 +718,19 @@ async def _stream(
             ))
         ai_result.messages[prior_trace_length:prior_trace_length] = console_trace
 
-    console_failure = checkpoint.console_failure()
-    if console_failure is None:
+    if pending_mcp:
+        shown_calls = {message.tool_call_external_id for message in ai_result.messages
+                       if message.type == "tool" and message.success}
+        ai_result.messages[prior_trace_length:prior_trace_length] = [
+            AIMessage(type="tool", tool_name=str(effect["tool_name"]), content="MCP acknowledgement recovered.",
+                      tool_call_external_id=call_id, stream_mode="snapshot",
+                      stream_id=f"recovered-tool:{operation_id}", tool_result=recoveries[operation_id])
+            for operation_id, effect in pending_mcp.items()
+            if isinstance(call_id := effect.get("tool_call_id"), str) and call_id not in shown_calls
+        ]
+
+    pending_effect = checkpoint.pending_effect_failure()
+    if pending_effect is None:
         await executor_service.recover_after_verified_delivery(task, ai_result, failure_kind=failure_kind)
     else:
         ai_result.success = False
@@ -652,7 +738,7 @@ async def _stream(
     result = ExecutionResult(
         **ai_result.model_dump(exclude={"execution_time"}),
         execution_time=time.time() - start_time,
-        failure=console_failure or (HarnessFailure(code="runtime", message=str(getattr(runtime_agent, "error", ""))[:4000])
+        failure=pending_effect or (HarnessFailure(code="runtime", message=str(getattr(runtime_agent, "error", ""))[:4000])
                                    if failure_kind == "document_read_loop" else None),
     )
     authorization_requests = getattr(runtime_agent, "authorization_requests", [])

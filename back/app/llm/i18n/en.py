@@ -129,6 +129,9 @@ default: dict[str, object] = {
             "stream_interrupted": (
                 "The provider stream was interrupted during generation"
             ),
+            "provider_unavailable": "The model provider is unavailable",
+            "provider_timed_out": "The model provider did not respond in time",
+            "provider_rejected_request": "The model provider rejected the request",
         },
     },
 }

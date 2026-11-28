@@ -76,7 +76,7 @@ ARG USER_ID=1000
 # Create app user with specified UID for dev
 RUN addgroup --system app && \
     adduser --system --ingroup app --uid ${USER_ID} app && \
-    chown -R app:app /app
+    chown -R app:app /app && install -d -m 0700 -o app -g app /run/galaris-claude
 
 # Install dependencies only (without project) for layer caching
 COPY pyproject.toml ./
@@ -121,7 +121,7 @@ FROM base AS prod-stage
 RUN addgroup --system app && \
     adduser --system --ingroup app app && \
     mkdir -p /data /tmp/galaris-cache && \
-    chown app:app /data /tmp/galaris-cache
+    chown app:app /data /tmp/galaris-cache && install -d -m 0700 -o app -g app /run/galaris-claude
 
 # Override venv location to be outside /app (avoid volume mount overwrite)
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv \

@@ -5,6 +5,11 @@ cd "$(dirname "$0")/.."
 
 image=$(docker image inspect --format '{{.Id}}' "${EMBEDDED_HARNESS_IMAGE:?Set EMBEDDED_HARNESS_IMAGE to a local backend image}")
 revision=${EMBEDDED_HARNESS_REVISION:?Set EMBEDDED_HARNESS_REVISION to the revision expected in that image}
+mode=${EMBEDDED_HARNESS_MODE:-full}
+case "$mode" in
+  smoke|full) ;;
+  *) printf 'EMBEDDED_HARNESS_MODE must be full or smoke\n' >&2; exit 2 ;;
+esac
 project="galaris-embedded-image-$$"
 report=${EMBEDDED_HARNESS_REPORT_DIR:-"$PWD/artifacts/embedded-harness-image/$project"}
 mkdir -p "$report"
@@ -76,7 +81,7 @@ fi
 
 docker run --rm --name "$project-backend" --network "$project" --network-alias embedded-harness-backend \
   --cap-drop ALL --security-opt no-new-privileges --read-only \
-  --tmpfs /data:mode=1777 --workdir /app \
+  --tmpfs /data:mode=1777 --tmpfs /run/galaris-claude:size=256m,mode=1777,nosuid,nodev,noexec --workdir /app \
   --mount "type=bind,src=$PWD/back/scripts/qualify_embedded_harness_image.py,dst=/probe.py,readonly" \
   --mount "type=bind,src=$PWD/e2e/fixtures/browser-token,dst=/run/galaris-browser/token,readonly" \
   -e HOME=/data -e TMPDIR=/data -e XDG_CACHE_HOME=/data/cache -e PYTHONPATH=/app -e PYTHONDONTWRITEBYTECODE=1 \
@@ -85,8 +90,9 @@ docker run --rm --name "$project-backend" --network "$project" --network-alias e
   -e POSTGRES_PASSWORD=synthetic-test-password -e LOGFIRE_SEND_TO_LOGFIRE=false \
   -e AUTH_SECRET_KEY=embedded-harness-qualification-auth-key \
   -e ENCRYPTION_MASTER_KEY=embedded-harness-qualification-encryption-key \
-  -e "QUALIFICATION_BACKEND_IMAGE=$image" -e "QUALIFICATION_REVISION=$revision" \
+  -e "QUALIFICATION_BACKEND_IMAGE=$image" -e "QUALIFICATION_REVISION=$revision" -e "QUALIFICATION_MODE=$mode" \
   -e "QUALIFICATION_BATCH_SIZE=${EMBEDDED_HARNESS_LOAD_ROOMS:-0}" \
+  -e "CLAUDE_MAX_PROCESSES=${CLAUDE_MAX_PROCESSES:-4}" \
   "${managed_environment[@]}" \
   --entrypoint bash "$image" -c 'python -m core.dbadmin synchronize --mode test && exec python /probe.py' \
   2>&1 | tee "$report/qualification.log"

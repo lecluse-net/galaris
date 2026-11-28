@@ -28,6 +28,7 @@ services:
         container_name: ${APP_NAME:-galaris}-back
         restart: unless-stopped
         stop_grace_period: 90s
+        init: true
         build:
             context: ./back
             additional_contexts:
@@ -44,6 +45,8 @@ services:
         volumes:
             - browser_credentials:/run/galaris-browser:ro
             - code_credentials:/run/galaris-code:ro
+        tmpfs:
+            - /run/galaris-claude:size=256m,mode=1777,nosuid,nodev,noexec
         depends_on:
             browser-secrets:
                 condition: service_completed_successfully

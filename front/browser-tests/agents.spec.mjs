@@ -12,7 +12,7 @@ async function agentFixtures(page) {
 
 const embeddedDrivers = available => [
   { name: 'internal', label_key: 'agent.harnessInternal', transport: 'embedded', available: true, manages_runtime: false },
-  { name: 'claude_embedded', label_key: 'agent.harnessClaudeEmbedded', transport: 'embedded', available, manages_runtime: false },
+  { name: 'claude_embedded', label_key: 'agent.harnessClaudeEmbedded', transport: 'embedded', available, manages_runtime: false, default_for_creation: true },
 ]
 
 for (const width of [1440, 390]) test(`an agent citation switches to an avatar card and survives saving and reading (${width}px)`, async ({ page }, testInfo) => {
@@ -569,7 +569,7 @@ test('reopening agent management refreshes catalogues and reloading retrieves th
   await expect.poll(() => reads).toEqual({ agents: 3, titles: 3, groups: 3 })
 })
 
-test('agent creation requires a first name but accepts an empty last name', async ({ page }) => {
+test('agent creation defaults to Claude Agent and accepts an empty last name', async ({ page }) => {
   await agentFixtures(page)
   await jsonRoute(page, '**/api/agents?*', [])
   await jsonRoute(page, '**/api/agents/drivers', embeddedDrivers(true))
@@ -594,8 +594,7 @@ test('agent creation requires a first name but accepts an empty last name', asyn
   const dialog = page.getByRole('dialog')
   const selection = dialog.getByLabel('Harness', { exact: true })
   await expect(selection).toBeEnabled()
-  await selection.click()
-  await page.getByRole('option', { name: 'Claude Agent', exact: true }).click()
+  await expect(selection).toHaveValue('Claude Agent')
   await dialog.getByLabel('Agent code', { exact: true }).fill('lyra')
   await dialog.getByLabel('Title *', { exact: true }).click()
   await expect(page.getByRole('option').first()).toBeVisible()

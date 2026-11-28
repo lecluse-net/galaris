@@ -119,6 +119,9 @@ async def configure_provider(db, monkeypatch, responses_sse):
                     fragment = delta["tool_calls"][0]["function"].get("arguments")
                 if fragment == text[:3] and response_mode.get("partial_gate") is not None:
                     await response_mode["partial_gate"].wait()
+                if fragment == text[:3] and (failure := response_mode.get("sse_error")) is not None:
+                    yield f"data: {json.dumps({'error': failure})}\n\n".encode()
+                    return
                 cut = response_mode.get("error_after_partial")
                 interrupted = cut(self.body, delta) if callable(cut) else fragment == text[:3] and cut
                 if response_mode["error"] or interrupted:

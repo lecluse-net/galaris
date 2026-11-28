@@ -1,5 +1,6 @@
 import axios from 'axios'
 import type { DraftSend } from '../drafts'
+import type { ComposerTextFormat } from '../types'
 import type { DocumentFocus } from '@/core/util'
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { defineStore } from 'pinia'
@@ -10,7 +11,7 @@ import { chatService as service } from '../services/chatService'
 import { applyVoiceTranscriptionEvent, loadMessageActivitySnapshot, mergeConversationActivity, mergeChatMessages, orderChatMessages, reconcileLiveRoundFromActivitySnapshot, reconcileVoiceTranscriptions, shouldShowLiveConversationRound, startLiveConversationRound } from '../liveState'
 import { applyConversationRuntimeEvent } from '../runtimeState'
 import { reconcileRealtimeCall } from '../voiceCall'
-import type { ActiveCall, ChatCommandCode, ConversationActivity, ConversationActivityPage, LiveAgentRound, MessagePage, MessageTopicChange, MessengerMessage, MessengerRoom, MessengerStatus, PendingVoiceTranscription, ReasoningEffort, RealtimeCallEvent, RealtimeMessageEvent, RealtimeRuntimeEvent, RealtimeVoiceTranscriptionEvent } from '../types'
+import type { ChatEditorContext, ActiveCall, ChatCommandCode, ConversationActivity, ConversationActivityPage, LiveAgentRound, MessagePage, MessageTopicChange, MessengerMessage, MessengerRoom, MessengerStatus, PendingVoiceTranscription, ReasoningEffort, RealtimeCallEvent, RealtimeMessageEvent, RealtimeRuntimeEvent, RealtimeVoiceTranscriptionEvent } from '../types'
 
 class ChatRoom extends BaseRoom { readonly className = 'ChatRoom' }
 
@@ -517,7 +518,7 @@ export function useChatState(documentId: () => string | null = () => null) {
     } catch (error) { if (request.canApply()) handleScopeError(error) }
     finally { loadingRecentMessages.value = false }
   }
-  async function send(text: string, files?: readonly File[], replyToMessageId: string | null = null, topicId: string | null = null, reasoningEffortOverride: ReasoningEffort | null = null, taskRequested = false, displayedDocumentId: string | null = null, language = '', documentFocus: DocumentFocus | null = null, displayedRepositoryId: string | null = null, resourceUris: readonly string[] = [], draft?: DraftSend): Promise<boolean> {
+  async function send(text: string, files?: readonly File[], replyToMessageId: string | null = null, topicId: string | null = null, reasoningEffortOverride: ReasoningEffort | null = null, taskRequested = false, displayedDocumentId: string | null = null, language = '', documentFocus: DocumentFocus | null = null, displayedRepositoryId: string | null = null, resourceUris: readonly string[] = [], draft?: DraftSend, editor: ChatEditorContext | null = null, textFormat: ComposerTextFormat = 'composer', expectedDeep?: boolean): Promise<boolean> {
     if (!selectedRoom.value?.writable || viewerAgentId.value !== null || sending.value) return false
     const room = selectedRoom.value
     const session = sessionGeneration()
@@ -527,7 +528,7 @@ export function useChatState(documentId: () => string | null = () => null) {
     const current = (): boolean => active() && generation === selectedRoomGeneration && selectedRoom.value?.id === room.id
     const attachments = files ?? []
     const signature = JSON.stringify([session, room.id, text, replyToMessageId, topicId, reasoningEffortOverride,
-      taskRequested, displayedDocumentId, language, documentFocus, displayedRepositoryId, resourceUris])
+      taskRequested, displayedDocumentId, language, documentFocus, displayedRepositoryId, resourceUris, editor, textFormat])
     // An explicit retry of unchanged content retains its admission identity. It
     // can recover a lost HTTP receipt without creating a second message/round.
     const retry = unconfirmedSend?.signature === signature
@@ -562,8 +563,8 @@ export function useChatState(documentId: () => string | null = () => null) {
     sending.value = true
     try {
       const sentMessage = files?.length
-        ? await service.upload(room.id, files, text, replyToMessageId, topicId, clientMessageId, reasoningEffortOverride, taskRequested, displayedDocumentId, language, documentFocus, displayedRepositoryId, resourceUris, draft)
-        : await service.send(room.id, text, replyToMessageId, topicId, clientMessageId, reasoningEffortOverride, taskRequested, displayedDocumentId, language, documentFocus, displayedRepositoryId, resourceUris, draft)
+        ? await service.upload(room.id, files, text, replyToMessageId, topicId, clientMessageId, reasoningEffortOverride, taskRequested, displayedDocumentId, language, documentFocus, displayedRepositoryId, resourceUris, draft, editor, textFormat, expectedDeep)
+        : await service.send(room.id, text, replyToMessageId, topicId, clientMessageId, reasoningEffortOverride, taskRequested, displayedDocumentId, language, documentFocus, displayedRepositoryId, resourceUris, draft, editor, textFormat, expectedDeep)
       if (!active()) return false
       unconfirmedSend = null
       if (current()) {

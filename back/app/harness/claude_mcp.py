@@ -18,13 +18,14 @@ from app.agent import AIMessage, ConversationReplyFilter
 from app.agent.contracts import ToolEffectPolicy
 from app.services.contracts import ToolExecutionContext, tool_execution
 from app.services.facade import AuthorizationClosed, AuthorizationRequired, canonical_authorization_snapshot
+from core.util import ResourceUri, parse_resource_uri
 
 from .claude_checkpoint import ClaudeEffectJournal, EffectStatus
 from .claude_skills import SKILL_TOOLS, ClaudeSkills
 from .claude_tool_discovery import CALL_TOOL, DISCOVERY_TOOLS, SEARCH_TOOLS, ClaudeToolDiscovery
 from .mcp_toolset import ExecutionEvidenceClient
 from .task_tool_scope import CONSOLE_RECOVERY_TOOLS, console_replay_key
-from .tool_results import compact_tool_return, reported_tool_failure
+from .tool_results import compact_tool_return, native_document_creation_path, reported_tool_failure
 
 
 def _replay_key(name: str, arguments: dict[str, Any]) -> tuple[str, str]:
@@ -52,6 +53,7 @@ class ClaudeMcp:
         discovery: ClaudeToolDiscovery | None = None,
         durable_tool_budget: bool = False,
         reserve_tool: Callable[[int], Awaitable[bool]] | None = None,
+        replay_arguments: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
     ) -> None:
         self.client = client
         self._skills = skills
@@ -76,9 +78,9 @@ class ClaudeMcp:
         self._turn_boundary = _ClaudeTurnBoundary() if conversation else None
         self._proposals: dict[str, tuple[str, str]] = {}
         self._dispatched: set[str] = set()
-        self._previous: set[tuple[str, str]] = set()
-        if journal is not None:
-            self._previous.update(_replay_key(name, arguments) for name, arguments in journal.previous_calls())
+        self._prior_calls = journal.previous_calls() if journal is not None else []
+        self._replay_arguments = replay_arguments
+        self._previous: set[tuple[str, str]] | None = None
         self._completed: list[AIMessage] = []
 
     @property
@@ -91,6 +93,15 @@ class ClaudeMcp:
 
     def hook(self) -> HookMatcher:
         return HookMatcher(hooks=[self._pre_tool], on_failure="block")
+
+    def authorization_hook(self) -> HookMatcher:
+        return HookMatcher(hooks=[self._after_tool_failure], on_failure="block")
+
+    async def _after_tool_failure(self, _event: HookInput, _tool_use_id: str | None,
+                                  _context: HookContext) -> HookJSONOutput:
+        if self._journal is not None and self._journal.waiting:
+            return {"continue_": False, "stopReason": "Galaris is waiting for a tool authorization."}
+        return {}
 
     async def observe_assistant(self, event: dict[str, Any]) -> None:
         if self._turn_boundary is not None:
@@ -144,14 +155,23 @@ class ClaudeMcp:
             if target is None:
                 return _tool_error("This tool was not discovered in this Galaris attempt.")
             name, arguments = target.name, target.arguments
-        if _replay_key(name, arguments) in self._previous:
-            return _tool_error("This exact tool call is already recorded in an earlier Galaris attempt.")
         started = monotonic()
         execution = ToolExecutionContext(uuid4(), name)
         async with self._effect_lock if self._journal is not None else nullcontext():
             wire = await self._dispatch(call_id, execution, arguments)
         self._record_result(execution, call_id, arguments, wire, started)
         return wire
+
+    async def _effect_key(self, name: str, arguments: dict[str, Any]) -> tuple[str, str]:
+        applicable = await self._replay_arguments(name, arguments) if self._replay_arguments is not None else arguments
+        return _replay_key(name, applicable)
+
+    async def _recorded_before(self, name: str, arguments: dict[str, Any]) -> bool:
+        if not self._prior_calls:
+            return False
+        if self._previous is None:
+            self._previous = {await self._effect_key(tool, args) for tool, args in self._prior_calls}
+        return await self._effect_key(name, arguments) in self._previous
 
     def _record_result(self, execution: ToolExecutionContext, call_id: str, arguments: dict[str, Any],
                        wire: CallToolResult, started: float) -> None:
@@ -179,7 +199,8 @@ class ClaudeMcp:
             raise ValueError("There is no Claude tool authorization to continue.")
         started = monotonic()
         await self.authorize()
-        execution = ToolExecutionContext(pending.operation_id, pending.name)
+        execution = ToolExecutionContext(pending.operation_id, pending.name, durable_mcp_receipt=pending.mcp_receipt,
+            track_mcp_dispatch=pending.track_mcp_dispatch and self.client.tracks_dispatch(pending.name))
         if decision in {"executing", "completed", "outcome_unknown"}:
             wire = _tool_error("Galaris cannot reconcile the earlier tool result.")
             status, receipt = "outcome_unknown", {"authorization_status": decision}
@@ -189,14 +210,44 @@ class ClaudeMcp:
             status, receipt = "rejected", {"authorization_status": decision, "available": False}
         else:
             execution.authorization_continuation = pending.continuation(journal.run_id)
-            await journal.resume_effect()
+            await journal.resume_effect(track_mcp_dispatch=execution.track_mcp_dispatch)
             await self.authorize()
             wire, status, receipt = await self._invoke(execution, pending.arguments)
             if status == "waiting_for_authorization":
                 status, receipt = "outcome_unknown", None
+        return await self._finish_continuation(journal, execution, pending.tool_id, pending.arguments, started,
+                                               wire, status, receipt)
+
+    async def resolve_undispatched(self) -> dict[str, object]:
+        async with self._effect_lock:
+            journal = self._journal
+            pending = journal.undispatched if journal is not None else None
+            if pending is None or journal is None:
+                raise ValueError("There is no verified undispatched MCP call to continue.")
+            started = monotonic()
+            await self.authorize()
+            execution = ToolExecutionContext(pending.operation_id, pending.name, durable_mcp_receipt=pending.mcp_receipt,
+                track_mcp_dispatch=self.client.tracks_dispatch(pending.name))
+            if (pending.name not in self._physical_names or not execution.track_mcp_dispatch
+                    or self._policies.get(pending.name) != pending.policy):
+                wire = _tool_error("The original Galaris tool is no longer available.")
+                status, receipt = "rejected", {"available": False}
+                journal.undispatched = None
+            else:
+                await journal.resume_effect(track_mcp_dispatch=True)
+                wire, status, receipt = await self._invoke(execution, pending.arguments)
+            return await self._finish_continuation(journal, execution, pending.tool_id, pending.arguments, started,
+                                                   wire, status, receipt)
+
+    async def _finish_continuation(
+        self, journal: ClaudeEffectJournal, execution: ToolExecutionContext, tool_id: str, arguments: dict[str, Any],
+        started: float, wire: CallToolResult, status: EffectStatus, receipt: object,
+    ) -> dict[str, object]:
         await journal.finish(status, receipt=receipt, wait_for_children=execution.wait_for_children)
-        self._record_result(execution, pending.tool_id, pending.arguments, wire, started)
-        return {"tool_call_id": pending.tool_id, "tool_name": pending.name, "status": status, "receipt": receipt}
+        self._prior_calls = journal.previous_calls()
+        self._previous = None
+        self._record_result(execution, tool_id, arguments, wire, started)
+        return {"tool_call_id": tool_id, "tool_name": execution.tool_name, "status": status, "receipt": receipt}
 
     async def _dispatch(self, call_id: str, execution: ToolExecutionContext, arguments: dict[str, Any]) -> CallToolResult:
         try:
@@ -204,9 +255,16 @@ class ClaudeMcp:
         except PermissionError:
             return _tool_error("This Galaris attempt is no longer active.")
         journal = self._journal
-        if journal is not None and journal.unresolved:
-            return _tool_error("Earlier effects or authorization must be reconciled before another tool can run.")
         policy = self._policies.get(execution.tool_name, "read")
+        if journal is not None and journal.unresolved:
+            target = journal.file_observation_target
+            if not (target is not None and execution.tool_name == "file_info" and self._policies.get("file_info") == "read"
+                    and arguments.get("include_checksum", False) is False and _same_resource(target, arguments.get("uri"))):
+                hint = " Use file_info on the exact file_create path without a checksum to inspect it." if target else ""
+                return _tool_error("Earlier effects or authorization must be reconciled before another tool can run." + hint)
+            execution.reconciliation_read = True
+        if not execution.reconciliation_read and await self._recorded_before(execution.tool_name, arguments):
+            return _tool_error("This effective tool call is already recorded in an earlier Galaris attempt.")
         effect = policy != "read"
         if effect and journal is None:
             return _tool_error("This tool requires a durable Galaris effect journal.")
@@ -219,9 +277,15 @@ class ClaudeMcp:
                 return _tool_error(_TOOL_LIMIT_REACHED)
         if journal is not None and (effect or self._durable_tool_budget):
             if effect:
+                execution.durable_mcp_receipt = (self._durable_tool_budget
+                    and execution.tool_name in self._physical_names and execution.tool_name not in CONSOLE_RECOVERY_TOOLS
+                    and not (execution.tool_name == "file_create" and native_document_creation_path(arguments)))
+                execution.track_mcp_dispatch = (self._durable_tool_budget and execution.tool_name in self._physical_names
+                    and self.client.tracks_dispatch(execution.tool_name))
                 await journal.start(operation_id=execution.operation_id, tool_id=call_id,
                                     name=execution.tool_name, arguments=arguments, effect_policy=policy,
-                                    count_tool=self._durable_tool_budget)
+                                    count_tool=self._durable_tool_budget, mcp_receipt=execution.durable_mcp_receipt,
+                                    track_mcp_dispatch=execution.track_mcp_dispatch)
             else:
                 await journal.reserve_tool()
             try:
@@ -231,7 +295,8 @@ class ClaudeMcp:
                     await journal.finish("rejected", receipt={"reason": "attempt_no_longer_active"})
                 return _tool_error("This Galaris attempt is no longer active.")
         wire, status, receipt = await self._invoke(execution, arguments)
-        if journal is not None and (policy != "read" or status == "waiting_for_authorization" or execution.wait_for_children):
+        if journal is not None and not execution.reconciliation_read and (
+                policy != "read" or status == "waiting_for_authorization" or execution.wait_for_children):
             if policy == "read":
                 await journal.start(operation_id=execution.operation_id, tool_id=call_id,
                                     name=execution.tool_name, arguments=arguments, effect_policy=policy)
@@ -284,6 +349,15 @@ class ClaudeMcp:
     def drain(self) -> list[AIMessage]:
         messages, self._completed = self._completed, []
         return messages
+
+
+def _same_resource(target: ResourceUri, uri: object) -> bool:
+    if not isinstance(uri, str):
+        return False
+    try:
+        return target == parse_resource_uri(uri)
+    except ValueError:
+        return False
 
 
 def _tool_error(message: str) -> CallToolResult:

@@ -23,7 +23,7 @@ jobs:
   required:
     name: Quality required
     if: always()
-    needs: [static, providers, backend-tests, frontend-components, chat-e2e, restore, dependency-review]
+    needs: [static, claude-smoke, providers, backend-tests, frontend-components, chat-e2e, restore, dependency-review]
     runs-on: ubuntu-latest
     steps:
       - env:
@@ -138,6 +138,48 @@ jobs:
           docker build --tag galaris-browser-quality browser-executor
           docker run --rm galaris-browser-quality npm test
           docker run --rm galaris-browser-quality npm audit --omit=dev --audit-level=high
+
+  claude-smoke:
+    name: Embedded Claude SDK smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Detect changes that can affect the embedded Claude execution
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$BASE" ]] && git cat-file -e "${BASE}^{commit}" && git diff --quiet "$BASE" HEAD -- \
+            .github/workflows/quality.yml compose.release-build.yaml back/Dockerfile back/pyproject.toml back/uv.lock \
+            back/app/agent back/app/conversation back/app/file_share back/app/harness back/app/llm back/app/mcp \
+            back/app/services back/app/task back/core back/scripts/qualify_embedded_harness_image.py \
+            bin/test-embedded-harness-image.sh; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build the backend image
+        if: steps.changes.outputs.run == 'true'
+        run: RELEASE_BUILD_SOURCE="$PWD" RELEASE_BUILD_REF="$GITHUB_SHA" docker compose -f compose.release-build.yaml build backend
+      - name: Exercise a Claude Task and its physical provider trace
+        if: steps.changes.outputs.run == 'true'
+        env:
+          EMBEDDED_HARNESS_MODE: smoke
+          EMBEDDED_HARNESS_IMAGE: galaris-release-back:${{ github.sha }}
+          EMBEDDED_HARNESS_REVISION: ${{ github.sha }}
+        run: make tests-embedded-harness-image
+      - name: Preserve the smoke test evidence
+        if: always() && steps.changes.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: embedded-claude-smoke
+          path: artifacts/embedded-harness-image/
+          if-no-files-found: ignore
+          retention-days: 14
 
   providers:
     name: Provider SDK and admission contracts

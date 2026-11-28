@@ -1658,6 +1658,11 @@ et permet de transcrire le tour suivant. `app/voice/tests/test_engine.py` empêc
 de relancer une transcription ou de créer un round, un message ou une réponse vocale.
 `front/app/chat/liveState.test.mjs` couvre le retrait de son indicateur sans message vide.
 Ces tests synthétiques ne mesurent pas la latence d'un appel réel ni les hallucinations STT.
+`tests/test_embedded_claude_voice.py` vérifie que l’affectation du harnais des tâches laisse le
+choix vocal au fournisseur temps réel ou à Pydantic AI pour les tours transcrits. Les anciens
+cas propres au pipeline vocal Claude sont retirés. Les interruptions et la transcription
+en streaming restent couvertes par `app/voice/tests/test_engine.py` et
+`app/voice/tests/test_realtime_engine.py`.
 Le scénario d'annulation immédiate sur détection locale est remplacé par la garantie
 pause → reprise sans texte, ou annulation après transcription finale non vide,
 en STT batch et streaming. Les tests couvrent les détections successives, les
@@ -2127,6 +2132,9 @@ du runtime pour l'accord, le refus, la révocation et l'annulation, sans relance
 `make tests-harness-runtimes` exerce les SDK embarqués Codex, Claude, Hermes et DeepSeek,
 avec modèle et transports externes synthétiques : aucun effet avant accord, refus, reprise
 de l’appel exact et continuation MCP. Cette qualification ne prouve pas un déploiement.
+La qualification de l’image Claude vérifie aussi que le scheduler reprend une tâche après
+un `SIGKILL` entre l’écriture du document et son reçu, et retrouve l’URI d’origine sans
+seconde création. Voir [Claude Agent](../components/claude-agent.md).
 Pour Codex, Claude Agent et DeepSeek Harness, le modèle synthétique attend cinq appels
 simultanés et vérifie l’identité d’exécution reçue pour chacun. Le scénario de passerelle
 dans `app/services/tests/test_action_authorizations.py` vérifie la tâche, le run et la

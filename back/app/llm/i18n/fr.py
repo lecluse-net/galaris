@@ -136,6 +136,9 @@ default: dict[str, object] = {
             "stream_interrupted": (
                 "Le flux du fournisseur s’est interrompu pendant la génération"
             ),
+            "provider_unavailable": "Le fournisseur du modèle est indisponible",
+            "provider_timed_out": "Le fournisseur du modèle n’a pas répondu dans le délai imparti",
+            "provider_rejected_request": "Le fournisseur du modèle a rejeté la requête",
         },
     },
 }

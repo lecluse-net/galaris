@@ -642,6 +642,19 @@ def test_conversation_prompt_preserves_identity_role_and_fast_control_plane() ->
     assert "# Response variety" not in voice_prompt
 
 
+@pytest.mark.parametrize("surface, force_response, allowed", [
+    (None, False, False), ("document", False, True), ("process", False, True), ("process", True, False),
+])
+def test_editor_conversation_prompt_directs_mounted_writes_to_the_foreground(surface, force_response, allowed) -> None:
+    turn = ConversationTurn(room_id=uuid4(), round_id=uuid4(), agent_id=7, language="en",
+        objective="Finish the current draft", messages=(), editor_tool_surface=surface, force_response=force_response)
+    prompt = _system_prompt(
+        turn, SimpleNamespace(code="synthetic"), tool_advertisement="", process_advertisement="",
+        tool_names={"file_edit", "task_run"}, action_policy=_ACTION_POLICY,
+    )
+    assert ("Editor conversation exception" in prompt) is allowed
+
+
 def test_conversation_prompt_renders_all_selected_work_with_compact_details() -> None:
     candidates: list[dict[str, object]] = []
     for index in range(7):

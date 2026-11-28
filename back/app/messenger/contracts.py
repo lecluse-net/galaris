@@ -10,10 +10,20 @@ from pydantic import BaseModel, Field
 from app.services.contracts import McpPresentation
 
 from .document_focus import DocumentFocus as DocumentFocus
+from .process_editor_context import PROCESS_EDITOR_CONTEXT_KEY as PROCESS_EDITOR_CONTEXT_KEY
+from .process_editor_context import ProcessEditorContext as ProcessEditorContext
 
 
 # Server-verified desktop tab provenance, separate from the model-visible message.
 CHAT_SCREEN_SOURCE_KEY = "chat_desktop_screen_source"
+EDITOR_TOOL_SURFACE_KEY = "chat_editor_tool_surface"
+COMPOSER_TEXT_FORMAT_KEY = "chat_composer_text_format"
+CHAT_EXPECTED_DEEP_KEY = "chat_expected_deep"
+ComposerTextFormat = Literal["composer", "composer_with_topic"]
+
+
+class InternalReplyRejected(PermissionError):
+    """The owning operation no longer permits a tentative internal reply."""
 
 
 def resolve_effective_topic_id(

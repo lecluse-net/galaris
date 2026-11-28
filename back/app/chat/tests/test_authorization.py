@@ -539,6 +539,52 @@ def test_message_rejects_invalid_or_unbounded_document_attention(invalid: dict[s
         })
 
 
+def test_message_rejects_an_oversized_process_editor_snapshot() -> None:
+    with pytest.raises(ValidationError, match="process_editor_context.diagram"):
+        MessageCreate.model_validate({
+            "client_message_id": str(uuid4()), "text": "Review the process",
+            "process_editor_context": {
+                "title": "Draft", "description": "", "scope_path": [],
+                "diagram_format": "graph", "diagram": "x" * 24_001,
+            },
+        })
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("process_editor", "document_editor", "privileged", "readable", "expected"), [
+    (False, False, True, True, None),
+    (True, False, False, True, None),
+    (True, False, True, False, "process"),
+    (False, True, False, True, None),
+    (False, True, True, False, None),
+    (False, True, True, True, "document"),
+])
+async def test_editor_tools_require_the_sending_role_and_the_document_room(
+    monkeypatch: pytest.MonkeyPatch, process_editor: bool, document_editor: bool,
+    privileged: bool, readable: bool, expected: str | None,
+) -> None:
+    monkeypatch.setattr(router_module.user_service, "get_current_user", AsyncMock(return_value=Mock(id=17)))
+    monkeypatch.setattr(router_module, "get_db", Mock())
+    privilege = AsyncMock(return_value=privileged)
+    monkeypatch.setattr(router_module, "check_privilege", privilege)
+    monkeypatch.setattr(router_module, "get_internal_room", AsyncMock(return_value=Mock(agent_id=9)))
+    monkeypatch.setattr(router_module, "current_management_scope", AsyncMock())
+    agents = AsyncMock(return_value=(9,) if readable else ())
+    monkeypatch.setattr(router_module, "document_conversation_agents", agents)
+    document_id = None if process_editor else uuid4()
+
+    actual = await router_module._editor_tool_surface(
+        uuid4(), process_editor=process_editor, document_editor=document_editor, document_id=document_id,
+    )
+
+    assert actual == expected
+    if process_editor or document_editor:
+        assert privilege.await_args.args[1] == (
+            ["PROCESS_EDIT", "PROCESS_ADMIN"] if process_editor else ["DOCUMENT_EDIT", "DOCUMENT_ADMIN"]
+        )
+    assert agents.await_count == int(document_editor and privileged)
+
+
 @pytest.mark.parametrize(
     ("requested", "expected"),
     [("minimal", "low"), ("max", "max")],
@@ -614,9 +660,13 @@ async def test_attachment_message_publishes_all_uploaded_files_together(
     monkeypatch: pytest.MonkeyPatch,
     displayed_document_id: UUID | None,
 ) -> None:
-    from app.messenger.contracts import DocumentFocus
+    from app.messenger.contracts import DocumentFocus, ProcessEditorContext
 
     focus = DocumentFocus(revision=7, surface="rendered")
+    process_context = ProcessEditorContext(
+        title="Draft", description="", scope_path=[], diagram_format="graph", diagram="{}",
+        selected_node_id="review",
+    ) if displayed_document_id is None else None
     room_id = uuid4()
     client_message_id = uuid4()
     uploads = [
@@ -640,6 +690,8 @@ async def test_attachment_message_publishes_all_uploaded_files_together(
     )
     monkeypatch.setattr(router_module.storage, "store_upload", store_upload)
     monkeypatch.setattr(router_module, "publish_internal_message", publish)
+    editor_surface = AsyncMock(return_value="process" if process_context else None)
+    monkeypatch.setattr(router_module, "_editor_tool_surface", editor_surface)
 
     result = await create_attachment_message(
         room_id,
@@ -654,6 +706,7 @@ async def test_attachment_message_publishes_all_uploaded_files_together(
         None,
         "fr",
         focus,
+        process_editor_context=process_context,
         draft_file_keys=[],
         draft_revision=None,
     )
@@ -661,6 +714,8 @@ async def test_attachment_message_publishes_all_uploaded_files_together(
     assert result is publish.return_value
     assert publish.await_args.kwargs["language"] == "fr"
     assert publish.await_args.kwargs["document_focus"] == focus
+    assert publish.await_args.kwargs["process_editor_context"] == process_context
+    assert publish.await_args.kwargs["editor_tool_surface"] == editor_surface.return_value
     assert store_upload.await_count == 2
     attachments = publish.await_args.kwargs["attachments"]
     assert [attachment.name for attachment in attachments] == [

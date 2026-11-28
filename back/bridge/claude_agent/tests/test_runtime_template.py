@@ -50,13 +50,17 @@ async def test_managed_claude_uses_galaris_permissions_and_allows_hundreds_of_ca
     monkeypatch.setitem(sys.modules, "runtime_support", runtime_support)
     monkeypatch.setitem(sys.modules, "runtime_web", import_module("app.harnesses.runtime_web"))
     monkeypatch.setitem(sys.modules, "stream_trace", stream_trace)
-    monkeypatch.setenv("CLAUDE_AGENT_WORKSPACE", str(tmp_path))
+    workspace = tmp_path / "workspace"
+    prompt_dir = tmp_path / "prompts"
+    prompt_dir.mkdir()
+    monkeypatch.setenv("CLAUDE_AGENT_WORKSPACE", str(workspace))
     monkeypatch.setenv("GALARIS_MCP_URL", "http://example.invalid/mcp")
     monkeypatch.setenv("GALARIS_MCP_TOKEN", "synthetic-mcp-token")
     adapter = runpy.run_path(str(_RUNTIME_PATH))
     actor = runtime_support.RuntimeActor("run", tmp_path / "actor.json", "fingerprint")
     approvals = Mock(run_context="synthetic", **{"authorize_once.return_value": ("deny", "")})
     actor.approvals = approvals
+    system_prompt = ("Synthetic instructions. " * 7_000).rstrip()
 
     class SDKClient:
         def __init__(self, *, options):
@@ -78,7 +82,13 @@ async def test_managed_claude_uses_galaris_permissions_and_allows_hundreds_of_ca
             assert self.options.skills == []
             assert self.options.setting_sources == []
             assert self.options.can_use_tool is None
-            assert "skill_read" in self.options.system_prompt["append"]
+            assert self.options.system_prompt == {"type": "preset", "preset": "claude_code"}
+            prompt_file = Path(self.options.extra_args["append-system-prompt-file"])
+            assert not prompt_file.is_relative_to(workspace)
+            assert prompt_file.stat().st_mode & 0o777 == 0o600
+            instructions = prompt_file.read_text(encoding="utf-8")
+            assert instructions.startswith(system_prompt)
+            assert "skill_read" in instructions
             before = self.options.hooks["PreToolUse"][0].hooks[0]
             after = self.options.hooks["PostToolUse"][0].hooks[0]
 
@@ -100,12 +110,16 @@ async def test_managed_claude_uses_galaris_permissions_and_allows_hundreds_of_ca
 
     run_events = adapter["_run_events"]
     monkeypatch.setitem(run_events.__globals__, "ClaudeSDKClient", SDKClient)
+    monkeypatch.setitem(run_events.__globals__, "_SYSTEM_PROMPT_DIRECTORY", prompt_dir)
     body = adapter["ChatRequest"].model_validate({
-        "model": "synthetic", "messages": [{"role": "user", "content": "Review records"}],
+        "model": "synthetic", "messages": [
+            {"role": "system", "content": system_prompt}, {"role": "user", "content": "Review records"},
+        ],
     })
     request = SimpleNamespace(headers={"X-Galaris-Tool-Call-Limit": "5000"})
     events = [payload async for kind, payload in run_events(body, request, actor) if kind == "tool"]
 
     assert [event["tool_call_external_id"] for event in events] == [f"read-skill-{index}" for index in range(300)]
+    assert list(prompt_dir.iterdir()) == []
     approvals.validate.assert_called_once_with()
     assert [call.args[:2] for call in approvals.authorize_once.call_args_list] == [("shell", "Bash")]

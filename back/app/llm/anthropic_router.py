@@ -19,9 +19,11 @@ import json
 from typing import Any, Optional, cast
 from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
+from pydantic_ai.exceptions import ModelHTTPError
 
 from core.authorize import Privileges, independent_auth
 from core.authorize.logic import check_privilege
@@ -29,7 +31,7 @@ from core.database import get_db
 from core.i18n import render_prompt, tr
 from core.user import user_service
 from app.agent import current_management_scope
-from app.agent.contracts import ChildWaitRequested, ConsoleReceiptRequired
+from app.agent.contracts import ChildWaitRequested, ConsoleReceiptRequired, ToolAuthorizationPending
 
 from . import llm_service
 from .anthropic_schemas import (
@@ -47,7 +49,7 @@ from .anthropic_service import (
     translate_proxy_stream,
     translate_to_openai,
 )
-from .provider_facade import ProviderAuthenticationError
+from .provider_facade import ProviderAuthenticationError, ProviderUnavailableError
 from .budget import BudgetUnavailable
 from .embedded_runtime import (
     EMBEDDED_TOKEN_PREFIXES, EmbeddedInferenceOrigin, EmbeddedRequestLimitExceeded, EmbeddedRoundInference,
@@ -207,7 +209,7 @@ async def anthropic_models(request: Request):
         await _anthropic_api_auth(request)
         origin = getattr(request.state, "embedded_inference", None)
         if isinstance(origin, EmbeddedInferenceOrigin):
-            code = origin.model_code
+            code = origin.gateway_model
             return {
                 "data": [{"type": "model", "id": code, "display_name": code,
                           "created_at": "1970-01-01T00:00:00Z"}],
@@ -255,7 +257,7 @@ async def anthropic_count_tokens(request: Request):
             )
         parsed = MessageRequest.model_validate(body)
         origin = getattr(request.state, "embedded_inference", None)
-        if isinstance(origin, EmbeddedInferenceOrigin) and parsed.model != origin.model_code:
+        if isinstance(origin, EmbeddedInferenceOrigin) and parsed.model != origin.gateway_model:
             raise HTTPException(403, await tr("llm_api.errors.runtime_run_context_invalid"))
         if is_profile_api(request):
             await resolve_profile_model(parsed.model, "chat")
@@ -322,7 +324,7 @@ async def _anthropic_messages_body(
     if isinstance(origin, EmbeddedInferenceOrigin):
         # The credential is the only source of authority on this path.
         if (
-            body.get("model") != origin.model_code
+            body.get("model") != origin.gateway_model
             or any(key.startswith("galaris_") for key in body)
             or any(key.startswith("x-galaris-") for key in request.headers)
         ):
@@ -451,7 +453,7 @@ async def _anthropic_messages_body(
                     or body.get("galaris_force_reasoning_effort")
                 ),
             )
-    except ChildWaitRequested as exc:
+    except (ChildWaitRequested, ToolAuthorizationPending) as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc),
                             headers={"x-should-retry": "false"}) from exc
     except (EmbeddedRequestLimitExceeded, ConsoleReceiptRequired) as exc:
@@ -461,6 +463,12 @@ async def _anthropic_messages_body(
         raise HTTPException(429, detail=str(exc), headers={"x-should-retry": "false"}) from exc
     except ProviderAuthenticationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except httpx.TimeoutException as exc:
+        raise HTTPException(504, detail=await tr("anthropic_api.errors.provider_timed_out")) from exc
+    except (ProviderUnavailableError, httpx.TransportError) as exc:
+        raise HTTPException(503, detail=await tr("anthropic_api.errors.provider_unavailable")) from exc
+    except ModelHTTPError as exc:
+        raise HTTPException(exc.status_code, detail=await tr("anthropic_api.errors.provider_rejected_request")) from exc
     except PermissionError as exc:
         if origin is None:
             raise
@@ -496,13 +504,14 @@ async def _anthropic_messages_body(
         )
         if proxy_response.status_code >= 400 or payload.get("error"):
             # The upstream rejected before streaming (or the client did not ask
-            # to stream): return the Anthropic error envelope with the same code.
+            # to stream). Preserve HTTP failures and reject errors hidden in a 2xx.
+            error_status = proxy_response.status_code if proxy_response.status_code >= 400 else 502
             return JSONResponse(
                 content=error_envelope(
                     _provider_error_text(raw_payload),
-                    error_status_type(proxy_response.status_code),
+                    error_status_type(error_status),
                 ),
-                status_code=proxy_response.status_code,
+                status_code=error_status,
                 headers=_call_id_headers(proxy_response),
             )
         translated = translate_completion(

@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from .file_facade import append_document_resource_text as append_document_resource_text
     from .file_facade import create_document_attachment_file_resource as create_document_attachment_file_resource
     from .file_facade import create_document_file_resource as create_document_file_resource
+    from .file_facade import recover_document_file_creation as recover_document_file_creation
     from .file_facade import delete_document_attachment_file_resource as delete_document_attachment_file_resource
     from .file_facade import describe_document_attachment_file_resource as describe_document_attachment_file_resource
     from .file_facade import list_document_attachment_file_resources as list_document_attachment_file_resources
@@ -159,4 +160,6 @@ __all__ += ["DocumentFormat", "DocumentFormatDefinition", "DocumentFormatRegistr
 if TYPE_CHECKING:
     from .tool_access import require_document_tool_scope as require_document_tool_scope
 _EXPORTS["require_document_tool_scope"] = ("tool_access", "require_document_tool_scope")
+_EXPORTS["recover_document_file_creation"] = ("file_facade", "recover_document_file_creation")
+__all__.append("recover_document_file_creation")
 __all__.append("require_document_tool_scope")

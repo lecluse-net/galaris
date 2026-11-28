@@ -87,6 +87,7 @@ class Settings(BaseSettings):
     AGENT_MCP_MOUNT_CONCURRENCY: int = Field(default=4, ge=1)
     AGENT_MCP_CONVERSATION_MOUNT_CONCURRENCY: int = Field(default=4, ge=1)
     CONVERSATION_WORKER_CONCURRENCY: int = Field(default=4, ge=1)
+    CLAUDE_MAX_PROCESSES: int = Field(default=4, ge=1, le=64)
     DBADMIN_COMMAND_TIMEOUT_SECONDS: float = Field(default=600, ge=1, le=86_400)
 
     ALGORITHM: ClassVar[Literal["HS256"]] = "HS256"

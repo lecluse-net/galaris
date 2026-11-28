@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from copy import deepcopy
+from functools import partial
 from typing import Any, AsyncGenerator, Literal, cast
 from uuid import UUID, uuid4
 from datetime import datetime, timezone
@@ -22,8 +23,12 @@ from pydantic_core import to_jsonable_python
 from app.services.contracts import ToolExecutionContext, tool_execution
 from .checkpoint_policy import AMENDMENT_RESUME_KEY, RECORDED_TOOL_STATUSES
 from .recovery_metrics import observe_recovery
-from .task_tool_scope import CONSOLE_RECOVERY_TOOLS, console_replay_key
-from .tool_results import TOOL_ERROR_SCHEMA, compact_tool_return, decode_tool_result, reported_tool_failure
+from .task_tool_scope import CONSOLE_RECOVERY_TOOLS, console_replay_key, task_tool_scope
+from .tool_results import (
+    TOOL_ERROR_SCHEMA, compact_tool_return, decode_tool_result, document_creation_receipt, mcp_dispatch_attempt,
+    mcp_receipt_operation, native_document_creation_operation, native_document_creation_path, reported_tool_failure,
+    undispatched_mcp_result,
+)
 
 from app.agent.contracts import (
     AgentRunCheckpoint,
@@ -171,7 +176,7 @@ def _response_ref(message: Any) -> str:
 
 
 def _is_interruption(content: object) -> bool:
-    return isinstance(content, dict) and cast(dict[str, object], content).get("status") == "interrupted"
+    return isinstance(content, dict) and cast(dict[str, object], content).get("status") in ("interrupted", "not_dispatched")
 
 
 def _effect_response_index(effect: dict[str, Any], history: list[Any]) -> int | None:
@@ -240,6 +245,7 @@ class HarnessRunCheckpoint:
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _repaired: bool = False
     waiting_for_children: bool = False
+    deferred_mcp_dispatches: dict[str, str] = field(default_factory=dict[str, str])
 
     def produced_document_references(self) -> tuple[str, ...]:
         """Project only committed creation receipts, including restored checkpoint effects."""
@@ -290,8 +296,9 @@ class HarnessRunCheckpoint:
         for effect in self.effects:
             self._retain_console_receipt(effect)
             if (self.request.attempt_id is not None and self.request.task_id is not None
-                    and effect.get("tool_name") in CONSOLE_RECOVERY_TOOLS and effect.get("status") == "error_reported"
-                    and effect.get("outcome") == "unknown"):
+                    and effect.get("status") == "error_reported" and effect.get("outcome") == "unknown"
+                    and (effect.get("tool_name") in CONSOLE_RECOVERY_TOOLS
+                         or native_document_creation_operation(effect) is not None)):
                 effect["status"] = "outcome_unknown"
                 self._repaired = True
             if (
@@ -329,6 +336,17 @@ class HarnessRunCheckpoint:
         )
         return HarnessFailure(code="effect_unknown", retry="reconcile" if reconcilable else "never",
                               message="The task needs its original Console receipt before another model request.")
+
+    def pending_effect_failure(self) -> HarnessFailure | None:
+        console = self.console_failure()
+        if console is not None:
+            return console
+        if any(effect.get("status") == "outcome_unknown" and (
+                native_document_creation_operation(effect) is not None or mcp_receipt_operation(effect) is not None)
+               for effect in self.effects):
+            return HarnessFailure(code="effect_unknown", retry="reconcile",
+                                  message="The task needs the original MCP operation receipt before it can continue.")
+        return None
 
     @property
     def runtime_run_id(self) -> str:
@@ -458,6 +476,22 @@ class HarnessRunCheckpoint:
             effect["concurrency_policy"] = concurrency_policy
             self._repaired = True
 
+    def _can_recover_effect(self, effect: dict[str, Any]) -> bool:
+        return (native_document_creation_operation(effect) is not None or mcp_receipt_operation(effect) is not None
+                or mcp_dispatch_attempt(effect) is not None) or bool(
+            self.recovery_scope and effect.get("recovery_scope") == self.recovery_scope
+            and effect.get("tool_name") in CONSOLE_RECOVERY_TOOLS and effect.get("operation_id")
+        )
+
+    def restore_undispatched_mcp(self, effect: dict[str, Any]) -> None:
+        self._repaired = True
+        if self.authorization_continuation(str(effect["id"])) and effect.get("authorization_request_id"):
+            effect["status"], effect["outcome"] = "waiting_for_authorization", "rejected"
+            return
+        effect["status"], effect["outcome"] = "not_dispatched", "rejected"
+        effect["result"] = undispatched_mcp_result()
+        self._append_recovered_result(effect)
+
     async def prepare_resume(self) -> None:
         """Repair safe interrupted reads and durably classify ambiguous effects."""
 
@@ -466,9 +500,7 @@ class HarnessRunCheckpoint:
                 for effect in self.effects:
                     if (
                         effect.get("status") not in {"started", "outcome_unknown", "error_reported"}
-                        or not effect.get("operation_id")
-                        or not self.recovery_scope
-                        or effect.get("recovery_scope") != self.recovery_scope
+                        or not self._can_recover_effect(effect)
                     ):
                         continue
                     try:
@@ -484,6 +516,8 @@ class HarnessRunCheckpoint:
                         effect["status"] = "completed"
                         effect["outcome"] = "returned"
                         effect["result"] = _jsonable(result)
+                        if mcp_receipt_operation(effect) is not None:
+                            effect["recovered_mcp"] = True
                         self._retain_console_receipt(effect)
                         if not already_queued:
                             self._replay[str(effect.get("signature") or "")].append(effect)
@@ -634,13 +668,41 @@ class HarnessRunCheckpoint:
         queue = self._replay.get(_signature(name, arguments))
         if not queue:
             return False, None
-        effect = queue.popleft()
+        effect = queue[0]
+        if effect.get("recovered_mcp") is not True:
+            queue.popleft()
         observe_recovery(
             "replayed", run_id=self.runtime_run_id, operation_id=str(effect.get("id") or "")
         )
         if effect.get("status") == "failed":
             raise ModelRetry(str(effect["error"]))
         return True, effect.get("result")
+
+    async def take_mcp_replay(
+        self, name: str, arguments: dict[str, Any],
+        normalize: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]],
+    ) -> tuple[bool, Any]:
+        """Match an equivalent MCP effect against the prior attempt's receipts."""
+        if self.request.task_id is None or self.request.attempt_id is None:
+            return False, None
+        effective_signature = None
+        for effect in self.effects:
+            queue = self._replay.get(str(effect.get("signature") or ""))
+            original = effect.get("arguments")
+            if (not queue or effect.get("tool_name") != name or effect.get("status") != "completed"
+                    or not isinstance(original, dict)
+                    or (mcp_receipt_operation(effect) is None and document_creation_receipt(effect) is None)
+                    or not any(candidate is effect for candidate in queue)):
+                continue
+            if effective_signature is None:
+                effective_signature = _signature(name, await normalize(arguments))
+            if effective_signature != _signature(name, await normalize(cast(dict[str, Any], original))):
+                continue
+            if effect.get("recovered_mcp") is not True:
+                queue.remove(effect)
+            observe_recovery("replayed", run_id=self.runtime_run_id, operation_id=str(effect.get("id") or ""))
+            return True, effect.get("result")
+        return False, None
 
     async def started(
         self,
@@ -651,19 +713,28 @@ class HarnessRunCheckpoint:
         tool_call_id: str | None,
         effect_policy: ToolEffectPolicy = "non_idempotent",
         concurrency_policy: ToolConcurrencyPolicy = "exclusive",
+        mcp_receipt: bool = False,
+        track_mcp_dispatch: bool = False,
     ) -> str:
         async with self._lock:
             from pydantic_ai import messages as model_messages
 
             response = next((message for message in reversed(messages)
                 if isinstance(message, model_messages.ModelResponse)), None)
+            deferred_id = self.deferred_mcp_dispatches.get(tool_call_id or "")
             previous = next((item for item in self.effects if
                 (item.get("status") == "waiting_for_authorization"
+                 or (item.get("status") == "not_dispatched" and deferred_id is not None and item.get("id") == deferred_id)
                  or (item.get("status") == "interrupted"
                      and item.get("effect_policy") in {"read", "idempotent"}
                      and response is not None and item.get("response_ref") == _response_ref(response)))
+                and (deferred_id is None or item.get("id") == deferred_id)
                 and item.get("tool_call_id") == tool_call_id
                 and item.get("signature") == _signature(name, arguments)), None)
+            if deferred_id is not None and (
+                previous is None or not track_mcp_dispatch or previous.get("effect_policy") != effect_policy
+            ):
+                raise UnsafeCheckpointError("The original MCP call no longer matches the admitted tool.")
             if previous is not None:
                 if previous["status"] == "interrupted" and effect_policy == "non_idempotent":
                     previous["status"] = "outcome_unknown"
@@ -674,9 +745,25 @@ class HarnessRunCheckpoint:
                         f"The pending tool {name} is no longer replay-safe; it was not dispatched."
                     )
                 previous["status"] = "started"
+                if deferred_id is not None:
+                    previous.pop("result", None)
+                    previous.pop("outcome", None)
+                if mcp_receipt:
+                    previous["mcp_receipt"] = True
+                if track_mcp_dispatch and mcp_dispatch_attempt(previous) is not None:
+                    previous["mcp_dispatch_attempt"] = str(self.request.attempt_id)
+                elif not track_mcp_dispatch:
+                    previous.pop("mcp_dispatch_attempt", None)
                 await self._save()
+                if deferred_id is not None and tool_call_id is not None:
+                    self.deferred_mcp_dispatches.pop(tool_call_id, None)
                 return str(previous["id"])
             effect_id = str(uuid4())
+            native_creation = (
+                name == "file_create" and effect_policy == "non_idempotent"
+                and self.request.task_id is not None and self.request.attempt_id is not None
+                and self.request.save_checkpoint is not None and native_document_creation_path(arguments)
+            )
             self.effects.append(
                 {
                     "id": effect_id,
@@ -694,6 +781,9 @@ class HarnessRunCheckpoint:
                     "policy_version": _CHECKPOINT_VERSION,
                     "effect_policy": effect_policy,
                     "concurrency_policy": concurrency_policy,
+                    **({"native_document_creation": True} if native_creation else {}),
+                    **({"mcp_receipt": True} if mcp_receipt else {}),
+                    **({"mcp_dispatch_attempt": str(self.request.attempt_id)} if track_mcp_dispatch else {}),
                 }
             )
             self.history = self._dump_messages(messages)
@@ -729,12 +819,14 @@ class HarnessRunCheckpoint:
             if isinstance(history[index], messages.ModelResponse)), None)
         if response_index is not None:
             response = history[response_index]
-            # Execute only original replay-safe calls from the pending batch.
+            excluded_names = task_tool_scope(self.request).excluded_names
+            # Execute only verified undispatched or replay-safe calls from the pending batch.
             # Completed siblings keep their receipts; SDK marks those as skipped.
             for effect in self.effects:
-                if (effect.get("status") != "interrupted"
-                    or effect.get("effect_policy") not in {"read", "idempotent"}
-                    or _effect_response_index(effect, history) != response_index):
+                undispatched = effect.get("status") == "not_dispatched" and mcp_dispatch_attempt(effect) is not None
+                retryable = effect.get("status") == "interrupted" and effect.get("effect_policy") in {"read", "idempotent"}
+                if (not (undispatched or retryable) or effect.get("tool_name") in excluded_names
+                        or _effect_response_index(effect, history) != response_index):
                     continue
                 call = next((part for part in response.parts
                     if isinstance(part, messages.ToolCallPart)
@@ -744,6 +836,8 @@ class HarnessRunCheckpoint:
                 if call is None:
                     continue
                 results.approvals[call.tool_call_id] = True
+                if undispatched:
+                    self.deferred_mcp_dispatches[call.tool_call_id] = str(effect["id"])
             if results.approvals:
                 parts = [part for message in history[response_index + 1:]
                     if isinstance(message, messages.ModelRequest) for part in message.parts
@@ -798,9 +892,12 @@ class HarnessRunCheckpoint:
                     else:
                         effect["error"] = retry_error
                     if tool_error_outcome is not None:
+                        reconcile = effect.get("native_document_creation") is True or effect.get("mcp_receipt") is True or (
+                            name in CONSOLE_RECOVERY_TOOLS and self.request.task_id is not None
+                            and self.request.attempt_id is not None
+                        )
                         effect["status"] = ("outcome_unknown" if tool_error_outcome == "unknown"
-                            and name in CONSOLE_RECOVERY_TOOLS and self.request.task_id is not None
-                            and self.request.attempt_id is not None else "error_reported")
+                            and reconcile else "error_reported")
                         effect["outcome"] = tool_error_outcome
                     break
 
@@ -926,6 +1023,11 @@ class HarnessRunCheckpoint:
                     completed[name] += 1
             for name, count in completed.items():
                 result.tools_used.extend([name] * max(0, count - recorded[name]))
+        unresolved = [
+            effect for effect in self.effects
+            if effect.get("status") in {"started", "outcome_unknown"}
+            and str(effect.get("effect_policy") or "non_idempotent") == "non_idempotent"
+        ]
         await self.request.save_checkpoint(
             AgentRunCheckpoint(
                 driver_code="internal",
@@ -935,19 +1037,9 @@ class HarnessRunCheckpoint:
                 data={
                     "version": _CHECKPOINT_VERSION,
                     "execution_strategy": self.request.execution_strategy,
-                    "resume_safe": not any(
-                        effect.get("status") in {"started", "outcome_unknown"}
-                        and str(effect.get("effect_policy") or "non_idempotent") == "non_idempotent"
-                        for effect in self.effects
-                    ),
-                    "resume_reconcilable": bool(self.recovery_scope)
-                    and all(
-                        effect.get("tool_name") in {"console_exec", "console_start"}
-                        and bool(effect.get("operation_id"))
-                        and effect.get("recovery_scope") == self.recovery_scope
-                        for effect in self.effects
-                        if effect.get("status") in {"started", "outcome_unknown"}
-                        and effect.get("effect_policy", "non_idempotent") == "non_idempotent"
+                    "resume_safe": not unresolved,
+                    "resume_reconcilable": bool(self.recovery_scope or unresolved) and all(
+                        self._can_recover_effect(effect) for effect in unresolved
                     ),
                     "message_history": deepcopy(self.history),
                     "effects": deepcopy(self.effects),
@@ -1040,7 +1132,9 @@ def wrap_toolsets(
     max_parallel: int = 1,
 ) -> list[Any]:
     from pydantic_ai import RunContext
+    from pydantic_ai.mcp import MCPToolset
     from pydantic_ai.toolsets import ToolsetTool, WrapperToolset
+    from .mcp_toolset import ExecutionEvidenceClient
 
     scheduler = _ToolCallScheduler(max_parallel)
     argument_rejections: dict[str, dict[str, Any]] = {}
@@ -1063,13 +1157,26 @@ def wrap_toolsets(
             execution: ToolExecutionContext | None = None
             try:
                 async with scheduler.slot(concurrency_policy):
-                    if checkpoint is not None and (failure := checkpoint.console_failure()) is not None:
+                    if checkpoint is not None and (failure := checkpoint.pending_effect_failure()) is not None:
                         raise HarnessExecutionError(failure)
                     signature = _signature(name, tool_args)
-                    if signature in argument_rejections:
+                    exact_resume = checkpoint is not None and ctx.tool_call_id in checkpoint.deferred_mcp_dispatches
+                    if signature in argument_rejections and not exact_resume:
                         result = deepcopy(argument_rejections[signature])
                     elif checkpoint is not None:
-                        replayed, replay_result = checkpoint.take_replay(name, tool_args)
+                        source: object = getattr(tool, "toolset", None)
+                        client = source.client if isinstance(source, MCPToolset) else None
+                        mcp_receipt = (isinstance(client, ExecutionEvidenceClient) and effect_policy == "non_idempotent"
+                            and checkpoint.request.task_id is not None and checkpoint.request.attempt_id is not None
+                            and checkpoint.request.save_checkpoint is not None and name not in CONSOLE_RECOVERY_TOOLS
+                            and not (name == "file_create" and native_document_creation_path(tool_args)))
+                        track_dispatch = (isinstance(client, ExecutionEvidenceClient) and effect_policy == "non_idempotent"
+                            and checkpoint.request.attempt_id is not None and checkpoint.request.save_checkpoint is not None
+                            and client.tracks_dispatch(name))
+                        replayed, replay_result = (False, None) if exact_resume else checkpoint.take_replay(name, tool_args)
+                        if not exact_resume and not replayed and effect_policy == "non_idempotent" and isinstance(client, ExecutionEvidenceClient):
+                            normalize = partial(client.replay_arguments, name, schema=tool.tool_def.parameters_json_schema)
+                            replayed, replay_result = await checkpoint.take_mcp_replay(name, tool_args, normalize)
                         if replayed:
                             result = replay_result
                         else:
@@ -1080,9 +1187,12 @@ def wrap_toolsets(
                                 tool_call_id=ctx.tool_call_id,
                                 effect_policy=effect_policy,
                                 concurrency_policy=concurrency_policy,
+                                mcp_receipt=mcp_receipt,
+                                track_mcp_dispatch=track_dispatch,
                             )
                             execution = ToolExecutionContext(UUID(effect_id), name,
-                                authorization_continuation=checkpoint.authorization_continuation(effect_id))
+                                authorization_continuation=checkpoint.authorization_continuation(effect_id),
+                                durable_mcp_receipt=mcp_receipt, track_mcp_dispatch=track_dispatch)
                             tool_error_outcome: Literal["rejected", "unknown"] | None = None
                             try:
                                 with tool_execution(execution):
@@ -1118,7 +1228,7 @@ def wrap_toolsets(
                                 tool_call_id=ctx.tool_call_id,
                                 tool_error_outcome=tool_error_outcome,
                             )
-                            if tool_error_outcome == "unknown" and (failure := checkpoint.console_failure()) is not None:
+                            if tool_error_outcome == "unknown" and (failure := checkpoint.pending_effect_failure()) is not None:
                                 raise HarnessExecutionError(failure)
                     else:
                         execution = ToolExecutionContext(uuid4(), name)

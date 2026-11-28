@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse, StreamingResponse
 from app.code import workspace_context, human_repository_info, human_directory_repository, human_repository_candidates, RepositoryCandidates, CodeRuntimeNotConfiguredError, WorkspaceInfo
-from pydantic import Json
+from pydantic import Field, Json
 from starlette.background import BackgroundTask
 
 from core.authorize import authorize, check_privilege
@@ -79,10 +79,11 @@ from app.messenger import (
     set_chat_identity_mapping,
 )
 from app.messenger.interface import ObservedMessengerFile
-from app.messenger.contracts import DocumentFocus
+from app.messenger.contracts import ComposerTextFormat, DocumentFocus, ProcessEditorContext
+from app.services.contracts import EditorToolSurface
 from app.services.facade import connected_external_services
 from app.conversation import (
-    DeepActivityEvent, DeepRoomInfo, deep_events, deep_room_info, stop_deep_submission,
+    ChatModeConflict, DeepActivityEvent, DeepRoomInfo, deep_events, deep_room_info, stop_deep_submission,
     control_round, ConversationControlConflict, ConversationControlResult,
     ConversationActivityDetail,
     ConversationActivityPage,
@@ -309,6 +310,32 @@ async def _document_agent_ids(document_id: UUID, candidates: Collection[int] | N
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+async def _editor_tool_surface(
+    room_id: UUID, *, process_editor: bool, document_editor: bool, document_id: UUID | None,
+) -> EditorToolSurface | None:
+    """Bind editor-only tool access to the authenticated sender and this input."""
+    if process_editor:
+        user = await user_service.get_current_user()
+        if await check_privilege(user, ["PROCESS_EDIT", "PROCESS_ADMIN"], get_db()):
+            return "process"
+    elif document_editor and document_id is not None:
+        user = await user_service.get_current_user()
+        if user is None or not await check_privilege(user, ["DOCUMENT_EDIT", "DOCUMENT_ADMIN"], get_db()):
+            return None
+        room = await get_internal_room(user.id, room_id)
+        if room is None:
+            return None
+        try:
+            eligible = await document_conversation_agents(
+                document_id, await current_management_scope(), (room.agent_id,),
+            )
+        except (PermissionError, FileNotFoundError):
+            return None
+        if room.agent_id in eligible:
+            return "document"
+    return None
 
 
 def _room_for_scope(
@@ -1306,6 +1333,10 @@ async def answer_interaction(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+def _chat_mode_error(exc: ChatModeConflict) -> HTTPException:
+    return HTTPException(409, {"code": "chat_mode_changed", "deep_enabled": exc.deep_enabled})
+
+
 @router.post("/rooms/{room_id}/messages", response_model=NativeMessengerMessage, status_code=201)
 @authorize(privileges=SEND, assertion=InternalRoomAccessAssertion)
 async def create_message(room_id: UUID, data: MessageCreate,
@@ -1332,7 +1363,9 @@ async def create_message(room_id: UUID, data: MessageCreate,
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
     try:
-        if data.displayed_document_id is not None and data.displayed_repository_id is not None:
+        if sum(value is not None for value in (
+            data.displayed_document_id, data.displayed_repository_id, data.process_editor_context,
+        )) > 1:
             raise PermissionError("Only one displayed work context is allowed")
         repository_context = (await workspace_context(data.displayed_repository_id, await _user_id(), room_id)
                               if data.displayed_repository_id is not None else None)
@@ -1343,6 +1376,8 @@ async def create_message(room_id: UUID, data: MessageCreate,
             client_message_id=data.client_message_id,
             attachments=attachments,
             text=data.text,
+            text_format=data.text_format,
+            expected_deep=data.expected_deep,
             resource_uris=resource_uris,
             topic_id=data.topic_id,
             reply_to_message_id=data.reply_to_message_id,
@@ -1351,9 +1386,15 @@ async def create_message(room_id: UUID, data: MessageCreate,
             displayed_document_id=data.displayed_document_id,
             repository_context=repository_context,
             document_focus=data.document_focus,
+            process_editor_context=data.process_editor_context,
+            editor_tool_surface=await _editor_tool_surface(room_id,
+                process_editor=data.process_editor_context is not None, document_editor=data.document_editor,
+                document_id=data.displayed_document_id),
             language=data.language or await current_language(),
             desktop_screen_session=await _desktop_source(desktop_key or ""),
         )
+    except ChatModeConflict as exc:
+        raise _chat_mode_error(exc) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except LookupError as exc:
@@ -1431,10 +1472,15 @@ async def create_attachment_message(
     displayed_repository_id: UUID | None = Form(default=None),
     language: str = Form(default="", max_length=10),
     document_focus: Annotated[Json[DocumentFocus] | None, Form()] = None,
+    process_editor_context: Annotated[Json[ProcessEditorContext] | None, Form()] = None,
+    document_editor: Annotated[bool, Form()] = False,
     resource_uris: Annotated[Json[AttachmentResourceUris] | None, Form()] = None,
     draft_file_keys: list[UUID] = Form(default=[], max_length=20),
     draft_revision: int | None = Form(default=None, ge=0),
     desktop_key: Annotated[str | None, Header(alias=desktop_screen.SCREEN_HEADER)] = None,
+    text_format: Annotated[ComposerTextFormat | None, Form()] = None,
+    composer_text: Annotated[Json[Annotated[str, Field(max_length=100_000)]] | None, Form()] = None,
+    expected_deep: Annotated[bool | None, Form()] = None,
 ) -> NativeMessengerMessage:
     _require_enabled()
     await _validate_topic(topic_id)
@@ -1449,7 +1495,9 @@ async def create_attachment_message(
         raise HTTPException(403, "Resource unavailable") from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    if displayed_document_id is not None and displayed_repository_id is not None:
+    if sum(value is not None for value in (
+        displayed_document_id, displayed_repository_id, process_editor_context,
+    )) > 1:
         raise HTTPException(422, "Only one displayed work resource is allowed")
     try:
         repository_context = (await workspace_context(displayed_repository_id, await _user_id(), room_id)
@@ -1495,7 +1543,9 @@ async def create_attachment_message(
             release_request_transaction=True,
             room_id=room_id,
             client_message_id=client_message_id,
-            text=text,
+            text=composer_text if composer_text is not None else text,
+            text_format=text_format,
+            expected_deep=expected_deep,
             topic_id=topic_id,
             reply_to_message_id=reply_to_message_id,
             attachments=observations,
@@ -1505,9 +1555,17 @@ async def create_attachment_message(
             displayed_document_id=displayed_document_id,
             repository_context=repository_context,
             document_focus=document_focus,
+            process_editor_context=process_editor_context,
+            editor_tool_surface=await _editor_tool_surface(room_id,
+                process_editor=process_editor_context is not None, document_editor=document_editor,
+                document_id=displayed_document_id),
             language=language or await current_language(),
             desktop_screen_session=await _desktop_source(desktop_key or ""),
         )
+    except ChatModeConflict as exc:
+        for file_id in stored_file_ids:
+            await storage.discard(file_id)
+        raise _chat_mode_error(exc) from exc
     except BaseException:
         # Admission may fail after the canonical message/file row was committed. The
         # reconciler removes a truly orphaned blob after its grace period; deleting here

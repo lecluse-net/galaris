@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any, Optional
 
 import httpx
@@ -144,20 +143,6 @@ async def _generate_openai_speech(
         },
     )
     return GeneratedSpeech(audio, connection.name, voice)
-
-
-@dataclass(frozen=True, slots=True)
-class CallSpeechVoice:
-    """Keep the selected speaker and provider when the harness supplies the text."""
-
-    connection: ProviderConnection
-    model: str
-    voice: str
-
-    async def generate(self, message: str, options: TTSOptions) -> GeneratedSpeech:
-        return await _generate_openai_speech(
-            self.connection, _validate(message, options), voice=self.voice, model=self.model, speed=options.speed,
-        )
 
 
 async def _resource_for_agent(agent_id: int) -> LLM:

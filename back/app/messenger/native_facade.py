@@ -26,11 +26,13 @@ from core.user import UserModel as User
 from app.agent import Agent
 from app.connection import Connection
 from app.services import ServiceModel as Service
-from app.services.contracts import MCP_PRESENTATIONS_KEY, read_presentations
+from app.services.contracts import EditorToolSurface, MCP_PRESENTATIONS_KEY, read_presentations
 
 from . import journal
 from .events import notify_personal_scope_change
 from .document_focus import DocumentFocus
+from .process_editor_context import PROCESS_EDITOR_CONTEXT_KEY, ProcessEditorContext
+from .contracts import EDITOR_TOOL_SURFACE_KEY
 from ._observations import (
     ObservedMessengerFile,
     ObservedMessengerMessage,
@@ -54,6 +56,9 @@ from .contracts import (
     NativeMessengerRoom,
     NativeMessengerRoomPage,
     resolve_effective_topic_id,
+    COMPOSER_TEXT_FORMAT_KEY,
+    CHAT_EXPECTED_DEEP_KEY,
+    ComposerTextFormat,
 )
 from .interface import HistoryPage
 from .models import (
@@ -655,7 +660,7 @@ async def can_view_internal_room(user_id: int, room_id: UUID) -> bool:
     return await get_db().scalar(query.with_only_columns(Room.id)) is not None
 
 
-def _chat_membership_query(user_id: int, room_id: UUID) -> Select[tuple[Room, RoomUser, MessengerUser, Connection, Service]]:
+def _chat_membership_query(user_id: int) -> Select[tuple[Room, RoomUser, MessengerUser, Connection, Service]]:
     return (
         select(Room, RoomUser, MessengerUser, Connection, Service)
         .join(Connection, Connection.id == Room.connection_id)
@@ -663,7 +668,6 @@ def _chat_membership_query(user_id: int, room_id: UUID) -> Select[tuple[Room, Ro
         .join(RoomUser, RoomUser.room_id == Room.id)
         .join(MessengerUser, MessengerUser.id == RoomUser.user_id)
         .where(
-            Room.id == room_id,
             Room.conversation_type == "text",
             or_(
                 MessengerUser.galaris_user_id == user_id,
@@ -679,7 +683,7 @@ def _chat_membership_query(user_id: int, room_id: UUID) -> Select[tuple[Room, Ro
 async def chat_room_membership(
     user_id: int, room_id: UUID, *, lock: bool = False,
 ) -> tuple[Room, RoomUser, MessengerUser, Connection, Service] | None:
-    statement = _chat_membership_query(user_id, room_id)
+    statement = _chat_membership_query(user_id).where(Room.id == room_id)
     if lock:
         statement = statement.with_for_update(of=RoomUser)
     row = (await get_db().execute(statement)).one_or_none()
@@ -691,7 +695,7 @@ async def chat_room_membership(
 
 async def chat_member_agent_id(user_id: int, room_id: UUID) -> int | None:
     """Return the owning connection's agent for an existing personal text membership."""
-    query = _chat_membership_query(user_id, room_id).with_only_columns(Connection.agent_id)
+    query = _chat_membership_query(user_id).where(Room.id == room_id).with_only_columns(Connection.agent_id)
     return (await get_db().execute(query.select_from(Room))).scalar_one_or_none()
 
 
@@ -716,6 +720,13 @@ async def has_chat_room_access(user_id: int, room_id: UUID) -> bool:
     """Authorize Chat only through a linked canonical Messenger identity."""
 
     return await chat_member_agent_id(user_id, room_id) is not None
+
+
+async def accessible_chat_rooms(user_id: int, room_ids: set[UUID]) -> set[UUID]:
+    if not room_ids:
+        return set()
+    query = _chat_membership_query(user_id).where(Room.id.in_(room_ids)).with_only_columns(Room.id)
+    return set(await get_db().scalars(query))
 
 
 async def has_agent_chat_room_access(agent_id: int, room_id: UUID) -> bool:
@@ -2033,9 +2044,13 @@ async def publish_internal_message(
     displayed_document_id: UUID | None = None,
     repository_context: dict[str, str | None] | None = None,
     document_focus: DocumentFocus | None = None,
+    process_editor_context: ProcessEditorContext | None = None,
+    editor_tool_surface: EditorToolSurface | None = None,
     language: str | None = None,
     desktop_screen_session: UUID | None = None,
     release_request_transaction: bool = False,
+    text_format: ComposerTextFormat | None = None,
+    expected_deep: bool | None = None,
 ) -> NativeMessengerMessage | None:
     # Admission runs in its own durable database session and locks the canonical
     # room while attaching the message to a ConversationRound. Keeping a lock in
@@ -2115,6 +2130,10 @@ async def publish_internal_message(
 
     direct_task_requested = task_requested or reasoning_effort_override is not None
     metadata: dict[str, object] = {}
+    if text_format is not None:
+        metadata[COMPOSER_TEXT_FORMAT_KEY] = text_format
+    if expected_deep is not None:
+        metadata[CHAT_EXPECTED_DEEP_KEY] = expected_deep
     if desktop_screen_session is not None:
         metadata[CHAT_SCREEN_SOURCE_KEY] = str(desktop_screen_session)
     if resource_uris:
@@ -2127,6 +2146,11 @@ async def publish_internal_message(
         metadata[DISPLAYED_DOCUMENT_METADATA_KEY] = f"document://{displayed_document_id}"
         if document_focus is not None:
             metadata["document_focus"] = document_focus.model_dump(mode="json")
+    if process_editor_context is not None:
+        metadata[PROCESS_EDITOR_CONTEXT_KEY] = process_editor_context.model_dump(mode="json")
+    if (editor_tool_surface == "document" and displayed_document_id is not None
+            or editor_tool_surface == "process" and process_editor_context is not None):
+        metadata[EDITOR_TOOL_SURFACE_KEY] = editor_tool_surface
     if direct_task_requested:
         metadata[TASK_REQUESTED_METADATA_KEY] = True
     if reasoning_effort_override is not None:

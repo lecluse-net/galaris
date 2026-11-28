@@ -35,6 +35,7 @@
     "prompt_cache_key": "offline-test",
     "prompt_cache_retention": "in_memory",
     "prompt_cache_options": {"mode": "auto"},
+    "cache_control": {"type": "ephemeral"},
     "background": false,
     "truncation": "disabled",
     "context_management": [{"type": "compaction", "compact_threshold": 10000}],
@@ -116,7 +117,7 @@
       "preserve": "temperature seed"
     },
     "openrouter": {
-      "chat": "max_tokens temperature top_p presence_penalty frequency_penalty logit_bias logprobs top_logprobs seed stop parallel_tool_calls stream_options user reasoning",
+      "chat": "max_tokens temperature top_p presence_penalty frequency_penalty logit_bias logprobs top_logprobs seed stop parallel_tool_calls stream_options user reasoning cache_control",
       "responses": "max_output_tokens temperature top_p top_logprobs parallel_tool_calls store metadata user truncation reasoning",
       "preserve": ""
     },

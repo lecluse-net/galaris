@@ -1,0 +1,226 @@
+import asyncio
+import os
+import signal
+import sys
+from contextlib import asynccontextmanager, suppress
+from fcntl import LOCK_EX, LOCK_NB, flock
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from claude_agent_sdk import ProcessError
+from loguru import logger
+
+from app.agent import HarnessExecutionError
+from app.harness import claude_runtime
+from app.harness.claude_capacity import claude_slot
+from app.harness.claude_workspace import turn_workspace
+from core import settings
+
+
+@pytest.mark.asyncio
+async def test_claude_capacity_waits_for_the_process_and_releases_cancelled_waiters(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "CLAUDE_MAX_PROCESSES", 1)
+
+    async def wait_for_slot():
+        async with claude_slot(tmp_path) as slot:
+            return slot
+
+    async with claude_slot(tmp_path) as slot:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(wait_for_slot(), timeout=0.15)
+        child_lock = os.open(slot, os.O_RDWR)
+        flock(child_lock, LOCK_EX | LOCK_NB)
+
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(wait_for_slot(), timeout=0.15)
+    finally:
+        os.close(child_lock)
+
+    assert await asyncio.wait_for(wait_for_slot(), timeout=1) == slot
+
+
+@pytest.mark.asyncio
+async def test_claude_waits_for_capacity_before_preparing_media_or_workspace(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "CLAUDE_MAX_PROCESSES", 1)
+    slots, workspaces = tmp_path / "slots", tmp_path / "workspaces"
+    waiting = asyncio.Event()
+    preparations = 0
+
+    @asynccontextmanager
+    async def observed_slot():
+        waiting.set()
+        async with claude_slot(slots) as slot:
+            yield slot
+
+    async def prepare_media():
+        nonlocal preparations
+        preparations += 1
+        raise OSError("Synthetic unreadable attachment")
+
+    async def run():
+        return [event async for event in claude_runtime.stream_turn(
+            gateway="http://127.0.0.1:1", credential="synthetic", model="synthetic",
+            prompt="Read the attachment.", system_prompt="Synthetic instructions.",
+            workspace_root=workspaces, prepare_media=prepare_media,
+        )]
+
+    monkeypatch.setattr(claude_runtime, "claude_slot", observed_slot)
+    async with claude_slot(slots):
+        queued = asyncio.create_task(run())
+        try:
+            await asyncio.wait_for(waiting.wait(), timeout=1)
+            assert preparations == 0
+            assert not list(workspaces.glob("claude-turn-*"))
+        finally:
+            queued.cancel()
+            with suppress(asyncio.CancelledError):
+                await queued
+
+    assert preparations == 0
+    with pytest.raises(OSError, match="Synthetic unreadable attachment"):
+        await asyncio.wait_for(run(), timeout=1)
+    assert preparations == 1
+    assert not list(workspaces.glob("claude-turn-*"))
+    async with asyncio.timeout(1), claude_slot(slots):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_claude_workspace_reaps_killed_worker_and_leaves_active_turn_alone(tmp_path):
+    root = tmp_path / "workspaces"
+    launcher = Path(claude_runtime.__file__).with_name("claude_cli.py")
+    worker = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", """
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+from app.harness.claude_workspace import turn_workspace
+
+with turn_workspace(Path(sys.argv[1])) as workspace:
+    (workspace / "synthetic-transcript").write_text("private test data")
+    slot = workspace / "synthetic-slot"
+    slot.touch()
+    env = {
+        "GALARIS_CLAUDE_BINARY": "/usr/bin/sleep",
+        "GALARIS_CLAUDE_WORKSPACE": str(workspace),
+        "GALARIS_CLAUDE_WORKER_PID": str(os.getpid()),
+        "GALARIS_CLAUDE_SLOT": str(slot),
+        "GALARIS_CLAUDE_GATEWAY": "http://127.0.0.1:1",
+        "GALARIS_CLAUDE_CREDENTIAL": "synthetic",
+        "CLAUDE_AGENT_SDK_VERSION": "test",
+    }
+    cli = subprocess.Popen([sys.executable, sys.argv[2], "60"], env=env)
+    print(f"{cli.pid} {workspace}", flush=True)
+    signal.pause()
+""",
+        str(root), str(launcher), stdout=asyncio.subprocess.PIPE,
+    )
+    cli_pid = None
+    try:
+        line = await asyncio.wait_for(worker.stdout.readline(), timeout=15)
+        pid, name = line.decode().strip().split(" ", 1)
+        cli_pid = int(pid)
+        abandoned = Path(name)
+        process = Path("/proc") / pid
+        async with asyncio.timeout(5):
+            while True:
+                with suppress(FileNotFoundError):
+                    if (process / "exe").readlink() == Path("/usr/bin/sleep").resolve():
+                        break
+                await asyncio.sleep(0.02)
+
+        with turn_workspace(root) as active:
+            assert (abandoned / "synthetic-transcript").is_file()
+            (active / "synthetic-transcript").write_text("active")
+            worker.kill()
+            assert await worker.wait() == -signal.SIGKILL
+            async with asyncio.timeout(5):
+                while True:
+                    try:
+                        if (process / "stat").read_text().rsplit(") ", 1)[1].startswith("Z"):
+                            break
+                    except FileNotFoundError:
+                        break
+                    await asyncio.sleep(0.02)
+            cli_pid = None
+            with turn_workspace(root):
+                assert not abandoned.exists()
+                assert (active / "synthetic-transcript").read_text() == "active"
+        assert not list(root.iterdir())
+    finally:
+        if worker.returncode is None:
+            worker.kill()
+            await worker.wait()
+        if cli_pid is not None:
+            with suppress(ProcessLookupError):
+                os.kill(cli_pid, signal.SIGKILL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("phase", "also_fails_close"), [
+    ("connect", False), ("query", False), ("receive", False), ("close", False), ("receive", True),
+])
+async def test_claude_transport_error_is_correlated_and_excludes_private_output(monkeypatch, tmp_path, phase, also_fails_close):
+    secret = "synthetic-key-and-prompt-for-test"
+
+    class Client:
+        def __init__(self, options):
+            self.options = options
+
+        def fail(self):
+            for _ in range(1100):
+                self.options.stderr(f"No conversation found for {secret}" + "x" * 4096)
+            raise ProcessError(f"CLI launch details {secret}", exit_code=17, stderr=f"synthetic stderr {secret}")
+
+        async def connect(self):
+            if phase == "connect":
+                self.fail()
+
+        async def disconnect(self):
+            if phase == "close":
+                self.fail()
+            if also_fails_close:
+                raise ProcessError(f"CLI shutdown details {secret}", exit_code=23)
+
+        async def query(self, _):
+            if phase == "query":
+                self.fail()
+
+        async def receive_response(self):
+            if phase == "receive":
+                self.fail()
+            for message in ():
+                yield message
+
+    monkeypatch.setattr(claude_runtime, "ClaudeSDKClient", Client)
+    records = []
+    handler = logger.add(lambda message: records.append(message.record), level="WARNING")
+    run_id, attempt_id = uuid4(), uuid4()
+    try:
+        with pytest.raises(HarnessExecutionError, match="Claude CLI failed") as error:
+            async for _ in claude_runtime.stream_turn(
+                gateway="http://127.0.0.1:1", credential=secret, model="claude-sonnet-4-6",
+                prompt=secret, system_prompt=secret, workspace_root=tmp_path,
+                run_id=run_id, attempt_id=attempt_id,
+            ):
+                pytest.fail("The failing transport unexpectedly returned a result")
+    finally:
+        logger.remove(handler)
+
+    assert error.value.failure.retry == "reconcile"
+    failures = [record for record in records if record["extra"].get("claude_run_id") == str(run_id)]
+    assert len(failures) == 1 + also_fails_close
+    if also_fails_close:
+        assert failures[0]["extra"]["claude_phase"] == "close" and failures[0]["extra"]["claude_exit_code"] == 23
+    failure = failures[-1]
+    assert failure["extra"] == {
+        "claude_run_id": str(run_id), "claude_attempt_id": str(attempt_id), "claude_phase": phase,
+        "claude_failure": "ProcessError", "claude_exit_code": 17, "claude_http_status": None,
+        "claude_stderr_lines": 1000, "claude_stderr_categories": ["session_missing"],
+    }
+    assert secret not in str(failures) and secret not in str(error.value)
+    assert not list(tmp_path.iterdir())

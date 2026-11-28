@@ -5,29 +5,26 @@
 ## Embedded Claude Agent
 
 The backend installs the Python SDK and starts its local executable. **Claude Agent** is
-always available under **General → Harness** in the Agent record. Select it to use Claude
-Agent in Chat, voice, Tasks and `@deep`. Pydantic AI is also available in the same selector.
+preselected under **General → Harness** when you create an agent. The API and the
+`agent_create` MCP tool use the same default. You can select Pydantic AI for Tasks.
+Existing agents keep their assigned harness.
 
-Calls use the local Galaris gateway. Use the LLM log to find the Task attempt, Chat or voice
-round, or exact `@deep` submission. External MCP tools use the Service connections and
-function permissions for the conversation or Task. Approvals use the standard approval interface.
+Calls use the local Galaris gateway. Use the LLM log to find the Task attempt.
+External MCP tools use the Service connections and function permissions for the Task. Approvals use the standard approval interface.
 See the [execution flow](../architecture/flows/agent-execution.md).
 
-### Restoring the previous conversation routing
+### Conversation routing
 
-To restore Pydantic AI in Chat and turn-based voice, select another harness in the Agent
-record after its open Tasks finish. New Tasks and `@deep` sessions follow the new assignment.
-Existing rounds finish or resume with their original harness. Agents assigned to Codex or
-DeepSeek Agent use Pydantic AI for Chat and turn-based voice and their selected harness for
-Tasks and `@deep`.
+Standard Chat and turn-based voice use Pydantic AI. `@deep` opens a direct session with
+the agent’s harness, including Claude Agent. Audio-to-audio voice uses the selected
+realtime provider. Earlier exchanges remain visible. A pending standard round without
+recorded effects can run with Pydantic AI.
 
 If a Claude Task loses its worker before its first tool effect, the scheduler can restart
 execution with the same run identity and request budget. If the final result is already in
 the checkpoint, the replacement worker retrieves it without a model call.
-Changes to the request limit apply to new Tasks, Chat and voice rounds, and Deep submissions.
-A resumed execution keeps its recorded limit and counts earlier attempts' calls. A new Deep
-submission takes the current setting even when it continues the session's history. Legacy
-executions without a recorded limit adopt the current setting on their next admission.
+Changes to the request limit apply to new Tasks. A resumed execution keeps its recorded
+limit and counts earlier attempts' calls.
 
 A Task interrupted after creating a document can resume from its recorded receipt on either
 embedded harness. Galaris checks that the tool is still authorized and the agent can still
@@ -35,16 +32,41 @@ read the document. Recovery uses the existing receipt without repeating the crea
 the receipt is missing or these checks fail, recovery stops before another model call.
 It keeps the original tool budget and accounts for previously recorded operations.
 
+The SDK receives messages literally. It forwards Claude Code commands and file mentions
+as text. The CLI model name is internal to the transport. The gateway calls the model
+admitted by Galaris.
+
+The gateway translates Anthropic requests to Chat Completions and applies the reasoning
+and cache controls supported by the provider. It forwards text cache breakpoints for
+Claude models through OpenRouter and reports available cache counters. Native Anthropic
+extensions, including reasoning summaries, depend on the provider's transport.
+
+A recorded tool authorization pauses the loop before the next model call. If the SDK
+transcript is unavailable, Galaris resumes with the original message and recorded
+receipts. A Task that reaches its request limit retains a diagnostic with its recorded effects.
+
+Each CLI run uses a private workspace in a 256 MiB temporary volume. The volume is removed
+when the container stops. If a worker is killed, its CLI stops and the next execution
+removes the abandoned workspace. The backend log records the run, attempt, phase, exit
+code when available, and predefined diagnostic categories. Raw CLI output stays private.
+Tasks and `@deep` sessions in each backend container share the `CLAUDE_MAX_PROCESSES`
+limit of four processes by default. Excess runs wait for a slot before loading
+attachments, restoring the transcript on disk, and starting the CLI. Cancelling a
+queued run skips attachment materialization. Resolving an approval that needs no
+further inference requires no slot.
+
 ### Qualifying the backend image
 
 `make tests-embedded-harness-image` exercises the local image selected by
 `EMBEDDED_HARNESS_IMAGE` and checks its embedded `EMBEDDED_HARNESS_REVISION`.
+With `EMBEDDED_HARNESS_MODE=smoke`, it runs one Task with the real CLI and verifies
+that the provider call is linked to its Task attempt. CI runs this scenario when the
+harness, gateway, or relevant dependencies change.
 Release qualification also runs this probe against the exact image in the bundle.
 The probe uses isolated PostgreSQL and a simulated model provider. It checks physical
-LLM calls for two concurrent rounds, reassigns the agent to Pydantic AI for new rounds, and runs
-a Task after reassigning it to Claude Agent. A Pydantic AI agent uses that engine in Chat and
-Tasks. Agents assigned to Codex or DeepSeek Agent use Pydantic AI in Chat and send Tasks to
-their assigned harness. By default the probe simulates the managed harness endpoints.
+LLM calls for two concurrent Pydantic AI rounds during a Task harness change, then checks that
+the Task uses its Claude Agent assignment. It also exercises Chat and Tasks for agents assigned
+to Pydantic AI, Codex or DeepSeek Agent. By default the probe simulates the managed harness endpoints.
 The test log includes the image identity, SDK and CLI versions, calls
 reconciled with provider receipts, and the Tasks received by each managed harness.
 The probe also submits an explicit `@task` request from Chat for each assignment. The
@@ -54,7 +76,7 @@ is linked to the round. For an embedded Task, the execution call also identifies
 and its attempt.
 The probe also sends a natural-language request for each assignment. It checks the
 `task_run` call and receipt, Task dispatch and execution, and the result in Chat. It
-exercises approval and denial in both embedded loops and verifies the resumed attempts
+exercises approval and denial in Chat and verifies the resumed attempts
 and the effects of each decision.
 
 To exercise Codex and DeepSeek Agent, supply their local Docker image IDs through
@@ -64,10 +86,28 @@ image IDs. Each managed Task call is then matched with a synthetic provider rece
 checked against the Task, its attempt, and its source round when present. The Tasks use
 agents and assignments created for the test.
 
-Set `EMBEDDED_HARNESS_LOAD_ROOMS=8` to run eight new rooms per harness on the same profile
-with the simulated provider. This number must exceed the conversation worker count and
-must be at most 24. The report records each burst's duration and reconciles calls across
-all rooms. If the probe fails, it also retains the test instance's PostgreSQL log.
+Set `EMBEDDED_HARNESS_LOAD_ROOMS=8` to run eight Claude Tasks and eight `@deep` sessions
+concurrently with the simulated provider. The probe interrupts one additional session
+during inference and checks that the provider disconnects and all Claude processes exit.
+Choose between 2 and 24 completed Tasks and sessions per group. The report records wait
+times until the first provider request, peak CLI process count and aggregate resident memory.
+It also measures the time spent waiting for a CLI slot and for provider admission,
+and reconciles calls with their receipts.
+
+Release qualification always runs five Tasks and five Deep sessions with a four-process
+limit and interrupts one additional session.
+
+The probe sends `SIGKILL` to a backend worker while one turn is streaming from the
+provider and another has committed its Messenger reply. A new worker starts on the same
+isolated PostgreSQL database. It links the existing reply without another call for that turn,
+then handles the follow-up. For the interrupted stream, the probe checks that the provider
+disconnects, the CLI exits, and the provider slot is reclaimed when its reservation expires.
+If the probe fails, it also retains the test instance's PostgreSQL log.
+
+A separate `SIGKILL` kills the worker after `file_create` commits a document,
+before Claude receives the tool result. The scheduler resumes the Task when its
+lease expires. The probe checks that the new attempt finds the original document,
+returns its receipt, and finishes the Task without a duplicate.
 
 ## Switching from an older Claude container
 

@@ -25,6 +25,35 @@ state = lifecycle.state
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("provider_error", "error_type"), [
+    ({"code": 529}, "overloaded_error"),
+    ({"type": "overloaded_error"}, "overloaded_error"),
+    ({"message": "Our servers are currently overloaded. Synthetic private provider detail"}, "overloaded_error"),
+    ({"code": 504}, "timeout_error"),
+])
+async def test_anthropic_stream_preserves_provider_error_through_durable_proxy(runtime, provider_error, error_type):
+    from app.llm.anthropic_service import AnthropicStreamTranslator, translate_proxy_stream
+    from app.llm.contracts import ProtocolInferenceRequest
+
+    db, llm, requests, mode = runtime
+    mode.update(concurrent=True, sse_error={"message": "Synthetic private provider detail", **provider_error})
+    request = ProtocolInferenceRequest(
+        llm_id=llm.id, prompt="Synthetic greeting", protocol="chat", purpose="lab.mechanism_run",
+        body={"model": llm.code, "stream": True, "messages": [{"role": "user", "content": "Synthetic greeting"}]},
+    )
+    response = await protocol_inference.protocol_response(request)
+    translator = AnthropicStreamTranslator(model=llm.code, input_tokens=10)
+    events = [event async for event in translate_proxy_stream(response, translator)]
+    assert any('"text":"Bon"' in event for event in events)
+    [error] = [event for event in events if event.startswith("event: error\n")]
+    assert f'"type":"{error_type}"' in error
+    assert "Synthetic private provider detail" not in error
+    assert not any(event.startswith("event: message_stop\n") for event in events)
+    [call] = (await db.scalars(select(LLMCall).where(LLMCall.llm_id == llm.id))).all()
+    assert call.status == "error" and len(requests) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("managed_deep", [False, True], ids=["standard", "managed-deep"])
 async def test_live_protocol_delivers_text_and_supervision_before_provider_finishes(runtime, monkeypatch, managed_deep):
     from app.llm import llm_call_service

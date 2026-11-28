@@ -359,25 +359,28 @@ async def test_parallel_native_tools_receive_distinct_database_sessions(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("before_launch", [False, True])
-async def test_recoverable_native_tool_error_keeps_its_actionable_message(monkeypatch: pytest.MonkeyPatch, before_launch) -> None:
-    from app.services import mcp_loader, tool_errors
+@pytest.mark.parametrize("failure_stage", ["preflight", "before_launch", "after_dispatch"])
+async def test_recoverable_native_tool_error_keeps_its_actionable_message(monkeypatch: pytest.MonkeyPatch, failure_stage: str) -> None:
+    from app.services import mcp_authorization, mcp_loader, tool_errors
     from app.services.contracts import ToolExecutionContext, tool_execution
     from app.conversation.process_admission import ProcessLaunchRejected
 
-    error = ProcessLaunchRejected if before_launch else tool_errors.RecoverableToolError
+    reason = "No recent room was found for Alice; ask her to send a message first."
+    error = ProcessLaunchRejected if failure_stage == "before_launch" else tool_errors.RecoverableToolError
+    native = AsyncMock(side_effect=error(reason))
 
-    async def native(_ctx: object) -> str:
-        raise error(
-            "No recent room was found for Alice; ask her to send a message first."
-        )
+    async def call_native(_ctx: object) -> str:
+        return await native(_ctx)
+
+    if failure_stage == "preflight":
+        monkeypatch.setattr(mcp_authorization, "authorize_native_call", AsyncMock(side_effect=error(reason)))
 
     definition = mcp_loader.McpToolDefinition(
         service_code="messenger",
         name="messenger_send_audio_message",
         description="Send audio.",
         required_capabilities=frozenset(),
-        function=native,
+        function=call_native,
     )
     monkeypatch.setattr(mcp_loader, "list_enabled_native_mcp_definitions", AsyncMock(return_value=(definition,)))
     monkeypatch.setattr("core.failure_journal.record_failure_event", AsyncMock())
@@ -391,7 +394,8 @@ async def test_recoverable_native_tool_error_keeps_its_actionable_message(monkey
         result = await wrapper()
     assert result.is_error
     assert any("No recent room was found for Alice" in part.text for part in result.content)
-    assert execution.outcome == ("rejected" if before_launch else "unknown")
+    assert execution.outcome == ("unknown" if failure_stage == "after_dispatch" else "rejected")
+    assert native.await_count == (0 if failure_stage == "preflight" else 1)
 
 
 @pytest.mark.asyncio

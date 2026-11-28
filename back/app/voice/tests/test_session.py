@@ -69,7 +69,7 @@ async def test_agent_session_terminates_only_after_explicit_stop(
 
     class Engine:
         def __init__(self, **_kwargs: Any) -> None:
-            pass
+            assert _kwargs["requester_user_id"] == 42
 
         async def run(self) -> None:
             if explicit_stop:
@@ -85,6 +85,7 @@ async def test_agent_session_terminates_only_after_explicit_stop(
         return_value=SimpleNamespace(
             id=uuid4(),
             messenger_room_id=conversation_room_id,
+            requester_user_id=42,
         )
     )
     monkeypatch.setattr(

@@ -16,7 +16,7 @@ from .schemas import (
     Title as TitleSchema, TitleCreate, TitleUpdate,
     Agent as AgentSchema, AgentCreate, AgentTeamProfile, AgentUpdate,
     AgentGroup as AgentGroupSchema, AgentGroupCreate, AgentGroupUpdate,
-    AgentManagerInfo, ExecutorDriverInfo, AvatarGenerationRequest,
+    AgentManagerInfo, ExecutorDriverInfo, AvatarGenerationRequest, DEFAULT_AGENT_CREATION_DRIVER,
 )
 from . import title_service, agent_service, agent_group_service
 from core.user import user_service
@@ -186,6 +186,7 @@ async def read_executor_drivers() -> List[ExecutorDriverInfo]:
             available=statuses[driver.code].available,
             manages_runtime=driver.manages_runtime,
             transport=driver.transport,
+            default_for_creation=driver.code == DEFAULT_AGENT_CREATION_DRIVER,
             enabled=statuses[driver.code].enabled,
             configured=statuses[driver.code].configured,
             ready=statuses[driver.code].ready,

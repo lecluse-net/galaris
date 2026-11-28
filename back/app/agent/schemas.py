@@ -5,6 +5,10 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validat
 from typing import Optional, cast
 from uuid import UUID
 
+from .registry import CLAUDE_EMBEDDED_HARNESS
+
+DEFAULT_AGENT_CREATION_DRIVER = CLAUDE_EMBEDDED_HARNESS.code
+
 
 class ExecutorDriverInfo(BaseModel):
     """Driver metadata exposed to the agent driver selector."""
@@ -13,6 +17,7 @@ class ExecutorDriverInfo(BaseModel):
     available: bool
     manages_runtime: bool
     transport: str = ""
+    default_for_creation: bool = False
     enabled: bool = True
     configured: bool = True
     ready: bool = True
@@ -107,10 +112,16 @@ class HumanApprovalFields(BaseModel):
 
 
 class AgentCreate(AgentBase, HumanApprovalFields):
+    agent_driver: str = DEFAULT_AGENT_CREATION_DRIVER
     team_ids: list[int] = Field(default_factory=list[int])
     user_id: Optional[int] = None
     first_name: str = Field(min_length=1, pattern=r"\S")
     last_name: str = ""
+
+    @field_validator("agent_driver", mode="before")
+    @classmethod
+    def default_agent_driver(cls, v: str | None) -> str:
+        return v or DEFAULT_AGENT_CREATION_DRIVER
 
     @field_validator("last_name", mode="before")
     @classmethod
