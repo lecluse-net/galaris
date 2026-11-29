@@ -222,11 +222,13 @@ async def test_image_read_saves_real_attachment_description_and_never_reports_su
     content = (await service.get_item(memory_id, agent_id=owner_id))[1]
     assert "forme bleue" in content.decode()
     vision.return_value = "Another description"
+    assert await image_mcp.describe_image(ctx, uri) == "Une forme bleue."
+    vision.assert_awaited_once()
     # Descriptions now persist with their revisions in SQL. Fail that durable
     # boundary rather than the retired filesystem write.
     monkeypatch.setattr(db, "commit", AsyncMock(side_effect=OSError("SQL storage unavailable")))
     with pytest.raises(RecoverableToolError):
-        await image_mcp.describe_image(ctx, uri)
+        await image_mcp.describe_image(ctx, uri, prompt="Describe only the colors.")
     assert (await service.get_item(memory_id, agent_id=owner_id))[1] == content
 
 

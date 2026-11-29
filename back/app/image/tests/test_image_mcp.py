@@ -99,16 +99,30 @@ async def test_generate_image_schema_accepts_flexible_optional_args() -> None:
 @pytest.mark.asyncio
 async def test_describe_image_propagates_agent_and_task_context(
     monkeypatch: pytest.MonkeyPatch,
+    db,
 ) -> None:
+    from app import file_share
+    from app.chat.tests.test_native_facade import _scope
+    from app.file_share import ResourceDescriptor
+
+    agent, _, _ = await _scope(db)
     task_id = uuid4()
-    context = McpToolContext(agent_id=17, runtime="internal", task_id=task_id)
+    context = McpToolContext(agent_id=agent.id, runtime="internal", task_id=task_id)
     received: dict[str, object] = {}
     temporary_paths: list[Path] = []
+    analyzed_bytes: list[bytes] = []
+    content = b"image"
+    readable = True
 
     async def fake_language(ctx: McpToolContext) -> str:  # noqa: ARG001
         return "fr"
 
-    resource_context = ResourceContext(agent_id=17, runtime="internal", task_id=task_id)
+    resource_context = ResourceContext(agent_id=agent.id, runtime="internal", task_id=task_id)
+
+    async def info(_ctx, uri):
+        if not readable:
+            raise PermissionError("Source was revoked")
+        return ResourceDescriptor(uri=uri, capabilities=["read"])
 
     async def fake_resource_context(
         ctx: McpToolContext, language: str
@@ -128,7 +142,7 @@ async def test_describe_image_propagates_agent_and_task_context(
         assert uri == "nextcloud://Photos/illustration.png"
         assert max_bytes == image_mcp._MAX_IMAGE_RESOURCE_BYTES
         temporary_paths.append(destination)
-        destination.write_bytes(b"image")
+        destination.write_bytes(content)
         return MaterializedResource(
             uri=str(uri),
             name="illustration.png",
@@ -137,7 +151,7 @@ async def test_describe_image_propagates_agent_and_task_context(
         )
 
     async def fake_describe(
-        data: bytes,  # noqa: ARG001
+        data: bytes,
         mime: str,
         instruction: str,
         *,
@@ -145,6 +159,7 @@ async def test_describe_image_propagates_agent_and_task_context(
         task_id: object,
         agent_id: int,
     ) -> str:
+        analyzed_bytes.append(data)
         received.update({
             "mime": mime,
             "instruction": instruction,
@@ -157,6 +172,7 @@ async def test_describe_image_propagates_agent_and_task_context(
     monkeypatch.setattr(image_mcp, "_context_language", fake_language)
     monkeypatch.setattr(image_mcp, "_resource_context", fake_resource_context)
     monkeypatch.setattr(image_mcp, "materialize_resource", fake_materialize)
+    monkeypatch.setattr(file_share, "resource_info", info)
     monkeypatch.setattr(image_mcp.image_service, "describe_image", fake_describe)
     async def fake_record(ctx: ResourceContext, uri: str, description: str):
         assert ctx is resource_context
@@ -178,8 +194,19 @@ async def test_describe_image_propagates_agent_and_task_context(
         "instruction": "Contrôler",
         "language": "fr",
         "task_id": task_id,
-        "agent_id": 17,
+        "agent_id": agent.id,
     }
+
+    uri = "nextcloud://Photos/illustration.png"
+    assert await image_mcp.describe_image(context, uri, "Contrôler") == result
+    assert analyzed_bytes == [b"image"]
+    content = b"other"
+    assert await image_mcp.describe_image(context, uri, "Contrôler") == result
+    assert analyzed_bytes == [b"image", b"other"]
+    readable = False
+    with pytest.raises(RecoverableToolError, match="Source was revoked"):
+        await image_mcp.describe_image(context, uri, "Contrôler")
+    assert analyzed_bytes == [b"image", b"other"]
 
 
 @pytest.mark.asyncio

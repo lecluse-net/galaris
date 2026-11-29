@@ -332,6 +332,17 @@ et au plus huit pages rendues : images si la vision est disponible, sinon descri
 textuelles par le spécialiste de vision. La couverture visuelle incomplète est signalée.
 L'analyse vidéo exige une piste vidéo et une durée maximale de vingt minutes.
 
+La préparation automatique et les outils `image_read`, `audio_transcribe`, `audio_read`
+et `video_read` consultent Memory avant une nouvelle inférence. Le résultat est privé
+à l'agent et lié à l'URI canonique, à l'empreinte des octets et aux paramètres de l'analyse.
+Le harnais et `image_read` partagent la description d'image par défaut pour une même langue.
+La préparation d'un document peut aussi réutiliser la description d'une page rendue.
+Les droits sur les sources, y compris les sous-titres externes, sont vérifiés à la relecture.
+`audio_transcribe` peut exporter le même résultat vers une nouvelle destination.
+`video_read` peut réutiliser la transcription lorsque seule la consigne visuelle change.
+Quand la vidéo passe par la reconnaissance vocale, les deux outils peuvent réutiliser
+les mêmes segments complets pour le même fichier et la même langue.
+
 L'outil Multimédia `video_read` enrichit son analyse avec le texte parlé : un fichier SRT/WebVTT
 fourni par `subtitles_uri` (URI canonique autorisée, au plus 1 Mo), puis une piste textuelle
 intégrée, puis la normalisation audio isolée de `app.audio` et le modèle STT de l'agent.

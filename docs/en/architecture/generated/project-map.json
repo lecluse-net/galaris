@@ -241,6 +241,7 @@
       },
       {
         "files": [
+          "back/app/audio/file_transcript.py",
           "back/app/audio/mcp.py"
         ],
         "source": "app.audio",
@@ -2150,6 +2151,7 @@
           "back/app/file_share/managed_files.py",
           "back/app/file_share/models.py",
           "back/app/file_share/operation_memos.py",
+          "back/app/file_share/resource_analysis.py",
           "back/app/file_share/resource_contracts.py",
           "back/app/file_share/resource_description.py",
           "back/app/file_share/resource_index_content.py",
@@ -2693,6 +2695,7 @@
           "back/app/harness/claude_runtime.py",
           "back/app/harness/conversation.py",
           "back/app/harness/executor.py",
+          "back/app/harness/media.py",
           "back/app/harness/runtime.py"
         ],
         "source": "app.harness",
@@ -3621,6 +3624,7 @@
           "back/app/memory/library_queries.py",
           "back/app/memory/link_reconciliation.py",
           "back/app/memory/maintenance.py",
+          "back/app/memory/media_analysis.py",
           "back/app/memory/messenger_contact.py",
           "back/app/memory/models.py",
           "back/app/memory/native_content.py",
@@ -3971,6 +3975,7 @@
           "back/app/multimedia/generation_execution.py",
           "back/app/multimedia/provider_results.py",
           "back/app/multimedia/service.py",
+          "back/app/multimedia/transcripts.py",
           "back/app/multimedia/video_frames.py"
         ],
         "source": "app.multimedia",
@@ -10078,7 +10083,7 @@
       {
         "file": "back/app/audio/mcp.py",
         "handler": "transcribe_audio_file",
-        "line": 303,
+        "line": 344,
         "module": "app.audio",
         "name": "audio_transcribe",
         "namespace": "multimedia"
@@ -10086,7 +10091,7 @@
       {
         "file": "back/app/image/mcp.py",
         "handler": "image_from_pdf",
-        "line": 139,
+        "line": 140,
         "module": "app.image",
         "name": "image_from_pdf",
         "namespace": "multimedia"
@@ -10094,7 +10099,7 @@
       {
         "file": "back/app/image/mcp.py",
         "handler": "generate_image",
-        "line": 193,
+        "line": 194,
         "module": "app.image",
         "name": "image_generate",
         "namespace": "multimedia"

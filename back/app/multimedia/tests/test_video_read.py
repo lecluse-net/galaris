@@ -7,7 +7,10 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 
+from app import file_share
+from app.file_share import MaterializedResource, ResourceDescriptor
 from app.llm import MediaResult, transcription_service
 from app.multimedia import mcp, service
 from app.services import McpToolContext
@@ -39,15 +42,23 @@ async def _video(directory: Path, *, subtitles: bool = False, audio: bool = True
     return path
 
 
-@pytest.fixture
-def analysis(monkeypatch):
+@pytest_asyncio.fixture
+async def analysis(db, monkeypatch):
+    from app.chat.tests.test_native_facade import _scope
+
+    agent, _, _ = await _scope(db)
     provider = SimpleNamespace(validate=Mock(), analyze=AsyncMock(return_value=MediaResult("success", text="Blue slide.")))
+    provider.agent_id = agent.id
     monkeypatch.setattr(service, "authorize", AsyncMock())
     monkeypatch.setattr(service, "resolve_media_resource", AsyncMock(return_value=SimpleNamespace(
         model="synthetic-video", connection=object(), provider=provider,
     )))
     monkeypatch.setattr(service, "start_media_call", AsyncMock(return_value=uuid4()))
     monkeypatch.setattr(service, "finish_media_call", AsyncMock())
+    async def info(_ctx, uri):
+        return ResourceDescriptor(uri=uri, capabilities=["read"])
+
+    monkeypatch.setattr(file_share, "resource_info", info)
     return provider
 
 
@@ -64,7 +75,7 @@ def _source(monkeypatch, video: Path, captions: Path | None = None):
             original = video
         path.write_bytes(original.read_bytes())
         paths.append(path)
-        return SimpleNamespace(media_type="video/x-matroska", name=original.name)
+        return MaterializedResource(uri=uri, media_type="video/x-matroska", name=original.name, size=path.stat().st_size)
 
     monkeypatch.setattr(service, "materialize_resource", materialize)
     return paths
@@ -72,6 +83,8 @@ def _source(monkeypatch, video: Path, captions: Path | None = None):
 
 @pytest.mark.asyncio
 async def test_video_read_transcribes_real_audio_and_supplies_both_models(tmp_path, monkeypatch, analysis):
+    from app.audio import mcp as audio_mcp
+
     video = await _video(tmp_path)
     paths = _source(monkeypatch, video)
     decoded = []
@@ -82,17 +95,39 @@ async def test_video_read_transcribes_real_audio_and_supplies_both_models(tmp_pa
             assert len(container.streams.audio) == 1
             assert not container.streams.video
             assert next(container.decode(audio=0)).samples > 0
-        assert kwargs["agent_id"] == 7
+        assert kwargs["agent_id"] == analysis.agent_id
         decoded.append(path)
         return "Synthetic decision: approve the prototype."
 
     monkeypatch.setattr(transcription_service, "transcribe_audio_file", transcribe)
-    result = await mcp.video_read(McpToolContext(agent_id=7, runtime="internal"), "source://meeting.mkv")
+    ctx = McpToolContext(agent_id=analysis.agent_id, runtime="internal")
+    result = await mcp.video_read(ctx, "source://meeting.mkv")
     assert result["analysis"] == "Blue slide."
     assert "approve the prototype" in result["transcript"]["text"]
     assert result["transcript"]["source"] == "speech_to_text"
     assert "approve the prototype" in analysis.analyze.call_args.args[1].prompt
     assert decoded and all(not p.exists() for p in [*paths, *decoded])
+
+    reused = await mcp.video_read(ctx, "source://meeting.mkv")
+    assert reused["transcript"] == result["transcript"]
+    assert reused["analysis"] == result["analysis"]
+    assert reused["cost"] == 0
+    analysis.analyze.assert_awaited_once()
+
+    changed = await mcp.video_read(ctx, "source://meeting.mkv", prompt="Describe the colors only.")
+    assert changed["transcript"] == result["transcript"]
+    assert len(decoded) == 1
+    assert analysis.analyze.await_count == 2
+
+    async def store(_ctx, path, destination, **_kwargs):
+        assert path.read_text() == "Synthetic decision: approve the prototype."
+        return destination
+
+    monkeypatch.setattr(audio_mcp, "materialize_resource", service.materialize_resource)
+    monkeypatch.setattr(audio_mcp, "_store_text_resource", store)
+    exported = await audio_mcp.transcribe_audio_file(ctx, "source://meeting.mkv", destination="console://meeting.txt")
+    assert "console://meeting.txt" in exported
+    assert len(decoded) == 1
 
 
 @pytest.mark.asyncio
@@ -100,7 +135,7 @@ async def test_embedded_captions_preserve_timestamps_and_skip_paid_transcription
     paths = _source(monkeypatch, await _video(tmp_path, subtitles=True))
     stt = AsyncMock(side_effect=AssertionError("Captions must avoid speech-to-text"))
     monkeypatch.setattr(transcription_service, "transcribe_audio_file", stt)
-    result = await mcp.video_read(McpToolContext(agent_id=7, runtime="internal"), "source://meeting.mkv")
+    result = await mcp.video_read(McpToolContext(agent_id=analysis.agent_id, runtime="internal"), "source://meeting.mkv")
     transcript = result["transcript"]
     assert transcript["source"] == "embedded_subtitles"
     assert transcript["status"] == "available"
@@ -121,7 +156,7 @@ async def test_supplied_vtt_takes_priority_and_invalid_captions_fall_back(tmp_pa
     paths = _source(monkeypatch, video, captions)
     stt = AsyncMock(return_value="Synthetic spoken decision: continue.")
     monkeypatch.setattr(transcription_service, "transcribe_audio_file", stt)
-    result = await mcp.video_read(McpToolContext(agent_id=7, runtime="internal"), "source://meeting.mkv",
+    result = await mcp.video_read(McpToolContext(agent_id=analysis.agent_id, runtime="internal"), "source://meeting.mkv",
                                   subtitles_uri="source://captions.vtt")
     transcript = result["transcript"]
     if valid:
@@ -155,7 +190,7 @@ async def test_missing_speech_is_explicit_without_losing_visual_analysis(tmp_pat
     if condition == "provider_error":
         stt.side_effect = RuntimeError("secret provider token")
     monkeypatch.setattr(transcription_service, "transcribe_audio_file", stt)
-    result = await mcp.video_read(McpToolContext(agent_id=7, runtime="internal"), "source://meeting.mkv")
+    result = await mcp.video_read(McpToolContext(agent_id=analysis.agent_id, runtime="internal"), "source://meeting.mkv")
     assert result["analysis"] == "Blue slide."
     assert result["transcript"]["status"] == ("no_audio" if condition == "no_audio" else "unavailable")
     assert result["transcript"]["text"] == ""
@@ -181,7 +216,7 @@ async def test_supplied_subtitle_acl_denial_prevents_model_calls(tmp_path, monke
     stt = AsyncMock()
     monkeypatch.setattr(transcription_service, "transcribe_audio_file", stt)
     with pytest.raises(PermissionError):
-        await mcp.video_read(McpToolContext(agent_id=7, runtime="internal"), "source://meeting.mkv",
+        await mcp.video_read(McpToolContext(agent_id=analysis.agent_id, runtime="internal"), "source://meeting.mkv",
                              subtitles_uri="private://captions.vtt")
     stt.assert_not_awaited()
     analysis.analyze.assert_not_awaited()
@@ -199,7 +234,7 @@ async def test_transcription_cancellation_propagates_and_cleans_temporary_media(
 
     monkeypatch.setattr(transcription_service, "transcribe_audio_file", cancelled)
     with pytest.raises(asyncio.CancelledError):
-        await mcp.video_read(McpToolContext(agent_id=7, runtime="internal"), "source://meeting.mkv")
+        await mcp.video_read(McpToolContext(agent_id=analysis.agent_id, runtime="internal"), "source://meeting.mkv")
     analysis.analyze.assert_not_awaited()
     assert decoded and all(not p.exists() for p in [*paths, *decoded])
 
@@ -209,7 +244,7 @@ async def test_large_transcript_reports_both_output_and_specialist_limits(tmp_pa
     _source(monkeypatch, await _video(tmp_path))
     text = "Synthetic discussion. " * 7_000
     monkeypatch.setattr(transcription_service, "transcribe_audio_file", AsyncMock(return_value=text))
-    result = await mcp.video_read(McpToolContext(agent_id=7, runtime="internal"), "source://meeting.mkv")
+    result = await mcp.video_read(McpToolContext(agent_id=analysis.agent_id, runtime="internal"), "source://meeting.mkv")
     transcript = result["transcript"]
     assert transcript["status"] == "partial"
     assert transcript["truncated"]

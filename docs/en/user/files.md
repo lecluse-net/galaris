@@ -282,6 +282,8 @@ An agent can read another agent's photo when its profile is accessible in the sh
 granting dialogue or administration rights.
 
 To view or analyze the photo, pass this URI directly to `image_read(file=…)`.
+The agent can reuse its description from Memory in a later exchange. Audio and video tools
+also reuse results when the file and parameters match and the agent still has source access.
 `file_info` provides the image type and size; `file_read` returns small images as base64,
 and `file_copy` copies them to an authorized destination. Replacing the photo keeps the
 same URI, which always serves the current image. Without a photo, or after the agent is

@@ -4,16 +4,32 @@ import wave
 
 import av
 import pytest
+import pytest_asyncio
 from fastmcp import FastMCP
 
 from app.audio import mcp as audio_mcp
 from app.file_share import (
     MaterializedResource,
     ResourceContext,
+    ResourceDescriptor,
     parse_resource_uri,
 )
 from app.messenger import MessagingContext, reset_context, set_context
 from app.services.mcp_loader import McpToolContext, add_galaris_tools
+
+
+@pytest_asyncio.fixture
+async def file_analysis_agent(db, monkeypatch):
+    from app import file_share
+    from app.chat.tests.test_native_facade import _scope
+
+    agent, _, _ = await _scope(db)
+
+    async def info(_ctx, uri):
+        return ResourceDescriptor(uri=uri, capabilities=["read"])
+
+    monkeypatch.setattr(file_share, "resource_info", info)
+    return agent.id
 
 
 async def _resource_context(
@@ -259,6 +275,7 @@ async def test_audio_transcribe_materializes_only_bounded_temporary_files(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     minutes: float | None,
+    file_analysis_agent: int,
 ) -> None:
     source = tmp_path / "meeting.wav"
     with wave.open(str(source), "wb") as recording:
@@ -280,7 +297,9 @@ async def test_audio_transcribe_materializes_only_bounded_temporary_files(
         mime_type: str,
         language: str,
         task_id: UUID | None,
+        agent_id: int,
     ) -> str:
+        assert agent_id == file_analysis_agent
         transcribed_paths.append(path)
         with av.open(str(path)) as container:
             duration = sum(frame.samples / frame.sample_rate for frame in container.decode(audio=0))
@@ -319,7 +338,7 @@ async def test_audio_transcribe_materializes_only_bounded_temporary_files(
     )
 
     result = await audio_mcp.transcribe_audio_file(
-        McpToolContext(agent_id=7, runtime="hermes"),
+        McpToolContext(agent_id=file_analysis_agent, runtime="hermes"),
         "nextcloud://Recordings/meeting.wav",
         language="fr",
         minutes=minutes,
@@ -333,10 +352,19 @@ async def test_audio_transcribe_materializes_only_bounded_temporary_files(
     assert transcribed_paths and all(not path.exists() for path in transcribed_paths)
     assert source.read_bytes() == original
 
+    result = await audio_mcp.transcribe_audio_file(
+        McpToolContext(agent_id=file_analysis_agent, runtime="hermes"),
+        "nextcloud://Recordings/meeting.wav", destination="copy.txt", language="fr", minutes=minutes,
+    )
+    assert "console://copy.txt" in result
+    assert uploaded["content"] == "Compte rendu de réunion"
+    assert len(transcribed_paths) == 1
+
 
 @pytest.mark.asyncio
 async def test_audio_transcribe_reports_missing_transcription_model(
     monkeypatch: pytest.MonkeyPatch,
+    file_analysis_agent: int,
 ) -> None:
     async def fake_language(_ctx: McpToolContext) -> str:
         return "en"
@@ -377,7 +405,7 @@ async def test_audio_transcribe_reports_missing_transcription_model(
     )
 
     result = await audio_mcp.transcribe_audio_file(
-        McpToolContext(agent_id=7, runtime="internal"),
+        McpToolContext(agent_id=file_analysis_agent, runtime="internal"),
         "nextcloud://Recordings/meeting.wav",
     )
 
@@ -390,6 +418,7 @@ async def test_audio_transcribe_reports_missing_transcription_model(
 async def test_long_audio_is_chunked_notified_and_hierarchically_summarized(
     monkeypatch: pytest.MonkeyPatch,
     minutes: float | None,
+    file_analysis_agent: int,
 ) -> None:
     uploaded: dict[str, str] = {}
     notifications: list[tuple[float | None, int]] = []
@@ -463,7 +492,7 @@ async def test_long_audio_is_chunked_notified_and_hierarchically_summarized(
     monkeypatch.setattr(audio_mcp.summary_service, "synthesize_meeting", fake_synthesize)
 
     result = await audio_mcp.transcribe_audio_file(
-        McpToolContext(agent_id=7, runtime="internal"),
+        McpToolContext(agent_id=file_analysis_agent, runtime="internal"),
         "nextcloud://Recordings/long.mkv",
         language="fr",
         minutes=minutes,

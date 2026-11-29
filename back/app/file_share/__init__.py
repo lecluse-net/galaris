@@ -11,6 +11,7 @@ from .connection_diagnostics import test_saved_connection as _test_saved_connect
 register_connection_probe("file_share", _test_saved_connection)
 
 from typing import TYPE_CHECKING
+from sqlalchemy import true
 if TYPE_CHECKING:
     from app.agent import AgentManagementScope
 
@@ -88,6 +89,10 @@ from .resource_service import (
     resource_search,
     resource_write,
 )
+from .resource_analysis import MEDIA_ANALYSIS_SOURCE, ResourceAnalysis, media_analysis_readable, resource_analysis
+
+register_source_access(MEDIA_ANALYSIS_SOURCE, lambda _identity: true(), media_analysis_readable)
+
 from .resource_uri import (
     NATIVE_RESOURCE_SCHEMES,
     PROTOCOL_SCHEMES,
@@ -129,6 +134,7 @@ __all__ = [
     "register_native_provider", "register_resource_aliases",
     "FileCatalogEntry", "annotate_catalogue_entry", "reconcile_catalogue_root_titles",
     "record_resource_description",
+    "ResourceAnalysis", "resource_analysis",
     "WebMetadata", "web_metadata",
     "file_share_service",
     "available_bridges",

@@ -14,11 +14,13 @@ from loguru import logger
 from pydantic_ai import BinaryContent
 from pydantic_ai.messages import UserContent
 
+from app.agent import input_image_instruction
 from app.agent.contracts import TaskMessage
-from app.file_share import ResourceContext
+from app.file_share import MaterializedResource, ResourceContext
 from app.llm import LLM, normalized_media_type, supports_native_input
 from app.llm.facade import document_input_budget, document_tokens, retrieve_prepared_document, text_tokens
 from core.document import OFFICE_EXTENSIONS
+from core.i18n import default_language, is_supported
 from core.params import runtime_settings
 
 
@@ -65,7 +67,7 @@ async def prepare_native_inputs(
     Canonical URIs remain in their original message. Temporary files disappear before
     inference; no provider URL, server path or global content cache reaches the agent.
     """
-    from app.file_share import materialize_resource, resource_info
+    from app.file_share import materialize_resource, resource_analysis, resource_info
 
     remaining = runtime_settings.PYDANTIC_AI_BINARY_INPUT_MAX_BYTES
     remaining_tokens = document_input_budget(llm.context_length, {
@@ -123,7 +125,18 @@ async def prepare_native_inputs(
                     remaining -= size
                     if not native:
                         try:
-                            text = await _analyze_input(path, mime, source.name, ctx)
+                            if mime.startswith("image/"):
+                                operation = "image_read"
+                                language = ctx.language if is_supported(ctx.language) else default_language()
+                                options = (mime, language, input_image_instruction())
+                            else:
+                                operation = "audio_input" if mime.startswith("audio/") else "video_input"
+                                options = (mime, ctx.language or "")
+                            async with resource_analysis(ctx, source, path, operation, *options) as analysis:
+                                text = await analysis.read()
+                                if text is None:
+                                    text = await _analyze_input(path, mime, source.name, ctx)
+                                    await analysis.save(text)
                         except Exception:
                             result[uri] = NativeInput(reason="text analysis unavailable; no media content was supplied")
                             continue
@@ -154,7 +167,7 @@ async def _prepare_document_input(
     llm: LLM, ctx: ResourceContext, message: TaskMessage, uri: str, mime: str, query: str,
     *, token_budget: int, byte_budget: int, native: bool,
 ) -> tuple[NativeInput | None, int, int]:
-    from app.file_share import document_rag_cache, prepared_resource, resource_info
+    from app.file_share import document_rag_cache, prepared_resource, resource_analysis, resource_info
 
     if token_budget < 256:
         return NativeInput(reason='document input budget exhausted by context, tools and output reserves'), 0, 0
@@ -183,20 +196,28 @@ async def _prepare_document_input(
                 continue
             if attempted >= 8 or used_tokens + 4096 > token_budget:
                 break
-            if image.stat().st_size + used_bytes > byte_budget:
+            image_size = image.stat().st_size
+            if image_size + used_bytes > byte_budget:
                 continue
             attempted += 1
-            image_data = await anyio.Path(image).read_bytes()
-            used_bytes += len(image_data)
+            used_bytes += image_size
             if llm.input_image:
+                image_data = await anyio.Path(image).read_bytes()
                 parts.extend([f'[Physical page {page.number}]', BinaryContent(data=image_data, media_type='image/png')])
                 used_tokens += 4096
                 supplied += 1
             else:
                 from app.agent import describe_input_image
                 try:
-                    description = await describe_input_image(image_data, 'image/png',
-                        agent_id=ctx.agent_id, task_id=ctx.task_id, language=ctx.language)
+                    source = MaterializedResource(before.uri, before.name, 'image/png', image_size)
+                    language = ctx.language if is_supported(ctx.language) else default_language()
+                    async with resource_analysis(ctx, source, image, 'document_page_image',
+                                                 str(page.number), language, input_image_instruction()) as analysis:
+                        description = await analysis.read()
+                        if description is None:
+                            description = await describe_input_image(await anyio.Path(image).read_bytes(), 'image/png',
+                                agent_id=ctx.agent_id, task_id=ctx.task_id, language=language)
+                            await analysis.save(description)
                 except Exception:
                     parts.append(f'[Page {page.number}: visual analysis unavailable; use the extracted text only]')
                     continue

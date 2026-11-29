@@ -17,6 +17,7 @@ from app.file_share import (
     materialize_resource,
     parse_resource_uri,
     preferred_local_resource_uri,
+    resource_analysis,
     resource_create,
     resource_write,
 )
@@ -26,6 +27,7 @@ from bridge.youtube import transcript_service as youtube_service
 from core.i18n import render_prompt, t
 
 from . import audio_service, summary_service
+from .file_transcript import file_transcript_memory
 
 
 _MAX_AUDIO_RESOURCE_BYTES = 512 * 1024 * 1024
@@ -281,6 +283,44 @@ async def _transcribe_youtube_url(
         return _message(tool_language, "youtube_fetch_failed")
 
 
+async def _transcribe_segments(
+    ctx: McpToolContext, source: Path, chunks_dir: Path, source_stem: str,
+    language: str, tool_language: str, max_duration_seconds: float | None,
+) -> list[summary_service.TranscriptSegment]:
+    duration = await audio_service.media_audio_duration(source)
+    if max_duration_seconds is not None:
+        duration = min(duration, max_duration_seconds) if duration is not None else max_duration_seconds
+    notified = duration is not None and duration > audio_service.TRANSCRIPTION_CHUNK_SECONDS
+    if notified:
+        assert duration is not None
+        await _notify_long_processing(ctx, tool_language, duration_seconds=duration,
+                                      chunks=math.ceil(duration / audio_service.TRANSCRIPTION_CHUNK_SECONDS))
+    chunks = await audio_service.normalize_for_transcription_chunks(
+        source, chunks_dir, max_duration_seconds=max_duration_seconds,
+    )
+    if len(chunks) > 1 and not notified:
+        await _notify_long_processing(ctx, tool_language, duration_seconds=chunks[-1].end_seconds, chunks=len(chunks))
+    segments: list[summary_service.TranscriptSegment] = []
+    for chunk in chunks:
+        transcript = await transcription_service.transcribe_audio_file(
+            chunk.path, filename=f"{source_stem}-part-{chunk.index:04d}.mp3", mime_type="audio/mpeg",
+            language=language, task_id=ctx.task_id, agent_id=ctx.agent_id,
+        )
+        segments.append(summary_service.TranscriptSegment(chunk.index, chunk.start_seconds, chunk.end_seconds, transcript))
+    return segments
+
+
+def _render_transcript(segments: list[summary_service.TranscriptSegment], source_stem: str) -> str:
+    if len(segments) <= 1:
+        return segments[0].transcript.strip() if segments else ""
+    header = (f"# Transcript — {source_stem}\n\nSegments: {len(segments)} × approximately "
+              f"{audio_service.TRANSCRIPTION_CHUNK_SECONDS // 60} minutes\n\n")
+    return header + "".join(
+        f"## Segment {segment.index} — {_clock(segment.start_seconds)}–{_clock(segment.end_seconds)}\n\n"
+        f"{segment.transcript.strip()}\n\n" for segment in segments
+    )
+
+
 @mcp_tool("multimedia", approval="enabled", approval_reason="Transcribes readable audio through the selected transcription provider",
 
     name="audio_transcribe",
@@ -296,7 +336,8 @@ async def _transcribe_youtube_url(
         "limits processing to the first N minutes. Media is cropped before speech-to-text; "
         "YouTube captions are limited by snippet start timestamps. Portions over about 10 minutes are "
         "split into bounded text segments and hierarchically summarized without placing the full "
-        "transcript in executor context. destination accepts any writable resource URI; it may "
+        "transcript in executor context. Equivalent file transcripts are reused from Memory. "
+        "destination accepts any writable resource URI; it may "
         "be omitted only when console:// is advertised."
     ),
 )
@@ -342,86 +383,17 @@ async def transcribe_audio_file(
                 max_bytes=_MAX_AUDIO_RESOURCE_BYTES,
             )
             default_name = _default_destination(materialized.name)
-            duration = await audio_service.media_audio_duration(input_path)
-            if max_duration_seconds is not None:
-                duration = min(duration, max_duration_seconds) if duration is not None else max_duration_seconds
-            notified = False
-            if (
-                duration is not None
-                and duration > audio_service.TRANSCRIPTION_CHUNK_SECONDS
-            ):
-                estimated_chunks = math.ceil(
-                    duration / audio_service.TRANSCRIPTION_CHUNK_SECONDS
-                )
-                await _notify_long_processing(
-                    ctx,
-                    tool_language,
-                    duration_seconds=duration,
-                    chunks=estimated_chunks,
-                )
-                notified = True
-
-            chunks = await audio_service.normalize_for_transcription_chunks(
-                input_path,
-                chunks_dir,
-                max_duration_seconds=max_duration_seconds,
-            )
-            is_long = len(chunks) > 1
-            if is_long and not notified:
-                await _notify_long_processing(
-                    ctx,
-                    tool_language,
-                    duration_seconds=chunks[-1].end_seconds,
-                    chunks=len(chunks),
-                )
-
-            summary_llm = (
-                await summary_service.resolve_summary_llm(ctx.agent_id, ctx.task_id)
-                if is_long
-                else None
-            )
-            summaries: list[str] = []
-            transcript_characters = 0
             source_stem = Path(materialized.name).stem or "audio"
-            with output_path.open("w", encoding="utf-8") as transcript_file:
-                if is_long:
-                    transcript_file.write(
-                        f"# Transcript — {source_stem}\n\n"
-                        f"Segments: {len(chunks)} × approximately "
-                        f"{audio_service.TRANSCRIPTION_CHUNK_SECONDS // 60} minutes\n\n"
+            async with file_transcript_memory(resource_ctx, materialized, input_path,
+                                              language, max_duration_seconds) as memory:
+                segments = await memory.read()
+                if segments is None:
+                    segments = await _transcribe_segments(
+                        ctx, input_path, chunks_dir, source_stem, language, tool_language, max_duration_seconds,
                     )
-                for chunk in chunks:
-                    transcript = await transcription_service.transcribe_audio_file(
-                        chunk.path,
-                        filename=f"{source_stem}-part-{chunk.index:04d}.mp3",
-                        mime_type="audio/mpeg",
-                        language=language,
-                        task_id=ctx.task_id,
-                    )
-                    transcript_characters += len(transcript)
-                    if is_long:
-                        transcript_file.write(
-                            f"## Segment {chunk.index} — {_clock(chunk.start_seconds)}–"
-                            f"{_clock(chunk.end_seconds)}\n\n"
-                        )
-                        transcript_file.write(transcript.strip() + "\n\n")
-                    else:
-                        transcript_file.write(transcript.strip())
-                    if summary_llm is not None:
-                        summaries.append(
-                            await summary_service.summarize_segment(
-                                summary_service.TranscriptSegment(
-                                    index=chunk.index,
-                                    start_seconds=chunk.start_seconds,
-                                    end_seconds=chunk.end_seconds,
-                                    transcript=transcript,
-                                ),
-                                llm=summary_llm,
-                                language=language or tool_language,
-                                task_id=ctx.task_id,
-                                agent_id=ctx.agent_id,
-                            )
-                        )
+                    await memory.save(segments)
+            output_path.write_text(_render_transcript(segments, source_stem), encoding="utf-8")
+            transcript_characters = sum(len(segment.transcript) for segment in segments)
 
             location = await _store_text_resource(
                 resource_ctx,
@@ -429,7 +401,7 @@ async def transcribe_audio_file(
                 destination,
                 default_name=default_name,
             )
-            if not is_long or summary_llm is None:
+            if len(segments) <= 1:
                 return _message(
                     tool_language,
                     "transcribed",
@@ -437,13 +409,19 @@ async def transcribe_audio_file(
                     location=location,
                 )
 
-            summary = await summary_service.synthesize_meeting(
-                summaries,
-                llm=summary_llm,
-                language=language or tool_language,
-                task_id=ctx.task_id,
-                agent_id=ctx.agent_id,
-            )
+            summary_language = language or tool_language
+            async with resource_analysis(resource_ctx, materialized, input_path, "audio_summary",
+                                         language, max_duration_seconds, summary_language) as analysis:
+                summary = await analysis.read()
+                if summary is None:
+                    summary_llm = await summary_service.resolve_summary_llm(ctx.agent_id, ctx.task_id)
+                    summaries = [await summary_service.summarize_segment(
+                        segment, llm=summary_llm, language=summary_language, task_id=ctx.task_id, agent_id=ctx.agent_id,
+                    ) for segment in segments]
+                    summary = await summary_service.synthesize_meeting(
+                        summaries, llm=summary_llm, language=summary_language, task_id=ctx.task_id, agent_id=ctx.agent_id,
+                    )
+                    await analysis.save(summary)
             summary_path.write_text(summary.rstrip() + "\n", encoding="utf-8")
             summary_location = await _store_text_resource(
                 resource_ctx,
@@ -454,7 +432,7 @@ async def transcribe_audio_file(
             return _message(
                 tool_language,
                 "long_transcribed",
-                chunks=len(chunks),
+                chunks=len(segments),
                 size=transcript_characters,
                 transcript=location,
                 summary=summary_location,

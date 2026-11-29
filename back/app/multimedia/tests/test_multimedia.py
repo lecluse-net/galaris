@@ -471,8 +471,10 @@ async def test_provider_error_page_cannot_become_a_successful_audio_file(db, med
 
 
 @pytest.mark.asyncio
-async def test_analysis_probes_real_audio_and_rejects_it_as_video(monkeypatch):
+async def test_analysis_probes_real_audio_and_rejects_it_as_video(media_agent, monkeypatch):
     import wave
+    from app import file_share
+    from app.file_share import MaterializedResource, ResourceDescriptor
     from app.multimedia import service
     provider = SimpleNamespace(validate=lambda _: None, analyze=AsyncMock(return_value=MediaResult("success", text="Quiet")))
     selected = SimpleNamespace(model="gemini", connection=object(), provider=provider)
@@ -487,12 +489,18 @@ async def test_analysis_probes_real_audio_and_rejects_it_as_video(monkeypatch):
         with wave.open(str(path), "wb") as audio:
             audio.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
             audio.writeframes(b"\x00\x00" * 16000)
-        return SimpleNamespace(media_type="audio/wav")
+        return MaterializedResource(uri, "sound.wav", "audio/wav", path.stat().st_size)
+
+    async def info(_ctx, uri):
+        return ResourceDescriptor(uri=uri, capabilities=["read"])
 
     monkeypatch.setattr(service, "materialize_resource", materialize)
-    ctx = mcp_loader.McpToolContext(agent_id=1, runtime="internal")
+    monkeypatch.setattr(file_share, "resource_info", info)
+    ctx = mcp_loader.McpToolContext(agent_id=media_agent.agent.id, runtime="internal")
     result = await service.analyze(ctx, "audio_read", "source://sound.wav", "Describe")
     assert result["analysis"] == "Quiet"
+    repeated = await service.analyze(ctx, "audio_read", "source://sound.wav", "Describe")
+    assert repeated["analysis"] == "Quiet" and repeated["cost"] == 0
     with pytest.raises(ValueError, match="expected track"):
         await service.analyze(ctx, "video_read", "source://sound.wav", "Describe")
     assert provider.analyze.await_count == 1

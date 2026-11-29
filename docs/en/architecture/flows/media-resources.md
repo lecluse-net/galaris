@@ -277,6 +277,16 @@ images when vision is available, otherwise textual descriptions from the vision 
 Incomplete visual coverage is explicit. Video analysis requires a video track and a duration
 of at most twenty minutes.
 
+Automatic preparation and `image_read`, `audio_transcribe`, `audio_read`, and `video_read`
+check Memory before running inference. Results are private to the agent and tied to the
+canonical URI, the file's byte fingerprint, and the analysis parameters. The harness and
+`image_read` share the default image description for the same language. Document preparation
+can also reuse descriptions of rendered pages. Source access, including access to external
+subtitles, is checked again on retrieval. `audio_transcribe` can export the same result to
+a new destination. `video_read` can reuse the transcript when only the visual prompt changes.
+When the video uses speech-to-text, both tools can reuse the same complete segments for the
+same file and language.
+
 The Multimedia `video_read` tool enriches analysis with spoken text: an explicitly supplied
 SRT/WebVTT `subtitles_uri` (authorized canonical URI, at most 1 MB), then embedded text
 subtitles, then isolated `app.audio` normalization and the Agent's STT model. Temporary files

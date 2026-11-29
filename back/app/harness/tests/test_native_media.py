@@ -54,13 +54,15 @@ async def test_exhausted_context_reports_document_unseen_without_downloading_or_
 @pytest.mark.parametrize("mime", ["image/png", "audio/ogg", "video/mp4", "application/pdf"])
 @pytest.mark.parametrize("source", ["uploaded", "internal"])
 @pytest.mark.parametrize("native", [True, False])
-async def test_current_and_previous_media_reach_model_without_analysis_tool(monkeypatch, mime, source, native):
+async def test_current_and_previous_media_reach_model_without_analysis_tool(db, monkeypatch, mime, source, native):
     from app import file_share
+    from app.chat.tests.test_native_facade import _scope
     from app.llm import transcription_service
     from app.llm import facade as llm_facade
     from app.image import image_service
     from app.llm import llm_service
 
+    owner, _, _ = await _scope(db)
     current, previous = attached_message(mime), attached_message(mime, text="Earlier media")
     uris = [message.attachments[0].uri for message in (current, previous)]
     if source == "internal":
@@ -72,8 +74,8 @@ async def test_current_and_previous_media_reach_model_without_analysis_tool(monk
     analyses = []
 
     async def info(ctx, uri):
-        assert ctx.agent_id == 7
-        return ResourceDescriptor(uri=uri, name="sample", media_type=mime, size=4)
+        assert ctx.agent_id == owner.id
+        return ResourceDescriptor(uri=uri, name="sample", media_type=mime, size=4, capabilities=["read"])
 
     async def materialize(ctx, uri, path: Path, **kwargs):
         reads.append(uri)
@@ -88,7 +90,7 @@ async def test_current_and_previous_media_reach_model_without_analysis_tool(monk
     async def vision_completion(body, selected_model, kind, language, **kwargs):
         assert selected_model == "synthetic-vision-model" and kind == "vision"
         assert body["messages"][0]["content"][1]["image_url"]["url"] == "data:image/png;base64,dGVzdA=="
-        assert kwargs["agent_id"] == 7
+        assert kwargs["agent_id"] == owner.id
         analyses.append(mime)
         return {"choices": [{"message": {"content": "Synthetic media transcript"}}]}
 
@@ -125,7 +127,7 @@ async def test_current_and_previous_media_reach_model_without_analysis_tool(monk
     llm = LLM(input_image=native, input_audio=native, input_video=native, input_file=native,
               provider=LLMProvider(catalog_code="openrouter", provider_type="openai_compatible",
                                    base_url="https://openrouter.ai/api/v1"))
-    agent = runtime.Agent(llm, agent_id=7)
+    agent = runtime.Agent(llm, agent_id=owner.id)
     await agent.init()
     output = [item async for item in agent.run(
         current.text, message_history=[previous], current_messages=[current],
@@ -171,38 +173,68 @@ async def test_current_and_previous_media_reach_model_without_analysis_tool(monk
 
 
 @pytest.mark.asyncio
-async def test_native_chat_attachment_uses_real_resource_access_and_storage(db, tmp_path, monkeypatch):
+async def test_native_chat_attachment_uses_real_resource_access_and_storage(committed_database, tmp_path, monkeypatch):
+    from app import image
     from app.chat.tests.test_native_facade import _scope
     from app.file_share import ResourceContext
     from app.harness.media import prepare_native_inputs
+    from app.image import image_service, mcp as image_mcp
     from app.messenger import create_internal_room, get_messenger
+    from app.services import McpToolContext
+    from core.database import get_db_session
     from core.settings import settings
 
     monkeypatch.setattr(type(settings), "GALARIS_INTERNAL_MESSENGER_ROOT", str(tmp_path))
-    agent, owner, _ = await _scope(db)
-    room = await create_internal_room(actor_user_id=owner.id, agent_id=agent.id)
-    messenger = await get_messenger(room.connection_id)
-    sent = await messenger.upload_file(room.id, b"synthetic image bytes", name="sample.png")
-    message = TaskMessage.from_messenger(sent)
+    async with get_db_session() as db:
+        agent, owner, _ = await _scope(db)
+        stranger, _, _ = await _scope(db)
+        room = await create_internal_room(actor_user_id=owner.id, agent_id=agent.id)
+        messenger = await get_messenger(room.connection_id)
+        sent = await messenger.upload_file(room.id, b"synthetic image bytes", name="sample.png")
+        message = TaskMessage.from_messenger(sent)
     uri = message.attachments[0].uri
     llm = LLM(input_image=True)
-    prepared = await prepare_native_inputs(llm, ResourceContext(agent.id, "internal"), [message], [])
+    async with get_db_session():
+        prepared = await prepare_native_inputs(llm, ResourceContext(agent.id, "internal"), [message], [])
     assert prepared[uri].content is not None
     assert prepared[uri].content.data == b"synthetic image bytes"
 
-    stranger, _, _ = await _scope(db)
-    denied = await prepare_native_inputs(llm, ResourceContext(stranger.id, "internal"), [message], [])
+    async with get_db_session():
+        denied = await prepare_native_inputs(llm, ResourceContext(stranger.id, "internal"), [message], [])
     assert denied[uri].content is None
     assert "access denied" in denied[uri].reason
 
+    description = AsyncMock(return_value="Synthetic visual transcript with readable text.")
+    monkeypatch.setattr(image, "describe_image", description)
+    monkeypatch.setattr(image_service, "describe_image", description)
+    monkeypatch.setattr(image_mcp, "_context_language", AsyncMock(return_value="fr"))
+    text_only = LLM(input_image=False)
+    media_context = ResourceContext(agent.id, "internal", language="fr")
+    expected = (description.return_value,)
+    for current, history in [([message], []), ([], [message])]:
+        async with get_db_session():
+            prepared = await prepare_native_inputs(text_only, media_context, current, history)
+        assert prepared[uri].prepared_parts == expected, prepared[uri].reason
+    tool_context = McpToolContext(agent_id=agent.id, runtime="internal")
+    async with get_db_session():
+        assert await image_mcp.describe_image(tool_context, uri) == expected[0]
+    description.assert_awaited_once()
+
+    async with get_db_session():
+        denied = await prepare_native_inputs(text_only, ResourceContext(stranger.id, "internal"), [], [message])
+    assert not denied[uri].prepared_parts
+    description.assert_awaited_once()
+
 
 @pytest.mark.asyncio
-async def test_pdf_without_file_or_vision_support_supplies_text_and_visual_transcription(tmp_path, monkeypatch):
+async def test_pdf_without_file_or_vision_support_supplies_text_and_visual_transcription(db, tmp_path, monkeypatch):
     from app import agent as agent_facade, file_share
+    from app.chat.tests.test_native_facade import _scope
     from app.file_share import ResourceContext
     from app.harness.media import prepare_native_inputs, message_native_parts
     from core.document import PreparedDocument, DocumentPage
 
+    agent, _, _ = await _scope(db)
     uri = "console://synthetic-scanned-report.pdf"
     image = tmp_path / "page.png"
     image.write_bytes(b"synthetic page image")
@@ -210,17 +242,18 @@ async def test_pdf_without_file_or_vision_support_supplies_text_and_visual_trans
         pages=[DocumentPage(number=1, text="OCR source text", image="page.png")])
     @asynccontextmanager
     async def prepared(ctx, selected_uri):
-        assert selected_uri == uri and ctx.agent_id == 7
+        assert selected_uri == uri and ctx.agent_id == agent.id
         yield document, tmp_path
     analyze = AsyncMock(return_value="Synthetic diagram description and readable labels")
     monkeypatch.setattr(file_share, "resource_info", AsyncMock(return_value=ResourceDescriptor(
-        uri=uri, name="report.pdf", media_type="application/pdf", size=10)))
+        uri=uri, name="report.pdf", media_type="application/pdf", size=10, capabilities=["read"])))
     monkeypatch.setattr(file_share, "prepared_resource", prepared)
     monkeypatch.setattr(agent_facade, "describe_input_image", analyze)
     message = TaskMessage(resource_uris=[uri])
-    inputs = await prepare_native_inputs(LLM(input_image=False, input_file=False), ResourceContext(7, "internal"), [message], [])
-    parts = message_native_parts(message, inputs)
-    assert all(isinstance(part, str) for part in parts)
-    assert "OCR source text" in str(parts) and "Synthetic diagram description" in str(parts)
+    for _ in range(2):
+        inputs = await prepare_native_inputs(LLM(input_image=False, input_file=False), ResourceContext(agent.id, "internal"), [message], [])
+        parts = message_native_parts(message, inputs)
+        assert all(isinstance(part, str) for part in parts)
+        assert "OCR source text" in str(parts) and "Synthetic diagram description" in str(parts)
     analyze.assert_awaited_once()
     assert analyze.await_args.args == (b"synthetic page image", "image/png")

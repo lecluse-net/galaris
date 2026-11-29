@@ -31,6 +31,7 @@ from app.file_share import (
     resource_create,
     resource_write,
     record_resource_description,
+    resource_analysis,
 )
 from app.services.mcp_loader import McpToolContext, context_language, mcp_tool
 from core.i18n import render_prompt, t
@@ -269,9 +270,8 @@ async def generate_image(
         "Describe or analyze an image from any canonical resource URI, including console://, "
         "HTTPS, Messenger attachments, Nextcloud, Mail, or another connected "
         "file_schemes provider. Galaris transfers it to a bounded temporary file transparently. "
-        "Successful analysis is always saved in Memory: as the textual content of a document "
-        "attachment's unique Memory item, or as a private resource description for other URIs. "
-        "Saving failure makes this tool fail."
+        "Successful analysis is saved in Memory and can also enrich the source attachment or file catalogue. "
+        "An existing analysis of the same file contents, prompt and language is reused."
     ),
     effect_policy="non_idempotent",
 )
@@ -295,16 +295,18 @@ async def describe_image(
             media_type = materialized.media_type
             if not media_type.startswith("image/"):
                 media_type = mimetypes.guess_type(materialized.name)[0] or media_type
-            description = await image_service.describe_image(
-                await complete_io(path.read_bytes),
-                media_type,
-                instruction=prompt or "",
-                language=language,
-                task_id=ctx.task_id,
-                agent_id=ctx.agent_id,
-            )
-            await record_resource_description(resource_ctx, materialized.uri, description)
-            return description
+            instruction = (prompt or "").strip() or image_service.RESOURCE_IMAGE_INSTRUCTION
+            async with resource_analysis(resource_ctx, materialized, path, "image_read",
+                                         media_type, language, instruction) as analysis:
+                description = await analysis.read()
+                if description is None:
+                    description = await image_service.describe_image(
+                        await complete_io(path.read_bytes), media_type, instruction=instruction,
+                        language=language, task_id=ctx.task_id, agent_id=ctx.agent_id,
+                    )
+                    await record_resource_description(resource_ctx, materialized.uri, description)
+                    await analysis.save(description)
+                return description
     except Exception as exc:
         logger.exception("MCP describe_image failed")
         raise RecoverableToolError(_message(language, "description_failed", error=str(exc))) from exc

@@ -309,6 +309,9 @@ Un agent peut consulter la photo d'un autre agent accessible dans l'annuaire par
 sans accorder de droit de dialogue ni d'administration.
 
 Pour voir ou analyser la photo, l'agent passe directement cette URI à `image_read(file=…)`.
+L'agent peut réutiliser sa description depuis Memory lors d'un prochain échange. Les outils
+audio et vidéo réutilisent également leurs résultats si le fichier et les paramètres correspondent
+et si l'agent a toujours accès aux sources.
 `file_info` fournit le type d'image et la taille ; `file_read` rend les petites images en
 base64 et `file_copy` permet une copie vers une destination autorisée. L'URI reste stable
 quand la photo est remplacée et rend toujours la photo actuelle. Sans photo, ou après la

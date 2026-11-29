@@ -213,6 +213,10 @@ async def search_memory_detailed(
 
 
 from .attachment_description import record_attachment_description
+from .media_analysis import MEDIA_ANALYSIS_SOURCE as MEDIA_ANALYSIS_SOURCE
+from .media_analysis import media_analysis_sources as media_analysis_sources
+from .media_analysis import read_media_analysis as read_media_analysis
+from .media_analysis import record_media_analysis as record_media_analysis
 from .dream_actions import dream_action_item, dream_structure_identity
 from .attachment_analysis import (
     AttachmentAnalysisSource,

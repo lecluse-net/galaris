@@ -2,17 +2,22 @@
 
 import asyncio
 from dataclasses import asdict
+import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
-from app.file_share import ResourceContext, materialize_resource, parse_resource_uri, resource_info
+from pydantic import TypeAdapter
+
+from app.file_share import MaterializedResource, ResourceContext, materialize_resource, parse_resource_uri, resource_analysis, resource_info
 from app.llm import MediaOperation, MediaRequest, MediaResult, resolve_media_resource
 from app.llm.facade import start_media_call, finish_media_call
 from app.services import McpToolContext, list_enabled_native_mcp_definitions
 from core.util import buffered_io_budget
-from .transcripts import MAX_SUBTITLE_BYTES, SubtitleTrack, prepare_video_transcript
+from .transcripts import MAX_SUBTITLE_BYTES, SubtitleTrack, VideoTranscript, prepare_video_transcript
+
+_VIDEO_TRANSCRIPT = TypeAdapter(VideoTranscript)
 
 
 async def authorize(agent_id: int, operation: MediaOperation | Literal["multimedia_get_run"]) -> None:
@@ -72,6 +77,8 @@ async def _analyze(ctx: McpToolContext, operation: MediaOperation, uri: str, pro
         if not media_type.startswith(f"{expected}/"):
             raise ValueError("Media type does not match the requested analysis.")
         transcript_result: dict[str, Any] = {}
+        dependencies: tuple[tuple[MaterializedResource, Path], ...] = ()
+        transcript_digest = ""
         if operation == "video_read":
             subtitles_path: Path | None = None
             subtitles_format = ""
@@ -83,27 +90,47 @@ async def _analyze(ctx: McpToolContext, operation: MediaOperation, uri: str, pro
                 if extension not in {".srt", ".vtt"}:
                     raise ValueError("Supplied subtitles must be an SRT or WebVTT file.")
                 subtitles_format = "srt" if extension == ".srt" else "webvtt"
-            transcript = await prepare_video_transcript(
-                path, Path(directory), agent_id=ctx.agent_id, task_id=ctx.task_id,
-                has_audio=any(stream.get("codec_type") == "audio" for stream in probe.get("streams", [])),
-                tracks=[SubtitleTrack(int(stream["index"]), str(stream.get("codec_name", "")),
-                                      str(stream.get("tags", {}).get("language", "")),
-                                      bool(stream.get("disposition", {}).get("default", 0)))
-                        for stream in probe.get("streams", []) if stream.get("codec_type") == "subtitle"],
-                subtitles_path=subtitles_path, subtitles_format=subtitles_format, language=language,
-            )
+                dependencies = ((captions, subtitles_path),)
+            async with resource_analysis(resource_ctx, materialized, path, "video_transcript", language, subtitles_format,
+                                         dependencies=dependencies) as analysis:
+                cached = await analysis.read()
+                if cached is None:
+                    transcript = await prepare_video_transcript(
+                        path, Path(directory), context=resource_ctx, materialized=materialized, task_id=ctx.task_id,
+                        has_audio=any(stream.get("codec_type") == "audio" for stream in probe.get("streams", [])),
+                        tracks=[SubtitleTrack(int(stream["index"]), str(stream.get("codec_name", "")),
+                                              str(stream.get("tags", {}).get("language", "")),
+                                              bool(stream.get("disposition", {}).get("default", 0)))
+                                for stream in probe.get("streams", []) if stream.get("codec_type") == "subtitle"],
+                        subtitles_path=subtitles_path, subtitles_format=subtitles_format, language=language,
+                    )
+                    serialized = _VIDEO_TRANSCRIPT.dump_json(transcript)
+                    if transcript.status == "available":
+                        await analysis.save(serialized.decode(), text=transcript.text)
+                else:
+                    transcript = _VIDEO_TRANSCRIPT.validate_json(cached)
+                    serialized = cached.encode()
+            transcript_digest = hashlib.sha256(serialized).hexdigest()
             enriched_prompt, context_truncated = transcript.specialist_prompt(prompt)
             request = MediaRequest(operation=operation, model=selected.model, prompt=enriched_prompt)
             selected.provider.validate(request)
             transcript_result = {"transcript": {**asdict(transcript), "specialist_context_truncated": context_truncated,
                                                 "uri": subtitles_uri if transcript.source == "external_subtitles" else uri}}
-        call_id = await start_media_call(selected, request, agent_id=ctx.agent_id, task_id=ctx.task_id)
-        try:
-            result = await selected.provider.analyze(selected.connection, request, path, media_type)
-        except Exception:
-            await finish_media_call(call_id, MediaResult("error", error="Media analysis failed."))
-            raise
-        await finish_media_call(call_id, result)
+        async with resource_analysis(resource_ctx, materialized, path, operation, selected.model, prompt, transcript_digest,
+                                     dependencies=dependencies) as analysis:
+            cached = await analysis.read()
+            if cached is not None:
+                result = MediaResult("success", text=cached, cost=0)
+            else:
+                call_id = await start_media_call(selected, request, agent_id=ctx.agent_id, task_id=ctx.task_id)
+                try:
+                    result = await selected.provider.analyze(selected.connection, request, path, media_type)
+                except Exception:
+                    await finish_media_call(call_id, MediaResult("error", error="Media analysis failed."))
+                    raise
+                await finish_media_call(call_id, result)
+                if result.state == "success":
+                    await analysis.save(result.text)
     return {"uri": uri, "analysis": result.text, "model": selected.model, **transcript_result,
             "cost": result.cost, "cost_quality": "exact" if result.cost is not None else "unknown",
             "cost_scope": "media_analysis_only; speech-to-text calls are accounted separately"}

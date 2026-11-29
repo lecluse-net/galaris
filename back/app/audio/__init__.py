@@ -10,6 +10,8 @@ from .audio_service import (
     normalize_for_transcription,
     normalize_for_transcription_chunks,
 )
+from .file_transcript import file_transcript_memory
+from .summary_service import TranscriptSegment
 
 __all__ = [
     "audio_service",
@@ -20,4 +22,6 @@ __all__ = [
     "normalize_for_transcription",
     "normalize_for_transcription_chunks",
     "normalize_for_transcription_chunks_isolated",
+    "file_transcript_memory",
+    "TranscriptSegment",
 ]

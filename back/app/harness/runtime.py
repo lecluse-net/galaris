@@ -1344,7 +1344,7 @@ class Agent(AgentRuntime):
                                     'parameters': definition.parameters_json_schema})
             native_inputs = await prepare_native_inputs(
                 self.llm,
-                ResourceContext(self._agent_id, "internal", self._task_id),
+                ResourceContext(self._agent_id, "internal", self._task_id, language=self._language),
                 current_messages or (), message_history or (),
                 prompt=prompt, system_prompt=self.system_prompt, tools=input_tools,
             )

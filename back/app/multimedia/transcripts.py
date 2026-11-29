@@ -10,7 +10,8 @@ import re
 from typing import Literal
 from uuid import UUID
 
-from app.audio import normalize_for_transcription_chunks_isolated
+from app.audio import TranscriptSegment, file_transcript_memory, normalize_for_transcription_chunks_isolated
+from app.file_share import MaterializedResource, ResourceContext
 from app.llm import transcription_service
 
 
@@ -90,7 +91,7 @@ def _captions(text: str, source: Literal["external_subtitles", "embedded_subtitl
 
 
 async def prepare_video_transcript(
-    source: Path, directory: Path, *, agent_id: int, has_audio: bool,
+    source: Path, directory: Path, *, context: ResourceContext, materialized: MaterializedResource, has_audio: bool,
     tracks: list[SubtitleTrack], subtitles_path: Path | None = None,
     subtitles_format: str = "", language: str = "", task_id: UUID | None = None,
 ) -> VideoTranscript:
@@ -118,33 +119,48 @@ async def prepare_video_transcript(
     if not has_audio:
         return VideoTranscript(status="no_audio", warnings=tuple(warnings))
 
-    parts: list[str] = []
-    incomplete = False
-    try:
-        # Bound the whole fallback, including decode and all provider calls.
-        async with asyncio.timeout(300):
-            chunks = await normalize_for_transcription_chunks_isolated(source, directory / "audio")
-            for chunk in chunks:
-                text = await transcription_service.transcribe_audio_file(
-                    chunk.path, filename=chunk.path.name, mime_type="audio/mpeg",
-                    agent_id=agent_id, language=language, task_id=task_id,
-                )
-                if not text.strip():
-                    warnings.append("An audio segment returned no speech text; coverage may be incomplete.")
-                    incomplete = True
-                    continue
-                # Segment boundaries are approximate, not word-level timestamps.
-                parts.append(f"[segment {chunk.start_seconds:.1f}–{chunk.end_seconds:.1f}s]\n{text.strip()}")
-                if len("\n\n".join(parts)) > MAX_TRANSCRIPT_CHARS:
-                    return VideoTranscript("speech_to_text", "partial", "\n\n".join(parts)[:MAX_TRANSCRIPT_CHARS],
-                                           language, True, tuple(warnings))
-    except transcription_service.TranscriptionNotConfigured:
-        incomplete = True
-        warnings.append("No active speech-to-text model is configured for this agent.")
-    except Exception:
-        incomplete = True
-        # Provider errors may contain credentials or signed URLs. Never return their text.
-        warnings.append("Speech-to-text failed or exceeded its time limit; speech coverage is incomplete.")
-    text = "\n\n".join(parts)
+    async with file_transcript_memory(context, materialized, source, language) as memory:
+        cached_segments = await memory.read()
+        if cached_segments is not None:
+            return _speech_transcript(cached_segments, language, warnings)
+        segments: list[TranscriptSegment] = []
+        complete = False
+        try:
+            # Bound the whole fallback, including decode and all provider calls.
+            async with asyncio.timeout(300):
+                chunks = await normalize_for_transcription_chunks_isolated(source, directory / "audio")
+                for chunk in chunks:
+                    text = await transcription_service.transcribe_audio_file(
+                        chunk.path, filename=chunk.path.name, mime_type="audio/mpeg",
+                        agent_id=context.agent_id, language=language, task_id=task_id,
+                    )
+                    segments.append(TranscriptSegment(chunk.index, chunk.start_seconds, chunk.end_seconds, text))
+                    if len(_render_speech(segments)) > MAX_TRANSCRIPT_CHARS:
+                        break
+                else:
+                    complete = True
+        except transcription_service.TranscriptionNotConfigured:
+            warnings.append("No active speech-to-text model is configured for this agent.")
+        except Exception:
+            # Provider errors may contain credentials or signed URLs. Never return their text.
+            warnings.append("Speech-to-text failed or exceeded its time limit; speech coverage is incomplete.")
+        if complete:
+            await memory.save(segments)
+    return _speech_transcript(segments, language, warnings, complete=complete)
+
+
+def _render_speech(segments: list[TranscriptSegment]) -> str:
+    # Segment boundaries are approximate, not word-level timestamps.
+    return "\n\n".join(f"[segment {segment.start_seconds:.1f}–{segment.end_seconds:.1f}s]\n{segment.transcript.strip()}"
+                       for segment in segments if segment.transcript.strip())
+
+
+def _speech_transcript(segments: list[TranscriptSegment], language: str, warnings: list[str], *,
+                       complete: bool = True) -> VideoTranscript:
+    missing = [segment for segment in segments if not segment.transcript.strip()]
+    warnings.extend("An audio segment returned no speech text; coverage may be incomplete." for _ in missing)
+    text = _render_speech(segments)
+    truncated = len(text) > MAX_TRANSCRIPT_CHARS
+    incomplete = not complete or bool(missing) or truncated
     return VideoTranscript("speech_to_text", ("partial" if incomplete else "available") if text else "unavailable",
-                           text, language, False, tuple(warnings))
+                           text[:MAX_TRANSCRIPT_CHARS], language, truncated, tuple(warnings))
