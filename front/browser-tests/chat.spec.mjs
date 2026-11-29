@@ -231,8 +231,8 @@ for (const width of [390, 1280]) {
     await expect(post).toBeDisabled()
     await input.fill('First line\nSecond line\nThird line')
     await expect(post).toBeEnabled()
-    const message = 'First line\nSecond line\nThird line\nFourth line\nFifth line\nLast line'
-    await input.fill(`  ${message}  `)
+    const message = '  First line\nSecond line\nThird line\nFourth line\nFifth line\nLast line  '
+    await input.fill(message)
     await post.click()
     await expect.poll(() => events(page, 'send')).toEqual([[message, undefined, undefined, false]])
     await acknowledgeSend(page)
@@ -279,6 +279,35 @@ for (const width of [390, 1280]) {
     await expect(post).toBeDisabled()
   })
 }
+
+test('composer attaches clipboard files and leaves plain-text paste to the browser', async ({ page }) => {
+  await jsonRoute(page, '**/api/chat/emojis/frequent', { items: [] })
+  await mount(page, 'app/chat/components/Composer.vue', { props: { roomId: 'room-a', sending: false, maxAttachmentBytes: 128 } })
+  const input = page.locator('textarea')
+  await input.fill('Draft caption')
+  const pasteResults = await input.evaluate(element => {
+    const paste = clipboardData => element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
+    const text = new DataTransfer()
+    text.setData('text/plain', 'Text to paste')
+    const attachments = new DataTransfer()
+    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jHioAAAAASUVORK5CYII='), char => char.charCodeAt(0))
+    attachments.items.add(new File([png], 'capture.png', { type: 'image/png' }))
+    attachments.items.add(new File(['Copied file'], 'notes.txt', { type: 'text/plain' }))
+    attachments.items.add(new File([new Uint8Array(129)], 'large.bin'))
+    return [paste(text), paste(attachments)]
+  })
+  await expect(page.getByRole('button', { name: 'Remove capture.png', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Remove notes.txt', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Remove large.bin', exact: true })).toHaveCount(0)
+  expect(pasteResults).toEqual([true, false])
+  await expect(input).toHaveValue('Draft caption')
+  expect(await events(page, 'send')).toEqual([])
+  await page.getByRole('button', { name: 'Post', exact: true }).click()
+  await expect.poll(() => events(page, 'send')).toHaveLength(1)
+  await acknowledgeSend(page)
+  await expect(page.getByRole('button', { name: 'Remove capture.png', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Remove notes.txt', exact: true })).toHaveCount(0)
+})
 
 test('conversation process states and opening details follow the loaded data', async ({ page }) => {
   const run = { id: 'process-a', service_code: 'n8n', process_label: 'Synthetic image export', summary: 'Synthetic image export',

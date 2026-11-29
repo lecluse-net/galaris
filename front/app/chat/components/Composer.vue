@@ -117,6 +117,7 @@
             autogrow
             :placeholder="t('chat.write')"
             :enterkeyhint="isMobileDevice ? 'enter' : undefined"
+            @paste="handlePaste"
             @keydown="handleCommandHelpKeydown"
             @keydown.enter="handleEnter"
             @keydown.esc="commandHelpOpen = false"
@@ -519,6 +520,13 @@ async function handleFileSelection(event: Event): Promise<void> {
 function handleDrop(event: DragEvent): void {
   dragActive.value = false
   if (!props.sending) addFiles(event.dataTransfer?.files ?? [])
+}
+
+function handlePaste(event: ClipboardEvent): void {
+  const pastedFiles = event.clipboardData?.files
+  if (!pastedFiles?.length) return
+  event.preventDefault()
+  if (!props.sending && !preparingSend.value) addFiles(pastedFiles)
 }
 
 function removeFile(index: number): void {

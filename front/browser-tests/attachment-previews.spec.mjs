@@ -39,6 +39,65 @@ const historyMessage = (id, files, text = '') => ({ id, external_id: id, text, f
   is_mine: true, sender: { display_name: 'Test', is_ai: false }, created_at: '2026-01-01T12:00:00Z' })
 const imageFile = id => ({ id, name: `${id}.png`, mime_type: 'image/png', kind: 'image', size_bytes: pixel.length })
 
+test('the fullscreen image toolbar can move out of the way and stays usable after resize', async ({ page }, testInfo) => {
+  const file = imageFile('diagram')
+  await page.route('**/api/chat/rooms/room-1/files/diagram*', route => route.fulfill({ contentType: 'image/png', body: pixel }))
+  await jsonRoute(page, '**/api/chat/rooms/*/speech/status*', { available_agent_ids: [] })
+  await mount(page, 'app/chat/components/MessageTimeline.vue', { shell: true, dark: false, props: {
+    roomId: 'room-1', agentId: 7, agentName: 'Test', activity: [], liveRound: null,
+    messages: [historyMessage('message', [file])],
+  } })
+  const open = page.getByRole('button', { name: `Enlarge preview of ${file.name}`, exact: true })
+  await open.click()
+  const viewer = page.getByRole('dialog', { name: 'Resource preview' })
+  const toolbar = viewer.getByRole('toolbar', { name: 'View controls' })
+  const handle = toolbar.getByRole('button', { name: 'Move toolbar (arrow keys)' })
+  await toolbar.getByRole('button', { name: 'Enter fullscreen' }).click()
+  const exit = toolbar.getByRole('button', { name: 'Exit fullscreen' })
+  await expect(exit).toBeVisible()
+  const start = await handle.boundingBox()
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(start.x - 180, 260, { steps: 5 })
+  await page.mouse.up()
+  const moved = await handle.boundingBox()
+  expect(moved.x).toBeLessThan(start.x)
+  expect(moved.y).toBeGreaterThan(start.y)
+  await toolbar.screenshot({ path: testInfo.outputPath('toolbar-fullscreen.png') })
+  await exit.click()
+  await expect(toolbar.getByRole('button', { name: 'Enter fullscreen' })).toBeVisible()
+
+  await page.setViewportSize({ width: 390, height: 220 })
+  await page.evaluate(() => window.testApp.dark(true))
+  await expect.poll(async () => {
+    const box = await toolbar.boundingBox()
+    return Math.max(-box.x, -box.y, box.x + box.width - 390, box.y + box.height - 220)
+  }).toBeLessThanOrEqual(0)
+
+  const touch = await page.context().newCDPSession(page)
+  const beforeTouch = await handle.boundingBox()
+  const x = Math.round(beforeTouch.x + beforeTouch.width / 2)
+  const y = Math.round(beforeTouch.y + beforeTouch.height / 2)
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - 80 }] })
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await touch.detach()
+  expect((await handle.boundingBox()).y).toBeLessThan(beforeTouch.y)
+
+  const beforeKey = await handle.boundingBox()
+  await handle.press('ArrowUp')
+  expect((await handle.boundingBox()).y).toBeLessThan(beforeKey.y)
+
+  await toolbar.getByRole('button', { name: 'Show actual size (1:1)' }).click()
+  await expect(toolbar.getByText('100%', { exact: true })).toBeVisible()
+  await expect(toolbar.getByRole('button', { name: 'Close', exact: true })).toBeInViewport({ ratio: 1 })
+  await expect(viewer.getByRole('img', { name: file.name })).toHaveJSProperty('naturalWidth', 1)
+  await toolbar.screenshot({ path: testInfo.outputPath('toolbar-mobile-dark.png') })
+  await page.keyboard.press('Escape')
+  await expect(viewer).toHaveCount(0)
+  await expect(open).toBeFocused()
+})
+
 for (const kind of ['image', 'markdown']) test(`message ${kind} attachments load near the viewport and survive history refresh`, async ({ page }, testInfo) => {
   const reads = []
   await page.route('**/api/chat/rooms/room-1/files/*', route => {

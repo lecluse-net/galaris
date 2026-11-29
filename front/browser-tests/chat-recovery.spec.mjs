@@ -246,8 +246,10 @@ for (const attachment of [false, true]) {
     })
     const draft = page.getByPlaceholder('Write a message…')
     await draft.fill('Synthetic recoverable message')
-    if (attachment) await page.locator('input[type=file]').setInputFiles({
-      name: 'synthetic-notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Synthetic attachment'),
+    if (attachment) await draft.evaluate(element => {
+      const clipboardData = new DataTransfer()
+      clipboardData.items.add(new File(['Synthetic attachment'], 'synthetic-notes.txt', { type: 'text/plain' }))
+      element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
     })
     const post = page.getByRole('button', { name: 'Post', exact: true })
     await post.click()
