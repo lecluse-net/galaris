@@ -1,7 +1,7 @@
 <template>
   <div class="file-browser-container" :class="{ 'file-browser-container--compact': selection, 'file-browser-container--dialog': externalControls }">
     <q-card flat bordered class="file-workspace">
-    <q-linear-progress v-if="uriLoading" indeterminate color="primary" />
+    <q-linear-progress v-if="uriLoading || current?.loading" indeterminate color="primary" :aria-label="t('files.loading')" />
     <q-banner v-if="uriError" role="alert" class="file-error">
       {{ t('files.loadError') }}
       <template #action><q-btn color="negative" :label="t('common.retry')" @click="retryUri && openUri(retryUri)" /></template>
@@ -100,10 +100,12 @@
               {{ t('files.loadError') }}
               <template #action><q-btn color="negative" :label="t('common.retry')" @click="retry" /></template>
             </q-banner>
-            <q-infinite-scroll :key="currentUri + ':' + (query || '')" :scroll-target="scroll || undefined" :disable="current.error || current.incomplete || (current.loaded && !current.cursor)" :offset="180" @load="loadMore">
+            <q-infinite-scroll :key="currentUri + ':' + searchQuery" :scroll-target="scroll || undefined"
+              :disable="!mailEntries.length || !current.cursor || current.error" :offset="180" @load="loadMoreMail">
               <div class="file-grid">
-                <div v-for="entry in sortedEntries.filter(entry => !isMailMessage(entry))" :key="`${entry.uri}:${current.version}`" class="file-entry">
-                  <FileTile :entry="entry" :agent-id="agentId" :compact="selection" :selectable="selection" :selected="selected.some(value => value.uri === entry.uri)" @open="openEntry" @activate="activateEntry" @select="toggleEntry" @preview="previewEntry" />
+                <div v-for="entry in gridEntries" :key="`${entry.uri}:${current.version}`"
+                  v-memo="[entry, agentId, selection, selectedUris.has(entry.uri), thumbnailsEnabled, $q.screen.lt.md]" class="file-entry">
+                  <FileTile :entry="entry" :agent-id="agentId" :compact="selection" :selectable="selection" :selected="selectedUris.has(entry.uri)" :thumbnails-enabled="thumbnailsEnabled" @open="openEntry" @activate="activateEntry" @select="toggleEntry" @preview="previewEntry" />
                   <FileEntryActions v-if="!selection" :entry="entry" :agent-id="agentId" target=".file-entry" :context-only="$q.screen.lt.md"
                     :open="() => openEntry(entry)" :open-code="() => openRepository(entry)" @changed="entryChanged"
                     :download="!entry.is_collection && entry.capabilities.includes('read') ? () => downloadEntry(entry) : undefined"
@@ -126,10 +128,9 @@
                   </q-item-section>
                 </q-item>
               </q-list>
-              <template #loading><div class="q-pa-md text-center"><q-spinner color="primary" size="30px" :aria-label="t('files.loading')" /></div></template>
             </q-infinite-scroll>
             <div v-if="current.loading && !sortedEntries.length" class="file-state"><q-spinner color="primary" size="32px" /></div>
-            <div v-else-if="current.loaded && !current.error && !current.cursor && !sortedEntries.length" class="file-state">{{ t('files.empty') }}</div>
+            <div v-else-if="current.loaded && !current.error && !current.incomplete && !current.cursor && !sortedEntries.length" class="file-state">{{ t('files.empty') }}</div>
             <q-banner v-if="current.incomplete" class="q-mt-md">{{ t('files.incomplete') }}</q-banner>
           </template>
         </div>
@@ -153,14 +154,15 @@ import { useI18n } from 'vue-i18n'
 import { useQuasar, type QTreeNode } from 'quasar'
 import { FolderIcon, ResourceAttachments, ResourceDetailDialog, FullscreenPreview, AudioResourcePlayer, browserResourceKind, richLinkTarget, saveBlobAsResource, type ResourceDetailTarget, type AttachmentSource, type ResourceAttachment } from '@/core/util'
 import { fileBrowserService, type FileEntry, type FileScheme } from '../services/fileBrowserService'
-import { useFileDirectories } from '../browserState'
-import { parentDirectory, resourceTarget, resourceLabel, collectionLabel, compareFileEntries, isSkillPackage } from '../presentation'
+import { createDirectoryState, loadFilePages, useFileDirectories } from '../browserState'
+import { parentDirectory, resourceTarget, resourceLabel, collectionLabel, compareFileEntries, isMailMessage, isSkillPackage } from '../presentation'
 import FileTile from './FileTile.vue'
 import FileEntryActions from './FileEntryActions.vue'
 import MailMessageDialog from './MailMessageDialog.vue'
 
 const { agentId, selection = false, initialUri = null, externalControls = false } = defineProps<{ agentId: number; selection?: boolean; initialUri?: string | null; externalControls?: boolean }>()
 const selected = defineModel<FileEntry[]>('selected', { default: () => [] })
+const selectedUris = computed(() => new Set(selected.value.map(entry => entry.uri)))
 const query = defineModel<string | null>('query', { default: '' })
 const emit = defineEmits<{ confirm: []; navigate: [uri: string, replace: boolean]; previewing: [value: boolean] }>()
 const { t, locale } = useI18n()
@@ -175,7 +177,7 @@ function entryChanged(entry: FileEntry, replacement: string | null): void {
   if (affected(previous)) {
     navigate(replacement ? replacement + previous.slice(entry.uri.length) : parent ?? '', true, 'replace')
   }
-  if (parent) void load(parent, false, true)
+  if (parent) { cancel(parent); void load(parent, true) }
   if (!affected(previous) && previous !== parent) refresh()
 }
 async function downloadEntry(entry: FileEntry): Promise<void> {
@@ -187,8 +189,9 @@ async function openRepository(entry: FileEntry): Promise<void> {
   const workspace = await fileBrowserService.repository(agentId, entry.uri)
   if (active && currentUri.value === location && previewKey.value === version && repositoryOpening === request) target.value = { kind: 'code', id: workspace.id, title: workspace.label, agentId }
 }
-const { directory, load, invalidate } = useFileDirectories(agentId, selection)
 const schemes = ref<FileScheme[]>([])
+const { directory, findDirectory, load, cancel, invalidate } = useFileDirectories(agentId, selection,
+  uri => schemes.value.find(({ scheme }) => uri.startsWith(`${scheme}://`))?.recommended_listing_limit ?? undefined)
 const schemesLoading = ref(false), schemesError = ref(false)
 const currentUri = ref(''), showTree = ref(false), expanded = ref<string[]>([])
 const consoleDirectory = computed<FileEntry | null>(() => currentUri.value.startsWith('console://') ? {
@@ -210,17 +213,29 @@ let schemesRequest: AbortController | undefined
 let active = true
 let repositoryOpening = 0
 let ready = false
-const searchState = ref({ entries: [] as FileEntry[], loading: false, loaded: false, error: false, incomplete: false, cursor: null as string | null, version: 0 })
+const searchState = ref(createDirectoryState())
+const searchQuery = computed(() => query.value?.trim() ?? '')
 let searchRequest: AbortController | undefined
 let uriRequest: AbortController | undefined
 const uriLoading = ref(false), uriError = ref(false)
 const retryUri = ref(initialUri)
 let anchor = ''
-const current = computed(() => query.value?.trim() ? searchState.value : currentUri.value ? directory(currentUri.value) : null)
+const current = computed(() => searchQuery.value ? searchState.value : currentUri.value ? directory(currentUri.value) : null)
 const unlistable = computed(() => schemes.value.some(scheme => `${scheme.scheme}://` === currentUri.value && (!scheme.capabilities.includes('list') || scheme.root_listable === false)))
-const sortedEntries = computed(() => (current.value?.entries ?? []).filter(isVisible).sort((a, b) => compareFileEntries(a, b, locale.value)))
+const sortedEntries = computed(() => {
+  const state = current.value
+  if (!state) return []
+  // A provider can return folders on any page. Show them as they arrive, then show the files.
+  const foldersOnly = state.loading && !!state.cursor && !state.entries.some(isMailMessage)
+  return state.entries.filter(entry => (!foldersOnly || entry.is_collection) && isVisible(entry))
+    .sort((a, b) => compareFileEntries(a, b, locale.value))
+})
+const thumbnailsEnabled = computed(() => {
+  const state = current.value
+  return !!state?.loaded && !state.loading && !state.cursor && !state.error && !state.incomplete
+})
+const gridEntries = computed(() => sortedEntries.value.filter(entry => !isMailMessage(entry)))
 const mailEntries = computed(() => sortedEntries.value.filter(isMailMessage))
-function isMailMessage(entry: FileEntry): boolean { return entry.media_type === 'message/rfc822' && typeof entry.metadata?.mail_message_ref === 'string' }
 function mailDate(value: string): string {
   const date = new Date(value)
   return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat(locale.value, { dateStyle: 'short', timeStyle: 'short' }).format(date) : value
@@ -272,12 +287,12 @@ function isVisible(entry: FileEntry): boolean {
     && !/^galaris:\/\/goal\/[^/]+\/cycles(?:\/|$)/.test(entry.uri)
 }
 function treeNode(entry: FileEntry, ancestors: Set<string> = new Set()): BrowserNode {
-  const state = directory(entry.uri)
+  const state = findDirectory(entry.uri)
   const disabledRoot = schemes.value.some(scheme => `${scheme.scheme}://` === entry.uri && (!scheme.capabilities.includes('list') || scheme.root_listable === false))
   const node: BrowserNode = { id: entry.uri, label: entryLabel(entry), entry, disabledRoot,
     icon: isSkillPackage(entry) ? 'psychology' : entry.is_collection ? 'folder' : 'insert_drive_file',
-    lazy: entry.is_collection && !isSkillPackage(entry) && !disabledRoot && !state.loaded }
-  if (entry.is_collection && !isSkillPackage(entry) && state.loaded && !ancestors.has(entry.uri) && ancestors.size < 64) {
+    lazy: entry.is_collection && !isSkillPackage(entry) && !disabledRoot && !state?.loaded }
+  if (entry.is_collection && !isSkillPackage(entry) && state?.loaded && !ancestors.has(entry.uri) && ancestors.size < 64) {
     const next = new Set([...ancestors, entry.uri])
     node.children = state.entries.filter(child => child.is_collection && isVisible(child)).map(child => treeNode(child, next))
   }
@@ -298,7 +313,9 @@ function toggleScheme(uri: string, opened: boolean): void {
   else if (openScheme.value === uri) openScheme.value = null
 }
 function navigate(uri: string, closeTree = true, history: false | 'push' | 'replace' = 'push'): void {
-  const changed = currentUri.value !== uri
+  const previous = currentUri.value
+  const changed = previous !== uri
+  if (changed && previous && !uri.startsWith(previous)) cancel(previous)
   uriRequest?.abort(); uriLoading.value = false
   uriError.value = false
   target.value = null; mailMessage.value = null; audioPreview.value = null; previewEntries.value = []; previewKey.value++
@@ -307,13 +324,16 @@ function navigate(uri: string, closeTree = true, history: false | 'push' | 'repl
   if (changed && history && !selection) emit('navigate', uri, history === 'replace')
   const root = treeNodes.value.find(root => uri.startsWith(root.id))
   openScheme.value = root?.id ?? null
-  if (root && root.id !== uri && !root.disabledRoot && !directory(root.id).loaded && !directory(root.id).error) void load(root.id)
   if (scroll.value) scroll.value.scrollTop = 0
+  const needsListing = (path: string): boolean => {
+    const state = directory(path)
+    return !state.error && (!state.loaded || (!!state.cursor && !state.entries.some(isMailMessage)))
+  }
   const reveal = async (): Promise<void> => {
     if (!active || currentUri.value !== uri || !directory(uri).loaded) return
     const ancestors: string[] = directory(uri).ancestors.map(entry => entry.uri)
     if (ancestors.length) {
-      await Promise.all(ancestors.filter(parent => parent !== uri && !directory(parent).loaded && !directory(parent).error)
+      await Promise.all(ancestors.filter(parent => parent !== uri && needsListing(parent))
         .map(parent => load(parent)))
       if (!active || currentUri.value !== uri) return
     } else {
@@ -321,8 +341,9 @@ function navigate(uri: string, closeTree = true, history: false | 'push' | 'repl
     }
     expanded.value = [...new Set([...expanded.value, ...ancestors])]
   }
-  if (uri && !unlistable.value && !directory(uri).loaded && !directory(uri).error) void load(uri).then(reveal)
+  if (uri && !unlistable.value && needsListing(uri)) void load(uri).then(reveal)
   else void reveal()
+  if (root && root.id !== uri && !root.disabledRoot && needsListing(root.id)) void load(root.id)
   if (closeTree && $q.screen.lt.md) showTree.value = false
 }
 async function openEntry(entry: FileEntry, event?: Event, metadataFresh = false): Promise<void> {
@@ -412,30 +433,33 @@ async function lazyLoad({ node, done, fail }: { node: BrowserNode; done: (nodes:
   if (directory(node.entry.uri).error) { fail(); navigate(node.entry.uri) }
   else done(treeNode(node.entry).children ?? [])
 }
-async function loadMore(_index: number, done: (stop?: boolean) => void): Promise<void> {
-  if (query.value?.trim()) { await search(true); done(!searchState.value.cursor || searchState.value.error); return }
+async function loadMoreMail(_index: number, done: (stop?: boolean) => void): Promise<void> {
   const uri = currentUri.value
-  if (!uri || unlistable.value) { done(true); return }
+  if (!uri || searchQuery.value) { done(true); return }
   const state = directory(uri)
-  if (state.loading) { done(); return }
-  await load(uri, state.loaded)
-  done(!state.cursor || state.error || state.incomplete)
+  if (!state.cursor) { done(true); return }
+  await load(uri)
+  done(!state.cursor || state.error)
 }
-function refresh(): void { if (query.value?.trim()) { void search(); return }; if (currentUri.value && !unlistable.value) { previewKey.value++; void load(currentUri.value) } }
-function retry(): void { if (query.value?.trim()) { void search(); return }; if (currentUri.value) void load(currentUri.value, !!current.value?.cursor) }
-async function search(append = false): Promise<void> {
-  if (!query.value?.trim() || !currentUri.value || (append && (searchState.value.loading || !searchState.value.cursor))) return
-  searchRequest?.abort(); const request = new AbortController(); searchRequest = request
-  const previous = searchState.value
-  searchState.value = { ...previous, loading: true, error: false, ...(append ? {} : { entries: [], cursor: null, loaded: false }) }
-  try {
-    const result = await fileBrowserService.search(agentId, currentUri.value, query.value.trim(), append ? previous.cursor : null, request.signal, selection)
-    if (request.signal.aborted) return
-    const incomplete = result.truncated && (!result.next_cursor || append && result.next_cursor === previous.cursor)
-    searchState.value = { entries: [...new Map([...(append ? previous.entries : []), ...result.entries].map(entry => [entry.uri, entry])).values()], loading: false, loaded: true, error: false, incomplete, cursor: incomplete ? null : result.next_cursor, version: previous.version + 1 }
-  } catch { if (!request.signal.aborted) searchState.value = { ...searchState.value, loading: false, error: true } }
+function refresh(): void {
+  if (searchQuery.value) { void search(true); return }
+  if (currentUri.value && !unlistable.value) { previewKey.value++; void load(currentUri.value, true) }
 }
-watch(query, () => { searchRequest?.abort(); if (query.value?.trim()) void search() })
+function retry(): void {
+  if (searchQuery.value) { void search(); return }
+  if (currentUri.value) void load(currentUri.value)
+}
+async function search(restart = false): Promise<void> {
+  const uri = currentUri.value, value = searchQuery.value
+  if (!value || !uri || searchState.value.loading) return
+  const request = new AbortController(); searchRequest = request
+  await loadFilePages(searchState.value, cursor => fileBrowserService.search(agentId, uri, value, cursor, request.signal, selection), request.signal, restart)
+}
+watch([currentUri, searchQuery], () => {
+  searchRequest?.abort()
+  searchState.value = createDirectoryState()
+  void search()
+})
 watch(() => filePreviewOpen.value || audioPreview.value !== null || mailMessage.value !== null, value => emit('previewing', value))
 watch(currentUri, async () => { await nextTick(); if (breadcrumbNav.value) breadcrumbNav.value.scrollLeft = breadcrumbNav.value.scrollWidth })
 function restoreLocation(uri: string | null): void {

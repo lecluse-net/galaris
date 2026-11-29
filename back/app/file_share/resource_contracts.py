@@ -190,6 +190,9 @@ class ResourceSchemeDescription(BaseModel):
     capabilities: list[ResourceCapability]
     native: bool
     root_listable: bool = True
+    recommended_listing_limit: int | None = Field(
+        default=None, ge=1, le=500, description="Suggested batch size when automatically following listing cursors."
+    )
     file_indexing_mode: FileIndexingMode = "excluded"
 
 

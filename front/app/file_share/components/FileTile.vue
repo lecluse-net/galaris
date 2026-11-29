@@ -7,8 +7,8 @@
         <LibraryIcon v-else-if="documentFolderId(entry.uri)" :icon="typeof entry.metadata?.icon === 'string' ? entry.metadata.icon : null" size="var(--file-icon-size)" />
         <q-icon v-else-if="isSkillPackage(entry)" name="psychology" size="var(--file-icon-size)" color="primary" />
         <FolderIcon v-else-if="entry.is_collection" size="var(--file-icon-size)" />
-        <WorkingDocumentThumbnail v-else-if="documentId && entry.capabilities.includes('read')" class="file-tile-document" :document-id="documentId" :agent-id="agentId" :updated-at="entry.modified_at" />
-        <ResourceThumbnail v-else-if="process || resourceAgent !== null" :class="{ 'file-tile-agent': resourceAgent !== null }" :uri="entry.uri" :agent-id="selectable ? null : agentId" :title="displayName" />
+        <WorkingDocumentThumbnail v-else-if="thumbnailsEnabled && documentId && entry.capabilities.includes('read')" class="file-tile-document" :document-id="documentId" :agent-id="agentId" :updated-at="entry.modified_at" />
+        <ResourceThumbnail v-else-if="thumbnailsEnabled && (process || resourceAgent !== null)" :class="{ 'file-tile-agent': resourceAgent !== null }" :uri="entry.uri" :agent-id="selectable ? null : agentId" :title="displayName" />
         <img v-else-if="thumbnail" class="file-tile-image" :src="thumbnail" :alt="entry.name" loading="lazy" />
         <q-icon v-else class="file-tile-image" :name="icon" size="var(--file-icon-size)" color="primary" />
       </div>
@@ -31,7 +31,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
+import { computed, onWatcherCleanup, ref, useTemplateRef, watchPostEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { QBtn } from 'quasar'
 import { FolderIcon, LibraryIcon, documentFolderId, WorkingDocumentThumbnail, ResourceThumbnail, browserResourceKind, formatFileSize, queuePreview } from '@/core/util'
@@ -39,7 +39,9 @@ import { agentResourceId } from '@/app/agent'
 import { fileBrowserService, type FileEntry } from '../services/fileBrowserService'
 import { resourceTarget, resourceLabel, collectionLabel, isSkillPackage, executionResourceLabel } from '../presentation'
 
-const { entry, agentId, compact = false, selectable = false, selected = false } = defineProps<{ entry: FileEntry; agentId: number; compact?: boolean; selectable?: boolean; selected?: boolean }>()
+const { entry, agentId, compact = false, selectable = false, selected = false, thumbnailsEnabled = false } = defineProps<{
+  entry: FileEntry; agentId: number; compact?: boolean; selectable?: boolean; selected?: boolean; thumbnailsEnabled?: boolean
+}>()
 const emit = defineEmits<{ open: [entry: FileEntry, event: Event]; activate: [entry: FileEntry]; select: [entry: FileEntry, event: Event]; preview: [entry: FileEntry] }>()
 const { t, locale } = useI18n()
 const tile = useTemplateRef<QBtn>('tile')
@@ -48,8 +50,6 @@ const documentId = computed(() => /^document:\/\/([^/]+)$/.exec(entry.uri)?.[1] 
 const process = computed(() => ['process', 'process_run'].includes(resourceTarget(entry, agentId)?.kind ?? ''))
 const resourceAgent = computed(() => agentResourceId(entry.uri))
 const displayName = computed(() => executionResourceLabel(entry, locale.value) ?? resourceLabel(entry, t) ?? collectionLabel(entry.uri, t) ?? ((process.value || resourceAgent.value !== null || entry.uri.startsWith('galaris://code/')) && typeof entry.metadata?.label === 'string' ? entry.metadata.label : entry.name))
-let request: AbortController | undefined
-let observer: IntersectionObserver | undefined
 const icon = computed(() => {
   if (entry.uri.startsWith('galaris://contact/')) return 'contact_page'
   const target = resourceTarget(entry, agentId)
@@ -57,26 +57,40 @@ const icon = computed(() => {
   const kind = browserResourceKind(entry.media_type, entry.name)
   return ({ image: 'image', pdf: 'picture_as_pdf', audio: 'audio_file', video: 'movie', html: 'html', model3d: 'view_in_ar', markdown: 'article', text: 'description' })[kind ?? 'text']
 })
-onMounted(() => {
-  if (entry.is_collection || documentId.value || resourceAgent.value !== null || !entry.capabilities.includes('read')) return
-  const target = resourceTarget(entry, agentId)
+watchPostEffect(() => {
+  if (!thumbnailsEnabled || entry.is_collection || documentId.value || resourceAgent.value !== null || !entry.capabilities.includes('read')) return
+  const uri = entry.uri, owner = agentId
+  const target = resourceTarget(entry, owner)
   if (target && target.kind !== 'document') return
   if (entry.media_type.startsWith('audio/')) return
-  observer = new IntersectionObserver(entries => {
+  const element = tile.value?.$el
+  if (!(element instanceof HTMLElement)) return
+  let request: AbortController | undefined
+  function clearThumbnail(): void {
+    request?.abort()
+    request = undefined
+    if (thumbnail.value) { URL.revokeObjectURL(thumbnail.value); thumbnail.value = '' }
+  }
+  let active = true
+  const observer = new IntersectionObserver(entries => {
+    if (!active || !thumbnailsEnabled) return
     if (!entries.some(value => value.isIntersecting)) {
-      request?.abort(); request = undefined
-      if (thumbnail.value) { URL.revokeObjectURL(thumbnail.value); thumbnail.value = '' }
+      clearThumbnail()
       return
     }
     if (request || thumbnail.value) return
     const controller = new AbortController(); request = controller
-    void queuePreview(() => fileBrowserService.thumbnail(agentId, entry.uri, controller.signal), controller.signal)
+    void queuePreview(() => fileBrowserService.thumbnail(owner, uri, controller.signal), controller.signal)
       .then(blob => { if (!controller.signal.aborted) thumbnail.value = URL.createObjectURL(blob) })
       .catch(() => { /* A missing thumbnail keeps the file icon and never prevents opening. */ })
   }, { rootMargin: '100px' })
-  if (tile.value?.$el instanceof HTMLElement) observer.observe(tile.value.$el)
+  observer.observe(element)
+  onWatcherCleanup(() => {
+    active = false
+    observer.disconnect()
+    clearThumbnail()
+  })
 })
-onBeforeUnmount(() => { request?.abort(); observer?.disconnect(); if (thumbnail.value) URL.revokeObjectURL(thumbnail.value) })
 </script>
 
 <style scoped>

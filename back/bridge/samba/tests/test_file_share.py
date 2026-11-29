@@ -2,6 +2,7 @@
 import asyncio
 import os
 import threading
+import time
 from contextlib import aclosing, contextmanager
 from uuid import uuid4
 
@@ -320,7 +321,7 @@ async def test_canonical_file_journey_and_stale_versions(smb, tmp_path):
 
 @pytest.mark.asyncio
 async def test_pagination_scope_concurrent_create_and_subdirectory_root(smb, tmp_path):
-    client, _reader, _ctx, folder = smb
+    client, _reader, ctx, folder = smb
     source = tmp_path / "source"
     source.write_bytes(b"synthetic")
     outcomes = await asyncio.gather(*[
@@ -347,10 +348,59 @@ async def test_pagination_scope_concurrent_create_and_subdirectory_root(smb, tmp
     await client.upload_conditional(source, "new.txt", target=folder, overwrite=False)
     with pytest.raises(ResourceRevisionConflict):
         await client.resource_list_page(folder, recursive=False, limit=1, cursor=first.next_cursor)
+    first = await files.resource_list(ctx, f"team-share://{folder}/", max_entries=1)
+    file_uri = f"team-share://{folder}/z.txt"
+    version = (await files.resource_info(ctx, file_uri)).etag
+    await files.resource_write(ctx, file_uri, b"revision!", expected_etag=version)
+    with pytest.raises(ResourceRevisionConflict):
+        await files.resource_list(ctx, f"team-share://{folder}/", max_entries=1, cursor=first.next_cursor)
     rooted = SambaFileClient(f"smb://{client.server}/synthetic/{folder}/sub", "writer", "synthetic-writer-password")
     assert [entry.path for entry in (await rooted.resource_list("", recursive=True, limit=50)).entries] == ["b.txt"]
     with pytest.raises(ResourceValidationError):
         await rooted.resource_info("../a.txt")
+
+
+@pytest.mark.asyncio
+async def test_large_directory_uses_bulk_metadata_on_real_smb(smb, monkeypatch):
+    client, _reader, ctx, folder = smb
+    root = f"team-share://{folder}/"
+    file = await files.resource_create(ctx, root, b"Synthetic file in a large directory", name="readme.txt")
+
+    def seed(active):
+        for number in range(3000):
+            active.mkdir(client._unc(active, f"{folder}/directory-{number:04d}"))
+
+    await client._run(seed)
+    stat = sdk.SmbSession.stat
+    stat_calls = 0
+
+    def counted_stat(active, path):
+        nonlocal stat_calls
+        stat_calls += 1
+        return stat(active, path)
+
+    monkeypatch.setattr(sdk.SmbSession, "stat", counted_stat)
+    start = time.perf_counter()
+    page = await files.resource_list(ctx, root, max_entries=500)
+    first_page = time.perf_counter() - start
+    entries = list(page.entries)
+    pages = 1
+    while page.next_cursor and pages < 8:
+        page = await files.resource_list(ctx, root, max_entries=500, cursor=page.next_cursor)
+        entries.extend(page.entries)
+        pages += 1
+    print(f"SMB 3000 directories: {first_page:.3f}s first page, {time.perf_counter() - start:.3f}s total, "
+          f"{pages} pages, {stat_calls} metadata lookups")
+
+    assert page.next_cursor is None
+    assert [entry.name for entry in entries if entry.is_collection] == [f"directory-{n:04d}" for n in range(3000)]
+    assert len(entries) == 3001
+    listed_file = entries[-1]
+    assert listed_file.uri == file.uri
+    assert stat_calls <= 2 * pages  # Only the share root and the listed directory need independent metadata.
+    current = await files.resource_info(ctx, file.uri)
+    assert listed_file.etag == current.etag
+    assert listed_file.modified_at == current.modified_at
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,6 @@
-import { onBeforeUnmount, reactive } from 'vue'
-import { fileBrowserService, type FileEntry } from './services/fileBrowserService'
+import { onBeforeUnmount, reactive, shallowReactive } from 'vue'
+import { isMailMessage } from './presentation'
+import { fileBrowserService, type FileEntry, type FileListing } from './services/fileBrowserService'
 
 export interface DirectoryState {
   entries: FileEntry[]
@@ -11,20 +12,69 @@ export interface DirectoryState {
   incomplete: boolean
   version: number
 }
-export function useFileDirectories(agentId: number, management = false) {
+
+export function createDirectoryState(): DirectoryState {
+  return shallowReactive({ entries: [], ancestors: [], cursor: null, loaded: false, loading: false, error: false, incomplete: false, version: 0 })
+}
+
+export async function loadFilePages(
+  state: DirectoryState,
+  fetchPage: (cursor: string | null) => Promise<FileListing>,
+  signal: AbortSignal,
+  restart = false,
+): Promise<void> {
+  if (restart) state.cursor = null
+  let cursor = state.cursor
+  const cursors = new Set(cursor ? [cursor] : [])
+  state.loading = true
+  state.error = false
+  state.incomplete = false
+  try {
+    do {
+      const result = await fetchPage(cursor)
+      if (signal.aborted) return
+      const entries = new Map((cursor ? state.entries : []).map(entry => [entry.uri, entry]))
+      for (const entry of result.entries) entries.set(entry.uri, entry)
+      state.entries = [...entries.values()]
+      if (!cursor) state.version++
+      if (!cursor || result.ancestors?.length) state.ancestors = result.ancestors ?? []
+      // Providers can report truncation without a usable continuation.
+      const next = result.next_cursor
+      state.incomplete = next ? cursors.has(next) : result.truncated
+      state.cursor = cursor = state.incomplete ? null : next
+      state.loaded = true
+      if (cursor) cursors.add(cursor)
+      // IMAP lists its folders first, then pages through messages on scroll.
+      if (result.entries.some(isMailMessage)) break
+    } while (cursor)
+  } catch {
+    if (!signal.aborted) state.error = true
+  } finally {
+    if (!signal.aborted) state.loading = false
+  }
+}
+
+export function useFileDirectories(agentId: number, management: boolean, recommendedLimit: (uri: string) => number | undefined) {
   const directories = reactive(new Map<string, DirectoryState>())
-  const requests = new Map<string, AbortController>()
+  const requests = new Map<string, { controller: AbortController; completion: Promise<void> }>()
   function directory(uri: string): DirectoryState {
-    if (!directories.has(uri)) directories.set(uri, {
-      entries: [], ancestors: [], cursor: null, loaded: false, loading: false, error: false, incomplete: false, version: 0,
-    })
+    if (!directories.has(uri)) directories.set(uri, createDirectoryState())
     return directories.get(uri)!
+  }
+  function findDirectory(uri: string): DirectoryState | undefined {
+    return directories.get(uri)
+  }
+  function cancel(uri: string): void {
+    const request = requests.get(uri)
+    if (!request) return
+    request.controller.abort()
+    requests.delete(uri)
+    directory(uri).loading = false
   }
   function invalidate(uri: string): void {
     const prefix = uri.replace(/\/?$/, '/')
     // Cancel pending pages before a mutation refresh can publish stale paths again.
-    for (const [key, request] of requests) { request.abort(); directory(key).loading = false }
-    requests.clear()
+    for (const key of requests.keys()) cancel(key)
     for (const [key, state] of directories) {
       if (key === uri || key.startsWith(prefix)) directories.delete(key)
       else {
@@ -33,33 +83,20 @@ export function useFileDirectories(agentId: number, management = false) {
       }
     }
   }
-  async function load(uri: string, more = false, force = false): Promise<void> {
-    const state = directory(uri)
-    if (force) { requests.get(uri)?.abort(); state.loading = false }
-    if (state.loading || (more && !state.cursor)) return
-    const request = new AbortController()
-    requests.set(uri, request)
-    state.loading = true
-    state.error = false
-    try {
-      const result = await fileBrowserService.list(agentId, uri, more ? state.cursor : null, request.signal, management)
-      if (request.signal.aborted) return
-      const entries = new Map((more ? state.entries : []).map(entry => [entry.uri, entry]))
-      for (const entry of result.entries) entries.set(entry.uri, entry)
-      state.entries = [...entries.values()]
-      state.ancestors = result.ancestors ?? []
-      if (!more) state.version++
-      // A repeating cursor cannot make progress and must never create an infinite request loop.
-      state.incomplete = result.truncated && (!result.next_cursor || (more && result.next_cursor === state.cursor))
-      state.cursor = state.incomplete ? null : result.next_cursor
-      state.loaded = true
-    } catch {
-      if (!request.signal.aborted) state.error = true
-    } finally {
-      if (requests.get(uri) === request) { requests.delete(uri); state.loading = false }
-    }
+  function load(uri: string, restart = false): Promise<void> {
+    const pending = requests.get(uri)
+    if (pending) return pending.completion
+    const controller = new AbortController()
+    const { signal } = controller
+    const limit = recommendedLimit(uri)
+    const completion = loadFilePages(directory(uri),
+      cursor => fileBrowserService.list(agentId, uri, cursor, signal, management, cursor ? limit : undefined),
+      signal, restart)
+      .finally(() => { if (!signal.aborted) requests.delete(uri) })
+    requests.set(uri, { controller, completion })
+    return completion
   }
-  onBeforeUnmount(() => { for (const request of requests.values()) request.abort() })
-  return { directory, load, invalidate }
+  onBeforeUnmount(() => { for (const request of requests.values()) request.controller.abort() })
+  return { directory, findDirectory, load, cancel, invalidate }
 }
 export type FileDirectories = ReturnType<typeof useFileDirectories>

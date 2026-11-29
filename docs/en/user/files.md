@@ -32,9 +32,9 @@ picker remains local to its dialog.
 If an open Dataset contains an unsaved draft, browser traversal asks for confirmation
 before closing it; cancelling preserves both the draft and the current location.
 
-The list loads as you scroll, without pagination controls. The tree displays only
-the subdirectories received as loading progresses, without messages or pagination
-controls; if there are none, nothing appears below. After an error, **Retry** continues loading while preserving
+Subdirectories appear as the listing loads. All file pages load automatically, then
+the files appear and thumbnails load near the visible area. The tree shows only
+the subdirectories received so far. After an error, **Retry** continues loading while preserving
 the files already displayed. **Refresh** rereads the current directory. Changing
 agents closes previews and immediately removes the previous agent’s files.
 

@@ -7,6 +7,7 @@ export interface FileScheme {
   capabilities: string[]
   native: boolean
   root_listable?: boolean
+  recommended_listing_limit?: number | null
 }
 export interface FileEntry {
   uri: string
@@ -82,9 +83,9 @@ export const fileBrowserService = {
   async schemes(agent: number, signal?: AbortSignal): Promise<FileScheme[]> {
     return (await api.get<FileScheme[]>('/file-share/browser/schemes', { params: { agent_id: agent }, signal })).data
   },
-  async list(agent: number, uri: string, cursor?: string | null, signal?: AbortSignal, management = false): Promise<FileListing> {
+  async list(agent: number, uri: string, cursor?: string | null, signal?: AbortSignal, management = false, limit = 50): Promise<FileListing> {
     return (await api.get<FileListing>('/file-share/browser/entries', {
-      params: { agent_id: agent, uri, cursor: cursor || undefined, limit: 50, management }, signal,
+      params: { agent_id: agent, uri, cursor: cursor || undefined, limit, management }, signal,
     })).data
   },
   async info(agent: number, uri: string, signal?: AbortSignal): Promise<FileEntry> {

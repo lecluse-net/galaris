@@ -506,24 +506,42 @@ for (const width of [1440, 390]) test(`tree folders collapse and reopen on repea
   expect(reads).toBe(1)
 })
 
-for (const width of [1440, 390]) test(`browse folders, scroll, retry and preview with the keyboard at ${width}px`, async ({ page }, testInfo) => {
+for (const width of [1440, 390]) test(`load all file pages before thumbnails, retry and preview with the keyboard at ${width}px`, async ({ page }, testInfo) => {
   await page.setViewportSize({ width, height: 900 })
   await setup(page)
   await jsonRoute(page, '**/api/file-share/browser/info?*', entry('console://reports/final.txt', 'Final report.txt'))
   let failContinuation = true
   const calls = []
-  await page.route('**/api/file-share/browser/entries?*', route => {
+  const rootContinuation = Promise.withResolvers()
+  const lastPage = Promise.withResolvers()
+  let reportsComplete = false
+  const reportThumbnails = []
+  await page.route('**/api/file-share/browser/thumbnail?*', route => {
+    const uri = new URL(route.request().url()).searchParams.get('uri')
+    if (uri.startsWith('console://reports/')) reportThumbnails.push({ uri, reportsComplete })
+    return route.fulfill({ status: 404 })
+  })
+  await page.route('**/api/file-share/browser/entries?*', async route => {
     const params = new URL(route.request().url()).searchParams
     const uri = params.get('uri'), cursor = params.get('cursor')
     calls.push({ uri, cursor })
-    if (uri === 'console://' && cursor) return route.fulfill({ json: pageOf(uri, [entry('console://reports/', 'Reports', true)]) })
+    if (uri === 'console://' && cursor) {
+      await rootContinuation.promise
+      return route.fulfill({ json: pageOf(uri, [entry('console://reports/', 'Reports', true)]) })
+    }
     if (uri === 'console://') return route.fulfill({ json: pageOf(uri, [
+      entry('console://archive/', 'Archive', true),
       entry('console://summary.txt', 'Summary.txt'),
       entry('console://.cache/', '.cache', true),
       entry('console://.settings', '.settings'),
+      ...Array.from({ length: 46 }, (_, n) => entry(`console://file-${n}.txt`, `File ${n}.txt`)),
     ], 'next-folders') })
     if (cursor && failContinuation) return route.fulfill({ status: 502, json: { detail: 'Synthetic unavailable provider' } })
-    if (cursor) return route.fulfill({ json: pageOf(uri, [entry('console://reports/final.txt', 'Final report.txt')]) })
+    if (cursor) {
+      await lastPage.promise
+      reportsComplete = true
+      return route.fulfill({ json: pageOf(uri, [entry('console://reports/final.txt', 'Final report.txt')]) })
+    }
     return route.fulfill({ json: pageOf(uri, Array.from({ length: 50 }, (_, n) => entry(`console://reports/report-${n}.txt`, `Report ${n}.txt`)), 'next-reports') })
   })
   await page.route('**/api/file-share/browser/content?*', route => route.fulfill({ contentType: 'text/plain', body: 'Synthetic report preview content' }))
@@ -534,21 +552,31 @@ for (const width of [1440, 390]) test(`browse folders, scroll, retry and preview
   if (width === 390) await page.getByRole('button', { name: 'Show locations', exact: true }).click()
   await page.locator('.file-tree').getByText('Console', { exact: true }).click()
   const main = page.locator('.file-main')
+  await expect(main.getByRole('button', { name: 'Open Archive', exact: true })).toBeVisible()
+  await expect.poll(() => calls.filter(call => call.cursor === 'next-folders').length).toBe(1)
+  await expect(main.getByRole('button', { name: 'Open Summary.txt', exact: true })).toHaveCount(0)
+  rootContinuation.resolve()
   await expect(main.getByRole('button', { name: 'Open Reports', exact: true })).toBeVisible()
+  await expect(main.getByRole('button', { name: 'Open Summary.txt', exact: true })).toBeVisible()
   await expect(page.getByText('.cache', { exact: true })).toHaveCount(0)
   await expect(page.getByText('.settings', { exact: true })).toHaveCount(0)
   await expect(page.locator('.file-tree').getByText('Reports', { exact: true })).toBeInViewport()
   expect(calls.filter(call => call.uri === 'console://' && call.cursor === 'next-folders')).toHaveLength(1)
   await page.screenshot({ path: testInfo.outputPath('file-browser-locations.png'), fullPage: true })
   await main.getByRole('button', { name: 'Open Reports', exact: true }).click()
+  await expect(main.getByRole('alert')).toBeVisible()
   await expect(main.getByRole('button', { name: 'Open Report 0.txt', exact: true })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('file-browser-entries.png'), fullPage: true })
   await expect(page.locator('.file-tree').getByText('Report 0.txt', { exact: true })).toHaveCount(0)
-  await main.locator('.file-grid').getByRole('button').last().scrollIntoViewIfNeeded()
-  await expect(main.getByRole('alert')).toBeVisible()
+  expect(reportThumbnails).toEqual([])
   failContinuation = false
   await main.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect.poll(() => calls.filter(call => call.cursor === 'next-reports').length).toBe(2)
+  expect(reportThumbnails).toEqual([])
+  lastPage.resolve()
   await expect(main.getByRole('button', { name: 'Open Final report.txt', exact: true })).toBeVisible()
+  await expect.poll(() => reportThumbnails.length).toBeGreaterThan(0)
+  expect(reportThumbnails.every(request => request.reportsComplete)).toBe(true)
   expect(calls.filter(call => call.cursor === 'next-reports')).toHaveLength(2)
   await expect(main.getByRole('button', { name: 'Open Report 0.txt', exact: true })).toHaveCount(1)
   const final = main.getByRole('button', { name: 'Open Final report.txt', exact: true })
@@ -561,6 +589,42 @@ for (const width of [1440, 390]) test(`browse folders, scroll, retry and preview
   await main.getByRole('navigation', { name: 'File navigation', exact: true }).getByRole('button', { name: 'console://', exact: true }).click()
   await expect(main.getByRole('button', { name: 'Open Reports', exact: true })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('file-browser.png'), fullPage: true })
+})
+
+test('a large Samba directory loads in batches and its last folder opens', async ({ page }) => {
+  test.setTimeout(90_000)
+  await setup(page)
+  const root = 'team-share://'
+  const folders = Array.from({ length: 3000 }, (_, n) => {
+    const name = `Directory ${String(n).padStart(4, '0')}`
+    return entry(`${root}${encodeURIComponent(name)}/`, name, true)
+  })
+  const limits = []
+  await jsonRoute(page, '**/api/file-share/browser/schemes?*', [{
+    scheme: 'team-share', label: 'Synthetic Samba', capabilities: ['list'], native: false, recommended_listing_limit: 500,
+  }])
+  await page.route('**/api/file-share/browser/entries?*', route => {
+    const params = new URL(route.request().url()).searchParams
+    const uri = params.get('uri')
+    if (uri !== root) return route.fulfill({ json: pageOf(uri, []) })
+    const offset = Number(params.get('cursor') ?? 0)
+    const limit = Number(params.get('limit') ?? 50)
+    limits.push(limit)
+    const stop = offset + limit
+    return route.fulfill({ json: pageOf(uri, folders.slice(offset, stop), stop < folders.length ? String(stop) : null) })
+  })
+  await mount(page, component, { route: '/files?agent_id=7', privileges: ['FILE_ACCESS'] })
+  const start = performance.now()
+  await page.getByRole('button', { name: 'Open Synthetic Samba', exact: true }).click()
+  const main = page.locator('.file-main')
+  await expect(main.getByRole('button', { name: 'Open Directory 0000', exact: true })).toBeVisible()
+  const firstPage = performance.now() - start
+  const last = main.getByRole('button', { name: 'Open Directory 2999', exact: true })
+  await expect(last).toBeVisible({ timeout: 60_000 })
+  console.log(`Samba browser 3000 folders: ${Math.round(firstPage)}ms first folder, ${Math.round(performance.now() - start)}ms last folder, ${limits.length} HTTP pages`)
+  await last.click()
+  await expect(main.getByText('This directory is empty.', { exact: true })).toBeVisible()
+  expect(limits).toEqual([50, 500, 500, 500, 500, 500, 500])
 })
 
 test('a Galaris document opens its existing modal with the selected agent scope', async ({ page }) => {

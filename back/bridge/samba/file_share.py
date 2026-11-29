@@ -7,7 +7,7 @@ import json
 import time
 import unicodedata
 from collections.abc import AsyncIterator, Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -340,20 +340,18 @@ class SambaFileClient:
             raise NotADirectoryError(path)
         entries: list[FileEntry] = []
         received = 0
-        scanned = 0
-        for name in active.children(self._unc(active, path)):
-            scanned += 1
-            _path(name)
-            if "/" in name:
-                raise ResourceValidationError("SMB returned an invalid directory entry.")
-            received += len(name.encode("utf-8"))
-            if scanned > _DIRECTORY_ENTRIES or received > _DIRECTORY_BYTES:
-                raise ResourceValidationError("SMB directory exceeds the bounded listing limit; use a smaller folder.")
-            child = f"{path}/{name}" if path else name
-            metadata = active.stat(self._unc(active, child))
-            if metadata.attributes & _REPARSE:
-                continue
-            entries.append(_entry(child, metadata))
+        with closing(active.directory_entries(self._unc(active, path))) as members:
+            for scanned, (name, metadata) in enumerate(members, 1):
+                _path(name)
+                if "/" in name:
+                    raise ResourceValidationError("SMB returned an invalid directory entry.")
+                received += len(name.encode("utf-8"))
+                if scanned > _DIRECTORY_ENTRIES or received > _DIRECTORY_BYTES:
+                    raise ResourceValidationError("SMB directory exceeds the bounded listing limit; use a smaller folder.")
+                if metadata.attributes & _REPARSE:
+                    continue
+                child = f"{path}/{name}" if path else name
+                entries.append(_entry(child, metadata))
         return sorted(entries, key=lambda item: item.path)
 
     async def resource_list(self, path: str, *, recursive: bool, limit: int) -> FileListing:
@@ -382,15 +380,16 @@ class SambaFileClient:
                 raise ResourceValidationError("Invalid SMB listing cursor for this connection and folder.") from None
         def listing(active: sdk.SmbSession) -> FileListing:
             result: list[FileEntry] = []
-            cache: dict[str, list[FileEntry]] = {}
+            cache: dict[str, tuple[list[FileEntry], str]] = {}
             while state.frames and len(result) < limit:
                 frame = state.frames[-1]
                 if frame.path not in cache:
                     if len(cache) >= 64:
                         break
-                    cache[frame.path] = self._children(active, frame.path)
-                children = cache[frame.path]
-                fingerprint = hashlib.sha256(json.dumps([(e.path, e.is_dir, e.etag) for e in children]).encode()).hexdigest()
+                    children = self._children(active, frame.path)
+                    fingerprint = hashlib.sha256(json.dumps([(e.path, e.is_dir, e.etag) for e in children]).encode()).hexdigest()
+                    cache[frame.path] = children, fingerprint
+                children, fingerprint = cache[frame.path]
                 if frame.fingerprint and fingerprint != frame.fingerprint:
                     raise ResourceRevisionConflict("The SMB directory changed; restart the listing.")
                 frame.fingerprint = fingerprint
@@ -404,6 +403,8 @@ class SambaFileClient:
                     if len(state.frames) >= 64:
                         raise ResourceValidationError("SMB listing exceeds the maximum directory depth.")
                     state.frames.append(_Frame(path=child.path))
+                elif frame.offset == len(children):
+                    state.frames.pop()
             next_cursor = base64.urlsafe_b64encode(state.model_dump_json().encode()).decode() if state.frames else None
             return FileListing(path=path or ".", entries=tuple(result), truncated=bool(next_cursor), next_cursor=next_cursor)
         return await self._run(listing)

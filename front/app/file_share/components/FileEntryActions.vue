@@ -1,6 +1,6 @@
 <template>
   <span class="file-entry-actions" @click.stop @dblclick.stop @keydown.enter.stop @keydown.space.stop>
-    <RenameFileButton v-if="canRename" ref="renameButton" class="hidden" :name="entry.name" :rename="rename"
+    <RenameFileButton v-if="canRename && renameRequested" ref="renameButton" class="hidden" :name="entry.name" :rename="rename"
       :title="entry.is_collection ? t('files.renameDirectory') : ''" :name-label="entry.is_collection ? t('files.directoryName') : ''" />
     <q-btn v-if="!contextOnly" flat round dense size="sm" icon="more_vert" :aria-label="t('files.actions', { name: displayName })"
       aria-haspopup="menu" :aria-expanded="menuOpen" :disable="busy">
@@ -15,7 +15,7 @@
       </q-menu>
     </q-btn>
     <ActionContextMenu :target="target" :actions="actions" @update:open="checkRepository" />
-    <q-dialog data-confirmation v-model="confirmDelete">
+    <q-dialog v-if="deleteRequested" data-confirmation v-model="confirmDelete">
       <q-card class="galaris-dialog-card" style="width: 480px; max-width: 95vw">
         <DialogHeader :title="t('files.deleteTitle')" :close-label="t('common.close')" />
         <q-card-section>
@@ -33,7 +33,7 @@
 
 <script setup lang="ts">
 import { DialogHeader } from '@/core/util'
-import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { apiErrorDetail } from '@/core/api'
@@ -58,6 +58,7 @@ const canEdit = computed(() => {
 })
 const canRename = computed(() => canEdit.value && fileBrowserService.canRename(entry))
 const canDelete = computed(() => canEdit.value && fileBrowserService.canDelete(entry))
+const renameRequested = ref(false), deleteRequested = ref(false)
 const busy = ref(false), confirmDelete = ref(false), error = ref('')
 const menuOpen = ref(false)
 const repository = ref(false)
@@ -83,6 +84,11 @@ async function editCode(): Promise<void> {
   busy.value = true
   try { await openCode() }
   finally { busy.value = false }
+}
+async function openRename(): Promise<void> {
+  renameRequested.value = true
+  await nextTick()
+  renameButton.value?.open()
 }
 async function rename(name: string): Promise<void> {
   if (!canRename.value || busy.value) return
@@ -119,9 +125,9 @@ const actions = computed<ContextAction[]>(() => [
   { key: 'open', icon: 'open_in_full', label: t('common.open'), run: open },
   ...(canOpenCode.value && repository.value ? [{ key: 'code', icon: 'code', label: t('files.openCodeEditor'), disabled: busy.value, run: editCode }] : []),
   ...(download ? [{ key: 'download', icon: 'download', label: t('common.download'), disabled: busy.value, run: transfer }] : []),
-  ...(canRename.value ? [{ key: 'rename', icon: 'drive_file_rename_outline', label: t('fileRename.label'), disabled: busy.value, run: () => renameButton.value?.open() }] : []),
+  ...(canRename.value ? [{ key: 'rename', icon: 'drive_file_rename_outline', label: t('fileRename.label'), disabled: busy.value, run: openRename }] : []),
   { key: 'copy', icon: 'content_copy', label: t('common.copyReference'), run: () => copyToClipboard(entry.uri) },
   ...(canDelete.value ? [{ key: 'delete', icon: 'delete', label: t('common.delete'), negative: true, disabled: busy.value,
-    run: () => { error.value = ''; confirmDelete.value = true } }] : []),
+    run: () => { error.value = ''; deleteRequested.value = true; confirmDelete.value = true } }] : []),
 ])
 </script>

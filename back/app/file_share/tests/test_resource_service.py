@@ -576,6 +576,14 @@ async def test_scheme_listing_uses_connected_service_codes_not_capability_names(
                 "has_file_share": True,
                 "has_messenger": True,
             },
+            {
+                "code": "team-share",
+                "service": "samba",
+                "label": "Synthetic Samba",
+                "description": "",
+                "has_file_share": True,
+                "has_messenger": False,
+            },
         ]
 
     monkeypatch.setattr(resource_service, "describe_targets", targets)
@@ -592,6 +600,8 @@ async def test_scheme_listing_uses_connected_service_codes_not_capability_names(
         "telegram-bot://<room-id>/<attachment-id>"
     )
     assert by_scheme["nextcloud"].scheme == "nextcloud"
+    assert by_scheme["team-share"].recommended_listing_limit == 500
+    assert by_scheme["nextcloud"].recommended_listing_limit is None
     assert by_scheme["nextcloud"].label_code is None
     assert by_scheme["telegram-bot"].label_code is None
 

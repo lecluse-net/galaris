@@ -6,25 +6,26 @@ DFS referral cache or SDK exceptions are exposed to file-share consumers.
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportUntypedBaseClass=false
 from __future__ import annotations
 
-import time
 import socket
 import threading
+import time
 from collections.abc import Generator, Iterator, Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
+from struct import Struct
 from typing import Any, BinaryIO, Literal, cast
 from uuid import uuid4
 
 import smbclient
-from smbclient._io import SMBFileTransaction, query_info, set_info
+from smbclient._io import SMBDirectoryIO, SMBFileTransaction, query_info, set_info
 from smbprotocol.connection import Connection
-from smbprotocol.exceptions import SMBAuthenticationError, SMBException, SMBResponseException
+from smbprotocol.exceptions import NoMoreFiles, NoSuchFile, SMBAuthenticationError, SMBException, SMBResponseException
 from smbprotocol.header import NtStatus, Commands
 from smbprotocol.file_info import (
     FileAttributeTagInformation, FileBasicInformation, FileDispositionInformation,
-    FileInternalInformation, FileStandardInformation,
+    FileInformationClass, FileInternalInformation, FileStandardInformation,
 )
-from smbprotocol.open import CreateOptions, FilePipePrinterAccessMask
+from smbprotocol.open import CreateOptions, FilePipePrinterAccessMask, QueryDirectoryFlags, SMB2QueryDirectoryResponse
 from smbprotocol.session import Session
 from smbprotocol.tree import TreeConnect, ShareType, SMB2TreeConnectResponse
 from .share_rpc import ShareInfo, ShareEnumerationError, list_shares
@@ -34,6 +35,9 @@ _RESPONSE_SECONDS = 30
 _OPERATION_SECONDS = 300
 # MS-ERREF STATUS_MEDIA_WRITE_PROTECTED; absent from smbprotocol's NtStatus subset.
 _STATUS_MEDIA_WRITE_PROTECTED = 0xC00000A2
+# MS-FSCC FileIdFullDirectoryInformation, through FileId. Keep the raw FILETIME
+# values because the SDK's datetime fields drop the last 100 ns digit used by ETags.
+_DIRECTORY_RECORD = Struct("<I20xQQQ8xII8xQ")
 
 
 class _SmbOperationError(OSError):
@@ -47,6 +51,26 @@ class Metadata:
     modified_ns: int
     changed_ns: int
     attributes: int
+
+
+def _directory_records(payload: bytes) -> Iterator[tuple[str, Metadata]]:
+    offset = 0
+    while offset < len(payload):
+        name_start = offset + _DIRECTORY_RECORD.size
+        if name_start > len(payload):
+            raise _SmbOperationError("SMB returned invalid directory metadata.")
+        next_offset, modified, changed, size, attributes, name_size, inode = _DIRECTORY_RECORD.unpack_from(payload, offset)
+        end = offset + next_offset if next_offset else len(payload)
+        if (not name_size or name_size % 2 or name_start + name_size > end
+            or next_offset and (next_offset % 8 or end + _DIRECTORY_RECORD.size > len(payload))):
+            raise _SmbOperationError("SMB returned invalid directory metadata.")
+        try:
+            name = payload[name_start:name_start + name_size].decode("utf-16-le")
+        except UnicodeDecodeError:
+            raise _SmbOperationError("SMB returned an invalid directory entry name.") from None
+        if name not in {".", ".."}:
+            yield name, Metadata(size, inode, modified, changed, attributes)
+        offset = end
 
 
 @contextmanager
@@ -259,6 +283,28 @@ class SmbSession:
         with _errors():
             for entry in smbclient.scandir(path, **self.kwargs):
                 yield str(entry.name)
+
+    def directory_entries(self, path: str) -> Generator[tuple[str, Metadata]]:
+        with _errors(), SMBDirectoryIO(path, share_access="rwd",
+                                       create_options=CreateOptions.FILE_OPEN_REPARSE_POINT, **self.kwargs) as directory:
+            handle = directory.fd
+            tree = handle.tree_connect
+            flags = QueryDirectoryFlags.SMB2_RESTART_SCANS
+            while True:
+                query, _receive = handle.query_directory("*", FileInformationClass.FILE_ID_FULL_DIRECTORY_INFORMATION,
+                                                         flags=flags, send=False)
+                request = self.connection.send(query, tree.session.session_id, tree.tree_connect_id)
+                try:
+                    response = self.connection.receive(request)
+                except (NoMoreFiles, NoSuchFile):
+                    return
+                result = SMB2QueryDirectoryResponse()
+                result.unpack(response["data"].get_value())
+                payload = cast(bytes, result["buffer"].get_value())
+                if not payload:
+                    return
+                yield from _directory_records(payload)
+                flags = 0
 
     @_translate
     def mkdir(self, path: str) -> None:

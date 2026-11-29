@@ -644,6 +644,7 @@ async def list_schemes(ctx: ResourceContext) -> list[ResourceSchemeDescription]:
                 capabilities=capabilities,
                 native=False,
                 root_listable=bool(target["has_file_share"]),
+                recommended_listing_limit=500 if target["has_file_share"] and target["service"] == "samba" else None,
             )
         )
     for item in schemes:

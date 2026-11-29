@@ -25,6 +25,10 @@ export function compareFileEntries(left: FileEntry, right: FileEntry, locale: st
     || position(left) - position(right) || left.name.localeCompare(right.name, locale)
 }
 
+export function isMailMessage(entry: FileEntry): boolean {
+  return entry.media_type === 'message/rfc822' && typeof entry.metadata?.mail_message_ref === 'string'
+}
+
 export function collectionLabel(uri: string, translate: (key: string) => string): string | null {
   return uri === 'document://folders/' ? translate('documents.collections.title') : skillCollectionLabel(uri, translate)
 }

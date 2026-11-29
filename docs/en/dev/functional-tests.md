@@ -3018,7 +3018,7 @@ are in `front/browser-tests/`.
 | Harness File Share comparison | Verify the real MCP facade on a synthetic provider, continuations, access isolation, accounting and paired decisions; distinguish infrastructure errors from measured success | `back/tests/test_file_share_navigation.py`; [separate real campaign](file-share-navigation.md) |
 | Internal files and migration | Move only internal bytes with verified hashes and interruption recovery; preserve memory, documents, revisions, journal and old links; never open an external provider; erase an unused attachment without deleting referenced files; resume interrupted purges without UUID reuse | `back/core/storage/tests`, `back/app/memory/tests/test_managed_files.py`, `test_service.py`, `back/app/file_share/tests/test_managed_http.py`, `e2e/specs/office-thumbnails.spec.mjs` |
 | Nextcloud files | Preserve reserved names, traverse beyond 500 entries, reject concurrent writes, preserve a source changed during a move, reject folder deletion and false OCS success | `back/bridge/nextcloud/tests/test_file_share.py`: real facade and client, synthetic HTTP server |
-| Samba files | Enumerate accessible shares, browse, read, edit and transfer files; reject version conflicts and accounts without write permission; confine the root | `back/bridge/samba/tests/test_file_share.py`, `test_share_rpc.py`; `make tests-samba` runs a real isolated Samba server |
+| Samba files | Enumerate accessible shares, browse, read, edit and transfer files. Preserve ETags, detect changes between pages, deny unauthorized writes and confine paths to the root. List 3,000 directories using bulk metadata and open the last folder in Files. | `back/bridge/samba/tests/test_file_share.py`, `test_share_rpc.py` and `front/browser-tests/file-browser.spec.mjs`. `make tests-samba` runs a real isolated Samba server. |
 | `console` | Scoped execution and file transport without path traversal | `test_console.py`, `make tests-executor` |
 | `browser` | Navigation and resource retrieval with session isolation, limits and explicit failures; bounded public codes, expiry without automatic action replay and explicit reopening | `test_service.py`, `test_mcp.py`, `make tests-browser` |
 | `llm` | Provider/model resolution, functional parameter preservation, budgets and access policy, traces and costs; pause/resume, readback and rejection of late writes | `test_subscription_policy.py`, `test_structured_service.py`, `test_call_lineage.py`, `back/tests/test_provider_catalog.py`, `back/tests/test_provider_parameters.py`, `back/tests/test_inference_lifecycle.py`, `back/tests/test_protocol_inference.py`, `back/tests/test_structured_inference.py`, `back/tests/test_dispatcher_inference.py`, `execution.spec.mjs` |
@@ -3637,7 +3637,8 @@ covers keyboard reading, retry without lost content, attachments, closing, reope
 responses on desktop/mobile with inert content. The root scenario in
 `bridge/mail/tests/test_file_transport.py` reproduces the failure before the fix.
 The general journey remains covered by
-`front/browser-tests/file-browser.spec.mjs`: navigation, loading on scroll, retry
+`front/browser-tests/file-browser.spec.mjs`: navigation, automatic file page loading with
+folders displayed first, followed by files and thumbnails, retry
 without losing entries, keyboard preview and agent changes during a late response.
 It also covers mutation menus, confirmations, access denials and renaming the open directory.
 `front/browser-tests/file-browser-skills.spec.mjs` covers virtual categories, uncategorized and

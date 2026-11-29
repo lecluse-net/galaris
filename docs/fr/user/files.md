@@ -35,9 +35,10 @@ La navigation du sélecteur de pièces jointes reste locale à sa fenêtre.
 Si un jeu de données ouvert contient un brouillon non enregistré, le retour demande
 confirmation avant de le fermer ; annuler conserve le brouillon et l’emplacement courant.
 
-La liste se complète en défilant, sans contrôle de pagination. L’arborescence affiche
-uniquement les sous-répertoires reçus au fil du chargement, sans message ni contrôle
-de pagination ; s’il n’y en a aucun, rien n’est affiché dessous. Après une erreur,
+Les sous-répertoires apparaissent à mesure que la liste se charge. Toutes les pages de
+fichiers se chargent automatiquement, puis les fichiers apparaissent et les miniatures
+se chargent à proximité de la zone visible. L’arborescence affiche uniquement les
+sous-répertoires reçus. Après une erreur,
 **Réessayer** reprend le chargement sans supprimer les fichiers déjà affichés.
 **Actualiser** relit le répertoire courant. Changer d’agent ferme ses aperçus et
 retire immédiatement les fichiers de l’agent précédent.
