@@ -794,6 +794,10 @@ après accord humain utilisent la réservation initiale.
 Les admissions conversationnelles historiques de Claude conservent ces valeurs sur la tentative
 du round ou sur la soumission Deep.
 
+Claude restitue au modèle les erreurs des outils MCP externes déclarés en lecture seule.
+Le serveur revérifie `readOnlyHint` avant l'appel. Une annotation `destructiveHint: true`
+impose le journal d'effets, même si l'outil se déclare aussi en lecture seule.
+
 Avant chaque requête modèle, l'historique est compacté selon la fenêtre de contexte résolue. Les
 paires appel/retour d'outil restent des unités atomiques et les éléments les plus récents sont
 conservés dans le budget restant. Les arguments JSON d'un appel d'outil restent structurellement

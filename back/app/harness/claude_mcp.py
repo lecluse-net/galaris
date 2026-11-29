@@ -316,6 +316,8 @@ class ClaudeMcp:
     async def _invoke(
         self, execution: ToolExecutionContext, arguments: dict[str, Any],
     ) -> tuple[CallToolResult, EffectStatus, object]:
+        read_only = self._policies.get(execution.tool_name) == "read"
+        execution.require_read_only = read_only
         skills = self._skills
         if skills is not None and execution.tool_name in skills.definitions:
             wire = await skills.call(execution.tool_name, arguments)
@@ -352,7 +354,7 @@ class ClaudeMcp:
             part.text for part in content if isinstance(part, TextContent)
         )
         failed = result.is_error or reported_tool_failure(evidence) is not None
-        status = ("rejected" if execution.outcome == "rejected" else "outcome_unknown") if failed else "completed"
+        status = ("rejected" if read_only or execution.outcome == "rejected" else "outcome_unknown") if failed else "completed"
         wire = CallToolResult(content=content, structured_content=result.structured_content, is_error=failed)
         return wire, status, compact_tool_return(evidence)
 

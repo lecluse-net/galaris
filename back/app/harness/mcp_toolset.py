@@ -21,7 +21,9 @@ from core import settings
 
 from app.agent.contracts import ToolEffectPolicy, normalize_tool_name
 from app.llm.facade import EmbeddedTaskInference
-from app.services.contracts import EXECUTION_META_KEY, McpDispatchClaim, TOOL_ARGUMENTS_META_KEY, current_tool_execution
+from app.services.contracts import (
+    EXECUTION_META_KEY, McpDispatchClaim, TOOL_ARGUMENTS_META_KEY, current_tool_execution, mcp_declares_read_only,
+)
 from app.services.agent_registry import (
     AgentToolAdvertisement,
     build_agent_galaris_fastmcp,
@@ -98,6 +100,7 @@ class ExecutionEvidenceClient(Client[Any]):
                 EXECUTION_META_KEY: {"operation_id": str(execution.operation_id),
                                      **({"durable_receipt": True} if execution.durable_mcp_receipt else {}),
                                      **({"track_dispatch": True} if execution.track_mcp_dispatch else {}),
+                                     **({"require_read_only": True} if execution.require_read_only else {}),
                                      **({"reconciliation_read": True} if execution.reconciliation_read else {})},
                 **({AUTHORIZATION_META_KEY: {"continuation": execution.authorization_continuation}}
                    if execution.authorization_continuation else {}),
@@ -242,8 +245,8 @@ async def build_mounted_mcp_client(
             definitions.update((tool.name, tool) for tool in await client.list_tools()
                                if tool.name not in excluded_tool_names)
     effects: dict[str, ToolEffectPolicy] = {}
-    for name in definitions:
-        effects[name] = policies[name] if name in policies else "non_idempotent"
+    for name, tool in definitions.items():
+        effects[name] = policies.get(name, "read" if mcp_declares_read_only(tool.annotations) else "non_idempotent")
     return MountedMcpTools(client, definitions, effects, frozenset(definitions.keys() & allowed_native))
 
 

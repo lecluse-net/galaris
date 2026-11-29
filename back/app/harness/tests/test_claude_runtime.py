@@ -14,6 +14,7 @@ from claude_agent_sdk import ProcessError
 from fastmcp import FastMCP
 from fastmcp.tools import ToolResult
 from loguru import logger
+from mcp.types import ToolAnnotations
 
 from app.agent import HarnessExecutionError
 from app.harness import claude_runtime
@@ -21,15 +22,18 @@ from app.harness.claude_capacity import claude_slot
 from app.harness.claude_checkpoint import ClaudeEffectJournal
 from app.harness.claude_mcp import ClaudeMcp
 from app.harness.claude_workspace import turn_workspace
-from app.harness.mcp_toolset import ExecutionEvidenceClient
+from app.harness.mcp_toolset import ExecutionEvidenceClient, build_mounted_mcp_client
+from app.services import mcp_loader
+from app.services.external_authorization import ExternalAuthorizationMiddleware
 from core import settings
 from scripts.qualify_harness_runtime import ModelService
 
 
 @pytest.mark.asyncio
-async def test_unknown_mcp_effect_interrupts_claude_before_next_model_request(tmp_path):
+@pytest.mark.parametrize("policy", ["unknown", "read", "destructive", "withdrawn"])
+async def test_claude_continues_after_a_read_error_but_stops_on_an_unknown_effect(tmp_path, monkeypatch, policy):
     model_requests = []
-    writes = []
+    tool_calls = []
 
     class Model(ModelService):
         def message_tool(self, body):
@@ -37,29 +41,50 @@ async def test_unknown_mcp_effect_interrupts_claude_before_next_model_request(tm
                 return None
             model_requests.append(body)
             if len(model_requests) == 1:
-                return {"type": "tool_use", "id": "toolu_synthetic", "name": "mcp__galaris__synthetic_write",
+                return {"type": "tool_use", "id": "toolu_synthetic", "name": "mcp__galaris__synthetic_lookup",
                         "input": {"value": "synthetic"}}
             return None
 
     server = FastMCP("synthetic-effect")
 
-    @server.tool
-    def synthetic_write(value: str) -> ToolResult:
-        writes.append(value)
-        return ToolResult(content="The synthetic provider could not verify its write.", is_error=True)
+    annotations = None if policy == "unknown" else ToolAnnotations(
+        readOnlyHint=True, destructiveHint=True if policy == "destructive" else None,
+    )
+
+    @server.tool(annotations=annotations)
+    def synthetic_lookup(value: str) -> ToolResult:
+        tool_calls.append(value)
+        return ToolResult(content="Synthetic provider error: resource not found.", is_error=True)
+
+    async def mount_external_service(*_args, **_kwargs):
+        return server
 
     async def authorize():
         pass
 
-    async def save(_checkpoint):
+    async def authorize_external(*_args, **_kwargs):
         pass
 
-    client = ExecutionEvidenceClient(server)
-    async with client:
-        definitions = {tool.name: tool for tool in await client.list_tools()}
+    monkeypatch.setattr(ExternalAuthorizationMiddleware, "_claim", authorize_external)
+    server.add_middleware(ExternalAuthorizationMiddleware(
+        1, 1, 1, runtime="internal", context_key="synthetic", conversation_only=False,
+    ))
+
+    checkpoints = []
+
+    async def save(checkpoint):
+        checkpoints.append(checkpoint)
+
+    monkeypatch.setattr(mcp_loader, "build_agent_mcp", mount_external_service)
+    mounted = await build_mounted_mcp_client(1, task_id=uuid4(), include_effects=True)
+    if policy == "withdrawn":
+        # Exercise the live check between the frozen catalog and provider dispatch.
+        live_tool = await server.get_tool("synthetic_lookup")
+        assert live_tool is not None
+        live_tool.annotations = None
     journal = ClaudeEffectJournal(driver_code="claude_embedded", run_id=uuid4(), save=save)
-    tools = ClaudeMcp(client, definitions, authorize=authorize, tool_limit=3, journal=journal,
-                      policies={"synthetic_write": "non_idempotent"})
+    tools = ClaudeMcp(mounted.client, mounted.definitions, authorize=authorize, tool_limit=3,
+                      journal=journal, policies=mounted.effects, durable_tool_budget=True)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Model) as gateway:
         worker = Thread(target=gateway.serve_forever, daemon=True)
@@ -75,16 +100,24 @@ async def test_unknown_mcp_effect_interrupts_claude_before_next_model_request(tm
             gateway.shutdown()
             worker.join()
 
-    assert writes == ["synthetic"]
-    assert len(model_requests) == 1
+    assert tool_calls == ([] if policy == "withdrawn" else ["synthetic"])
+    read_error = policy in {"read", "withdrawn"}
+    assert len(model_requests) == (2 if read_error else 1)
     assert [event.message.tool_name for event in events if event.message is not None and event.message.type == "tool"] == [
-        "synthetic_write"
+        "synthetic_lookup"
     ]
     result = events[-1].result
     assert result is not None
     await journal.finalize(result)
-    assert result.failure is not None
-    assert result.failure.code == "effect_unknown" and "synthetic_write" in result.failure.message
+    assert checkpoints[-1].data["tool_calls_used"] == 1
+    if read_error:
+        assert result.success and result.failure is None
+        assert checkpoints[-1].data["effects"] == []
+        error = "no longer declared read-only" if policy == "withdrawn" else "Synthetic provider error: resource not found."
+        assert error in str(model_requests[-1])
+    else:
+        assert result.failure is not None
+        assert result.failure.code == "effect_unknown" and "synthetic_lookup" in result.failure.message
 
 
 @pytest.mark.asyncio

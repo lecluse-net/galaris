@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from typing import Generator, Literal
 from uuid import UUID
 
+from mcp.types import ToolAnnotations
+
 from .mcp_presentation import (
     MAX_PRESENTATIONS as MAX_PRESENTATIONS,
     MCP_PRESENTATIONS_KEY as MCP_PRESENTATIONS_KEY,
@@ -49,6 +51,10 @@ def default_management_scope(service_code: str) -> str:
     return "personal" if "personal" in options and service_code != "service" else "usage"
 
 
+def mcp_declares_read_only(annotations: ToolAnnotations | None) -> bool:
+    return annotations is not None and annotations.read_only_hint is True and annotations.destructive_hint is not True
+
+
 @dataclass
 class ToolExecutionContext:
     operation_id: UUID
@@ -64,6 +70,7 @@ class ToolExecutionContext:
     reconciliation_read: bool = False
     durable_mcp_receipt: bool = False
     track_mcp_dispatch: bool = False
+    require_read_only: bool = False
 
 
 _execution: ContextVar[ToolExecutionContext | None] = ContextVar("tool_execution", default=None)

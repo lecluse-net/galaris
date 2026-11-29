@@ -756,6 +756,10 @@ original call's reservation.
 Historical Claude conversation admissions keep these values on the round attempt or the
 Deep submission.
 
+Claude returns errors from explicitly read-only external MCP tools to the model. The server
+rechecks `readOnlyHint` before dispatch. A `destructiveHint: true` annotation requires effect
+journaling even when the tool also declares itself read-only.
+
 Before each model request, history is compacted according to the resolved context window.
 Service call/return pairs remain atomic units, and the most recent elements are retained within the
 remaining budget. The JSON arguments of a tool call remain structurally valid: compaction bounds

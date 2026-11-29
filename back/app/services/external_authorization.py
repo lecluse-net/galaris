@@ -17,7 +17,9 @@ from mcp import MCPError
 from mcp.types import CallToolRequestParams, GetPromptRequestParams, ReadResourceRequestParams
 
 from .authorization import AUTHORIZATION_META_KEY, AuthorizationAction, AuthorizationClosed, AuthorizationRequired, claim_action, finish_action, tool_authorization_configuration
-from .contracts import EXECUTION_META_KEY, McpDispatchClaim, ToolCallRejectedError, current_tool_execution
+from .contracts import (
+    EXECUTION_META_KEY, McpDispatchClaim, ToolCallRejectedError, current_tool_execution, mcp_declares_read_only,
+)
 from .mcp_loader import resolve_live_connection
 from .mcp_presentation import McpPresentation, McpPresentationSink, app_read_tool, app_resource_uri, presented_table
 from .task_mcp_receipts import forwarded_receipt_operation, record_forwarded_receipt
@@ -105,6 +107,9 @@ class ExternalAuthorizationMiddleware(Middleware):
             cast(Any, validators).validator_for(tool.parameters)(tool.parameters).validate(context.message.arguments or {})
             request = context.fastmcp_context.request_context
             meta = request.meta if request is not None else context.message.meta
+            if (forwarded_receipt_operation(meta, flag="require_read_only") is not None
+                    and not mcp_declares_read_only(tool.annotations)):
+                return ToolResult(content="The external MCP tool is no longer declared read-only.", is_error=True)
             name = context.message.name
             qualified_name = f"{self.namespace}_{name}"
             on_dispatch = None
