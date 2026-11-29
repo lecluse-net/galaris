@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
+from functools import partial
 from time import monotonic
 from typing import Any, cast
 from uuid import uuid4
@@ -94,13 +95,22 @@ class ClaudeMcp:
     def hook(self) -> HookMatcher:
         return HookMatcher(hooks=[self._pre_tool], on_failure="block")
 
-    def authorization_hook(self) -> HookMatcher:
-        return HookMatcher(hooks=[self._after_tool_failure], on_failure="block")
+    def failure_hook(self, interrupt: Callable[[], Awaitable[None]]) -> HookMatcher:
+        return HookMatcher(hooks=[partial(self._after_tool_failure, interrupt=interrupt)], on_failure="block")
 
     async def _after_tool_failure(self, _event: HookInput, _tool_use_id: str | None,
-                                  _context: HookContext) -> HookJSONOutput:
-        if self._journal is not None and self._journal.waiting:
+                                  _context: HookContext, *, interrupt: Callable[[], Awaitable[None]]) -> HookJSONOutput:
+        journal = self._journal
+        if journal is None:
+            return {}
+        if journal.waiting:
             return {"continue_": False, "stopReason": "Galaris is waiting for a tool authorization."}
+        if (tool := journal.unresolved_tool_name) is not None:
+            can_inspect = self._policies.get("file_info") == "read" and journal.file_observation_target is not None
+            if not can_inspect:
+                # The CLI can continue after a failure hook's stop directive.
+                await interrupt()
+                return {"continue_": False, "stopReason": f"Galaris could not confirm the outcome of {tool}."}
         return {}
 
     async def observe_assistant(self, event: dict[str, Any]) -> None:

@@ -39,7 +39,7 @@ async def test_claude_resolves_approval_at_the_request_limit_without_preparing_m
         return {"status": status}
 
     tools = SimpleNamespace(client=AsyncMock(), allowed_tools=[], server_config=lambda: {},
-                            hook=lambda: None, authorization_hook=lambda: None, resolve_pending=resolve, drain=list)
+                            hook=lambda: None, failure_hook=lambda _: None, resolve_pending=resolve, drain=list)
     prepare_media = AsyncMock()
     [event] = [event async for event in stream_turn(gateway="http://127.0.0.1:1", credential="synthetic",
         model="claude-sonnet-4-6", prompt="Synthetic task", system_prompt="Synthetic instructions",
@@ -68,6 +68,7 @@ async def test_claude_reports_confirmed_effect_separately_from_response_failure(
         assert "confirmed tool effect" in result.failure.message and "Synthetic provider unavailable" in result.failure.message
     else:
         assert result.failure.code == "effect_unknown" and "tool_effect_confirmed" not in result.metadata
+        assert "synthetic_write" in result.failure.message
 
 
 @pytest.mark.asyncio
@@ -169,6 +170,10 @@ async def test_reconciliation_reads_only_the_exact_file_and_requires_a_live_enab
         outcome = await _invoke_task_tool(bridge, observe.name, "observe", {"uri": path})
         assert outcome.is_error == (not enabled or state == "waiting_for_authorization")
         assert (await _invoke_task_tool(bridge, mutate.name, "retry-write", {"path": path})).is_error
+        if state != "waiting_for_authorization":
+            interrupt = AsyncMock()
+            assert await bridge.failure_hook(interrupt).hooks[0]({}, "retry-write", {}) == {}
+            interrupt.assert_not_awaited()
 
     if state == "waiting_for_authorization":
         claim.assert_not_awaited()
@@ -326,6 +331,11 @@ async def test_chat_task_run_ignores_delegation_options_through_claude_mcp(monke
         assert corrected.is_error == lost_receipt
         if lost_receipt:
             assert journal.unresolved
+            interrupt = AsyncMock()
+            directive = await bridge.failure_hook(interrupt).hooks[0]({}, "corrected", {})
+            assert directive["continue_"] is False
+            assert "task_run" in directive["stopReason"]
+            interrupt.assert_awaited_once()
             blocked = await invoke("task_run", "after-lost-receipt", {**args, "label": "Another report"})
             assert blocked.is_error and "must be reconciled" in blocked.content[0].text
         else:

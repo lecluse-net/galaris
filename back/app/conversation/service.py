@@ -1990,15 +1990,14 @@ async def deliver_task_notification(link_id: UUID) -> None:
                 round_.language,
             )
     else:
-        error = (
-            str(execution_result.result or "").strip()
-            if execution_result is not None and not execution_result.success
-            else ""
-        ) or str(task.last_error or task.feedback or "").strip()
+        error = ""
+        if execution_result is not None and not execution_result.success:
+            failure = execution_result.failure
+            error = (failure.message if failure is not None else execution_result.result).strip()
         text = _task_failure_notification_text(
             language=round_.language,
             label=str(task.label or task.id),
-            error=error,
+            error=error or str(task.last_error or task.feedback or "").strip(),
         )
     # The canonical journal uses its own transaction and may need to update this
     # room. Keeping the lineage lock while dispatching self-deadlocks Chat.

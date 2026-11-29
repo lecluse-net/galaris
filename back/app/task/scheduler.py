@@ -1003,10 +1003,14 @@ def _finalize_claim_outcome(task: Task, attempt: TaskAttempt | None) -> None:
             # in the execution result; surface it for the attempt log and the UI.
             failed_result = task.get_execution_result()
             if failed_result is not None and not failed_result.success:
-                failure = (failed_result.result or "").strip()[:4000]
-                if failure:
-                    attempt.error = failure
-                    task.last_error = failure
+                failure = failed_result.failure
+                error = (failure.message if failure is not None else failed_result.result).strip()[:4000]
+                if error:
+                    attempt.error = error
+                    task.last_error = error
+                if failure is not None:
+                    attempt.data = {**(attempt.data or {}), "harness_failure": failure.model_dump(mode="json")}
+                    task.feedback = error or task.feedback
         elif task_service.is_paused_for(task, task_service.PAUSE_APPROVAL):
             attempt.status = TaskAttemptStatus.WAITING_APPROVAL.value
             attempt.data = {**(attempt.data or {}), "pause_reasons": task_service.pause_reasons(task)}
@@ -1045,7 +1049,9 @@ async def _complete_claim(
     lease_token: UUID,
 ) -> None:
     """Finish an attempt as successful, waiting for children, failed, or retryable."""
-    outcome_error: str | None = None
+    from app.agent import HarnessExecutionError
+
+    outcome_error: Exception | None = None
     terminal_failure = False
     async with get_db_session() as db:
         task = await db.scalar(
@@ -1054,13 +1060,18 @@ async def _complete_claim(
         if task is None or task.lease_token != lease_token:
             return
         if task.status == TaskStatus.ERROR and _retry_is_safe(task, phase):
-            outcome_error = task.feedback or _task_message(task, "action_failed")
+            result = task.get_execution_result()
+            failure = result.failure if result is not None else None
+            outcome_error = (
+                HarnessExecutionError(failure) if failure is not None
+                else RuntimeError(task.feedback or _task_message(task, "action_failed"))
+            )
         else:
             attempt = await _attempt_for_token(db, lease_token)
             _finalize_claim_outcome(task, attempt)
             terminal_failure = task.status == TaskStatus.ERROR
     if outcome_error is not None:
-        await _fail_claim(task_id, phase, lease_token, RuntimeError(outcome_error))
+        await _fail_claim(task_id, phase, lease_token, outcome_error)
     elif terminal_failure:
         await _resume_after_terminal_failure(task_id)
 
@@ -1182,6 +1193,7 @@ async def _fail_claim(
             and task.consecutive_failures < max_attempts
             and not task_service.is_held_by_user(task)
         )
+        failure = classify_execution_error(exc)
         if attempt is not None:
             attempt.status = (
                 TaskAttemptStatus.RETRY.value
@@ -1194,7 +1206,7 @@ async def _fail_claim(
             attempt_data = {
                 **(attempt.data or {}),
                 "network_failure": network_failure,
-                "harness_failure": classify_execution_error(exc).model_dump(mode="json"),
+                "harness_failure": failure.model_dump(mode="json"),
             }
             if isinstance(exc, ReasoningDegenerationError):
                 attempt_data["reasoning_degeneration"] = True
@@ -1252,6 +1264,8 @@ async def _fail_claim(
                 )
             else:
                 execution_result.success = False
+                if execution_result.failure is not None or isinstance(exc, HarnessExecutionError):
+                    execution_result.failure = failure
                 if not execution_result.result.strip():
                     execution_result.result = failure_feedback
             task.set_execution_result(execution_result)

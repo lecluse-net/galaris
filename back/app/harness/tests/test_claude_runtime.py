@@ -4,18 +4,87 @@ import signal
 import sys
 from contextlib import asynccontextmanager, suppress
 from fcntl import LOCK_EX, LOCK_NB, flock
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from uuid import uuid4
 
 import pytest
 from claude_agent_sdk import ProcessError
+from fastmcp import FastMCP
+from fastmcp.tools import ToolResult
 from loguru import logger
 
 from app.agent import HarnessExecutionError
 from app.harness import claude_runtime
 from app.harness.claude_capacity import claude_slot
+from app.harness.claude_checkpoint import ClaudeEffectJournal
+from app.harness.claude_mcp import ClaudeMcp
 from app.harness.claude_workspace import turn_workspace
+from app.harness.mcp_toolset import ExecutionEvidenceClient
 from core import settings
+from scripts.qualify_harness_runtime import ModelService
+
+
+@pytest.mark.asyncio
+async def test_unknown_mcp_effect_interrupts_claude_before_next_model_request(tmp_path):
+    model_requests = []
+    writes = []
+
+    class Model(ModelService):
+        def message_tool(self, body):
+            if not body.get("stream"):
+                return None
+            model_requests.append(body)
+            if len(model_requests) == 1:
+                return {"type": "tool_use", "id": "toolu_synthetic", "name": "mcp__galaris__synthetic_write",
+                        "input": {"value": "synthetic"}}
+            return None
+
+    server = FastMCP("synthetic-effect")
+
+    @server.tool
+    def synthetic_write(value: str) -> ToolResult:
+        writes.append(value)
+        return ToolResult(content="The synthetic provider could not verify its write.", is_error=True)
+
+    async def authorize():
+        pass
+
+    async def save(_checkpoint):
+        pass
+
+    client = ExecutionEvidenceClient(server)
+    async with client:
+        definitions = {tool.name: tool for tool in await client.list_tools()}
+    journal = ClaudeEffectJournal(driver_code="claude_embedded", run_id=uuid4(), save=save)
+    tools = ClaudeMcp(client, definitions, authorize=authorize, tool_limit=3, journal=journal,
+                      policies={"synthetic_write": "non_idempotent"})
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Model) as gateway:
+        worker = Thread(target=gateway.serve_forever, daemon=True)
+        worker.start()
+        try:
+            async with asyncio.timeout(20):
+                events = [event async for event in claude_runtime.stream_turn(
+                    gateway=f"http://127.0.0.1:{gateway.server_port}", credential="synthetic",
+                    model="claude-sonnet-4-6", prompt="Run the synthetic tool.", system_prompt="Synthetic instructions.",
+                    workspace_root=tmp_path, tools=tools, max_turns=4, journal=journal,
+                )]
+        finally:
+            gateway.shutdown()
+            worker.join()
+
+    assert writes == ["synthetic"]
+    assert len(model_requests) == 1
+    assert [event.message.tool_name for event in events if event.message is not None and event.message.type == "tool"] == [
+        "synthetic_write"
+    ]
+    result = events[-1].result
+    assert result is not None
+    await journal.finalize(result)
+    assert result.failure is not None
+    assert result.failure.code == "effect_unknown" and "synthetic_write" in result.failure.message
 
 
 @pytest.mark.asyncio

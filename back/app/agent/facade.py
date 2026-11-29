@@ -1155,6 +1155,7 @@ async def _record_run_outcome(
         return
     error_message = str(
         result.metadata.get("error")
+        or (result.failure.message if result.failure is not None else "")
         or result.result
         or (str(exc) if exc is not None else "Agent run failed")
     )

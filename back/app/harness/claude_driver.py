@@ -276,7 +276,11 @@ class ClaudeEmbeddedHarness:
                 verify_undispatched=partial(_verify_undispatched, origin),
             )
             if recovered is None:
-                raise HarnessCheckpointError("Claude could not verify the recorded tool effects.")
+                tool = journal.unresolved_tool_name
+                raise HarnessCheckpointError(
+                    f"Claude could not verify the recorded outcome of {tool}." if tool
+                    else "Claude could not verify the recorded tool effects."
+                )
             prior_tools = recovered
             if (pending := journal.pending) is not None:
                 decision = await authorization_status(pending.request_id, agent_id=request.agent_id)

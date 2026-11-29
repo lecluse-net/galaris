@@ -140,6 +140,10 @@ async def stream_turn(
             restored.restore(workspace)
         if tools is not None and not continuing_tool:
             await stack.enter_async_context(tools.client)
+
+        async def interrupt() -> None:
+            await client.interrupt()
+
         options = ClaudeAgentOptions(
             cli_path=launcher,
             cwd=str(workspace),
@@ -150,7 +154,7 @@ async def stream_turn(
             setting_sources=[],
             allowed_tools=tools.allowed_tools if tools else [],
             mcp_servers=tools.server_config() if tools else {},
-            hooks={"PreToolUse": [tools.hook()], "PostToolUseFailure": [tools.authorization_hook()]} if tools else None,
+            hooks={"PreToolUse": [tools.hook()], "PostToolUseFailure": [tools.failure_hook(interrupt)]} if tools else None,
             enable_file_checkpointing=False,
             permission_mode="dontAsk",
             include_partial_messages=True,

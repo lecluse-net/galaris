@@ -11,7 +11,8 @@ from asyncpg.exceptions import CannotConnectNowError
 from sqlalchemy import delete, select, text
 from sqlalchemy.exc import MissingGreenlet
 
-from app.agent.contracts import ReasoningDegenerationError, StaleAgentRunError
+from app.agent import HarnessCheckpointError
+from app.agent.contracts import ExecutionResult, HarnessFailure, ReasoningDegenerationError, StaleAgentRunError
 from app.agent.models import Agent, Title
 from app.task import scheduler
 from app.task.models import Task, TaskAttempt, TaskAttemptStatus, TaskStatus
@@ -1195,10 +1196,14 @@ async def test_orphan_recovery_is_side_effect_and_history_safe(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("during_reconciliation", [False, True])
 async def test_terminal_failure_preserves_partial_tool_trace(
-    db, monkeypatch: pytest.MonkeyPatch
+    db, monkeypatch: pytest.MonkeyPatch, during_reconciliation
 ) -> None:
     task_id, lease_token = uuid4(), uuid4()
+    previous_failure = HarnessFailure(code="effect_unknown", message="Tool receipt missing.", retry="reconcile")
+    error = (HarnessCheckpointError("The tool receipt could not be verified.") if during_reconciliation
+             else RuntimeError("provider failed"))
     task = Task(
         id=task_id,
         label="partial-tool-failure",
@@ -1210,9 +1215,10 @@ async def test_terminal_failure_preserves_partial_tool_trace(
         execution_result={
             "prompt": "write externally",
             "result": "partial result",
-            "success": True,
+            "success": not during_reconciliation,
             "cost": 1.25,
             "tools_used": ["external_write"],
+            "failure": previous_failure.model_dump(mode="json") if during_reconciliation else None,
         },
     )
     attempt = TaskAttempt(
@@ -1230,7 +1236,7 @@ async def test_terminal_failure_preserves_partial_tool_trace(
     monkeypatch.setattr(scheduler, "_resume_after_terminal_failure", terminal_resume)
 
     await scheduler._fail_claim(  # pyright: ignore[reportPrivateUsage]
-        task_id, TaskStatus.DISPATCH, lease_token, RuntimeError("provider failed")
+        task_id, TaskStatus.DISPATCH, lease_token, error
     )
 
     db.expire_all()
@@ -1242,6 +1248,7 @@ async def test_terminal_failure_preserves_partial_tool_trace(
     assert result.result == "partial result"
     assert result.tools_used == ["external_write"]
     assert result.cost == 1.25
+    assert result.failure == (error.failure if isinstance(error, HarnessCheckpointError) else None)
     terminal_resume.assert_awaited_once_with(task_id)
 
     await db.execute(delete(TaskAttempt).where(TaskAttempt.task_id == task_id))
@@ -1335,8 +1342,14 @@ async def test_organization_failure_finishes_claim_without_retry(db, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_complete_claim_surfaces_failed_execution_result_error(db) -> None:
+@pytest.mark.parametrize("retry", [None, "never", "reconcile"])
+async def test_complete_claim_surfaces_failed_execution_result_error(db, monkeypatch, retry) -> None:
     task_id, lease_token = uuid4(), uuid4()
+    legacy_error = "RuntimeError: model provider is unavailable"
+    failure = HarnessFailure(code="effect_unknown", message="Unconfirmed synthetic tool outcome.", retry=retry) if retry else None
+    if retry == "reconcile":
+        monkeypatch.setattr("app.agent.has_resumable_run_checkpoint", lambda _: True)
+        monkeypatch.setattr(scheduler, "wake", lambda *args, **kwargs: None)
     task = Task(
         id=task_id,
         label="provider-failed",
@@ -1345,15 +1358,14 @@ async def test_complete_claim_surfaces_failed_execution_result_error(db) -> None
         ai=True,
         cost=1.25,
         lease_token=lease_token,
-        execution_result={
-            "prompt": "Build the PDF report.",
-            "result": (
-                "RuntimeError: model provider is unavailable"
-            ),
-            "success": False,
-            "cost": 0.0,
-            "tools_used": ["console_exec"],
-        },
+        feedback="Work is in progress." if failure else legacy_error,
+        execution_result=ExecutionResult(
+            prompt="Build the PDF report.",
+            result="Work is in progress." if failure else legacy_error,
+            success=False,
+            tools_used=["console_exec"],
+            failure=failure,
+        ).model_dump(mode="json"),
     )
     attempt = TaskAttempt(
         task_id=task_id,
@@ -1376,12 +1388,15 @@ async def test_complete_claim_surfaces_failed_execution_result_error(db) -> None
     )
     failed_task = await db.scalar(select(Task).where(Task.id == task_id))
     assert failed_attempt is not None
-    assert failed_attempt.status == TaskAttemptStatus.ERROR.value
-    assert failed_attempt.error is not None
-    assert "RuntimeError" in failed_attempt.error
+    assert failed_attempt.status == (TaskAttemptStatus.RETRY.value if retry == "reconcile" else TaskAttemptStatus.ERROR.value)
+    expected_error = failure.message if failure else legacy_error
+    assert expected_error in failed_attempt.error
     assert failed_task is not None
-    assert failed_task.last_error is not None
-    assert "RuntimeError" in failed_task.last_error
+    assert expected_error in failed_task.last_error
+    if failure is not None:
+        assert failed_attempt.data["harness_failure"] == failure.model_dump(mode="json")
+    if retry == "never":
+        assert failed_task.feedback == expected_error
 
     await db.execute(delete(TaskAttempt).where(TaskAttempt.task_id == task_id))
     await db.execute(delete(Task).where(Task.id == task_id))

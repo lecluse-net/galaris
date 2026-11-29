@@ -395,6 +395,13 @@ class ClaudeEffectJournal:
         return any(item["status"] not in _SETTLED for item in self._records)
 
     @property
+    def unresolved_tool_name(self) -> str | None:
+        for item in reversed(self._records):
+            if item["status"] not in _SETTLED and isinstance(name := item.get("tool_name"), str):
+                return name
+        return None
+
+    @property
     def file_observation_target(self) -> ResourceUri | None:
         """Find the exact target of one unresolved file creation."""
         pending = [item for item in self._records if item["status"] not in _SETTLED]
@@ -461,8 +468,11 @@ class ClaudeEffectJournal:
             result.reconcile_terminal_text("")
         elif self.unresolved:
             result.success = False
+            tool = self.unresolved_tool_name
             result.failure = HarnessFailure(
-                code="effect_unknown", message="A Claude tool effect or authorization needs reconciliation.",
+                code="effect_unknown",
+                message=f"Claude could not confirm the outcome of {tool}." if tool
+                else "A Claude tool effect or authorization needs reconciliation.",
                 retry="reconcile" if _can_reconcile_effects(self._records) else "never",
             )
             result.reconcile_terminal_text("")

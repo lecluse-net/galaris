@@ -2835,9 +2835,10 @@ async def test_terminal_task_failure_creates_message_with_redacted_cause(
         last_error="HTTP 401 api_key=sk-live-secret123",
         execution_result={
             "prompt": "Préparer le rapport.",
-            "result": "HTTP 401 api_key=sk-live-secret123",
+            "result": "Le rapport est en cours.",
             "success": False,
             "cost": 0.0,
+            "failure": {"code": "configuration", "message": "HTTP 401 api_key=sk-live-secret123"},
         },
     )
     db.add(task)
