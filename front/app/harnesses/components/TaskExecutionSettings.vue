@@ -14,15 +14,16 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SettingsBlock, SettingsFields } from '@/core/params'
-import { harnessService, type HarnessExecutionConfiguration } from '../services/harnessService'
+import { useHarnessCatalogueStore } from '../stores/harnessCatalogueStore'
 import { executionLimitFields } from '../runtimeSettings'
 import HarnessPipelineSettings from './HarnessPipelineSettings.vue'
 
 const { t } = useI18n()
-const configurations = ref<Pick<HarnessExecutionConfiguration, 'provider_code' | 'label' | 'pipeline_policy'>[]>([])
+const catalogue = useHarnessCatalogueStore()
+const configurations = computed(() => catalogue.pipelineOptions)
 const loading = ref(false)
 const failed = ref(false)
 let disposed = false
@@ -32,8 +33,7 @@ async function load(): Promise<void> {
   loading.value = true
   failed.value = false
   try {
-    const result = await harnessService.pipelineOptions()
-    if (!disposed) configurations.value = result.data
+    await catalogue.loadPipelineOptions()
   } catch {
     if (!disposed) failed.value = true
   } finally {

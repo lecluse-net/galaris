@@ -35,6 +35,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { DialogHeader } from '@/core/util'
 import PluginManifest from './PluginManifest.vue'
+import { usePluginStore } from '../stores/pluginStore'
 import { pluginApi, pluginErrorCode, type PluginPreview, type PluginRelease } from '../services/pluginApi'
 
 const { source, installRelease } = defineProps<{
@@ -49,7 +50,8 @@ const error = ref('')
 const inspecting = ref(false)
 const installing = ref(false)
 const force = ref(false)
-const catalogue = ref<PluginPreview[]>([])
+const plugins = usePluginStore()
+const catalogue = computed(() => plugins.catalogue)
 const catalogueSelection = ref<PluginPreview | null>(null)
 const awaitingCatalogue = ref(false)
 const canInstall = computed(() => preview.value?.compatibility === 'supported' || (preview.value?.can_force && force.value))
@@ -107,8 +109,7 @@ async function loadCatalogue() {
   awaitingCatalogue.value = true
   error.value = ''
   try {
-    const result = await pluginApi.catalogue()
-    if (catalogueRequest === request) catalogue.value = result
+    await plugins.loadCatalogue()
   } catch (cause) {
     if (catalogueRequest === request) showError(cause)
   } finally {

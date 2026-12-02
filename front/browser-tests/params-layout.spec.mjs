@@ -44,6 +44,59 @@ async function expandSettings(page) {
   }
 }
 
+test('a catalogue refresh updates untouched fields and preserves a conflicting setting draft', async ({ page }) => {
+  await fixtures(page)
+  const days = { name: 'AGENDA_CONTEXT_DAYS', value: '10', configured: true, secret: false }
+  const events = { name: 'AGENDA_CONTEXT_MAX_EVENTS', value: '20', configured: true, secret: false }
+  const writes = []
+  let readStatus = 200
+  await page.route('**/api/params', route => route.fulfill(readStatus === 200
+    ? { json: { params: [days, events] } } : { status: readStatus, json: { detail: 'Synthetic read failure' } }))
+  await page.route(`**/api/params/${days.name}`, route => {
+    days.value = route.request().postDataJSON().value
+    writes.push(days.value)
+    return route.fulfill({ json: { ...days, status: 'success' } })
+  })
+  await mount(page, 'core/params/components/PreferencesSectionPage.vue', {
+    props: { section: 'memory' }, privileges: settingsPrivileges('memory'),
+  })
+  await expandSettings(page)
+  const field = page.getByLabel('Agenda horizon (days)', { exact: true })
+  const untouched = page.getByLabel('Maximum events presented to agents', { exact: true })
+  const refresh = () => page.evaluate(async () => {
+    const { useParamsStore } = await import('/core/params/stores/paramsStore.ts')
+    await useParamsStore(window.testApp.pinia).fetchParams(true)
+  })
+  await expect(field).toHaveValue('10')
+  await field.fill('12')
+  days.value = '15'
+  events.value = '25'
+  await refresh()
+  await expect(untouched).toHaveValue('25')
+  await expect(field).toHaveValue('12')
+  await field.press('Tab')
+  await expect(page.getByText('This setting changed while you were editing it.')).toBeVisible()
+  expect(writes).toEqual([])
+  await page.getByRole('button', { name: 'Use saved value' }).click()
+  await expect(field).toHaveValue('15')
+
+  await field.fill('18')
+  days.value = '17'
+  await refresh()
+  await page.getByRole('button', { name: 'Save my version' }).click()
+  await expect.poll(() => writes).toEqual(['18'])
+  await expect(field).toHaveValue('18')
+  await expect(page.getByText('This setting changed while you were editing it.')).toHaveCount(0)
+  readStatus = 503
+  await refresh()
+  await expect(page.getByText('Could not refresh the list. Last available data is shown.')).toBeVisible()
+  await expect(field).toHaveValue('18')
+  readStatus = 403
+  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(page.getByText('You no longer have access to this list.')).toBeVisible()
+  await expect(field).toHaveCount(0)
+})
+
 for (const [section, name, label, initial, saved, rejected, tab = 'internal', scale = 1] of [
   ['messaging', 'MESSENGER_MAX_INLINE_MB', 'Maximum inline attachment size (MB)', '3.814697265625', '7.62939453125', '15.2587890625', 'internal', 1.048576],
   ['harnesses', 'PYDANTIC_AI_BINARY_INPUT_MAX_BYTES', 'Maximum binary file size sent to the model (MB)', '20000000', '40000000', '80000000', 'internal', 0.000001],
@@ -145,7 +198,8 @@ for (const [section, catalogs] of Object.entries(sectionCatalogs)) {
     await mount(page, 'core/params/components/PreferencesSectionPage.vue', {
       props: { section }, privileges: [...settingsPrivileges(section), 'TASK_PURGE', 'LLM_CALL_PURGE', 'INCIDENT_PURGE'],
     })
-    await expect(page.locator('.settings-panel')).toBeVisible()
+    const settings = section === 'system' ? page.getByRole('region', { name: 'General settings', exact: true }) : page.locator('.settings-panel')
+    await expect(settings).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath(`${section}-desktop.png`), fullPage: true })
     await expandSettings(page)
     const labels = await page.evaluate(async catalogs => {
@@ -215,6 +269,14 @@ test('advanced task settings retain prompt drafts, save values, recover errors a
   await planning.click()
   await planning.click()
   await expect(planner).toHaveValue('Unsaved objective draft')
+  prompt.value = 'Updated objective from another editor'
+  await page.evaluate(async () => {
+    const { useParamsStore } = await import('/core/params/stores/paramsStore.ts')
+    await useParamsStore(window.testApp.pinia).fetchParams(true)
+  })
+  await expect(planner).toHaveValue('Unsaved objective draft')
+  await page.getByRole('button', { name: 'Use saved value' }).click()
+  await expect(planner).toHaveValue(prompt.value)
   await setPrivileges(page, [])
   await expect(attempts).not.toBeVisible()
   await expect(planner).not.toBeVisible()

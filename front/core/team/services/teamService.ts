@@ -1,4 +1,5 @@
 import api from '@/core/api'
+import { invalidateSessionReads } from '@/core/util/facade'
 
 export interface TeamWrite { name: string; description: string; manager_user_id?: number }
 export interface Team extends Omit<TeamWrite, 'manager_user_id'> {
@@ -19,11 +20,18 @@ export const teamService = {
     return (await api.get<Team[]>('/teams', { params: { user_id: userId } })).data
   },
   async save(data: TeamWrite, id?: number): Promise<Team> {
-    return (id ? await api.put<Team>(`/teams/${id}`, data) : await api.post<Team>('/teams', data)).data
+    const response = id ? await api.put<Team>(`/teams/${id}`, data) : await api.post<Team>('/teams', data)
+    invalidateSessionReads('agent-selection')
+    return response.data
   },
-  async remove(id: number): Promise<void> { await api.delete(`/teams/${id}`) },
+  async remove(id: number): Promise<void> {
+    await api.delete(`/teams/${id}`)
+    invalidateSessionReads('agent-selection')
+    invalidateSessionReads('agent-catalogue')
+  },
   async move(id: number, target: number, after: boolean): Promise<void> {
     await api.put(`/teams/${id}/position`, { target_team_id: target, after })
+    invalidateSessionReads('agent-selection')
   },
   async humans(search = '', activeOnly?: boolean): Promise<Human[]> {
     return (await api.get<Human[]>('/teams/humans', { params: { search, active_only: activeOnly } })).data
@@ -31,6 +39,8 @@ export const teamService = {
   async members(id: number): Promise<Human[]> { return (await api.get<Human[]>(`/teams/${id}/humans`)).data },
   async membership(team: number, human: number, present: boolean): Promise<void> {
     await api.put(`/teams/${team}/humans/${human}`, { present })
+    invalidateSessionReads('agent-selection')
+    invalidateSessionReads('agent-catalogue')
   },
   async assignManager(team: number, human: number): Promise<void> {
     await api.put(`/teams/${team}/manager`, { user_id: human })

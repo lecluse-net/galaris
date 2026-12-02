@@ -3,7 +3,9 @@ import type { Component } from 'vue'
 
 export interface UserTeams {
   manager: Component
-  list(userId?: number): Promise<{ id: number; name: string; manager_user_id: number | null }[]>
+  catalogue(): { id: number; name: string; manager_user_id: number | null }[]
+  loadCatalogue(): Promise<void>
+  listMemberships(userId: number): Promise<{ id: number; name: string; manager_user_id: number | null }[]>
   membership(teamId: number, userId: number, present: boolean): Promise<void>
   assignManager(teamId: number, userId: number): Promise<void>
 }

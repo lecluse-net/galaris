@@ -7,3 +7,7 @@ export async function readMemberships(kind: string, signal: AbortSignal) {
   if (kind === 'user') return await teamService.humanSelection(signal)
   return []
 }
+
+export function readDialogueAgentMemberships(signal: AbortSignal) {
+  return getAgentSelection('dialogue', signal)
+}

@@ -34,28 +34,55 @@ appelant de `getAvatarBlobUrl` conserve la responsabilité de sa propre URL. La 
 peut partager une URL tant que plusieurs bulles restent montées. Les composants d’avatar
 réagissent aux invalidations et aux changements de session.
 
-Les sélecteurs d’agents conservent une fraîcheur nulle : ils partagent uniquement les
-lectures simultanées par périmètre et rendent des copies indépendantes. Aucun résultat
-d’autorisation n’est ajouté à un cache durable.
+Les photos des utilisateurs utilisent les URL opaques et immuables émises par le serveur.
+Le navigateur réutilise les octets et un remplacement change l'URL. Pour le compte connecté,
+les composants préfèrent la photo du profil Pinia, y compris son absence après suppression,
+à l'URL ancienne fournie par une liste ou un message. Pour les autres utilisateurs, ils gardent
+l'URL de la projection autorisée qui les affiche. Le Chat interne projette la photo actuelle
+des auteurs visibles par lot, sans charger les fichiers ni l'annuaire des utilisateurs.
+Après un remplacement ou une suppression validés, le WebSocket émet un signal sans
+identifiant ni URL d'image. Les vues abonnées relisent leur propre projection autorisée.
+Le signal du profil connecté est limité aux sessions de ce compte. Les événements rapprochés
+sont regroupés et une réponse d'une session ou d'une vue remplacée est ignorée. Dans le Chat,
+la récupération reste bornée aux pages déjà chargées et ne modifie que les photos des auteurs.
 
-Les services alimentant les stores d’agents, titres, groupes et paramètres réutilisent aussi
-leurs réponses : 60 secondes pour la liste complète des agents, cinq minutes pour les trois
-autres catalogues. Chaque catalogue conserve au plus une réponse de 16 Mio ; les résultats
-plus volumineux restent utilisables mais ne sont pas retenus. Les services parcourent toutes
-les pages d’agents avant de mettre la liste en cache, et rendent des copies JSON indépendantes
-pour que les brouillons locaux ne modifient pas le cache. Une liste vide est un résultat valide.
+Les icônes de Services embarquées suivent leur catalogue Pinia. Les icônes intégrées et
+les logos statiques conservent le cache HTTP. Les miniatures de contenu restent soumises
+aux autorisations du document ou de la ressource et à leur propre cycle de rendu.
 
-Les mutations réussies de ces services invalident leurs catalogues et les projections connues
-(titres intégrés, suppression de groupe, avatars et appartenances aux équipes d’agents).
-Le paramètre `force=true` des lectures de service et actions de store abandonne une ancienne
-lecture au profit d’une lecture réseau. Les stores ignorent les réponses supplantées et
-effacent les listes sur un refus de lecture. F5 recrée les caches des catalogues. Les changements
-faits ailleurs deviennent visibles à la prochaine lecture après expiration ou immédiatement
-après F5. Les activités temps réel suivent leur propre politique.
+### Catalogues de référence
+
+Chaque catalogue a un store Pinia propriétaire. Les composants lisent ses projections
+réactives et n'enregistrent pas une deuxième liste. Le service ne conserve pas de copie.
+`loadStoreCatalogue` suit uniquement l'état de la lecture dans le store. Il mutualise les appels
+concurrents et considère une liste vide comme chargée. Les lectures paginées publient la liste
+complète en une fois. Les écrans conservent leurs brouillons et sélections localement.
+
+La première utilisation charge le catalogue. Le changement de page et la réouverture d'un
+sélecteur réutilisent son état en mémoire, sans TTL ni persistance disque. Une mutation réussie
+applique la réponse du serveur au store ou relit la projection que la mutation peut modifier.
+Un rafraîchissement explicite et le rechargement de la page relisent également le serveur.
+Les modifications d'une autre session sont visibles lors de cette relecture, sauf si un
+événement d'invalidation les signale déjà. Une erreur de lecture peut être réessayée.
+
+Les agents, civilités, équipes et habilitations ont des projections séparées lorsque les
+endpoints n'exposent pas les mêmes droits ou le même contenu. Les options de connexion, les
+préférences LLM personnelles et les ressources d'un agent conservent aussi leurs périmètres.
+Un changement de compte ou de rôle efface les catalogues. Une réponse supplantée par une
+mutation, un rafraîchissement ou un changement de session n'est pas appliquée au store.
+Les réponses d'un sélecteur d'agents ne persistent pas au-delà de la page chargée et de sa session.
+
+Relèvent aussi de ces catalogues les catégories d'objectifs, les skills et leurs catégories,
+les paramètres, les Services et leurs projections, les modèles LLM configurés et leurs profils
+et fournisseurs, les harnais et leurs configurations, les configurations Hermes, les plugins,
+les formats documentaires, les ressources calendrier et fichiers par agent et la configuration du Lab.
+Les tags, dossiers personnels, sujets, contacts, personnes et processus ne sont pas migrés
+vers ce modèle. Les recherches, listes opérationnelles et détails ne sont pas chargés en bloc.
 
 ## Validation
 
 Tests unitaires d’expiration, éviction, poids, échecs, annulation et invalidation ; parcours
 navigateur des avatars et sélecteurs, puis agents, équipes, tableau de bord, tâches et Chat.
-Parcours d’ouverture/réouverture/rechargement des agents ; tests des stores avec les vrais
-services pour les modifications, listes vides, réponses tardives, erreurs, expiration et session.
+Parcours d'ouverture et de réouverture du sélecteur d'agents, avec décompte des requêtes,
+renommage visible sans le refermer, et contrôles sur les erreurs. Tests des stores pour les
+listes vides, les mutations, les réponses tardives et le changement de session.

@@ -112,7 +112,8 @@ import { apiErrorDetail, isCancelledRequest } from '@/core/api'
 import { PanelState, showConfirmationDialog } from '@/core/util'
 import { privileges } from '../definitions'
 import { localizedAuthorizeLabel, localizedPrivilegeListLabel } from '../presentation'
-import { authorizeService, type Privilege, type PrivilegeList, type RoleWithPrivileges } from '../services/authorize.service'
+import type { Privilege, RoleWithPrivileges } from '../services/authorize.service'
+import { useAuthorizeCatalogueStore } from '../stores/authorizeCatalogueStore'
 import { useAuthorizeStore } from '../stores/authorizeStore'
 import { usePrivilegeStore } from '../stores/privilegeStore'
 
@@ -125,9 +126,10 @@ const privilegeStore = usePrivilegeStore()
 const authorizeStore = useAuthorizeStore()
 const canManage = computed(() => privilegeStore.hasPrivilege(privileges.MANAGE_ROLE))
 
-const roles = ref<RoleWithPrivileges[]>([])
-const privilegeLists = ref<PrivilegeList[]>([])
-const allPrivileges = ref<Privilege[]>([])
+const catalogue = useAuthorizeCatalogueStore()
+const roles = computed(() => catalogue.roles)
+const privilegeLists = computed(() => catalogue.privilegeLists)
+const allPrivileges = computed(() => catalogue.privileges)
 const loading = ref(false)
 const loadFailed = ref(false)
 const saving = ref(false)
@@ -168,14 +170,7 @@ async function load() {
   loading.value = true
   loadFailed.value = false
   try {
-    const [loadedRoles, loadedLists, loadedPrivileges] = await Promise.all([
-      authorizeService.listRoles(),
-      authorizeService.listPrivilegeLists(),
-      authorizeService.listPrivileges(),
-    ])
-    roles.value = loadedRoles
-    privilegeLists.value = loadedLists
-    allPrivileges.value = loadedPrivileges
+    await Promise.all([catalogue.loadRoles(), catalogue.loadPrivilegeLists(), catalogue.loadPrivileges()])
   } catch (error) {
     if (!isCancelledRequest(error)) loadFailed.value = true
   } finally {
@@ -201,13 +196,11 @@ async function saveRole() {
   const id = editedRoleId.value
   try {
     if (id === null) {
-      const created = await authorizeService.createRole(editedRole.value)
-      roles.value.push({ ...created, privileges: [] })
+      const created = await catalogue.createRole(editedRole.value)
       selectedRoleId.value = created.id
       $q.notify({ color: 'positive', message: t('authorize.roles.created') })
     } else {
-      const updated = await authorizeService.updateRole(id, editedRole.value)
-      roles.value = roles.value.map(role => role.id === id ? { ...role, ...updated } : role)
+      await catalogue.updateRole(id, editedRole.value)
       $q.notify({ color: 'positive', message: t('authorize.roles.updated') })
     }
     showDialog.value = false
@@ -227,8 +220,7 @@ function confirmDelete(role: RoleWithPrivileges) {
     if (!canManage.value || saving.value) return
     saving.value = true
     try {
-      await authorizeService.deleteRole(role.id)
-      roles.value = roles.value.filter(item => item.id !== role.id)
+      await catalogue.deleteRole(role.id)
       $q.notify({ color: 'positive', message: t('authorize.roles.deleted') })
     } catch (error) {
       notifyError(error, 'authorize.roles.deleteError')
@@ -242,10 +234,7 @@ async function togglePrivilege(role: RoleWithPrivileges, privilegeId: number, en
   if (role.code === administratorRoleCode || !canManage.value || saving.value) return
   saving.value = true
   try {
-    const updated = enabled
-      ? await authorizeService.addPrivilegesToRole(role.id, [privilegeId])
-      : await authorizeService.removePrivilegesFromRole(role.id, [privilegeId])
-    roles.value = roles.value.map(item => item.id === role.id ? updated : item)
+    await catalogue.setRolePrivilege(role.id, privilegeId, enabled)
     if (authorizeStore.activeRole?.id === role.id) await privilegeStore.refreshPrivileges()
   } catch (error) {
     notifyError(error, 'authorize.roles.privilegeSaveError')

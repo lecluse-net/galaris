@@ -1,4 +1,5 @@
-import { withSessionScope } from '@/core/util/facade'
+import { sessionGeneration } from '@/core/api'
+import { hasStoreCatalogueRead, invalidateSessionReads, invalidateStoreCatalogue, loadStoreCatalogue, withSessionScope } from '@/core/util/facade'
 import { defineStore } from 'pinia'
 import llmProviderService, {
     type LLMProviderCreate,
@@ -27,10 +28,7 @@ interface LLMProviderState {
     catalogItems: ProviderCatalogItem[]
     providerUsers: ProviderUserOption[]
     activeUserCount: number
-    currentProvider: LLMProviderDetail | null
-    currentProviderModels: LLMModelInfo[]
     llms: LLMWithProvider[]
-    currentLLM: LLMWithProvider | null
     loading: boolean
     loadingModels: boolean
     loadingLLMs: boolean
@@ -43,10 +41,7 @@ export const useLLMProviderStore = withSessionScope(defineStore('llmProvider', {
         catalogItems: [],
         providerUsers: [],
         activeUserCount: 0,
-        currentProvider: null,
-        currentProviderModels: [],
         llms: [],
-        currentLLM: null,
         loading: false,
         loadingModels: false,
         loadingLLMs: false,
@@ -76,52 +71,76 @@ export const useLLMProviderStore = withSessionScope(defineStore('llmProvider', {
         // CRUD Operations
         // =====================================================================
 
-        async fetchProviders(activeOnly?: boolean): Promise<void> {
-            this.loading = true
-            this.error = null
-            try {
-                const response = await llmProviderService.getProviders(activeOnly)
-                this.providers = response.data
-            } catch (error) {
-                this.error = error
-                console.error('Error fetching LLM providers:', error)
-                throw error
-            } finally {
-                this.loading = false
-            }
+        fetchProviders(force = false): Promise<void> {
+            return loadStoreCatalogue(this, 'providers', async current => {
+                this.loading = true
+                this.error = null
+                try {
+                    const { data } = await llmProviderService.getProviders()
+                    if (current()) this.providers = data
+                } catch (error) {
+                    if (!current()) return
+                    this.error = error
+                    throw error
+                } finally {
+                    if (current()) this.loading = false
+                }
+            }, force, () => { this.providers = [] })
         },
 
-        async fetchCatalog(): Promise<void> {
-            this.loading = true
-            this.error = null
-            try {
-                const response = await llmProviderService.getProviderCatalog()
-                this.catalogItems = response.data.items
-                this.providerUsers = response.data.users
-                this.activeUserCount = response.data.active_user_count
-            } catch (error) {
-                this.error = error
-                console.error('Error fetching LLM provider catalog:', error)
-                throw error
-            } finally {
-                this.loading = false
-            }
+        fetchCatalog(force = false): Promise<void> {
+            return loadStoreCatalogue(this, 'catalog', async current => {
+                this.loading = true
+                this.error = null
+                try {
+                    const response = await llmProviderService.getProviderCatalog()
+                    if (!current()) return
+                    this.catalogItems = response.data.items
+                    this.providerUsers = response.data.users
+                    this.activeUserCount = response.data.active_user_count
+                } catch (error) {
+                    if (!current()) return
+                    this.error = error
+                    throw error
+                } finally {
+                    if (current()) this.loading = false
+                }
+            }, force, () => {
+                this.catalogItems = []
+                this.providerUsers = []
+                this.activeUserCount = 0
+            })
         },
 
-        async refreshProviders(): Promise<void> {
-            await Promise.all([this.fetchProviders(), this.fetchCatalog()])
+        async refreshProviderProjections(includeModels = false): Promise<void> {
+            await Promise.allSettled([
+                ...(hasStoreCatalogueRead(this, 'catalog') ? [this.fetchCatalog(true)] : []),
+                ...(includeModels && hasStoreCatalogueRead(this, 'llms') ? [this.fetchLLMs(true)] : []),
+            ])
         },
 
         async configureCatalogProvider(
             code: string,
             configuration: ProviderCatalogConfigure
         ): Promise<LLMProvider> {
+            const session = sessionGeneration()
             this.loading = true
             this.error = null
             try {
                 const response = await llmProviderService.configureCatalogProvider(code, configuration)
-                await Promise.all([this.fetchProviders(), this.fetchCatalog()])
-                return response.data
+                if (session !== sessionGeneration()) return response.data
+                const provider = response.data
+                invalidateStoreCatalogue(this, 'providers', true)
+                const index = this.providers.findIndex(item => item.id === provider.id)
+                if (index >= 0) this.providers.splice(index, 1, provider)
+                else this.providers.push(provider)
+                const entry = this.catalogItems.find(item => item.code === code)
+                if (entry) {
+                    invalidateStoreCatalogue(this, 'catalog', true)
+                    entry.connection = provider
+                }
+                invalidateSessionReads('llm-options')
+                return provider
             } catch (error) {
                 this.error = error
                 throw error
@@ -130,19 +149,10 @@ export const useLLMProviderStore = withSessionScope(defineStore('llmProvider', {
             }
         },
 
-        async fetchProvider(id: number): Promise<void> {
-            this.loading = true
-            this.error = null
-            try {
-                const response = await llmProviderService.getProvider(id)
-                this.currentProvider = response.data
-            } catch (error) {
-                this.error = error
-                console.error('Error fetching LLM provider:', error)
-                throw error
-            } finally {
-                this.loading = false
-            }
+        async fetchProvider(id: number, signal?: AbortSignal): Promise<LLMProvider> {
+            const { data } = await llmProviderService.getProvider(id, signal)
+            const { api_key: _secret, ...provider } = data
+            return provider
         },
 
         async createProvider(provider: LLMProviderCreate): Promise<LLMProvider> {
@@ -150,8 +160,10 @@ export const useLLMProviderStore = withSessionScope(defineStore('llmProvider', {
             this.error = null
             try {
                 const response = await llmProviderService.createProvider(provider)
+                invalidateSessionReads('llm-options')
+                invalidateStoreCatalogue(this, 'providers', true)
                 this.providers.push(response.data)
-                await this.fetchCatalog()
+                await this.refreshProviderProjections()
                 return response.data
             } catch (error) {
                 this.error = error
@@ -166,18 +178,13 @@ export const useLLMProviderStore = withSessionScope(defineStore('llmProvider', {
             this.error = null
             try {
                 const response = await llmProviderService.updateProvider(id, provider)
+                invalidateSessionReads('llm-options')
+                invalidateStoreCatalogue(this, 'providers', true)
                 const index = this.providers.findIndex(p => p.id === id)
                 if (index !== -1) {
                     this.providers[index] = response.data
                 }
-                if (this.currentProvider?.id === id) {
-                    // Update only non-sensitive fields.
-                    this.currentProvider = {
-                        ...this.currentProvider,
-                        ...response.data
-                    } as LLMProviderDetail
-                }
-                await this.fetchCatalog()
+                await this.refreshProviderProjections(true)
                 return response.data
             } catch (error) {
                 this.error = error
@@ -192,11 +199,10 @@ export const useLLMProviderStore = withSessionScope(defineStore('llmProvider', {
             this.error = null
             try {
                 await llmProviderService.deleteProvider(id)
+                invalidateSessionReads('llm-options')
+                invalidateStoreCatalogue(this, 'providers', true)
                 this.providers = this.providers.filter(p => p.id !== id)
-                if (this.currentProvider?.id === id) {
-                    this.currentProvider = null
-                }
-                await this.fetchCatalog()
+                await this.refreshProviderProjections(true)
             } catch (error) {
                 this.error = error
                 console.error('Error deleting LLM provider:', error)
@@ -215,21 +221,30 @@ export const useLLMProviderStore = withSessionScope(defineStore('llmProvider', {
             id: number,
             challenge: ProviderDeviceStartResponse
         ): Promise<ProviderDevicePollResponse> {
+            const session = sessionGeneration()
             const response = await llmProviderService.pollProviderDeviceLogin(id, {
                 device_auth_id: challenge.device_auth_id,
                 user_code: challenge.user_code,
             })
-            if (response.data.oauth_connected) {
-                const provider = this.providers.find(item => item.id === id)
-                if (provider) provider.oauth_connected = true
-            }
+            if (session === sessionGeneration() && response.data.oauth_connected) this.setProviderAuthenticated(id, true)
             return response.data
         },
 
         async disconnectProviderAuthentication(id: number): Promise<void> {
+            const session = sessionGeneration()
             await llmProviderService.disconnectProviderAuthentication(id)
+            if (session === sessionGeneration()) this.setProviderAuthenticated(id, false)
+        },
+
+        setProviderAuthenticated(id: number, authenticated: boolean): void {
+            invalidateStoreCatalogue(this, 'providers', true)
+            invalidateStoreCatalogue(this, 'catalog', true)
             const provider = this.providers.find(item => item.id === id)
-            if (provider) provider.oauth_connected = false
+            if (provider) provider.oauth_connected = authenticated
+            for (const item of this.catalogItems) {
+                if (item.connection?.id === id) item.connection.oauth_connected = authenticated
+            }
+            invalidateSessionReads('llm-options')
         },
 
         // =====================================================================
@@ -241,11 +256,9 @@ export const useLLMProviderStore = withSessionScope(defineStore('llmProvider', {
             this.error = null
             try {
                 const response = await llmProviderService.getProviderModels(id, refresh)
-                this.currentProviderModels = response.data.models
                 return response.data
             } catch (error) {
                 this.error = error
-                this.currentProviderModels = []
                 console.error('Error fetching provider models:', error)
                 throw error
             } finally {
@@ -262,11 +275,9 @@ export const useLLMProviderStore = withSessionScope(defineStore('llmProvider', {
             this.error = null
             try {
                 const response = await llmProviderService.getProviderResources(id, capability, refresh)
-                this.currentProviderModels = response.data.models
                 return response.data
             } catch (error) {
                 this.error = error
-                this.currentProviderModels = []
                 console.error('Error fetching provider AI resources:', error)
                 throw error
             } finally {
@@ -283,11 +294,9 @@ export const useLLMProviderStore = withSessionScope(defineStore('llmProvider', {
             this.error = null
             try {
                 const response = await llmProviderService.getCatalogResources(code, capability, refresh)
-                this.currentProviderModels = response.data.models
                 return response.data
             } catch (error) {
                 this.error = error
-                this.currentProviderModels = []
                 console.error('Error fetching public provider resources:', error)
                 throw error
             } finally {
@@ -300,11 +309,9 @@ export const useLLMProviderStore = withSessionScope(defineStore('llmProvider', {
             this.error = null
             try {
                 const response = await llmProviderService.getProviderTranscriptionModels(id)
-                this.currentProviderModels = response.data.models
                 return response.data
             } catch (error) {
                 this.error = error
-                this.currentProviderModels = []
                 console.error('Error fetching transcription models:', error)
                 throw error
             } finally {
@@ -312,10 +319,6 @@ export const useLLMProviderStore = withSessionScope(defineStore('llmProvider', {
             }
         },
 
-        clearCurrentProvider(): void {
-            this.currentProvider = null
-            this.currentProviderModels = []
-        },
 
         clearError(): void {
             this.error = null
@@ -344,46 +347,31 @@ export const useLLMProviderStore = withSessionScope(defineStore('llmProvider', {
         // Configured LLM CRUD operations.
         // =====================================================================
 
-        async fetchLLMs(providerId?: number): Promise<void> {
-            this.loadingLLMs = true
-            this.error = null
-            try {
-                // Omit an undefined providerId to avoid a 422 response.
-                const response = providerId !== undefined
-                    ? await llmProviderService.getLLMs(providerId)
-                    : await llmProviderService.getLLMs()
-                this.llms = response.data
-            } catch (error) {
-                this.error = error
-                console.error('Error fetching LLMs:', error)
-                throw error
-            } finally {
-                this.loadingLLMs = false
-            }
+        fetchLLMs(force = false): Promise<void> {
+            return loadStoreCatalogue(this, 'llms', async current => {
+                this.loadingLLMs = true
+                this.error = null
+                try {
+                    const { data } = await llmProviderService.getLLMs()
+                    if (current()) this.llms = data
+                } catch (error) {
+                    if (!current()) return
+                    this.error = error
+                    throw error
+                } finally {
+                    if (current()) this.loadingLLMs = false
+                }
+            }, force, () => { this.llms = [] })
         },
 
-        async fetchLLM(id: number): Promise<void> {
-            this.loadingLLMs = true
-            this.error = null
-            try {
-                const response = await llmProviderService.getLLM(id)
-                this.currentLLM = response.data
-            } catch (error) {
-                this.error = error
-                console.error('Error fetching LLM:', error)
-                throw error
-            } finally {
-                this.loadingLLMs = false
-            }
-        },
 
         async createLLM(llm: LLMCreate): Promise<LLM> {
             this.loading = true
             this.error = null
             try {
                 const response = await llmProviderService.createLLM(llm)
-                // Reload the complete list to refresh provider_name values.
-                await this.fetchLLMs()
+                invalidateSessionReads('llm-options')
+                await this.fetchLLMs(true)
                 return response.data
             } catch (error) {
                 this.error = error
@@ -399,17 +387,13 @@ export const useLLMProviderStore = withSessionScope(defineStore('llmProvider', {
             this.error = null
             try {
                 const response = await llmProviderService.updateLLM(id, llm)
+                invalidateSessionReads('llm-options')
+                invalidateStoreCatalogue(this, 'llms', true)
                 const index = this.llms.findIndex(l => l.id === id)
                 if (index !== -1) {
                     // Apply new data while preserving provider_name.
                     this.llms[index] = {
                         ...this.llms[index],
-                        ...response.data
-                    } as LLMWithProvider
-                }
-                if (this.currentLLM?.id === id) {
-                    this.currentLLM = {
-                        ...this.currentLLM,
                         ...response.data
                     } as LLMWithProvider
                 }
@@ -428,10 +412,9 @@ export const useLLMProviderStore = withSessionScope(defineStore('llmProvider', {
             this.error = null
             try {
                 await llmProviderService.deleteLLM(id)
+                invalidateSessionReads('llm-options')
+                invalidateStoreCatalogue(this, 'llms', true)
                 this.llms = this.llms.filter(l => l.id !== id)
-                if (this.currentLLM?.id === id) {
-                    this.currentLLM = null
-                }
             } catch (error) {
                 this.error = error
                 console.error('Error deleting LLM:', error)
@@ -441,9 +424,6 @@ export const useLLMProviderStore = withSessionScope(defineStore('llmProvider', {
             }
         },
 
-        clearCurrentLLM(): void {
-            this.currentLLM = null
-        },
 
         // =====================================================================
         // Client-side LLM availability checks.
@@ -508,4 +488,4 @@ export const useLLMProviderStore = withSessionScope(defineStore('llmProvider', {
             }
         },
     }
-}), { flags: {"fetchProviders":"loading","fetchCatalog":"loading","configureCatalogProvider":"loading","fetchProvider":"loading","createProvider":"loading","updateProvider":"loading","deleteProvider":"loading","fetchProviderModels":"loadingModels","fetchProviderResources":"loadingModels","fetchCatalogResources":"loadingModels","fetchProviderTranscriptionModels":"loadingModels","testConnection":"loading","fetchLLMs":"loadingLLMs","fetchLLM":"loadingLLMs","createLLM":"loading","updateLLM":"loading","deleteLLM":"loading","pullModel":"loading","deleteModel":"loading"} })
+}), { flags: {"fetchProviders":"loading","fetchCatalog":"loading","configureCatalogProvider":"loading","createProvider":"loading","updateProvider":"loading","deleteProvider":"loading","fetchProviderModels":"loadingModels","fetchProviderResources":"loadingModels","fetchCatalogResources":"loadingModels","fetchProviderTranscriptionModels":"loadingModels","testConnection":"loading","fetchLLMs":"loadingLLMs","createLLM":"loading","updateLLM":"loading","deleteLLM":"loading","pullModel":"loading","deleteModel":"loading"} })

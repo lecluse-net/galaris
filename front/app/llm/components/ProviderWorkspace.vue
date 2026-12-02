@@ -115,7 +115,6 @@ import type {
   LLMModelInfo,
   LLMProvider,
   LLMProviderCreate,
-  LLMProviderDetail,
   LLMProviderTestResponse,
   ProviderCatalogItem,
 } from '../services/llmProviderService'
@@ -134,7 +133,7 @@ const { t } = useI18n()
 const { registerInterval, removeInterval } = useInterval()
 
 const selectedKey = ref<string | null>(null)
-const selectedDetail = ref<LLMProviderDetail | null>(null)
+const selectedDetail = ref<LLMProvider | null>(null)
 const models = ref<LLMModelInfo[]>([])
 const selectedCapability = ref<ProviderResourceCategory>('chat')
 const modelError = ref<string | null>(null)
@@ -151,6 +150,7 @@ const oauthLoading = ref(false)
 const oauthDialog = ref(false)
 const oauthChallenge = ref<ProviderDeviceStartResponse | null>(null)
 let selectionGeneration = 0
+let detailRequest: AbortController | undefined
 let modelGeneration = 0
 let oauthPollInFlight = false
 let oauthExpiresAt = 0
@@ -182,6 +182,8 @@ function canLoadModels(item: ProviderCatalogItem | null): boolean {
 
 async function loadSelection(item: ProviderCatalogItem | null): Promise<void> {
   const generation = ++selectionGeneration
+  detailRequest?.abort()
+  detailRequest = undefined
   ++modelGeneration
   loadingModels.value = false
   selectedDetail.value = null
@@ -198,13 +200,17 @@ async function loadSelection(item: ProviderCatalogItem | null): Promise<void> {
     return
   }
 
+  const request = new AbortController()
+  detailRequest = request
   try {
-    await store.fetchProvider(item.connection.id)
-    if (generation !== selectionGeneration) return
-    selectedDetail.value = store.currentProvider
+    const detail = await store.fetchProvider(item.connection.id, request.signal)
+    if (request.signal.aborted || generation !== selectionGeneration) return
+    selectedDetail.value = detail
   } catch (error) {
-    if (generation === selectionGeneration) modelError.value = errorMessage(error)
+    if (!request.signal.aborted && generation === selectionGeneration) modelError.value = errorMessage(error)
     return
+  } finally {
+    if (detailRequest === request) detailRequest = undefined
   }
 
   if (generation === selectionGeneration && canLoadModels(item)) {
@@ -306,7 +312,10 @@ async function persistProvider({ item, draft, automatic }: PendingSave): Promise
     } else {
       return
     }
-    if (selectedKey.value === item.key) selectedDetail.value = { ...provider, api_key: null }
+    if (selectedKey.value === item.key) {
+      detailRequest?.abort()
+      selectedDetail.value = provider
+    }
     if (!automatic) $q.notify({ type: 'positive', message: t('llm.notify.providerUpdated') })
     if (generation === selectionGeneration && selectedKey.value === item.key
       && !pendingSaves.has(item.key) && provider.is_active && canLoadModels(selectedItem.value)) {
@@ -429,7 +438,6 @@ async function pollOauth(providerId: number): Promise<void> {
     const result = await store.pollProviderDeviceLogin(providerId, oauthChallenge.value)
     if (result.status !== 'connected') return
     stopOauthPolling()
-    await store.refreshProviders()
     chooseSelection()
     await loadSelection(selectedItem.value)
     oauthDialog.value = false
@@ -450,7 +458,6 @@ async function disconnectOauth(): Promise<void> {
   oauthLoading.value = true
   try {
     await store.disconnectProviderAuthentication(providerId)
-    await store.refreshProviders()
     models.value = []
     $q.notify({ type: 'positive', message: t('llm.notify.providerDisconnected') })
   } catch (error) {
@@ -545,7 +552,7 @@ watch(selectedKey, () => { void loadSelection(selectedItem.value) })
 onMounted(async () => {
   initialLoading.value = true
   try {
-    await Promise.all([store.fetchCatalog(), store.fetchProviders(), ...(canReadModels.value ? [store.fetchLLMs()] : [])])
+    await Promise.all([store.fetchCatalog(), ...(canReadModels.value ? [store.fetchLLMs()] : [])])
     chooseSelection()
   } catch (error) {
     $q.notify({ type: 'negative', message: errorMessage(error) || t('llm.notify.fetchProvidersError') })
@@ -555,6 +562,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  detailRequest?.abort()
   ++selectionGeneration
   ++modelGeneration
   stopOauthPolling()

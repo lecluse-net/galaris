@@ -46,14 +46,16 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { QForm } from 'quasar'
-import service, { type NativeVoiceOptions, type PersonalLlmOptions, type PersonalLlmPreferences } from '../services/personalLlmService'
+import { useLLMProfileStore } from '../stores/llmProfileStore'
+import service, { type NativeVoiceOptions, type PersonalLlmPreferences } from '../services/personalLlmService'
 
 const props = defineProps<{ userId?: number; embedded?: boolean; disabled?: boolean }>()
 const emit = defineEmits<{ draft: [value: PersonalLlmPreferences | null] }>()
 const { t } = useI18n()
 const values = ref<PersonalLlmPreferences>({ profile_id: null, voice_llm_id: null, voice_mode: 'tts', voice_code: null })
 let initial: PersonalLlmPreferences = { ...values.value }
-const options = ref<PersonalLlmOptions>({ profiles: [], current_profile_id: null, voices: [] })
+const profiles = useLLMProfileStore()
+const options = computed(() => profiles.personalOptions ?? { profiles: [], current_profile_id: null, voices: [] })
 const nativeVoices = ref<NativeVoiceOptions>({ native_voices: [] })
 const loadingNativeVoices = ref(false)
 const loading = ref(false), loaded = ref(false), saving = ref(false), saved = ref(false), error = ref('')
@@ -115,15 +117,15 @@ async function load(): Promise<void> {
   loading.value = true; loaded.value = false; saving.value = false; error.value = ''; saved.value = false
   void loadNativeVoices(current)
   try {
-    const [preferences, catalog] = await Promise.all([
+    const [preferences] = await Promise.all([
       props.embedded && props.userId === undefined
         ? { profile_id: null, voice_llm_id: null, voice_mode: 'tts' as const, voice_code: null }
         : service.preferences(props.userId),
-      service.options(),
+      profiles.loadPersonalOptions(),
     ])
     if (current !== generation) return
     initial = { ...preferences }
-    values.value = preferences; options.value = catalog; loaded.value = true
+    values.value = preferences; loaded.value = true
   } catch { if (current === generation) error.value = t('personalVoice.settingsError') }
   finally { if (current === generation) loading.value = false }
 }

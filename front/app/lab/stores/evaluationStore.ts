@@ -1,4 +1,4 @@
-import { withSessionScope } from '@/core/util/facade'
+import { hasStoreCatalogueRead, loadStoreCatalogue, onSessionReadInvalidation, withSessionScope } from '@/core/util/facade'
 import { defineStore } from 'pinia'
 import {
   evaluationService,
@@ -8,8 +8,11 @@ import {
   type TaskAnalysis,
 } from '../services/evaluationService'
 
+import { labWorkbenchService, type LabDescriptor } from '../services/labWorkbenchService'
+
 interface EvaluationState {
   config: LabConfig | null
+  descriptors: LabDescriptor[]
   tasks: LabTaskReference[]
   candidates: LabTaskSummary[]
   diagnoses: Record<string, TaskAnalysis[]>
@@ -25,6 +28,7 @@ interface EvaluationState {
 export const useEvaluationStore = withSessionScope(defineStore('evaluationLab', {
   state: (): EvaluationState => ({
     config: null,
+    descriptors: [],
     tasks: [],
     candidates: [],
     diagnoses: {},
@@ -48,16 +52,27 @@ export const useEvaluationStore = withSessionScope(defineStore('evaluationLab', 
     },
   },
   actions: {
+    loadConfig(force = false): Promise<void> {
+      return loadStoreCatalogue(this, 'config', async current => {
+        const { data } = await evaluationService.config()
+        if (current()) this.config = data
+      }, force, () => { this.config = null })
+    },
+    loadDescriptors(): Promise<void> {
+      return loadStoreCatalogue(this, 'descriptors', async current => {
+        const rows = await labWorkbenchService.descriptors()
+        if (current()) this.descriptors = rows
+      }, false, () => { this.descriptors = [] })
+    },
     async loadAll(): Promise<void> {
       this.loading = true
       this.error = null
       try {
-        const [config, tasks] = await Promise.all([
-          evaluationService.config(),
+        const [, tasks] = await Promise.all([
+          this.loadConfig(),
           evaluationService.tasks(),
         ])
         this.$patch(state => {
-          state.config = config.data
           state.tasks = tasks.data
           if (!state.selectedTaskId || !state.tasks.some(item => item.task_id === state.selectedTaskId)) {
             state.selectedTaskId = state.tasks[0]?.task_id ?? null
@@ -148,4 +163,11 @@ export const useEvaluationStore = withSessionScope(defineStore('evaluationLab', 
       }
     },
   },
-}), { flags: {"loadAll":"loading","loadCandidates":"candidatesLoading"} })
+}), {
+  flags: { loadAll: 'loading', loadCandidates: 'candidatesLoading' },
+  subscribe(store) {
+    return onSessionReadInvalidation('llm-options', () => {
+      if (hasStoreCatalogueRead(store, 'config')) void store.loadConfig(true).catch(() => undefined)
+    })
+  },
+})

@@ -16,7 +16,7 @@
               :remove-aria-label="t('resourceSharing.removeNamed', { name: grant.label })"
               @remove="remove(grant.recipient)">
               <slot v-if="grant.recipient && grant.recipient.kind !== 'team'" name="avatar" :recipient="grant.recipient" size="22px">
-                <PersonAvatar :name="grant.label" :avatar-url="grant.recipient.avatar_url" size="22px" />
+                <PersonAvatar :name="grant.label" :user-id="grant.recipient.kind === 'user' ? grant.recipient.id : null" :avatar-url="grant.recipient.avatar_url" size="22px" />
               </slot>
               <span class="ellipsis">{{ grant.label }}</span>
               <q-icon v-if="editable" :name="grant.can_write ? 'edit' : 'visibility'"

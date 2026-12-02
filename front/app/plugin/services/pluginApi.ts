@@ -1,7 +1,7 @@
 import api from '@/core/api'
 import { isAxiosError } from 'axios'
 
-export type PluginCompatibility = 'supported' | 'host_version' | 'untrusted_publisher' | 'unsupported_service' | 'native_publisher_required' | 'missing_dependency' | 'runtime_unconfigured' | 'revoked'
+export type PluginCompatibility = 'supported' | 'host_version' | 'untrusted_publisher' | 'unsupported_service' | 'native_publisher_required' | 'legacy_executable' | 'revoked'
 export type PluginAction = 'activate' | 'deactivate' | 'remove'
 
 export interface LocalizedPluginText {

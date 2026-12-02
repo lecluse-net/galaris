@@ -1,5 +1,4 @@
 import fs from 'node:fs'
-import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vite'
@@ -70,8 +69,6 @@ const appName = process.env.VITE_APP_NAME || process.env.APP_NAME || 'galaris'
 const appEnv = process.env.APP_ENV ?? process.env.VITE_APP_ENV ?? 'prod'
 const appLabel = 'Galaris'
 const backendUrl = `http://${appName}-back:8000`
-// A fresh production build renews every precached resource, even unchanged URLs.
-const precacheRevision = randomUUID()
 
 // https://vitejs.dev/config/
 export default defineConfig({
@@ -153,13 +150,9 @@ export default defineConfig({
             },
             injectManifest: {
                 injectionPoint: appEnv === 'dev' ? undefined : 'self.__WB_MANIFEST',
-                manifestTransforms: [async entries => ({
-                    manifest: appEnv === 'dev' ? [] : entries.map(entry => ({
-                        ...entry,
-                        revision: `${precacheRevision}-${entry.revision ?? ''}`,
-                    })),
-                    warnings: [],
-                })],
+                // Production keeps Workbox's content revisions (or hashed URLs).
+                // Never populate the precache in development, even with a static build.
+                manifestTransforms: appEnv === 'dev' ? [async () => ({ manifest: [], warnings: [] })] : [],
                 globPatterns: appEnv === 'dev' ? [] : ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}', '**/locale-*.json'],
                 globIgnores: ['**/swagger-ui-*'],
                 maximumFileSizeToCacheInBytes: 2 * 1024 * 1024,

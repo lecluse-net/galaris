@@ -35,7 +35,7 @@
           <q-card flat bordered class="users-grid-card" :class="{ 'cursor-pointer': canUpdate }" @click="openEditDialog(props.row)">
             <q-card-section class="q-pb-sm">
               <div class="row items-center no-wrap q-gutter-sm">
-                <q-avatar color="primary" text-color="white" icon="person" />
+                <UserAvatar :user-id="props.row.id" :name="props.row.display_name || props.row.email" :avatar-url="props.row.avatar_url" size="48px" />
                 <div class="col min-width-0">
                   <div class="text-subtitle2 ellipsis">{{ props.row.display_name || props.row.email }}</div>
                   <div class="text-caption text-grey-7 ellipsis">{{ props.row.email }}</div>
@@ -73,6 +73,15 @@
             </q-card-section>
           </q-card>
         </div>
+      </template>
+
+      <template #body-cell-display_name="props">
+        <q-td :props="props">
+          <div class="row items-center no-wrap q-gutter-sm">
+            <UserAvatar :user-id="props.row.id" :name="props.row.display_name || props.row.email" :avatar-url="props.row.avatar_url" size="32px" />
+            <span>{{ props.row.display_name || props.row.email }}</span>
+          </div>
+        </q-td>
       </template>
 
       <template v-slot:body-cell-is_active="props">
@@ -122,16 +131,18 @@
 
 <script setup lang="ts">
 import { showConfirmationDialog } from '@/core/util'
-import { ref, computed, onActivated, watch } from 'vue'
+import { ref, computed, onActivated, onDeactivated, onScopeDispose, watch } from 'vue'
 import { useQuasar, QTableColumn, type QTableProps } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { isAxiosError } from 'axios'
 import { isCancelledRequest } from '@/core/api'
-import { authorizeService, localizedAuthorizeLabel, privileges, usePrivilegeStore, type Role } from '@/core/authorize'
+import { localizedAuthorizeLabel, privileges, useAuthorizeCatalogueStore, usePrivilegeStore } from '@/core/authorize'
 import { authService, type User, type UserAdminSubmission, type UserListEntry } from '../services/authService'
 import UserAdminForm from './UserAdminForm.vue'
+import UserAvatar from './UserAvatar.vue'
 import UserMembershipLabels from './UserMembershipLabels.vue'
 import { userTeams } from '../userTeamAccess'
+import { observeUserAvatarChanges } from '@/userAvatarEvents'
 
 const $q = useQuasar()
 const { t, locale } = useI18n()
@@ -152,8 +163,10 @@ const search = ref<string | null>('')
 const roleFilter = ref<number | null>(null)
 const teamFilter = ref<number | null>(null)
 const statusFilter = ref<boolean | null>(null)
-const roles = ref<Role[]>([])
-const teams = ref<{ id: number; name: string }[]>([])
+const catalogue = useAuthorizeCatalogueStore()
+const roles = computed(() => catalogue.roleOptions ?? [])
+const teams = computed(() => canReadTeams.value ? userTeams?.catalogue() ?? [] : [])
+const teamById = computed(() => new Map(teams.value.map(team => [team.id, team])))
 const loadingOptions = ref(false)
 const roleOptions = computed(() => roles.value.map(role => ({ value: role.id, label: localizedAuthorizeLabel(role) })))
 const teamOptions = computed(() => teams.value.map(team => ({ value: team.id, label: team.name })))
@@ -175,7 +188,7 @@ const accessColumns = computed(() => [
     label: t('authorize.tabAssignments'),
     emptyLabel: t('userAdmin.noAssignments'),
     field: (user: UserListEntry) => user.assignments?.map(role => ({
-      id: role.id, label: localizedAuthorizeLabel(role),
+      id: role.id, label: localizedAuthorizeLabel(catalogue.rolesById.get(role.id) ?? role),
     })),
     visible: canReadAssignments.value,
   },
@@ -183,7 +196,7 @@ const accessColumns = computed(() => [
     name: 'teams',
     label: t('team.title'),
     emptyLabel: t('userAdmin.noTeams'),
-    field: (user: UserListEntry) => user.teams?.map(team => ({ id: team.id, label: team.name })),
+    field: (user: UserListEntry) => user.teams?.map(team => ({ id: team.id, label: teamById.value.get(team.id)?.name ?? team.name })),
     visible: canReadTeams.value,
   },
 ].filter(column => column.visible))
@@ -233,17 +246,15 @@ async function loadFilterOptions() {
   const version = ++optionsVersion
   loadingOptions.value = true
   const [roleResult, teamResult] = await Promise.allSettled([
-    canReadAssignments.value ? authorizeService.assignmentRoleOptions() : [],
-    canReadTeams.value && userTeams ? userTeams.list() : [],
+    canReadAssignments.value ? catalogue.loadRoleOptions() : undefined,
+    canReadTeams.value && userTeams ? userTeams.loadCatalogue() : undefined,
   ])
   if (version !== optionsVersion) return
   loadingOptions.value = false
   if (roleResult.status === 'fulfilled') {
-    roles.value = roleResult.value
     if (roleFilter.value !== null && !roles.value.some(role => role.id === roleFilter.value)) roleFilter.value = null
   }
   if (teamResult.status === 'fulfilled') {
-    teams.value = teamResult.value
     if (teamFilter.value !== null && !teams.value.some(team => team.id === teamFilter.value)) teamFilter.value = null
   }
   if ([roleResult, teamResult].some(result => result.status === 'rejected' && !isCancelledRequest(result.reason))) {
@@ -356,10 +367,16 @@ watch([search, roleFilter, teamFilter, statusFilter, canReadAssignments, canRead
   void fetchUsers()
 })
 
+let active = true
 onActivated(() => {
+  active = true
   void fetchUsers()
   void loadFilterOptions()
 })
+onDeactivated(() => { active = false })
+onScopeDispose(observeUserAvatarChanges(async () => {
+  if (active && users.value.length) await fetchUsers()
+}))
 watch([canReadAssignments, canReadTeams], loadFilterOptions)
 </script>
 

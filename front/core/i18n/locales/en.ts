@@ -19,6 +19,8 @@ export default {
     confirm: 'Confirm',
     retry: 'Retry',
     refresh: 'Refresh',
+    catalogueStale: 'Could not refresh the list. Last available data is shown.',
+    catalogueAccessDenied: 'You no longer have access to this list.',
     search: 'Search',
     loading: 'Loading…',
     treePage: '{first}–{last}',

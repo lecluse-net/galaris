@@ -23,15 +23,16 @@
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { AgentSelect, getAgentSelection, useAgentSelectionStore, type AgentSelectionOption } from '@/app/agent'
+import { AgentSelect, useAgentChoices, useAgentStore } from '@/app/agent'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import FileIndexPanel from './FileIndexPanel.vue'
 
 const { t } = useI18n()
 const route = useRoute()
-const agents = ref<AgentSelectionOption[]>([])
+const choices = useAgentChoices()
+const agents = computed(() => choices.agents)
 const loading = ref(false), error = ref(false)
-const agentSelectionStore = useAgentSelectionStore()
+const agentSelectionStore = useAgentStore()
 const privilegeStore = usePrivilegeStore()
 const selectedAgentId = defineModel<number | null>({ required: true })
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.FILE_INDEX_RUN))
@@ -45,9 +46,9 @@ let disposed = false
 async function loadAgents(): Promise<void> {
   loading.value = true; error.value = false
   try {
-    const result = await getAgentSelection('management')
+    await choices.fetchAgents()
     if (disposed) return
-    agents.value = result
+
     if (agents.value.some(agent => agent.id === selectedAgentId.value)) return
     const query = route.query.agent_id ?? route.query.agent
     const raw = Array.isArray(query) ? query[0] : query

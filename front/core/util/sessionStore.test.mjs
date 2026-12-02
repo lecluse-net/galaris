@@ -52,6 +52,48 @@ test('scope changes clear snapshots immediately while renewal and disposed store
   assert.equal(store.rows.length, 1)
 })
 
+test('catalogues distinguish empty success, a stale snapshot and a denied projection', async () => {
+  const { loadStoreCatalogue, storeCatalogueReadState, hasStoreCatalogueRead } = sessionStoreScope()
+  const store = { rows: [] }
+  const status = storeCatalogueReadState(store, 'options')
+  let reads = 0
+  const load = (result, force = false) => loadStoreCatalogue(store, 'options', async () => {
+    reads++
+    if (result instanceof Error) throw result
+    store.rows = result
+  }, force, () => { store.rows = [] })
+
+  const first = load([])
+  assert.equal(status.pending, true)
+  await first
+  await load(['would be a duplicate'])
+  assert.equal(reads, 1)
+  assert.equal(status.hasSnapshot, true)
+  assert.deepEqual(store.rows, [])
+
+  await load(['Authorized option'], true)
+  const unavailable = new Error('Temporary outage')
+  await assert.rejects(load(unavailable, true), unavailable)
+  assert.equal(status.error, unavailable)
+  assert.equal(status.hasSnapshot, true)
+  assert.equal(hasStoreCatalogueRead(store, 'options'), true)
+  assert.deepEqual(store.rows, ['Authorized option'])
+
+  const forbidden = Object.assign(new Error('Denied'), { isAxiosError: true, response: { status: 403 } })
+  await assert.rejects(load(forbidden), forbidden)
+  assert.equal(status.accessDenied, true)
+  assert.equal(status.hasSnapshot, false)
+  assert.deepEqual(store.rows, [])
+  await assert.rejects(load(unavailable), unavailable)
+  assert.equal(status.accessDenied, true, 'an outage must not undo the last known access denial')
+
+  await load([])
+  assert.equal(status.hasSnapshot, true)
+  assert.equal(status.accessDenied, false)
+  assert.equal(status.error, null)
+  assert.equal(status.pending, false)
+})
+
 test('an obsolete request cannot clear a new session loading flag or publish its error', async () => {
   const window = new EventTarget(), old = deferred(), current = deferred()
   let session = 'first'

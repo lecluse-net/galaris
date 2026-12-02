@@ -20,6 +20,10 @@ async function setup(t, service, canCall = false, listeners = new Map()) {
     axios: { isAxiosError: error => error?.isAxiosError === true },
     '@/core/authorize': { usePrivilegeStore: () => ({ hasPrivilege: () => canCall }) },
     '@/core/api': { AUTH_TOKEN_CHANGED_EVENT: 'auth', getStoredAccessToken: () => 'test' },
+    '@/userAvatarEvents': { observeUserAvatarChanges(refresh) {
+      listeners.set('user_avatar.changed', () => refresh(() => true))
+      return () => listeners.delete('user_avatar.changed')
+    } },
     '@/core/websocket': { BaseRoom: class {}, websocket: {
       createWebsocket() {},
       onEvent(subject, action, callback) { listeners.set(`${subject}.${action}`, callback) },
@@ -59,6 +63,31 @@ test('a burst renders one cumulative response without losing Unicode and discard
   t.mock.timers.tick(50)
   assert.equal(renders, 1)
   assert.equal(store.liveRound.ai_result.result, 'Été🙂漢字'.repeat(1000))
+})
+
+test('a remote photo patch preserves all loaded messages and the live round', async t => {
+  const listeners = new Map(), reads = []
+  const before = { galaris_user_id: 7, avatar_url: '/old-photo' }
+  const saved = { ...before, avatar_url: '/new-photo' }
+  const store = await setup(t, {
+    messages: async (...args) => { reads.push(args); return { items: [{ id: 'newest', sender: saved }] } },
+  }, false, listeners)
+  store.selectedRoom = { id: 'room', source: null }
+  store.messages = [
+    { id: 'oldest', text: 'Do not replace an older message', sender: before },
+    { id: 'newest', text: 'Do not replace message content or activity', sender: before },
+    { id: 'external', sender: { galaris_user_id: null, avatar_url: '/external' } },
+  ]
+  const live = store.liveRound
+  await listeners.get('user_avatar.changed')()
+  assert.equal(reads.length, 1)
+  assert.deepEqual(store.messages.map(row => [row.id, row.sender.avatar_url]), [
+    ['oldest', '/new-photo'], ['newest', '/new-photo'], ['external', '/external'],
+  ])
+  assert.equal(store.messages[0].text, 'Do not replace an older message')
+  assert.equal(store.liveRound, live)
+  store.disconnect()
+  assert.equal(listeners.has('user_avatar.changed'), false)
 })
 
 const delta = (sequence, content, overrides = {}) => ({

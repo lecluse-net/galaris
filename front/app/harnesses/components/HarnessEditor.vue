@@ -247,6 +247,7 @@ import {
   type HarnessCatalogEntry,
   type HarnessCatalogUpdate,
 } from '../services/harnessService'
+import { useHarnessCatalogueStore } from '../stores/harnessCatalogueStore'
 
 const props = defineProps<{ harnessId?: string; embedded?: boolean; footerTarget?: HTMLElement | null }>()
 const formId = useId()
@@ -259,6 +260,7 @@ const route = useRoute()
 const router = useRouter()
 const $q = useQuasar()
 const { t } = useI18n()
+const catalogue = useHarnessCatalogueStore()
 const privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.HARNESS_CONFIG_EDIT)
   && (isNew.value || bridgeProviderCode.value !== null || privilegeStore.hasPrivilege(privileges.AGENT_MANAGE_ALL)))
@@ -354,7 +356,8 @@ async function load(): Promise<void> {
   loading.value = true
   try {
     if (provider) {
-      const bridge = (await harnessService.catalog()).data.find(
+      await catalogue.loadEntries()
+      const bridge = catalogue.entries.find(
         item => item.provider_code === provider,
       )
       if (revision !== loadRevision) return
@@ -428,7 +431,7 @@ async function persistEnabled(enabled: boolean): Promise<void> {
   const revision = loadRevision
   activationBusy.value = true
   try {
-    const operation = harnessService.updateCatalogEntry(persistedHarnessId.value, payload).then(result => result.data)
+    const operation = catalogue.update(persistedHarnessId.value, payload)
     emit('mutation', operation)
     const updated = await operation
     if (revision !== loadRevision) return
@@ -483,10 +486,10 @@ async function save(): Promise<void> {
       settings: form.settings,
     }
     if (isNew.value) {
-      const operation = harnessService.createCatalogEntry({
+      const operation = catalogue.create({
         provider_code: 'openai_messages',
         ...payload,
-      }).then(result => result.data)
+      })
       emit('mutation', operation)
       const created = await operation
       if (revision !== loadRevision) return
@@ -494,7 +497,7 @@ async function save(): Promise<void> {
       $q.notify({ type: 'positive', message: t('harnesses.catalog.added') })
       if (!props.embedded) await router.replace(`/harnesses/${created.id}`)
     } else {
-      const operation = harnessService.updateCatalogEntry(persistedHarnessId.value, payload).then(result => result.data)
+      const operation = catalogue.update(persistedHarnessId.value, payload)
       emit('mutation', operation)
       const updated = await operation
       if (revision !== loadRevision) return
@@ -520,7 +523,7 @@ async function remove(): Promise<void> {
   const id = persistedHarnessId.value
   deleting.value = true
   try {
-    const operation = harnessService.deleteCatalogEntry(id).then(() => id)
+    const operation = catalogue.remove(id).then(() => id)
     emit('mutation', operation)
     await operation
     if (revision !== loadRevision) return

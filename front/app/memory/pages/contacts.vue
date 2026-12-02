@@ -312,7 +312,7 @@ import { useQuasar, type QTableProps } from 'quasar'
 import { apiErrorDetail } from '@/core/api'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { PageHeader } from '@/core/util'
-import { AgentSelect, getAgentSelection, useAgentSelectionStore, type AgentSelectionOption } from '@/app/agent'
+import { AgentSelect, useAgentChoices, useAgentStore } from '@/app/agent'
 import { contactService } from '../services/contactService'
 import ContactEditDialog from '../components/ContactEditDialog.vue'
 import ContactResourceDialog from '../components/ContactResourceDialog.vue'
@@ -327,9 +327,10 @@ function closeReferencedContact(): void {
   void router.replace({ path: route.path, query: { ...route.query, contact_id: undefined } })
 }
 const $q = useQuasar()
-const agents = ref<AgentSelectionOption[]>([])
+const choices = useAgentChoices()
+const agents = computed(() => choices.agents)
 const agentsLoading = ref(false)
-const agentSelectionStore = useAgentSelectionStore()
+const agentSelectionStore = useAgentStore()
 const privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.CONTACT_EDIT))
 const canRead = computed(() => privilegeStore.hasAnyPrivilege([privileges.CONTACT_ACCESS, privileges.CONTACT_EDIT]))
@@ -556,7 +557,7 @@ onBeforeUnmount(() => { loadGeneration++ })
 onMounted(async () => {
   agentsLoading.value = true
   try {
-    agents.value = await getAgentSelection('management')
+    await choices.fetchAgents()
     selectedAgentId.value = agentSelectionStore.defaultAgentId(agents.value)
   } catch (reason) { error.value = reason }
   finally { agentsLoading.value = false }

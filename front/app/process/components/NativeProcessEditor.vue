@@ -41,7 +41,7 @@
             <ResourceSharingPanel v-if="definition && !sharingPending" :lock-version="definition.lock_version" :item-id="String(definition.id)" :editable="canWrite" :reader="readSharing" :writer="writeSharing">
               <template #avatar="{ recipient, size }">
                 <AgentAvatar v-if="recipient.kind === 'agent'" :agent-id="recipient.id" :name="recipient.label" :has-avatar="recipient.has_avatar" :size="size" />
-                <PersonAvatar v-else :name="recipient.label" :avatar-url="recipient.avatar_url" :size="size" />
+                <PersonAvatar v-else :name="recipient.label" :user-id="recipient.kind === 'user' ? recipient.id : null" :avatar-url="recipient.avatar_url" :size="size" />
               </template>
             </ResourceSharingPanel>
             <template v-else>

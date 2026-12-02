@@ -34,7 +34,7 @@
                     color="solaire-orange"
                     :label="t('promptEditor.keepCustom')"
                     :loading="savingAction === 'keep_custom'"
-                    :disable="!canEdit || saving"
+                    :disable="!canEdit || saving || conflicted"
                     @click="keepCustom"
                 />
                 <q-btn
@@ -42,13 +42,14 @@
                     no-caps
                     color="primary"
                     :label="t('promptEditor.useNewDefault')"
-                    :disable="!canEdit || saving"
+                    :disable="!canEdit || saving || conflicted"
                     @click="openUseDefaultDialog"
                 />
             </template>
         </q-banner>
 
         <q-card-section class="q-pt-none">
+            <SettingDraftConflict v-if="conflicted && canEdit" :saving="saving" @discard="discard" @save="save(true)" />
             <CodeEditor
                 v-model="draft"
                 language="markdown"
@@ -65,8 +66,8 @@
                     no-caps
                     :label="t('promptEditor.save')"
                     :loading="savingAction === 'save'"
-                    :disable="!canEdit || saving || !dirty"
-                    @click="save"
+                    :disable="!canEdit || saving || !dirty || conflicted"
+                    @click="save()"
                 />
                 <q-btn
                     outline
@@ -74,7 +75,7 @@
                     icon="restore"
                     no-caps
                     :label="t('promptEditor.restoreDefault')"
-                    :disable="!canEdit || saving || !metadata?.customized"
+                    :disable="!canEdit || saving || conflicted || !metadata?.customized"
                     @click="openUseDefaultDialog"
                 />
                 <q-btn outline
@@ -125,7 +126,7 @@
 
 <script setup lang="ts">
 import { DialogHeader } from '@/core/util'
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
 import { usePrivilegeStore } from '@/core/authorize'
@@ -134,6 +135,8 @@ import { CodeEditor } from '@/core/util'
 import type { PromptAction } from '../services/paramsService'
 import type { SettingField } from '../settingsTypes'
 import { useParamsStore } from '../stores/paramsStore'
+import { useSettingDraft } from '../useSettingDraft'
+import SettingDraftConflict from './SettingDraftConflict.vue'
 
 type DiffKind = 'same' | 'added' | 'removed'
 interface DiffLine { kind: DiffKind; text: string }
@@ -145,7 +148,6 @@ const { t } = useI18n()
 const $q = useQuasar()
 const paramsStore = useParamsStore()
 const privilegeStore = usePrivilegeStore()
-const draft = ref('')
 const showDiff = ref(false)
 const useDefaultDialog = ref(false)
 const savingAction = ref<SavingAction>(null)
@@ -155,7 +157,9 @@ const metadata = computed(() => param.value?.prompt ?? null)
 const currentValue = computed(() => param.value?.value ?? metadata.value?.default_value ?? '')
 const canEdit = computed(() => privilegeStore.hasPrivilege(parameterEditPrivilege(field.name)))
 const saving = computed(() => savingAction.value !== null)
-const dirty = computed(() => draft.value !== currentValue.value)
+const { value: draft, dirty, conflicted, discard, beginSave } = useSettingDraft(
+    () => currentValue.value, () => field.name, () => canEdit.value,
+)
 const status = computed(() => {
     if (metadata.value?.default_changed) {
         return { color: 'warning', textColor: 'dark', icon: 'upgrade', label: t('promptEditor.statusUpdate') }
@@ -166,10 +170,6 @@ const status = computed(() => {
     return { color: 'positive', textColor: 'white', icon: 'sync', label: t('promptEditor.statusDefault') }
 })
 const diffLines = computed(() => buildLineDiff(metadata.value?.default_value ?? '', draft.value))
-
-watch(currentValue, value => {
-    draft.value = value
-}, { immediate: true })
 
 function buildLineDiff(defaultValue: string, editedValue: string): DiffLine[] {
     const before = defaultValue.split('\n')
@@ -218,25 +218,25 @@ function notify(ok: boolean): void {
     })
 }
 
-async function persist(value: string | null, action: PersistAction): Promise<boolean> {
-    if (!canEdit.value || saving.value) return false
+async function persist(value: string | null, action: PersistAction, acceptConflict = false): Promise<boolean> {
+    if (!canEdit.value || saving.value || (conflicted.value && !acceptConflict)) return false
+    const finish = beginSave(acceptConflict)
     savingAction.value = action
     try {
         await paramsStore.updateParam(field.name, value, false, action === 'save' ? undefined : action)
-        draft.value = paramsStore.getParamByName(field.name)?.value ?? ''
-        notify(true)
-        return true
+        const current = finish(true)
+        if (current) notify(true)
+        return current
     } catch {
-        draft.value = currentValue.value
-        notify(false)
+        if (finish(false)) notify(false)
         return false
     } finally {
         savingAction.value = null
     }
 }
 
-function save(): void {
-    void persist(draft.value, 'save')
+function save(acceptConflict = false): void {
+    void persist(draft.value, 'save', acceptConflict)
 }
 
 function keepCustom(): void {

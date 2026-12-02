@@ -29,7 +29,7 @@
     </q-tab-panel>
     <q-tab-panel v-if="synchronizable && feed" name="sync">
       <div class="column q-gutter-y-md">
-        <CalendarSyncMonitor v-if="panel === 'sync'" ref="syncMonitor" :key="feed.id" :calendar-id="feed.id" :show-trigger="false" @changed="emit('changed'); load()">
+        <CalendarSyncMonitor v-if="panel === 'sync'" ref="syncMonitor" :key="feed.id" :calendar-id="feed.id" :show-trigger="false" @changed="emit('changed', true); load()">
           <template #entry="{ first }"><template v-if="first">
           <q-linear-progress v-if="loading" indeterminate color="primary" />
           <q-banner v-if="readError" role="alert">{{ readError }}<template #action><q-btn outline color="primary" :label="t('agenda.retry')" @click="load" /></template></q-banner>
@@ -49,7 +49,7 @@
     </q-card-actions>
     </q-form>
   </q-card></q-dialog>
-  <ResourceDetailDialog v-if="connectionId !== null && canConfigureConnections" :target="{ kind: 'connection', id: String(connectionId), title: '' }" @close="connectionId = null" @changed="emit('changed'); load()" />
+  <ResourceDetailDialog v-if="connectionId !== null && canConfigureConnections" :target="{ kind: 'connection', id: String(connectionId), title: '' }" @close="connectionId = null" @changed="emit('changed', false); load()" />
   <CalendarConfirmDialog v-if="deleteDialog && feed" :title="t('agenda.deleteCalendar')" :message="t('agenda.deleteCalendarConfirm', { title: calendarLabel(feed, t) })" :confirm="t('agenda.deleteCalendar')" negative :busy="deleting" :error="deleteError" @close="deleteDialog = false" @confirm="deleteCalendar" />
   <CalendarConfirmDialog v-if="resolution" :title="t('agenda.conflicts')" :message="t('agenda.resolveConfirm', { choice: t(resolution.choice === 'local' ? 'agenda.localVersion' : 'agenda.remoteVersion') })" :confirm="t(resolution.choice === 'local' ? 'agenda.keepLocal' : 'agenda.keepRemote')" :busy="resolving" :error="resolveError" @close="resolution = null; resolveError = ''" @confirm="resolve" />
 </template>
@@ -61,14 +61,16 @@ import { apiErrorDetail } from '@/core/api'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { ResourceDetailDialog, solaireCss, type SolaireColor } from '@/core/util'
 import { calendarService, type CalendarFeed, type CalendarConflict } from '../services/calendarService'
+import { useCalendarCatalogueStore } from '../stores/calendarCatalogueStore'
 import { calendarLabel, calendarSourceLabel } from '../presentation'
 import CalendarColorSelect from './CalendarColorSelect.vue'
 import CalendarConfirmDialog from './CalendarConfirmDialog.vue'
 import CalendarSyncMonitor from './CalendarSyncMonitor.vue'
 const props = defineProps<{ feeds: CalendarFeed[]; initialId?: number; canEdit: boolean; colors?: Record<number, SolaireColor> }>()
-const emit = defineEmits<{ close: []; changed: []; color: [id: number, color: SolaireColor] }>()
+const emit = defineEmits<{ close: []; changed: [refreshFeeds: boolean]; color: [id: number, color: SolaireColor] }>()
 const { t } = useI18n(), $q = useQuasar()
 const privilegeStore = usePrivilegeStore()
+const catalogue = useCalendarCatalogueStore()
 const canConfigureConnections = computed(() => privilegeStore.hasAnyPrivilege([privileges.CONNECTION_ACCESS, privileges.CONNECTION_EDIT]))
 const connectionId = ref<number | null>(null)
 const selected = computed(() => props.initialId), feed = computed(() => props.feeds.find(row => row.id === selected.value))
@@ -107,8 +109,8 @@ async function save(): Promise<void> {
   const savingPanel = panel.value
   try {
     if (feed.value && props.canEdit) {
-      await calendarService.updateFeed(id, { ...(label.value.trim() !== calendarLabel(feed.value, t) ? { label: label.value.trim() } : {}), actions_enabled: actionsEnabled.value, ...(!feed.value.is_default ? { active: active.value } : {}) })
-      if (alive) emit('changed')
+      await catalogue.updateFeed(feed.value, { ...(label.value.trim() !== calendarLabel(feed.value, t) ? { label: label.value.trim() } : {}), actions_enabled: actionsEnabled.value, ...(!feed.value.is_default ? { active: active.value } : {}) })
+      if (alive) emit('changed', false)
     }
     if (alive) {
       if (props.colors && savingPanel === 'settings') emit('color', id, chosenColor)
@@ -122,7 +124,7 @@ async function resolve(): Promise<void> {
   const target = resolution.value, id = selected.value
   if (!id || !target || resolving.value || !props.canEdit) return
   resolving.value = true; resolveError.value = ''
-  try { await calendarService.resolve(id, target.conflict.event_id, target.conflict.revision, target.choice); if (alive) { resolution.value = null; $q.notify({ type: 'positive', message: t('agenda.resolved') }); await load(); emit('changed') } }
+  try { await calendarService.resolve(id, target.conflict.event_id, target.conflict.revision, target.choice); if (alive) { resolution.value = null; $q.notify({ type: 'positive', message: t('agenda.resolved') }); await load(); emit('changed', true) } }
   catch (caught) { if (alive) resolveError.value = apiErrorDetail(caught) ?? t('agenda.error') }
   finally { if (alive) resolving.value = false }
 }
@@ -130,7 +132,7 @@ async function deleteCalendar(): Promise<void> {
   const current = feed.value
   if (!current || deleting.value || current.is_default || current.source_kind !== 'internal' || !props.canEdit) return
   deleting.value = true; deleteError.value = ''
-  try { await calendarService.deleteFeed(current.id); if (alive) { emit('changed'); emit('close') } }
+  try { await catalogue.deleteFeed(current); if (alive) { emit('changed', false); emit('close') } }
   catch (caught) { if (alive) deleteError.value = apiErrorDetail(caught) ?? t('agenda.error') }
   finally { if (alive) deleting.value = false }
 }

@@ -153,7 +153,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import { useI18n } from 'vue-i18n'
 import { useQuasar, type QTreeNode } from 'quasar'
 import { FolderIcon, ResourceAttachments, ResourceDetailDialog, FullscreenPreview, AudioResourcePlayer, browserResourceKind, richLinkTarget, saveBlobAsResource, type ResourceDetailTarget, type AttachmentSource, type ResourceAttachment } from '@/core/util'
-import { fileBrowserService, type FileEntry, type FileScheme } from '../services/fileBrowserService'
+import { fileBrowserService, type FileEntry } from '../services/fileBrowserService'
+import { useFileSchemeStore } from '../stores/fileSchemeStore'
 import { createDirectoryState, loadFilePages, useFileDirectories } from '../browserState'
 import { parentDirectory, resourceTarget, resourceLabel, collectionLabel, compareFileEntries, isMailMessage, isSkillPackage } from '../presentation'
 import FileTile from './FileTile.vue'
@@ -189,7 +190,8 @@ async function openRepository(entry: FileEntry): Promise<void> {
   const workspace = await fileBrowserService.repository(agentId, entry.uri)
   if (active && currentUri.value === location && previewKey.value === version && repositoryOpening === request) target.value = { kind: 'code', id: workspace.id, title: workspace.label, agentId }
 }
-const schemes = ref<FileScheme[]>([])
+const schemeStore = useFileSchemeStore()
+const schemes = computed(() => schemeStore.byAgent[agentId] ?? [])
 const { directory, findDirectory, load, cancel, invalidate } = useFileDirectories(agentId, selection,
   uri => schemes.value.find(({ scheme }) => uri.startsWith(`${scheme}://`))?.recommended_listing_limit ?? undefined)
 const schemesLoading = ref(false), schemesError = ref(false)
@@ -304,7 +306,7 @@ async function loadSchemes(): Promise<void> {
   schemesRequest?.abort()
   const request = new AbortController(); schemesRequest = request
   schemesLoading.value = true; schemesError.value = false
-  try { const result = await fileBrowserService.schemes(agentId, request.signal); if (!request.signal.aborted) schemes.value = result }
+  try { await schemeStore.load(agentId) }
   catch { if (!request.signal.aborted) schemesError.value = true }
   finally { if (!request.signal.aborted) schemesLoading.value = false }
 }

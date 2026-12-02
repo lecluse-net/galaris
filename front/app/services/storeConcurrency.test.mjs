@@ -1,6 +1,7 @@
 import * as vue from 'vue'
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import * as pinia from 'pinia'
 import { deferred, loadTypescript } from '../../test-support/load-typescript.mjs'
 import { sessionStoreScope } from '../../test-support/session-store.mjs'
@@ -24,7 +25,9 @@ test('a late catalogue cannot undo a service mutation and the next read recovers
     reads.at(-1).resolve({ data: [{ id: 1, label: 'Obsolete service' }] }); await pending
     assert.deepEqual(store.services.map(value => ({ ...value })), expected)
   }
-  const retry = store.fetchServices(); reads.at(-1).resolve({ data: [] }); await retry
+  const retry = store.fetchServices()
+  await setImmediate()
+  reads.at(-1).resolve({ data: [] }); await retry
   assert.deepEqual(store.services, []); assert.equal(store.loading, false)
   store.$dispose()
 })

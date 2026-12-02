@@ -5,16 +5,17 @@
             :description="t(currentSection.descriptionKey)"
         />
 
-        <q-banner v-if="parameterRequests.fetchParams?.error" role="alert" class="q-mb-md">
-            {{ apiErrorDetail(parameterRequests.fetchParams.error) ?? t('common.anError') }}
-            <template #action><q-btn outline color="primary" :label="t('common.retry')" :loading="Boolean(parameterRequests.fetchParams?.pending)" @click="retryParameters" /></template>
+        <q-banner v-if="paramsRead.error" role="alert" class="q-mb-md">
+            {{ paramsRead.accessDenied ? t('common.catalogueAccessDenied') : paramsRead.hasSnapshot
+                ? t('common.catalogueStale') : apiErrorDetail(paramsRead.error) ?? t('common.anError') }}
+            <template #action><q-btn color="primary" :label="t('common.retry')" :loading="paramsRead.pending" @click="retryParameters" /></template>
         </q-banner>
 
-        <div v-if="paramsStore.loading && !paramsStore.params.length" class="row justify-center q-pa-lg">
+        <div v-if="paramsRead.pending && !paramsRead.hasSnapshot" class="row justify-center q-pa-lg">
             <q-spinner color="primary" size="3em" />
         </div>
 
-        <div v-else-if="!parameterRequests.fetchParams?.error || paramsStore.params.length" class="params-form" :class="{ 'params-form--harnesses': section === 'harnesses' }">
+        <div v-else-if="!paramsRead.error || paramsRead.hasSnapshot" class="params-form" :class="{ 'params-form--harnesses': section === 'harnesses' }">
             <template v-if="section === 'system'">
                 <SettingsBlock :title="t('systemSettings.general')" icon="settings">
                     <SettingsFields :fields="systemFields" />
@@ -131,14 +132,17 @@
                             />
                         </q-banner>
                         <q-input
-                            v-model="paramValues['janus.aliases']"
+                            v-model="janusAliases"
                             outlined
                             dense
                             clearable
                             :label="paramLabel('janus.aliases')"
                             :readonly="!canEdit"
-                            @blur="onParamBlur('janus.aliases')"
+                            :loading="savingJanus"
+                            @blur="saveJanus()"
                         />
+                        <SettingDraftConflict v-if="janusConflict && canEdit" :saving="savingJanus"
+                            @discard="discardJanus" @save="saveJanus(true)" />
                         <div class="text-caption text-grey-7 q-mt-xs">{{ paramDescription('janus.aliases') }}</div>
                     </q-tab-panel>
 
@@ -182,7 +186,7 @@ import { computed, ref, watch } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { PageHeader, defineAsyncView } from '@/core/util'
-import { storeRequests } from '@/core/util/facade'
+import { storeCatalogueReadState } from '@/core/util/facade'
 import { apiErrorDetail } from '@/core/api'
 import { harnessBridgeSettings, harnessOverviewSettings, processBridgeSettings } from '../bridgeSettings'
 import {
@@ -205,6 +209,8 @@ import PlatformSmtpSettings from './PlatformSmtpSettings.vue'
 import PreferencesMenuGrid from './PreferencesMenuGrid.vue'
 import SettingsFields from './SettingsFields.vue'
 import SettingsBlock from './SettingsBlock.vue'
+import SettingDraftConflict from './SettingDraftConflict.vue'
+import { useSettingDraft } from '../useSettingDraft'
 import type { SettingField } from '../settingsTypes'
 import { usePrivilegeStore } from '@/core/authorize'
 import { harnessSettingsPath, preferenceSections, type PreferenceSectionKey } from '../presentation'
@@ -220,16 +226,19 @@ const { section } = defineProps<{ section: PreferenceSectionKey }>()
 const { t } = useI18n()
 const $q = useQuasar()
 const paramsStore = useParamsStore()
-const parameterRequests = storeRequests(paramsStore)
+const paramsRead = storeCatalogueReadState(paramsStore, 'params')
 const privilegeStore = usePrivilegeStore()
 const instructionFields = computed(() => [...executorInstructionFields, ...goalFields]
     .filter(field => privilegeStore.hasAnyPrivilege(parameterReadPrivileges(field.name))))
 const canViewAudioPrompts = computed(() => privilegeStore.hasAnyPrivilege(parameterReadPrivileges(audioMeetingSummaryFields[0]!.name)))
 const canViewSection = computed(() => privilegeStore.hasAnyPrivilege(sectionPrivileges(section)))
-const canEdit = computed(() => privilegeStore.hasPrivilege(sectionPrivileges(section)[1] ?? ''))
+const canEdit = computed(() => !paramsRead.accessDenied && privilegeStore.hasPrivilege(sectionPrivileges(section)[1] ?? ''))
 const currentSection = computed(() => preferenceSections.find(item => item.key === section) ?? preferenceSections[0])
-const paramValues = ref<Record<string, string | null>>({})
-const originalValues = ref<Record<string, string | null>>({})
+const janusAliasesName = 'janus.aliases'
+const savingJanus = ref(false)
+const { value: janusAliases, dirty: janusDirty, conflicted: janusConflict, discard: discardJanus, beginSave: beginJanusSave } = useSettingDraft(
+    () => paramsStore.getParamValue(janusAliasesName), () => section, () => section === 'janus' && canEdit.value,
+)
 const janusApiUrl = `${window.location.origin}/api/janus/openai`
 const retentionFields = processAdvancedFields.filter(field => field.name.startsWith('PROCESS_RETENTION_'))
 const processTuningGroups = [
@@ -263,26 +272,18 @@ function paramDescription(name: string): string {
     return t(`params.def.${paramI18nKey(name)}.description`)
 }
 
-function syncParamValues(): void {
-    const values: Record<string, string | null> = {}
-    for (const param of paramsStore.params) {
-        if (!param.secret) values[param.name] = param.value
-    }
-    paramValues.value = { ...values }
-    originalValues.value = { ...values }
-}
-
-async function onParamBlur(name: string): Promise<void> {
-    if (!canEdit.value) return
-    const value = paramValues.value[name] ?? null
-    if (value === originalValues.value[name]) return
+async function saveJanus(acceptConflict = false): Promise<void> {
+    if (!canEdit.value || !janusDirty.value || savingJanus.value || (janusConflict.value && !acceptConflict)) return
+    const finish = beginJanusSave(acceptConflict)
+    const name = paramLabel(janusAliasesName)
+    savingJanus.value = true
     try {
-        await paramsStore.updateParam(name, value)
-        originalValues.value[name] = value
-        $q.notify({ type: 'positive', message: t('params.updated', { name: paramLabel(name) }), timeout: 1600 })
+        await paramsStore.updateParam(janusAliasesName, janusAliases.value)
+        if (finish(true)) $q.notify({ type: 'positive', message: t('params.updated', { name }), timeout: 1600 })
     } catch {
-        paramValues.value[name] = originalValues.value[name] ?? null
-        $q.notify({ type: 'negative', message: t('params.updateError', { name: paramLabel(name) }) })
+        if (finish(false)) $q.notify({ type: 'negative', message: t('params.updateError', { name }) })
+    } finally {
+        savingJanus.value = false
     }
 }
 
@@ -293,7 +294,6 @@ async function copyJanusApiUrl(): Promise<void> {
 
 async function retryParameters(): Promise<void> {
     await paramsStore.fetchParams(true)
-    if (!parameterRequests.fetchParams?.error) syncParamValues()
 }
 
 watch([() => section, canViewSection], async ([, allowed]) => {
@@ -302,7 +302,6 @@ watch([() => section, canViewSection], async ([, allowed]) => {
         ...(section === 'instructions' || privilegeStore.hasAnyPrivilege(sectionPrivileges(section).slice(0, 2)) ? [paramsStore.fetchParams()] : []),
         ...(section === 'harnesses' ? harnessBridgeSettings.map(contribution => contribution.refreshAvailability?.()) : []),
     ])
-    syncParamValues()
 }, { immediate: true })
 </script>
 

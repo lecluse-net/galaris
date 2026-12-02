@@ -35,7 +35,7 @@
             :label="t(field.labelKey)"
             :loading="saving"
             :disable="!canEdit"
-            @update:model-value="saveValue"
+            @update:model-value="saveValue()"
         />
 
         <CodeEditor
@@ -46,7 +46,7 @@
             :visible-lines="field.visibleLines ?? 12"
             :readonly="!canEdit"
             @update:model-value="value => localValue = value"
-            @focusout="saveValue"
+            @focusout="saveValue()"
         />
 
         <div v-else-if="field.input === 'percentage-slider'" class="percentage-slider q-px-sm">
@@ -94,7 +94,7 @@
             :loading="saving"
             :readonly="!canEdit"
             :placeholder="param?.secret && param.configured ? t('configuration.secretUnchanged') : undefined"
-            @blur="saveValue"
+            @blur="saveValue()"
             @keyup.enter="field.input !== 'textarea' && saveValue()"
         >
             <template v-if="param?.secret" #append>
@@ -114,6 +114,7 @@
             </template>
         </q-input>
 
+        <SettingDraftConflict v-if="conflicted && canEdit" :saving="saving" @discard="discard" @save="saveValue(true)" />
         <div v-if="field.descriptionKey && field.input !== 'prompt'" class="text-caption text-grey-7 q-mt-xs">
             {{ t(field.descriptionKey) }}
         </div>
@@ -122,7 +123,7 @@
 
 <script setup lang="ts">
 import { showConfirmationDialog, sizeInMegabytes, sizeFromMegabytes } from '@/core/util'
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
 import type { QInputProps } from 'quasar'
@@ -132,6 +133,8 @@ import { useParamsStore } from '../stores/paramsStore'
 import { usePrivilegeStore } from '@/core/authorize'
 import { parameterEditPrivilege } from '../access'
 import PromptSettingEditor from './PromptSettingEditor.vue'
+import SettingDraftConflict from './SettingDraftConflict.vue'
+import { useSettingDraft } from '../useSettingDraft'
 
 const props = defineProps<{ field: SettingField }>()
 const { t } = useI18n()
@@ -139,10 +142,14 @@ const $q = useQuasar()
 const paramsStore = useParamsStore()
 const privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(parameterEditPrivilege(props.field.name)))
-const localValue = ref<string | null>('')
 const saving = ref(false)
 
 const param = computed(() => paramsStore.getParamByName(props.field.name))
+const { value: localValue, conflicted, discard, beginSave } = useSettingDraft<string | null>(
+    () => displayValue(param.value?.secret ? '' : (param.value?.value ?? '')),
+    () => props.field.name, () => canEdit.value,
+    () => param.value?.secret ? Boolean(param.value.configured) : param.value?.value,
+)
 const inputType = computed<QInputProps['type']>(() => {
     if (props.field.input === 'secret') return 'password'
     if (props.field.input === 'integer' || props.field.input === 'number') return 'number'
@@ -159,10 +166,6 @@ const percentageValue = computed(() => {
     if (!Number.isFinite(value)) return fallback
     return Math.max(fallback, Math.min(props.field.max ?? 100, Math.round(value * 100)))
 })
-
-watch(param, current => {
-    localValue.value = displayValue(current?.secret ? '' : (current?.value ?? ''))
-}, { immediate: true, deep: true })
 
 function displayBound(value: number | undefined): number | undefined {
     return value === undefined || !props.field.sizeUnit ? value : sizeInMegabytes(value, props.field.sizeUnit)
@@ -188,18 +191,17 @@ function notify(ok: boolean): void {
     })
 }
 
-async function persist(value: string | null, clearSecret = false): Promise<void> {
-    if (!canEdit.value || saving.value) return
+async function persist(value: string | null, clearSecret = false, acceptConflict = false): Promise<void> {
+    if (!canEdit.value || saving.value || (conflicted.value && !acceptConflict)) return
     if (param.value?.secret && !clearSecret && !value) return
     if (!param.value?.secret && value === (param.value?.value ?? '')) return
+    const finish = beginSave(acceptConflict)
     saving.value = true
     try {
         await paramsStore.updateParam(props.field.name, value, clearSecret)
-        if (param.value?.secret) localValue.value = ''
-        notify(true)
+        if (finish(true)) notify(true)
     } catch {
-        localValue.value = displayValue(param.value?.secret ? '' : (param.value?.value ?? ''))
-        notify(false)
+        if (finish(false)) notify(false)
     } finally {
         saving.value = false
     }
@@ -210,13 +212,13 @@ function saveBoolean(value: boolean): void {
     void persist(localValue.value)
 }
 
-function saveValue(): void {
+function saveValue(acceptConflict = false): void {
     if (props.field.sizeUnit) {
         if (validSize(localValue.value) !== true) return
-        void persist(String(sizeFromMegabytes(Number(localValue.value), props.field.sizeUnit)))
+        void persist(String(sizeFromMegabytes(Number(localValue.value), props.field.sizeUnit)), false, acceptConflict)
         return
     }
-    void persist(localValue.value === null ? null : String(localValue.value))
+    void persist(localValue.value === null ? null : String(localValue.value), false, acceptConflict)
 }
 
 function updatePercentage(value: number | null): void {

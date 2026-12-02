@@ -54,12 +54,15 @@ export interface DocumentFormatContribution {
 const contributions = new Map<string, DocumentFormatContribution>()
 const bundled = new Map<string, { url: string; contribution: DocumentFormatContribution }>()
 export const documentFormats = shallowReactive<DocumentFormatContribution[]>([])
-export const documentFormatCatalogue = shallowReactive<DocumentFormatDescriptor[]>([])
-let catalogueLoaded = false
+let availableFormats: Set<string> | null = null
+
+const formatKey = ({ code, version, provider }: Pick<DocumentFormatContribution, 'code' | 'version' | 'provider'>) =>
+  JSON.stringify([code, version, provider])
 
 function refresh(): void {
-  documentFormats.splice(0, documentFormats.length, ...[...contributions.values(), ...Array.from(bundled.values(), value => value.contribution)].filter(value =>
-    !catalogueLoaded || documentFormatCatalogue.some(server => server.code === value.code && server.version === value.version && server.provider === value.provider)))
+  const plugins = Array.from(bundled.values(), value => value.contribution).filter(value => !contributions.has(value.code))
+  documentFormats.splice(0, documentFormats.length, ...[...contributions.values(), ...plugins].filter(value =>
+    availableFormats === null || availableFormats.has(formatKey(value))))
 }
 /** Native modules and the future effective plugin loader use the same port. */
 export function registerDocumentFormat(contribution: DocumentFormatContribution): void {
@@ -69,8 +72,7 @@ export function registerDocumentFormat(contribution: DocumentFormatContribution)
   refresh()
 }
 export function setDocumentFormatCatalogue(catalogue: DocumentFormatDescriptor[]): void {
-  documentFormatCatalogue.splice(0, documentFormatCatalogue.length, ...catalogue)
-  catalogueLoaded = true
+  availableFormats = new Set(catalogue.map(formatKey))
   const current = new Set<string>()
   for (const descriptor of catalogue) {
     const url = descriptor.plugin_editor?.module_url
@@ -84,12 +86,13 @@ export function setDocumentFormatCatalogue(catalogue: DocumentFormatDescriptor[]
   for (const code of bundled.keys()) if (!current.has(code)) bundled.delete(code)
   refresh()
 }
+export function resetDocumentFormatCatalogue(): void {
+  bundled.clear()
+  availableFormats = null
+  refresh()
+}
 export function findDocumentFormat(code = 'text', version?: number): DocumentFormatContribution | undefined {
-  const contribution = contributions.get(code) ?? bundled.get(code)?.contribution
-  if (!contribution || (version !== undefined && version !== contribution.version)) return undefined
-  if (catalogueLoaded && !documentFormatCatalogue.some(server => server.code === contribution.code
-    && server.version === contribution.version && server.provider === contribution.provider)) return undefined
-  return contribution
+  return documentFormats.find(format => format.code === code && (version === undefined || version === format.version))
 }
 const fallback: DocumentFormatContribution = {
   code: 'unavailable', version: 1, provider: 'galaris', icon: 'insert_drive_file', label: 'documents.formatUnavailable',

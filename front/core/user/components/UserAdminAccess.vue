@@ -80,7 +80,7 @@ import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
 import { isAxiosError } from 'axios'
 import {
-  authorizeService, localizedAuthorizeLabel, privileges, useAuthorizeStore, usePrivilegeStore,
+  authorizeService, localizedAuthorizeLabel, privileges, useAuthorizeCatalogueStore, useAuthorizeStore, usePrivilegeStore,
   type AssignmentWithRole, type Role,
 } from '@/core/authorize'
 import { showConfirmationDialog } from '@/core/util'
@@ -90,7 +90,7 @@ import { userTeams } from '../userTeamAccess'
 
 type AccessKind = 'role' | 'team'
 type Option = { id: number; label: string }
-type Team = Awaited<ReturnType<NonNullable<typeof userTeams>['list']>>[number]
+type Team = Awaited<ReturnType<NonNullable<typeof userTeams>['listMemberships']>>[number]
 type AssignedRole = Pick<AssignmentWithRole, 'id' | 'role' | 'is_default'>
 
 const { userId, disabled, eligibleManager, refreshUserList } = defineProps<{
@@ -116,18 +116,21 @@ const states = reactive<Record<AccessKind, {
   role: { menuOpen: false, loading: false, loadError: false, saving: false },
   team: { menuOpen: false, loading: false, loadError: false, saving: false },
 })
-const roles = ref<Role[]>([])
-const teams = ref<Team[]>([])
+const catalogue = useAuthorizeCatalogueStore()
+const roles = computed(() => catalogue.roleOptions ?? [])
+const teams = computed(() => canReadTeams.value ? userTeams?.catalogue() ?? [] : [])
+const teamById = computed(() => new Map(teams.value.map(team => [team.id, team])))
 const assignments = ref<AssignedRole[]>([])
 const memberships = ref<Team[]>([])
 const roleRows = computed(() => (userId
-  ? assignments.value.map(assignment => assignment.role)
+  ? assignments.value.map(assignment => catalogue.rolesById.get(assignment.role.id) ?? assignment.role)
   : roles.value.filter(role => draft.value.role_ids.includes(role.id))
 ).map(roleOption))
-const teamRows = computed(() => (userId
-  ? memberships.value
+const currentTeams = computed(() => userId
+  ? memberships.value.map(team => teamById.value.get(team.id) ?? team)
   : teams.value.filter(team => draft.value.team_ids.includes(team.id))
-).map(teamOption))
+)
+const teamRows = computed(() => currentTeams.value.map(teamOption))
 const defaultRoleId = computed(() => userId
   ? assignments.value.find(assignment => assignment.is_default)?.role.id ?? null
   : draft.value.default_role_id)
@@ -174,16 +177,14 @@ async function load(kind: AccessKind) {
   state.loadError = false
   try {
     if (kind === 'role') {
-      const [options, current] = await Promise.all([
-        authorizeService.assignmentRoleOptions(), userId ? authorizeService.getUserAssignments(userId) : [],
+      const [, current] = await Promise.all([
+        catalogue.loadRoleOptions(), userId ? authorizeService.getUserAssignments(userId) : [],
       ])
-      roles.value = options
       assignments.value = current
     } else if (userTeams) {
-      const [options, current] = await Promise.all([
-        canManageTeams.value ? userTeams.list() : [], userId ? userTeams.list(userId) : [],
+      const [, current] = await Promise.all([
+        canManageTeams.value ? userTeams.loadCatalogue() : undefined, userId ? userTeams.listMemberships(userId) : [],
       ])
-      teams.value = options
       memberships.value = current
     }
   } catch {
@@ -226,7 +227,7 @@ function add(kind: AccessKind, selected: Option) {
       if (!team || teamRows.value.some(row => row.id === selected.id)) return
       if (userId) {
         await userTeams.membership(selected.id, userId, true)
-        memberships.value.push(team)
+        memberships.value.push({ ...team })
         refreshUserList?.()
       } else {
         draft.value = { ...draft.value, team_ids: [...draft.value.team_ids, selected.id] }
@@ -269,19 +270,19 @@ function remove(kind: AccessKind, row: Option) {
 }
 
 function isTeamManager(teamId: number): boolean {
-  return userId ? memberships.value.some(team => team.id === teamId && team.manager_user_id === userId)
+  return userId ? currentTeams.value.some(team => team.id === teamId && team.manager_user_id === userId)
     : draft.value.managed_team_ids.includes(teamId)
 }
 
 function setTeamManager(row: Option) {
   if (!canAssignManager.value || !eligibleManager || disabled || states.team.saving || !userTeams) return
-  const team = (userId ? memberships.value : teams.value).find(team => team.id === row.id)
+  const team = currentTeams.value.find(team => team.id === row.id)
   if (!team) return
   const service = userTeams
   const assign = () => change('team', async () => {
     if (userId) {
       await service.assignManager(team.id, userId)
-      team.manager_user_id = userId
+      memberships.value = memberships.value.map(item => item.id === team.id ? { ...item, manager_user_id: userId } : item)
       refreshUserList?.()
     } else {
       const ids = draft.value.managed_team_ids

@@ -1090,7 +1090,7 @@ import {
 import { apiErrorDetail, isCancelledRequest, sessionGeneration } from '@/core/api'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { useAuthStore } from '@/core/user'
-import { AgentAvatar, AgentSelect, getAgentSelection, useAgentSelectionStore, type AgentSelectionOption } from '@/app/agent'
+import { AgentAvatar, AgentSelect, useAgentChoices, useAgentStore } from '@/app/agent'
 import GoalCycleHistory from '../components/GoalCycleHistory.vue'
 import { hasOpenGoalCycle, useGoalFormatting, statusColor } from '../presentation'
 import { UNIT_SECONDS, type DurationUnit } from '../durations'
@@ -1099,7 +1099,7 @@ import GoalScheduleEditor from '../components/GoalScheduleEditor.vue'
 import GoalRecurrenceEditor from '../components/GoalRecurrenceEditor.vue'
 import GoalProcessSelect from '../components/GoalProcessSelect.vue'
 import type { GoalRecurrence } from '../types'
-import { categoryService } from '../services/categoryService'
+import { useGoalCategoryStore } from '../stores/goalCategoryStore'
 import { goalService } from '../services/goalService'
 import {
   goalScheduleDefaultSlots,
@@ -1110,7 +1110,6 @@ import {
 import { createGoalState, useGoalStore } from '../stores/goalStore'
 import type {
   Goal,
-  GoalCategory,
   GoalReferrerInput,
   GoalStatus,
   GoalTreeNode,
@@ -1160,7 +1159,7 @@ function goalActions(goal: Goal): ContextAction[] {
   return actions
 }
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 const $q = useQuasar()
 const { copy: copyReference, action: copyReferenceAction } = useResourceCopy()
 const route = useRoute()
@@ -1174,16 +1173,17 @@ store.listActive = !previewGoalId
 store.setWeeklyRetrospective(false)
 const tabsId = useId()
 const pageTab = ref<GoalPageTab>('goals')
-const selectableAgents = ref<AgentSelectionOption[]>([])
-const categories = ref<GoalCategory[]>([])
-const categoriesLoading = ref(false)
-const categoriesError = ref(false)
+const agentChoices = useAgentChoices()
+const selectableAgents = computed(() => agentChoices.agents)
+const categoryStore = useGoalCategoryStore()
+const categories = computed(() => categoryStore.categories)
+const categoriesLoading = computed(() => categoryStore.loading)
+const categoriesError = computed(() => categoryStore.error)
 const categoryManagerVisited = ref(false)
 const categoryDraftOpen = ref(false)
 const categoryDraftLabel = ref('')
 const categoryDraftError = ref('')
 const categoryCreating = ref(false)
-let categoryRequest = 0
 const categoryOptions = computed(() => categories.value.map(category => ({ label: category.label, value: category.id })))
 const categoryFilterOptions = computed(() => [{ label: t('goal.categories.none'), value: 'none' }, ...categoryOptions.value])
 function hasAgentAvatar(id: number): boolean | undefined {
@@ -1196,18 +1196,7 @@ function effectiveCategoryId(goal: Goal): number | null {
   return goal.effective_category_id !== undefined ? goal.effective_category_id : goal.category_id ?? null
 }
 async function loadCategories(): Promise<void> {
-  const request = ++categoryRequest, session = sessionGeneration()
-  categoriesLoading.value = true
-  categoriesError.value = false
-  try {
-    const result = await categoryService.list()
-    if (disposed || request !== categoryRequest || session !== sessionGeneration()) return
-    categories.value = result
-  } catch {
-    if (!disposed && request === categoryRequest && session === sessionGeneration()) categoriesError.value = true
-  } finally {
-    if (request === categoryRequest) categoriesLoading.value = false
-  }
+  try { await categoryStore.load() } catch { /* The catalogue exposes the failure for retry. */ }
 }
 async function categoriesChanged(): Promise<void> {
   const session = sessionGeneration()
@@ -1233,13 +1222,7 @@ async function createFormCategory(): Promise<void> {
   const current = () => !disposed && session === sessionGeneration()
     && generation === formGeneration && goalDialogOpen.value
   try {
-    const category = await categoryService.create(label)
-    if (disposed || session !== sessionGeneration()) return
-    // A list started before this write must not discard the new option.
-    categoryRequest++
-    categoriesLoading.value = false
-    categories.value = [...categories.value.filter(item => item.id !== category.id), category]
-      .sort((left, right) => left.label.localeCompare(right.label, locale.value))
+    const category = await categoryStore.create(label)
     if (!current()) return
     form.categoryId = category.id
     resetCategoryDraft()
@@ -1249,7 +1232,7 @@ async function createFormCategory(): Promise<void> {
     if (current()) categoryCreating.value = false
   }
 }
-const agentSelectionStore = useAgentSelectionStore()
+const agentSelectionStore = useAgentStore()
 const privilegeStore = usePrivilegeStore()
 const authStore = useAuthStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.GOAL_EDIT))
@@ -1333,8 +1316,6 @@ function invalidateMessengerSelection(): void {
 watch(() => form.agentId, () => { invalidateMessengerSearch(); invalidateMessengerSelection() }, { flush: 'sync' })
 watch(goalDialogOpen, open => { if (!open) { invalidateMessengerSearch(); invalidateMessengerSelection() } }, { flush: 'sync' })
 watch(() => authStore.user?.id, () => {
-  categoryRequest++
-  categories.value = []
   form.categoryId = null
   categoryManagerVisited.value = false
   pageTab.value = 'goals'
@@ -2129,7 +2110,7 @@ onMounted(() => {
         ...(canReadGoals.value ? [store.fetchTree()] : []),
         ...(canReadGoals.value ? [loadCategories()] : []),
         store.fetchSettings(),
-        ...(canReadGoals.value ? [getAgentSelection('management').then(options => { if (current()) selectableAgents.value = options })] : []),
+        ...(canReadGoals.value ? [agentChoices.fetchAgents()] : []),
       ])
     } catch (error) {
       if (current()) notifyError(error)

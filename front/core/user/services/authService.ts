@@ -8,6 +8,7 @@ import api, {
     SupersededSessionError,
     withSessionLock
 } from '@/core/api'
+import { invalidateSessionReads } from '@/core/util/facade'
 import type { AxiosResponse } from 'axios'
 
 export type DocumentOpenMode = 'split' | 'dialog'
@@ -65,6 +66,10 @@ export interface UserUpdate {
     language?: string
     document_open_mode?: DocumentOpenMode
     document_library_mode?: DocumentLibraryMode
+}
+
+function affectsTeamSummary(data: UserUpdate): boolean {
+    return data.email !== undefined || data.display_name !== undefined || data.is_active !== undefined
 }
 
 export type UserAdminSubmission =
@@ -168,7 +173,9 @@ export const authService = {
      * Update the current user profile.
      */
     async updateProfile(data: UserUpdate): Promise<User> {
+        const session = sessionGeneration()
         const response: AxiosResponse<User> = await api.put('/auth/me', data)
+        if (session === sessionGeneration() && affectsTeamSummary(data)) invalidateSessionReads('team-summaries')
         return response.data
     },
 
@@ -254,7 +261,9 @@ export const authService = {
     },
 
     async createUser(data: UserAdminCreate): Promise<UserAdminCreated> {
+        const session = sessionGeneration()
         const response: AxiosResponse<UserAdminCreated> = await api.post('/auth/users', data)
+        if (session === sessionGeneration() && data.team_ids?.length) invalidateSessionReads('team-summaries')
         return response.data
     },
 
@@ -267,11 +276,15 @@ export const authService = {
     },
 
     async updateUserAdmin(id: number, data: UserUpdate): Promise<User> {
+        const session = sessionGeneration()
         const response: AxiosResponse<User> = await api.put(`/auth/users/${id}`, data)
+        if (session === sessionGeneration() && affectsTeamSummary(data)) invalidateSessionReads('team-summaries')
         return response.data
     },
 
     async deleteUser(id: number): Promise<void> {
+        const session = sessionGeneration()
         await api.delete(`/auth/users/${id}`)
+        if (session === sessionGeneration()) invalidateSessionReads('team-summaries')
     }
 }

@@ -39,9 +39,44 @@ async function stubUserModels(page, userId) {
   await jsonRoute(page, `**/api/llm/users/${userId}/preferences`, { profile_id: null, voice_llm_id: null, voice_mode: 'tts', voice_code: null })
 }
 
+test('a remote photo change updates the currently filtered directory without an avatar lookup', async ({ page }) => {
+  const first = '/api/auth/avatars/synthetic-before'
+  const second = '/api/auth/avatars/synthetic-after'
+  let photo = first
+  const filters = []
+  await page.route('**/api/auth/avatars/*', route => route.fulfill({
+    contentType: 'image/gif', body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'),
+  }))
+  await page.route('**/api/auth/users?*', route => {
+    filters.push(new URL(route.request().url()).searchParams.get('search'))
+    return route.fulfill({ json: [{ id: 23, email: 'observed@example.invalid', display_name: 'Observed user',
+      avatar_url: photo, is_active: true, created_at: '2026-01-01T00:00:00Z' }], headers: { 'x-total-count': '1' } })
+  })
+  await mount(page, 'core/user/pages/users.vue', { route: '/users', privileges: ['READ_USER'] })
+  const search = page.getByRole('textbox', { name: 'Search', exact: true })
+  await search.fill('observed')
+  await expect.poll(() => filters.at(-1)).toBe('observed')
+  const avatar = page.getByRole('img', { name: 'Observed user', exact: true })
+  await expect(avatar).toHaveAttribute('src', first)
+  const before = filters.length
+  photo = second
+  await page.evaluate(async () => {
+    await window.testApp.emitSocket('user_avatar.changed', { data: {} })
+    await window.testApp.emitSocket('user_avatar.changed', { data: {} })
+  })
+  await expect(avatar).toHaveAttribute('src', second)
+  await expect(search).toHaveValue('observed')
+  expect(filters.slice(before)).toEqual(['observed'])
+  photo = null
+  await page.evaluate(() => window.testApp.emitSocket('user_avatar.changed', { data: {} }))
+  await expect(avatar).toHaveCount(0)
+  await expect(page.getByText('observed@example.invalid', { exact: true })).toBeVisible()
+})
+
 for (const width of [1440, 390]) {
   test(`user row editing respects privileges and keeps deletion separate (${width}px)`, async ({ page }, testInfo) => {
     const email = 'synthetic.user@example.invalid'
+    const portrait = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
     await page.setViewportSize({ width, height: 900 })
     await stubUserModels(page, 23)
     await jsonRoute(page, '**/api/authorize/role-options', [])
@@ -53,7 +88,7 @@ for (const width of [1440, 390]) {
         : {}
       return route.fulfill({
         headers: { 'x-total-count': '1' },
-        json: [{ id: 23, email, display_name: 'Synthetic User', is_active: true, created_at: '2026-01-01T00:00:00Z',
+        json: [{ id: 23, email, display_name: 'Synthetic User', avatar_url: portrait, is_active: true, created_at: '2026-01-01T00:00:00Z',
           ...memberships }],
       })
     })
@@ -66,6 +101,7 @@ for (const width of [1440, 390]) {
     }
 
     const user = page.getByText(email, { exact: true })
+    await expect(page.getByRole('img', { name: 'Synthetic User', exact: true })).toHaveJSProperty('naturalWidth', 1)
     const dialog = page.getByRole('dialog')
     await expect(page.getByText('Reader', { exact: true })).toBeVisible()
     await expect(page.getByText('No teams', { exact: true })).toBeVisible()
@@ -108,8 +144,19 @@ test('creates a user with assignments and teams, then manages their saved access
   let createAttempts = 0
   let assignments = []
   let teamIds = []
+  let teamCatalogueReads = 0
+  const member = { id: user.id, label: user.email, active: true, avatar_url: null }
   await jsonRoute(page, '**/api/authorize/role-options', roles)
-  await page.route('**/api/teams', route => route.fulfill({ json: teams }))
+  await page.route('**/api/teams', route => {
+    teamCatalogueReads++
+    return route.fulfill({ json: teams.map((team, order) => ({
+      ...team, order, description: '',
+      human_count: Number(teamIds.includes(team.id)),
+      human_members: teamIds.includes(team.id) ? [member] : [],
+      manager: team.manager_user_id === user.id ? member : null,
+    })) })
+  })
+  await jsonRoute(page, '**/api/agents/teams/agents', [])
   await page.route('**/api/teams?user_id=23', route => route.fulfill({ json: teams.filter(team => teamIds.includes(team.id)) }))
   await page.route('**/api/teams/22/manager', route => {
     expect(route.request().postDataJSON()).toEqual({ user_id: user.id })
@@ -157,6 +204,13 @@ test('creates a user with assignments and teams, then manages their saved access
     await dialog.getByRole('button', { name: action, exact: true }).click()
     await page.getByRole('menuitem', { name: option, exact: true }).click()
   }
+  const teamRow = name => page.getByRole('row').filter({ has: page.getByRole('cell', { name, exact: true }) })
+  const openTeams = () => page.getByRole('tab', { name: 'Teams', exact: true }).click()
+  const openUsers = () => page.getByRole('tab', { name: 'Users', exact: true }).click()
+  await openTeams()
+  await expect(teamRow('Research')).toBeVisible()
+  expect(teamCatalogueReads).toBe(1)
+  await openUsers()
   await page.getByRole('button', { name: 'New User', exact: true }).click()
   await dialog.getByLabel('Email', { exact: true }).fill(user.email)
   const password = dialog.getByLabel('Password', { exact: true })
@@ -206,9 +260,14 @@ test('creates a user with assignments and teams, then manages their saved access
   await expect(page.getByText('Reader', { exact: true })).toBeVisible()
   await expect(page.getByText('Editor', { exact: true })).toBeVisible()
   await expect(page.getByText('Research', { exact: true })).toBeVisible()
+  await openTeams()
+  await expect(teamRow('Research').getByText(user.email, { exact: true })).toBeVisible()
+  await expect(teamRow('Design').getByText(user.email, { exact: true })).toBeVisible()
+  await openUsers()
 
   const reopen = async () => {
-    await page.getByRole('button', { name: 'Edit', exact: true }).click()
+    const userRow = page.getByRole('row').filter({ has: page.getByRole('cell', { name: user.email, exact: true }) })
+    await userRow.getByRole('button', { name: 'Edit', exact: true }).click()
     await expect(dialog.getByLabel('Email', { exact: true })).toHaveValue(user.email)
   }
   await reopen()
@@ -230,11 +289,17 @@ test('creates a user with assignments and teams, then manages their saved access
   await expect(dialog).toHaveCount(0)
   await expect(page.getByText('Support', { exact: true })).toBeVisible()
   await expect(page.getByText('Research', { exact: true })).toHaveCount(0)
+  const readsAfterMutations = teamCatalogueReads
+  await openTeams()
+  await expect(teamRow('Support').getByText(user.email, { exact: true })).toBeVisible()
+  await expect(teamRow('Research').getByText(user.email, { exact: true })).toHaveCount(0)
+  await openUsers()
   await reopen()
   await expect(readerDefault).toBeChecked()
   await expect(dialog.getByRole('cell', { name: 'Support', exact: true })).toBeVisible()
   await expect(dialog.getByRole('checkbox', { name: 'Team lead for Support' })).toBeChecked()
   await expect(dialog.getByRole('cell', { name: 'Research', exact: true })).toHaveCount(0)
+  expect(teamCatalogueReads).toBe(readsAfterMutations)
 })
 
 test('retries invitation delivery from the pending account after creation', async ({ page }) => {

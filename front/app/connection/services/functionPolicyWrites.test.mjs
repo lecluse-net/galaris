@@ -20,6 +20,7 @@ test('queued policy choices cannot execute under a replacement user session', as
         } },
       },
       '../contracts': { CONNECTIONS_CHANGED_EVENT: 'test-connections-changed' },
+      '@/core/util/facade': { invalidateSessionReads: () => undefined },
     },
   )
   const connection = { id: 5, service_id: 9, agent_id: 7, active: true }

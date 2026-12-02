@@ -411,7 +411,7 @@ import { PageHeader } from '@/core/util'
 import { privileges } from '@/core/authorize'
 import { usePrivilegeStore } from '@/core/authorize/facade'
 import { useAgentChoices } from '@/app/agent'
-import { AgentSelect, useAgentSelectionStore } from '@/app/agent'
+import { AgentSelect, useAgentStore } from '@/app/agent'
 import MemoryGraph from '../components/MemoryGraph.vue'
 import MemoryFindingDialog from '../components/MemoryFindingDialog.vue'
 import MemoryTemporalFilter from '../components/MemoryTemporalFilter.vue'
@@ -696,7 +696,7 @@ async function onSharingChanged(): Promise<void> {
 }
 
 let initializingAgent = true
-const agentSelectionStore = useAgentSelectionStore()
+const agentSelectionStore = useAgentStore()
 let pageDisposed = false
 onBeforeUnmount(() => { pageDisposed = true })
 watch(() => store.selectedAgentId, (agentId, previousAgentId) => {

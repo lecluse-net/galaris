@@ -50,7 +50,7 @@ export { registerResourceViewer, findResourceViewer } from './resourceViewers'
 export type { ResourceViewerContribution, ResourceViewerSource } from './resourceViewers'
 export { defineAsyncView }
 export { startVisiblePolling } from './visiblePolling'
-export { withSessionScope, storeRequests, storeRequestFailure } from './sessionStore'
+export { withSessionScope, storeRequests, storeRequestFailure, storeCatalogueReadState, isCatalogueAccessDenied, loadStoreCatalogue, invalidateStoreCatalogue, hasStoreCatalogueRead, activeStoreCatalogueKeys } from './sessionStore'
 
 /** Keep document export independent of the utility component catalogue. */
 export async function preparePortableDocumentSnapshot(...args: Parameters<typeof import('./documentSnapshot').preparePortableDocumentSnapshot>): Promise<string> {
@@ -68,3 +68,4 @@ export async function createDocumentPdf(...args: Parameters<typeof import('./exp
 export { solaire } from './solaire'
 export { solaireColors } from './solaire'
 export { mountImageResize } from './imageResize'
+export { signedInAvatarKey, usePersonAvatarUrl } from './personAvatarSource'

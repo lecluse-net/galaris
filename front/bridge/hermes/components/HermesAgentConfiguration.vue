@@ -135,10 +135,11 @@ import { useI18n } from 'vue-i18n'
 
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { CodeEditor } from '@/core/util'
-import hermesService, {
-  type HermesAgent,
-  type HermesConfigUpdate,
+import type {
+  HermesAgent,
+  HermesConfigUpdate,
 } from '../services/hermesService'
+import { useHermesCatalogueStore } from '../stores/hermesCatalogueStore'
 
 interface EnvPair {
   key: string
@@ -161,6 +162,7 @@ const emit = defineEmits<{
 
 const $q = useQuasar()
 const { t } = useI18n()
+const catalogue = useHermesCatalogueStore()
 const privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.AGENT_EDIT))
 const agent = ref<HermesAgent | null>(null)
@@ -205,7 +207,8 @@ async function loadAgent(): Promise<void> {
   }
   loading.value = true
   try {
-    const match = (await hermesService.listAgents()).data.find(item => item.id === props.agentId)
+    await catalogue.load()
+    const match = catalogue.configurations.find(item => item.id === props.agentId)
     if (match) hydrate(match)
     else agent.value = null
   } catch {
@@ -254,7 +257,9 @@ async function saveConfig(): Promise<void> {
   }
   saving.value = true
   try {
-    const updated = (await hermesService.updateConfig(agent.value.id, payload)).data
+    const id = agent.value.id
+    const updated = await catalogue.update(id, payload)
+    if (props.agentId !== id) return
     hydrate(updated)
     emit('updated', updated)
     $q.notify({ type: 'positive', message: t('hermes.saved') })

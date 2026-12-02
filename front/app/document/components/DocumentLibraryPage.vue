@@ -173,6 +173,7 @@ import { OwnerSelect } from '@/app/share'
 import { documentIdFromRouteQuery, documentNavigationKey, documentResourceHref, DocumentNavigationButtons, documentWorkspaceViewKey, PageHeader, useDocumentHistory } from '@/core/util'
 import { websocket } from '@/core/websocket'
 import { DatasetDocumentRedirect, documentService } from '../services/documentService'
+import { useDocumentFormatStore } from '../stores/documentFormatStore'
 import type { DocumentRowAction } from '@/app/document/libraryShortcuts'
 import type {
   DocumentTag,
@@ -591,7 +592,7 @@ onBeforeRouteLeave(async () => {
   }
 })
 onMounted(async () => {
-  void documentService.formats().catch(() => { /* The catalogue dialog exposes retry without blocking document recovery. */ })
+  void useDocumentFormatStore().loadFormats().catch(() => { /* The catalogue dialog exposes retry without blocking document recovery. */ })
   void agentStore.fetchAgents().catch(() => { /* Optional agent labels must not block the library. */ })
   if (disposed) return
   const routeId = documentIdFromRouteQuery(route.query.document_id)

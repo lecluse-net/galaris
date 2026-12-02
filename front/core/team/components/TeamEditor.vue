@@ -37,7 +37,7 @@
                     <template #no-option><q-item><q-item-section>{{ t('common.noResults') }}</q-item-section></q-item></template>
                     <template #option="scope">
                       <q-item v-bind="scope.itemProps" :aria-label="scope.opt.label">
-                        <q-item-section avatar><UserAvatar :name="scope.opt.label" :avatar-url="scope.opt.avatarUrl" /></q-item-section>
+                        <q-item-section avatar><UserAvatar :name="scope.opt.label" :user-id="scope.opt.value" :avatar-url="scope.opt.avatarUrl" /></q-item-section>
                         <q-item-section><q-item-label>{{ scope.opt.label }}</q-item-label></q-item-section>
                         <q-item-section side><q-icon v-if="scope.selected" name="check" color="primary" /></q-item-section>
                       </q-item>
@@ -51,7 +51,7 @@
                 </div>
                 <q-list bordered separator class="rounded-borders">
                   <q-item v-for="member in humans" :key="member.id">
-                    <q-item-section avatar><UserAvatar :name="member.label" :avatar-url="member.avatar_url" /></q-item-section>
+                    <q-item-section avatar><UserAvatar :name="member.label" :user-id="member.id" :avatar-url="member.avatar_url" /></q-item-section>
                     <q-item-section>{{ member.label }}<q-item-label v-if="!member.active" caption>{{ t('team.inactive') }}</q-item-label></q-item-section>
                     <q-item-section v-if="canMembers" side>
                       <q-btn flat round icon="close" :disable="saving || member.id === managerId" :aria-label="t('team.removeNamed', { name: member.label })"
@@ -88,11 +88,14 @@ import { useI18n } from 'vue-i18n'
 import { usePrivilegeStore } from '@/core/authorize'
 import { UserAvatar, UserSelect } from '@/core/user'
 import { teamService, type Human, type Team } from '../services/teamService'
+import { useTeamStore } from '../stores/teamStore'
+import { observeUserAvatarChanges } from '@/userAvatarEvents'
 import type { LoadedTeamContribution } from '../contributions'
 
 const { team, contributions, membersOnly = false } = defineProps<{ team?: Team; contributions: LoadedTeamContribution[]; membersOnly?: boolean }>()
 const emit = defineEmits<{ close: []; saved: []; changed: [] }>()
 const { t } = useI18n()
+const teamStore = useTeamStore()
 const privileges = usePrivilegeStore()
 const canEdit = computed(() => !membersOnly && privileges.hasPrivilege('TEAM_ACCESS') && privileges.hasPrivilege('TEAM_EDIT'))
 const canMembers = computed(() => privileges.hasPrivilege('TEAM_ACCESS') && privileges.hasPrivilege('TEAM_MEMBERS_EDIT'))
@@ -123,7 +126,7 @@ const humanOptions = computed(() => humanResults.value.filter(human => !humans.v
   .map(human => ({ value: human.id, label: human.label, avatarUrl: human.avatar_url, caption: human.active ? '' : t('team.inactive') })))
 const managerOptions = computed(() => {
   const candidates = team ? humans.value.filter(human => human.active || human.id === savedManagerId) : managerResults.value
-  const selected = team?.manager ?? null
+  const selected = teamStore.teams.find(row => row.id === team?.id)?.manager ?? team?.manager ?? null
   const options = [...candidates]
   if (selected && !options.some(human => human.id === selected.id)) options.unshift(selected)
   return options.map(human => ({ value: human.id, label: human.label, avatarUrl: human.avatar_url,
@@ -147,6 +150,14 @@ let searchVersion = 0
 let managerSearchVersion = 0
 function invalidateSearch(): void { searchVersion += 1 }
 onBeforeUnmount(() => { invalidateSearch(); managerSearchVersion += 1 })
+const stopAvatarRefresh = observeUserAvatarChanges(async current => {
+  if (!team || !humans.value.length || loading.value || saving.value) return
+  const avatars = new Map((await teamService.members(team.id)).map(human => [human.id, human.avatar_url]))
+  if (!current() || saving.value) return
+  humans.value = humans.value.map(human => avatars.has(human.id)
+    ? { ...human, avatar_url: avatars.get(human.id) ?? null } : human)
+})
+onBeforeUnmount(stopAvatarRefresh)
 async function filterManagers(value: string, update: (callback: () => void) => void, abort: () => void): Promise<void> {
   const version = ++managerSearchVersion
   try {
@@ -200,15 +211,20 @@ async function save(): Promise<void> {
   if (saving.value || loading.value || loadError.value || (!canEdit.value && !canMembers.value)) return
   saving.value = true
   saveError.value = false
+  let humanMembershipChanged = false
+  async function setHumanMembership(team: number, human: number, present: boolean): Promise<void> {
+    await teamStore.setHumanMembership(team, human, present, true)
+    humanMembershipChanged = true
+  }
   try {
     if (canMembers.value && savedId !== undefined) {
       const additions = new Set([...originalHumans, ...humans.value.map(human => human.id)])
-      await saveMemberships(savedId, [...additions], originalHumans, teamService.membership)
+      await saveMemberships(savedId, [...additions], originalHumans, setHumanMembership)
     }
     if (canEdit.value) {
       const manager = managerId.value
       if (manager === null) return
-      const result = await teamService.save({
+      const result = await teamStore.save({
         ...form.value, ...(savedId === undefined || savedManagerId !== manager ? { manager_user_id: manager } : {}),
       }, savedId)
       if (savedId === undefined && result.manager) {
@@ -221,14 +237,17 @@ async function save(): Promise<void> {
     }
     if (savedId === undefined) return
     if (canMembers.value) {
-      await saveMemberships(savedId, humans.value.map(human => human.id), originalHumans, teamService.membership)
+      await saveMemberships(savedId, humans.value.map(human => human.id), originalHumans, setHumanMembership)
       for (const entry of contributions) {
         const key = entry.definition.key
         await saveMemberships(savedId, drafts.value[key] ?? [], originals.get(key) ?? new Set(), entry.definition.setMembership)
       }
     }
     emit('saved')
-  } catch { saveError.value = true } finally { saving.value = false }
+  } catch { saveError.value = true } finally {
+    if (humanMembershipChanged) void teamStore.load().catch(() => undefined)
+    saving.value = false
+  }
 }
 onMounted(loadHumans)
 </script>

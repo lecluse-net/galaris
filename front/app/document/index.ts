@@ -11,7 +11,7 @@ export const DocumentFolderCollection = defineAsyncComponent(() => import('./com
 export const DocumentFolderThumbnail = defineAsyncComponent(() => import('./components/DocumentFolderThumbnail.vue'))
 export { documentService, DatasetDocumentRedirect } from './facade'
 export type * from './types'
-export { registerDocumentFormat, findDocumentFormat, documentFormat, documentFormats, documentFormatCatalogue } from './documentFormats'
+export { registerDocumentFormat, findDocumentFormat, documentFormat, documentFormats } from './documentFormats'
 export type { DocumentFormatContribution, DocumentFormatDescriptor, DocumentFormatCode, DocumentContentSource, DocumentFormatEditorHandle } from './documentFormats'
 export type { DocumentFocusAnchor } from '@/core/util'
 export { DocumentToolbar, type DocumentToolbarCommand, type DocumentToolbarGroup } from '@/core/util/facade'

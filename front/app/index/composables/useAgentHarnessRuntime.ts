@@ -2,8 +2,8 @@ import { computed, reactive, ref, watch, type Ref } from 'vue'
 import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { isAxiosError } from 'axios'
-import { agentService } from '@/app/agent/facade'
-import type { Agent, ExecutorDriverInfo } from '@/app/agent/contracts'
+import { useAgentStore } from '@/app/agent/facade'
+import type { Agent } from '@/app/agent/contracts'
 import { useHarnessLogs } from '@/app/agent/interface'
 import { harnessService, type HarnessAction, type HarnessCapability, type HarnessRuntimeState } from '@/app/harnesses'
 import { sessionGeneration } from '@/core/api'
@@ -24,7 +24,8 @@ export function useAgentHarnessRuntime({
 }: AgentHarnessRuntimeOptions) {
   const $q = useQuasar()
   const { t } = useI18n()
-  const drivers = ref<ExecutorDriverInfo[]>([])
+  const agentStore = useAgentStore()
+  const drivers = computed(() => agentStore.drivers)
   const harnessStates = reactive<Record<number, HarnessRuntimeState>>({})
   const unavailableHarnessManagerAgentIds = reactive(new Set<number>())
   const harnessActionLoading = reactive<Record<number, HarnessAction | undefined>>({})
@@ -239,7 +240,6 @@ export function useAgentHarnessRuntime({
       stopPolling?.()
       closeHarnessLogs()
       statusRequests.clear()
-      drivers.value = []
       unavailableHarnessManagerAgentIds.clear()
       for (const id of Object.keys(harnessStates)) delete harnessStates[Number(id)]
       for (const id of Object.keys(harnessActionLoading)) delete harnessActionLoading[Number(id)]
@@ -247,9 +247,8 @@ export function useAgentHarnessRuntime({
     })
     await loadCatalogue()
     if (!current()) return
-    const metadata = await agentService.getDrivers().then(response => response.data, () => [])
+    await agentStore.loadDrivers().catch(() => undefined)
     if (!current()) return
-    drivers.value = metadata
     // The shared network driver can represent container runtimes. Inspect the
     // internal driver if its metadata could not load.
     const agentsToInspect = agents.value.filter(agent => canInspectAgent(agent) && (agent.agent_driver !== 'internal'

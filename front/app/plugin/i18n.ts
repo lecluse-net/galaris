@@ -42,8 +42,7 @@ export default {
       messages: {
         native_publisher_required: 'Cet éditeur doit être autorisé à exécuter du code sur cette instance.',
         catalog_unavailable: 'Le catalogue est indisponible.',
-        missing_dependency: 'Une dépendance Python requise est absente ou à une autre version.',
-        runtime_unconfigured: 'Un service d’exécution requis doit être configuré avec l’image indiquée.',
+        legacy_executable: 'Cette version utilise l’ancien contrat Python. Installez une version du plugin au format 3.',
         activation_error: 'Le chargement du plugin a échoué. La sélection précédente est conservée.',
         revoked: 'Le catalogue signé a révoqué cette version.',
         supported: 'Compatible avec cette instance.',
@@ -108,8 +107,7 @@ export default {
       messages: {
         native_publisher_required: 'This publisher must be authorized to run code on this instance.',
         catalog_unavailable: 'The catalogue is unavailable.',
-        missing_dependency: 'A required Python dependency is unavailable at the requested version.',
-        runtime_unconfigured: 'A required runtime service must be configured with the listed image.',
+        legacy_executable: 'This version uses the retired Python contract. Install a format 3 release of the plugin.',
         activation_error: 'The plugin failed to load. The previous selection is preserved.',
         revoked: 'The signed catalogue revoked this release.',
         supported: 'Compatible with this instance.',
@@ -174,8 +172,7 @@ export default {
       messages: {
         native_publisher_required: '必须授权此发布者在该实例上运行代码。',
         catalog_unavailable: '目录不可用。',
-        missing_dependency: '缺少所需的 Python 依赖项版本。',
-        runtime_unconfigured: '必须使用指定镜像配置所需的运行时服务。',
+        legacy_executable: '此版本使用已停用的 Python 契约。请安装格式为 3 的插件版本。',
         activation_error: '插件加载失败。已保留之前的选择。',
         revoked: '已签名的目录撤销了此版本。',
         supported: '与此实例兼容。',

@@ -9,11 +9,11 @@
           {{ t('documents.formatCatalogue.error') }}
           <template #action><q-btn outline color="primary" :label="t('documents.retry')" @click="load" /></template>
         </q-banner>
-        <div v-else-if="!documentFormatCatalogue.length">{{ t('documents.formatCatalogue.empty') }}</div>
+        <div v-else-if="!catalogue.formats.length">{{ t('documents.formatCatalogue.empty') }}</div>
         <div v-else class="scroll">
           <q-markup-table flat bordered wrap-cells>
             <thead><tr><th>{{ t('documents.documentFormat') }}</th><th>{{ t('documents.formatCatalogue.provider') }}</th><th v-for="capability in capabilities" :key="capability">{{ t(`documents.formatCatalogue.${capability}`) }}</th></tr></thead>
-            <tbody><tr v-for="format in documentFormatCatalogue" :key="format.code">
+            <tbody><tr v-for="format in catalogue.formats" :key="format.code">
               <td><q-icon :name="format.icon" color="primary" /> {{ formatLabel(format.code) }}<div class="text-caption">{{ format.code }} · {{ format.version }}</div></td>
               <td>{{ format.provider }}</td>
               <td v-for="capability in capabilities" :key="capability">{{ t(`documents.formatCatalogue.${support(format, capability)}`) }}</td>
@@ -29,11 +29,12 @@
 import { DialogHeader } from '@/core/util'
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { documentFormatCatalogue, findDocumentFormat, formatDisplayLabel } from '../documentFormats'
+import { findDocumentFormat, formatDisplayLabel } from '../documentFormats'
 import type { DocumentFormatDescriptor, FormatCapability } from '../formatRegistry'
-import { documentService } from '../services/documentService'
+import { useDocumentFormatStore } from '../stores/documentFormatStore'
 const open = defineModel<boolean>({ required: true })
 const { t, locale } = useI18n()
+const catalogue = useDocumentFormatStore()
 const loading = ref(false), error = ref(false)
 const capabilities: FormatCapability[] = ['editor', 'preview', 'embed', 'thumbnail', 'pdf', 'native_export', 'import']
 let controller: AbortController | undefined
@@ -49,7 +50,7 @@ async function load(): Promise<void> {
   controller?.abort()
   const request = new AbortController(); controller = request
   loading.value = true; error.value = false
-  try { await documentService.formats(request.signal) }
+  try { await catalogue.loadFormats() }
   catch { if (!request.signal.aborted) error.value = true }
   finally { if (controller === request) loading.value = false }
 }

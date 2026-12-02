@@ -8,6 +8,7 @@ import { i18n, setLocale, initialLocaleReady } from '/core/i18n/index.ts'
 import { useAuthStore } from '/core/user/stores/authStore.ts'
 import { useHelpStore } from '/core/user/stores/helpStore.ts'
 import { contextHelpKey } from '/core/util/contextHelp.ts'
+import { provideSignedInAvatar } from '/core/user/signedInAvatar.ts'
 import { usePrivilegeStore } from '/core/authorize/stores/privilegeStore.ts'
 import { useAuthorizeStore } from '/core/authorize/stores/authorizeStore.ts'
 import { websocket } from '/core/websocket.ts'
@@ -63,7 +64,7 @@ window.testApp = {
       await router.replace({ path: router.currentRoute.value.path, query: router.currentRoute.value.query, force: true })
     }
     const app = createApp({
-      setup() { useBrowserTheme() },
+      setup() { useBrowserTheme(); provideSignedInAvatar() },
       render: () => shellComponent ? h(shellComponent) : h(QLayout, {}, () => h(QPageContainer, { style: containerStyle }, renderTarget)),
     })
     app.config.errorHandler = error => errors.push(String(error.stack ?? error))

@@ -1,11 +1,19 @@
-import api, { AUTH_TOKEN_CHANGED_EVENT, sessionGeneration } from '@/core/api'
-import { createSessionResponseCache, invalidateSessionImages, invalidateSessionReads, readSessionImage } from '@/core/util/facade'
+import api from '@/core/api'
+import { invalidateSessionImages, invalidateSessionReads, readSessionImage } from '@/core/util/facade'
 import type { AxiosResponse } from 'axios'
 
-const referenceOptions = { sessionEvent: AUTH_TOKEN_CHANGED_EVENT, sessionKey: sessionGeneration, maxAgeMs: 60_000 }
-const agents = createSessionResponseCache<Agent[]>({ ...referenceOptions, group: 'agent-catalogue' })
-const titles = createSessionResponseCache<Title[]>({ ...referenceOptions, group: 'agent-titles', maxAgeMs: 300_000 })
-const groups = createSessionResponseCache<AgentGroup[]>({ ...referenceOptions, group: 'agent-groups', maxAgeMs: 300_000 })
+async function readAll<T>(path: string): Promise<AxiosResponse<T[]>> {
+    const limit = 500
+    const response = await api.get<T[]>(path, { params: { skip: 0, limit } })
+    const data = [...response.data]
+    let size = response.data.length
+    while (size === limit) {
+        const page = await api.get<T[]>(path, { params: { skip: data.length, limit } })
+        data.push(...page.data)
+        size = page.data.length
+    }
+    return { ...response, data }
+}
 
 // Title interfaces
 export interface Title {
@@ -37,13 +45,6 @@ export interface AgentGroup {
     name: string
     order: number
 }
-
-export interface AgentGroupCreate {
-    name: string
-    order?: number
-}
-
-export interface AgentGroupUpdate extends Partial<AgentGroupCreate> { }
 
 export interface AgentModelInfo {
     id: number
@@ -112,19 +113,7 @@ export type AgentUpdate = Partial<Omit<AgentCreate, 'code'>>
 
 // Title service
 export const titleService = {
-    getTitles(force = false): Promise<AxiosResponse<Title[]>> {
-        return titles.read(async signal => {
-            const response = await api.get<Title[]>('/agents/titles', { params: { skip: 0, limit: 500 }, signal })
-            const catalogue = [...response.data]
-            let size = response.data.length
-            while (size === 500) {
-                const next = await api.get<Title[]>('/agents/titles', { params: { skip: catalogue.length, limit: 500 }, signal })
-                catalogue.push(...next.data)
-                size = next.data.length
-            }
-            return { ...response, data: catalogue }
-        }, force)
-    },
+    getTitles: () => readAll<Title>('/agents/titles'),
     getTitle(id: number): Promise<AxiosResponse<Title>> {
         return api.get(`/agents/titles/${id}`)
     },
@@ -151,28 +140,7 @@ export const titleService = {
 
 // Agent group service
 export const agentGroupService = {
-    getGroups(force = false): Promise<AxiosResponse<AgentGroup[]>> {
-        return groups.read(signal => api.get('/agents/groups', { params: { limit: 500 }, signal }), force)
-    },
-    getGroup(id: number): Promise<AxiosResponse<AgentGroup>> {
-        return api.get(`/agents/groups/${id}`)
-    },
-    async createGroup(group: AgentGroupCreate): Promise<AxiosResponse<AgentGroup>> {
-        const response = await api.post<AgentGroup>('/agents/groups', group)
-        invalidateSessionReads('agent-groups')
-        return response
-    },
-    async updateGroup(id: number, group: AgentGroupUpdate): Promise<AxiosResponse<AgentGroup>> {
-        const response = await api.put<AgentGroup>(`/agents/groups/${id}`, group)
-        invalidateSessionReads('agent-groups')
-        return response
-    },
-    async deleteGroup(id: number): Promise<AxiosResponse<void>> {
-        const response = await api.delete(`/agents/groups/${id}`)
-        invalidateSessionReads('agent-groups')
-        invalidateSessionReads('agent-catalogue')
-        return response
-    }
+    getGroups: () => readAll<AgentGroup>('/agents/groups'),
 }
 
 // Agent service
@@ -187,20 +155,7 @@ export const agentService = {
         invalidateSessionReads('agent-catalogue')
         return response
     },
-    getAgents(force = false): Promise<AxiosResponse<Agent[]>> {
-      return agents.read(async signal => {
-        // Consumers build complete trees and local selectors; traverse every page.
-        const response = await api.get<Agent[]>('/agents', { params: { skip: 0, limit: 500 }, signal })
-        const agents = [...response.data]
-        let size = response.data.length
-        while (size === 500) {
-            const next = await api.get<Agent[]>('/agents', { params: { skip: agents.length, limit: 500 }, signal })
-            agents.push(...next.data)
-            size = next.data.length
-        }
-        return { ...response, data: agents }
-      }, force)
-    },
+    getAgents: () => readAll<Agent>('/agents'),
     getAgent(id: number, signal?: AbortSignal): Promise<AxiosResponse<Agent>> {
         return api.get(`/agents/${id}`, { signal })
     },
@@ -210,21 +165,18 @@ export const agentService = {
     async createAgent(agent: AgentCreate): Promise<AxiosResponse<Agent>> {
         const response = await api.post('/agents', agent, { headers: { 'X-Editorial-Profile-Version': '1' } })
         invalidateSessionReads('agent-selection')
-        invalidateSessionReads('agent-catalogue')
         return response
     },
     async updateAgent(id: number, agent: AgentUpdate): Promise<AxiosResponse<Agent>> {
         const response = await api.put(`/agents/${id}`, agent, { headers: { 'X-Editorial-Profile-Version': '1' } })
         await invalidateSessionImages('agent-avatar', String(id))
         invalidateSessionReads('agent-selection')
-        invalidateSessionReads('agent-catalogue')
         return response
     },
     async deleteAgent(id: number): Promise<AxiosResponse<void>> {
         const response = await api.delete(`/agents/${id}`)
         await invalidateSessionImages('agent-avatar', String(id))
         invalidateSessionReads('agent-selection')
-        invalidateSessionReads('agent-catalogue')
         return response
     },
     async uploadAvatar(id: number, file: File): Promise<AxiosResponse<void>> {

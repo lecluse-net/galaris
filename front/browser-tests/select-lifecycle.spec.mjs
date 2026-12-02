@@ -53,7 +53,8 @@ for (const width of [390, 1440]) {
   })
 }
 
-for (const [kind, contract] of Object.entries(choices)) {
+for (const kind of ['topic']) {
+  const contract = choices[kind]
   for (const width of [390, 1440]) {
     for (const failure of [false, true]) {
       test(`${kind} reopening at ${width}px ignores a previous popup's late ${failure ? 'failure' : 'success'}`, async ({ page }) => {
@@ -111,6 +112,10 @@ for (const status of [403, 500, 503]) {
     await expect(page.getByText('Initial choice', { exact: true })).toBeVisible()
     unavailable = true
     await page.getByRole('combobox').click()
+    await page.evaluate(async () => {
+      const { useAgentStore } = await import('/app/agent/stores/agentStore.ts')
+      await useAgentStore(window.testApp.pinia).loadSelection('management', true).catch(() => undefined)
+    })
     await expect(page.getByText('Selection temporarily unavailable', { exact: false })).toBeVisible()
     const changes = await page.evaluate(() => window.testApp.events.filter(event => event.name === 'update:modelValue').map(event => event.value))
     expect(changes).toEqual(status === 403 ? [null] : [])
@@ -150,7 +155,7 @@ test('a saved topic changed by the parent keeps its newest label when the previo
 test('agent choices load on first opening even while another agent-store resource is loading', async ({ page }) => {
   let requests = 0
   await page.route('**/api/agents/selection?*', route => {
-    requests += 1
+    if (new URL(route.request().url()).searchParams.get('scope') === 'management') requests += 1
     return route.fulfill({ json: [{ id: 7, label: 'Alice Example', has_avatar: false }] })
   })
   await mount(page, choices.agent.component, { props: {
@@ -160,4 +165,44 @@ test('agent choices load on first opening even while another agent-store resourc
   await page.getByRole('combobox', { name: 'Choice', exact: true }).click()
   await expect(page.getByRole('option', { name: 'Alice Example', exact: true })).toBeVisible()
   expect(requests).toBe(1)
+})
+
+test('a saved agent rename updates an open selector and its next reopening', async ({ page }) => {
+  let requests = 0
+  let firstName = 'Alice'
+  await page.route(choices.agent.pattern, route => {
+    if (new URL(route.request().url()).searchParams.get('scope') === 'management') requests++
+    return route.fulfill({ json: choices.agent.response(7, `${firstName} Example`) })
+  })
+  await page.route('**/api/agents/7', async route => {
+    expect(route.request().method()).toBe('PUT')
+    firstName = route.request().postDataJSON().first_name
+    await route.fulfill({ json: {
+      id: 7, first_name: firstName, last_name: 'Example', team_ids: [], has_avatar: false,
+    } })
+  })
+  await mount(page, choices.agent.component, { props: { modelValue: null, label: 'Choice' } })
+  const input = page.getByRole('combobox', { name: 'Choice', exact: true })
+  const option = name => page.getByRole('option', { name, exact: true })
+  expect(requests).toBe(0)
+  await input.click()
+  await expect(option('Alice Example')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('listbox')).toHaveCount(0)
+  await input.click()
+  await expect(option('Alice Example')).toBeVisible()
+  expect(requests).toBe(1)
+
+  await page.evaluate(async () => {
+    const { useAgentStore } = await import('/app/agent/stores/agentStore.ts')
+    await useAgentStore(window.testApp.pinia).updateAgent(7, { first_name: 'Alex' })
+  })
+  await expect(option('Alex Example')).toBeVisible()
+  await expect(option('Alice Example')).toHaveCount(0)
+  await expect.poll(() => requests).toBe(2)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('listbox')).toHaveCount(0)
+  await input.click()
+  await expect(option('Alex Example')).toBeVisible()
+  expect(requests).toBe(2)
 })

@@ -1,9 +1,10 @@
 import { toRaw } from 'vue'
-import { withSessionScope } from '@/core/util/facade'
+import { hasStoreCatalogueRead, loadStoreCatalogue, onSessionReadInvalidation, withSessionScope } from '@/core/util/facade'
 import { defineStore } from 'pinia'
 import { isAxiosError } from 'axios'
 import { sessionGeneration } from '@/core/api'
 import connectionService, {
+    permissionConnectionOptions, type PermissionConnectionOption,
     type ConnectionCreate,
     type ConnectionUpdate,
     type ConnectionParamCreate,
@@ -23,6 +24,7 @@ interface ConnectionParamsCache {
 
 interface ConnectionState {
     connections: Connection[]
+    permissionOptions: PermissionConnectionOption[] | null
     currentConnection: Connection | null
     currentConnectionParams: Record<string, unknown> | null
     paramsCache: ConnectionParamsCache
@@ -42,6 +44,7 @@ function invalidateReads(store: object, connectionId?: number): void {
 export const useConnectionStore = withSessionScope(defineStore('connection', {
     state: (): ConnectionState => ({
         connections: [],
+        permissionOptions: null,
         currentConnection: null,
         currentConnectionParams: null,
         paramsCache: {},
@@ -50,6 +53,18 @@ export const useConnectionStore = withSessionScope(defineStore('connection', {
         error: null
     }),
     actions: {
+        loadPermissionOptions(force = false): Promise<void> {
+            return loadStoreCatalogue(this, 'permission-options', async current => {
+                const limit = 500
+                const rows: PermissionConnectionOption[] = []
+                for (let skip = 0; current(); skip += limit) {
+                    const page = await permissionConnectionOptions(skip, limit)
+                    rows.push(...page)
+                    if (page.length < limit) break
+                }
+                if (current()) this.permissionOptions = rows
+            }, force, () => { this.permissionOptions = null })
+        },
         async fetchConnectionOverview(): Promise<void> {
             const request = Symbol('overview')
             const generation = sessionGeneration()
@@ -353,4 +368,10 @@ export const useConnectionStore = withSessionScope(defineStore('connection', {
             this.currentConnectionParams = null
         }
     }
-}), { flags: {"fetchConnectionOverview":"loading","fetchConnections":"loading","fetchConnection":"loading","createConnection":"loading","updateConnection":"loading","deleteConnection":"loading","refreshToolCatalogs":"loading","fetchConnectionParams":"loading","getSingleParam":"loading","createOrUpdateParam":"loading","createOrUpdateParamsBulk":"loading","updateParam":"loading","deleteParam":"loading"} })
+}), {
+    subscribe(store) {
+        return onSessionReadInvalidation('connection-options', () => {
+            if (hasStoreCatalogueRead(store, 'permission-options')) void store.loadPermissionOptions(true).catch(() => undefined)
+        })
+    },
+    flags: {"fetchConnectionOverview":"loading","fetchConnections":"loading","fetchConnection":"loading","createConnection":"loading","updateConnection":"loading","deleteConnection":"loading","refreshToolCatalogs":"loading","fetchConnectionParams":"loading","getSingleParam":"loading","createOrUpdateParam":"loading","createOrUpdateParamsBulk":"loading","updateParam":"loading","deleteParam":"loading"} })

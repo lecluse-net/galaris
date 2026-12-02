@@ -5,17 +5,23 @@ import { useAuthStore } from '@/core/user/facade'
 import { authorizeService, type AssignmentWithRole } from '@/core/authorize/services/authorize.service'
 import { sessionGeneration, SupersededSessionError } from '@/core/api'
 import { localizedAuthorizeLabel } from '../presentation'
+import { useAuthorizeCatalogueStore } from './authorizeCatalogueStore'
 
 export const useAuthorizeStore = defineStore('authorize', () => {
     const authStore = useAuthStore()
+    const catalogue = useAuthorizeCatalogueStore()
     const activeRole = ref<{ id: number; code: string; display_name?: string } | null>(null)
     const assignments = ref<AssignmentWithRole[]>([])
     const loading = ref(false)
 
     const roleLabel = computed(() => {
         if (!activeRole.value) return ''
-        return localizedAuthorizeLabel(activeRole.value)
+        return localizedAuthorizeLabel(catalogue.rolesById.get(activeRole.value.id) ?? activeRole.value)
     })
+    const presentedAssignments = computed(() => assignments.value.map(assignment => {
+        const role = catalogue.rolesById.get(assignment.role_id)
+        return role && role !== assignment.role ? { ...assignment, role } : assignment
+    }))
 
     function decodeRoleFromToken(tokenStr: string) {
         try {
@@ -114,7 +120,7 @@ export const useAuthorizeStore = defineStore('authorize', () => {
 
     return {
         activeRole,
-        assignments,
+        assignments: presentedAssignments,
         roleLabel,
         loading,
         switchRole,

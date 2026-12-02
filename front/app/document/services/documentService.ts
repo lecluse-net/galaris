@@ -41,17 +41,17 @@ export interface DocumentFolderPage {
 
 const ownerOptionsCache = createOwnerOptionsCache<DocumentOwnerOptions>()
 
+export interface DocumentImportFormats { extensions: string[]; media_types: string[] }
+
 export const documentService = {
   async source(id: string, agentId: number | null, signal: AbortSignal, revision?: number, exportFormat?: string): Promise<Blob> {
     return (await api.get<Blob>(`/documents/${id}/source`, {
       responseType: 'blob', signal, params: { agent_id: agentId, revision, export_format: exportFormat },
     })).data
   },
-  async formats(signal?: AbortSignal): Promise<import('../formatRegistry').DocumentFormatDescriptor[]> {
-    const catalogue = (await api.get<import('../formatRegistry').DocumentFormatDescriptor[]>('/documents/formats', { signal })).data
+  async readFormats(): Promise<import('../formatRegistry').DocumentFormatDescriptor[]> {
+    const catalogue = (await api.get<import('../formatRegistry').DocumentFormatDescriptor[]>('/documents/formats')).data
     if (!Array.isArray(catalogue)) throw new Error('Invalid document format catalogue')
-    const { setDocumentFormatCatalogue } = await import('../documentFormats')
-    setDocumentFormatCatalogue(catalogue)
     return catalogue
   },
   async moveDocumentBatch(documentIds: string[], target: Omit<DocumentOrderMove, 'node'>): Promise<void> {
@@ -318,8 +318,8 @@ async createDocument(data: DocumentCreate): Promise<DocumentRecord> {
     return response.data
   },
 
-async importFormats(): Promise<{ extensions: string[]; media_types: string[] }> {
-    return (await api.get<{ extensions: string[]; media_types: string[] }>('/documents/import-formats')).data
+async readImportFormats(): Promise<DocumentImportFormats> {
+    return (await api.get<DocumentImportFormats>('/documents/import-formats')).data
   },
 
 async expandArchive(file?: File, source?: { uri: string; agent_id: number }): Promise<DocumentArchiveContents> {

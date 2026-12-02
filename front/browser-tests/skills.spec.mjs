@@ -248,7 +248,7 @@ for (const [device, width] of [['mobile', 390], ['desktop', 1440]]) {
       file_count: 2, updated_at: '2026-10-23T10:00:00Z',
       learning: { evidence_count: index + 1, score: 0.6, qualified: false, last_evidence_at: null } }))
     await jsonRoute(page, '**/api/skills/agents', owners)
-    await jsonRoute(page, '**/api/agents/selection?scope=management', owners.map(owner => ({
+    await jsonRoute(page, '**/api/agents/selection?scope=catalogue', owners.map(owner => ({
       id: owner.id, label: owner.label, has_avatar: false,
     })))
     let fail = true

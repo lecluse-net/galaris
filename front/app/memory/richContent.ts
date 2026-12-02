@@ -1,4 +1,4 @@
-import { api } from '@/core/api'
+import { useAgentStore } from '@/app/agent'
 import { type RichContentContribution } from '@/core/util'
 import { memoryService } from './services/memoryService'
 import type { MemorySearchPage } from './types'
@@ -10,8 +10,10 @@ export default {
     return id ? `galaris://contact/${id}` : null
   },
   async search(query) {
-    const { data: agents } = await api.get<{ id: number }[]>('/agents')
-    const pages = await Promise.allSettled(agents.map(agent => memoryService.browse({ agentId: agent.id, query, nodeKinds: ['memory'], limit: 50 })))
+    const agents = useAgentStore()
+    await agents.fetchAgents()
+    const pages = await Promise.allSettled(agents.agents.slice(0, 50)
+      .map(agent => memoryService.browse({ agentId: agent.id, query, nodeKinds: ['memory'], limit: 50 })))
     const found = new Map<string, { uri: string; title: string; context: string }>()
     for (const result of pages) {
       if (result.status !== 'fulfilled') continue

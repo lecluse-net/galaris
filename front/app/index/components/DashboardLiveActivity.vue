@@ -177,7 +177,7 @@ import { startVisiblePolling } from '@/core/util/facade'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { agentService } from '@/app/agent/facade'
-import { getAgentSelection, type AgentSelectionOption } from '@/app/agent'
+import { getAgentSelection, useAgentChoices } from '@/app/agent'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { formatBilledCost, LlmCallTokenBadge, useLlmCallProgress } from '@/app/llm'
 import { llmCallService } from '@/app/llm/facade'
@@ -190,7 +190,8 @@ import DashboardSectionHeader from './DashboardSectionHeader.vue'
 
 const MAX_ITEMS = 5
 const { t } = useI18n()
-const agents = ref<AgentSelectionOption[]>([])
+const choices = useAgentChoices()
+const agents = computed(() => choices.agents)
 const privilegeStore = usePrivilegeStore()
 const canReadTasks = computed(() => privilegeStore.hasAnyPrivilege([privileges.TASK_ACCESS, privileges.TASK_EDIT]))
 const canReadCalls = computed(() => privilegeStore.hasAnyPrivilege([privileges.LLM_CALL_ACCESS, privileges.LLM_CALL_CONTROL]))
@@ -373,7 +374,7 @@ const onCallDelete = (response: { data?: { id: string } } | { id: string }) => {
 const onCallCleanup = () => { void refreshActivity() }
 
 async function loadAgents(): Promise<void> {
-  try { agents.value = await getAgentSelection('management', avatarController.signal) }
+  try { await getAgentSelection('management', avatarController.signal) }
   catch (error) {
     if (!avatarController.signal.aborted) console.error('Could not load managed agent labels:', error)
     return

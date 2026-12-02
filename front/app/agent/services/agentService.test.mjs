@@ -9,7 +9,7 @@ function service(get, domain = 'agentService') {
   })[domain]
 }
 
-for (const [domain, getter] of [['agentService', 'getAgents'], ['titleService', 'getTitles']]) {
+for (const [domain, getter] of [['agentService', 'getAgents'], ['titleService', 'getTitles'], ['agentGroupService', 'getGroups']]) {
 test(`${domain} receives every page, including the reference after 500`, async () => {
   const requests = []
   const agents = Array.from({ length: 501 }, (_, id) => ({ id }))
@@ -30,44 +30,3 @@ test(`${domain} does not silently return an incomplete catalogue after a later p
   await assert.rejects(api[getter](), /offline/)
 })
 }
-
-test('catalogues expire independently, isolate edits and invalidate after successful domain writes', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 })
-  const reads = []
-  let forbidden = false
-  const http = {
-    get: async url => { reads.push(url); return { data: [{ id: 7, title: { label: 'Synthetic' } }] } },
-    post: async () => ({ data: { id: 8 } }),
-    put: async () => { if (forbidden) throw Error('forbidden'); return { data: { id: 7 } } },
-    delete: async () => ({ data: undefined }),
-  }
-  const { agentService: agents, titleService: titles, agentGroupService: groups } = loadTypescript(new URL('./agentService.ts', import.meta.url), {
-    '@/core/api': { __esModule: true, default: http }, '@/core/util/facade': sessionReadCache(),
-  })
-  const first = await agents.getAgents()
-  first.data[0].title.label = 'Local draft'
-  assert.equal((await agents.getAgents()).data[0].title.label, 'Synthetic')
-  await titles.getTitles()
-  await groups.getGroups()
-  await titles.getTitles()
-  assert.equal(reads.length, 3)
-  t.mock.timers.tick(60_001)
-  await agents.getAgents()
-  await titles.getTitles()
-  assert.equal(reads.length, 4)
-  await titles.updateTitle(7, { label: 'Saved' })
-  await titles.getTitles()
-  await agents.getAgents()
-  assert.equal(reads.length, 6, 'embedded titles are invalidated too')
-  forbidden = true
-  await assert.rejects(agents.updateAgent(7, {}), /forbidden/)
-  await agents.getAgents()
-  assert.equal(reads.length, 6, 'failed writes leave valid data reusable')
-  await groups.deleteGroup(7)
-  await groups.getGroups()
-  await agents.getAgents()
-  assert.equal(reads.length, 8, 'detached group memberships are refreshed')
-  t.mock.timers.tick(300_001)
-  await titles.getTitles()
-  assert.equal(reads.length, 9)
-})

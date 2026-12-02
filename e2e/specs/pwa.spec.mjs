@@ -4,24 +4,51 @@ import { test, expect } from '@playwright/test'
 
 test.use({ serviceWorkers: 'allow' })
 
+const manifestEntry = /\{"revision":(null|"[^"]+"),"url":"([^"]+)"\}/g
+const revisionOf = content => createHash('md5').update(content).digest('hex')
+
+function trackPrecache(browserContext, paths) {
+  const pending = []
+  const finished = request => {
+    const path = new URL(request.url()).pathname
+    if (request.serviceWorker() && paths.has(path)) {
+      pending.push(request.sizes().then(sizes => ({ path, bytes: sizes.responseBodySize })))
+    }
+  }
+  browserContext.on('requestfinished', finished)
+  return async () => {
+    browserContext.off('requestfinished', finished)
+    const rows = await Promise.all(pending)
+    return { requests: rows.length, bytes: rows.reduce((total, row) => total + row.bytes, 0), paths: rows.map(row => row.path).sort() }
+  }
+}
+
 test('a deployed update automatically replaces the cached shell while preserving the authenticated conversation', async ({ page, request, browserName }, testInfo) => {
+  test.setTimeout(120_000)
   const directory = '/pwa-site' // Unique Compose volume, never the source or live deployment.
   const originalHtml = await readFile(`${directory}/index.html`, 'utf8')
   const originalWorker = await readFile(`${directory}/sw.js`, 'utf8')
+  const changedAsset = 'provider-logos/groq.svg'
+  const originalAsset = await readFile(`${directory}/${changedAsset}`, 'utf8')
+  const revisions = new Map([...originalWorker.matchAll(manifestEntry)].map(([, revision, url]) => [url, JSON.parse(revision)]))
+  expect(revisions.get('index.html')).toBe(revisionOf(originalHtml))
+  expect(revisions.get(changedAsset)).toBe(revisionOf(originalAsset))
+  const paths = new Set([...revisions.keys()].map(url => new URL(url, 'http://localhost:8484/').pathname))
   for (const path of ['/sw.js', '/registerSW.js', '/index.html']) {
     const response = await request.get(path)
     expect(response.status()).toBe(200)
     expect(response.headers()['cache-control']).toBe('no-cache, no-store, must-revalidate')
   }
-  const manifestEntry = /"revision":"[^"]+","url":"index.html"/g
-  expect([...originalWorker.matchAll(manifestEntry)]).toHaveLength(1)
-  async function deploy(version) {
+  async function deploy(version, legacy = false) {
     const html = originalHtml.replace('</head>', `<meta name="e2e-build" content="${version}"></head>`)
-    const revision = createHash('md5').update(html).digest('hex')
-    // Like a new build, renew unchanged assets as well as index.html.
-    const worker = originalWorker.replace(/"revision":"([^"]+)","url":"([^"]+)"/g,
-      (_entry, previous, url) => `"revision":"${version}-${url === 'index.html' ? revision : previous}","url":"${url}"`)
+    const asset = `${originalAsset}\n<!-- e2e-build:${version} -->\n`
+    const worker = originalWorker.replace(manifestEntry, (entry, previous, url) => {
+      const next = url === 'index.html' ? revisionOf(html) : url === changedAsset ? revisionOf(asset) : JSON.parse(previous)
+      if (!legacy && url !== 'index.html' && url !== changedAsset) return entry
+      return JSON.stringify({ revision: legacy ? `legacy-${version}-${next ?? ''}` : next, url })
+    })
     await writeFile(`${directory}/index.html`, html)
+    await writeFile(`${directory}/${changedAsset}`, asset)
     await writeFile(`${directory}/sw.js`, worker)
   }
   try {
@@ -57,8 +84,9 @@ test('a deployed update automatically replaces the cached shell while preserving
     await page.bringToFront()
     await expect.poll(() => page.evaluate(() => document.visibilityState)).toBe('visible')
     const cacheKeys = () => page.evaluate(async () => {
-      const keys = await Promise.all((await caches.keys()).map(async name => (await (await caches.open(name)).keys()).map(request => request.url)))
-      return keys.flat().filter(url => url.includes('__WB_REVISION__'))
+      const names = (await caches.keys()).filter(name => name.startsWith('workbox-precache-'))
+      const keys = await Promise.all(names.map(async name => (await (await caches.open(name)).keys()).map(request => request.url)))
+      return keys.flat()
     })
     const previousKeys = await cacheKeys()
     expect(previousKeys.length).toBeGreaterThan(0)
@@ -91,6 +119,7 @@ test('a deployed update automatically replaces the cached shell while preserving
     // Either tab can renew the shared session; the other reuses its token under
     // the session lock. Observe both before deploying, since either may update first.
     page.context().on('response', response => { if (response.url().endsWith('/api/auth/refresh')) refreshes.push(response.status()) })
+    const endIncremental = browserName === 'chromium' ? trackPrecache(page.context(), paths) : null
     await deploy('B')
     // Registration and worker installation run outside the simulated page clock.
     // Trigger the next periodic check, then let those browser jobs settle.
@@ -106,13 +135,54 @@ test('a deployed update automatically replaces the cached shell while preserving
     await expect(otherTab.locator('meta[name="e2e-build"]')).toHaveAttribute('content', 'B')
     await expect(otherTab.locator('.composer-fields textarea')).toBeVisible()
     const currentKeys = await cacheKeys()
-    expect(currentKeys.length).toBeGreaterThan(0)
-    expect(currentKeys.filter(key => previousKeys.includes(key))).toEqual([])
+    const changedPaths = ['/index.html', `/${changedAsset}`].sort()
+    const keyPaths = keys => keys.map(key => new URL(key).pathname).sort()
+    expect(keyPaths(previousKeys.filter(key => !currentKeys.includes(key)))).toEqual(changedPaths)
+    expect(keyPaths(currentKeys.filter(key => !previousKeys.includes(key)))).toEqual(changedPaths)
+    const incremental = await endIncremental?.()
+    if (incremental) expect(incremental.paths).toEqual(changedPaths)
+    await page.context().setOffline(true)
+    expect(await page.evaluate(async path => (await (await fetch(path)).text()).includes('e2e-build:B'), `/${changedAsset}`)).toBe(true)
+    await page.context().setOffline(false)
     await otherTab.close()
     const reopened = await page.context().newPage()
     await reopened.goto(`/chat?room=${fixture.rooms[0]}`)
     await expect(reopened.locator('meta[name="e2e-build"]')).toHaveAttribute('content', 'B')
     await expect(reopened.locator('.composer-fields textarea')).toBeVisible()
+    await reopened.close()
+
+    if (incremental) {
+      // Reproduce the old policy on the same installed browser, with the same
+      // two edited files and the same built bundle. Only the revisions differ.
+      await page.bringToFront()
+      await expect.poll(() => page.evaluate(() => document.visibilityState)).toBe('visible')
+      const endLegacy = trackPrecache(page.context(), paths)
+      await deploy('A', true)
+      // Measure installation traffic. The automatic activation and reload
+      // contract is exercised above with the production revision policy.
+      await page.evaluate(async () => {
+        const registration = await navigator.serviceWorker.getRegistration()
+        await registration.update()
+      })
+      await expect.poll(async () => {
+        const keys = await cacheKeys().catch(error => {
+          // A worker that finishes installation may reload the document during this read.
+          if (error.message.includes('Execution context was destroyed')) return []
+          throw error
+        })
+        return keyPaths(keys.filter(key => new URL(key).searchParams.get('__WB_REVISION__')?.startsWith('legacy-A-')))
+      }).toEqual([...paths].sort())
+      const legacy = await endLegacy()
+      expect(legacy.paths).toEqual([...paths].sort())
+      expect(incremental.bytes).toBeGreaterThan(0)
+      expect(incremental.bytes).toBeLessThan(legacy.bytes)
+      const comparison = {
+        legacy: { requests: legacy.requests, bytes: legacy.bytes },
+        incremental: { requests: incremental.requests, bytes: incremental.bytes },
+      }
+      console.log('PWA precache update', JSON.stringify(comparison))
+      await testInfo.attach('pwa-precache-transfer', { body: JSON.stringify(comparison, null, 2), contentType: 'application/json' })
+    }
   } catch (error) {
     const states = await Promise.all(page.context().pages().map(tab => tab.evaluate(async () => {
       const registration = await navigator.serviceWorker.getRegistration()
@@ -141,6 +211,7 @@ test('a deployed update automatically replaces the cached shell while preserving
     throw error
   } finally {
     await writeFile(`${directory}/index.html`, originalHtml)
+    await writeFile(`${directory}/${changedAsset}`, originalAsset)
     await writeFile(`${directory}/sw.js`, originalWorker)
   }
 })

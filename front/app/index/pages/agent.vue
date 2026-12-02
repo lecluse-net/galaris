@@ -39,7 +39,7 @@ import { usePrivilegeStore } from '@/core/authorize'
 import { navigationIcon } from '@/core/navigation'
 import { TeamManager } from '@/core/team'
 import { PageHeader } from '@/core/util'
-import { invalidateSessionReads, storeRequests } from '@/core/util/facade'
+import { storeRequests } from '@/core/util/facade'
 import { useAgentStore } from '@/app/agent/facade'
 import { AgentTitlesPanel } from '@/app/agent'
 import AgentWorkspace from '../components/AgentWorkspace.vue'
@@ -70,8 +70,7 @@ const requestedAgentId = computed(() => {
   return typeof value === 'string' && /^[1-9][0-9]*$/.test(value) ? Number(value) : undefined
 })
 
-// MCP administration may have changed the catalogue while the page was closed.
-for (const group of ['agent-catalogue', 'agent-titles', 'agent-groups']) invalidateSessionReads(group)
+
 watch(activeTab, async (tab, previous) => {
   if (tab === 'agents' && previous === 'groups' && canViewAgents.value) {
     await Promise.all([agentStore.fetchAgents(), agentStore.fetchGroups()])

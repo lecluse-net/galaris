@@ -14,7 +14,7 @@
         <q-item v-for="option in pageOptions" :key="`${option.kind}:${option.id}`" class="recipient-row">
           <q-item-section avatar>
             <slot v-if="option.kind !== 'team'" name="avatar" :recipient="option" size="28px">
-              <PersonAvatar :name="option.label" :avatar-url="option.avatar_url" size="28px" />
+              <PersonAvatar :name="option.label" :user-id="option.kind === 'user' ? option.id : null" :avatar-url="option.avatar_url" size="28px" />
             </slot>
             <q-icon v-else name="groups" size="18px" />
           </q-item-section>

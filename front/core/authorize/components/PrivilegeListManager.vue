@@ -151,8 +151,9 @@ import { showConfirmationDialog } from '@/core/util'
 import { ref, computed, onMounted, useId } from 'vue'
 import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
-import { authorizeService, type Privilege, type PrivilegeList } from '../services/authorize.service'
+import type { Privilege, PrivilegeList } from '../services/authorize.service'
 import { privileges } from '../definitions'
+import { useAuthorizeCatalogueStore } from '../stores/authorizeCatalogueStore'
 import { usePrivilegeStore } from '../stores/privilegeStore'
 import { localizedAuthorizeLabel, localizedPrivilegeListLabel } from '../presentation'
 
@@ -162,10 +163,12 @@ const listFormId = useId()
 const privilegeStore = usePrivilegeStore()
 const canManage = computed(() => privilegeStore.hasPrivilege(privileges.MANAGE_PRIVILEGE))
 
-const privilegeLists = ref<PrivilegeList[]>([])
+const catalogue = useAuthorizeCatalogueStore()
+const sortPrivileges = (a: Privilege, b: Privilege) => localizedAuthorizeLabel(a).localeCompare(localizedAuthorizeLabel(b))
+const privilegeLists = computed(() => catalogue.privilegeLists.map(list => ({ ...list, privileges: [...list.privileges].sort(sortPrivileges) })))
 const sortedPrivilegeLists = computed(() => [...privilegeLists.value].sort((a, b) =>
     localizedPrivilegeListLabel(a).localeCompare(localizedPrivilegeListLabel(b))))
-const allPrivileges = ref<Privilege[]>([])
+const allPrivileges = computed(() => [...catalogue.privileges].sort(sortPrivileges))
 const loading = ref(false)
 
 // Dialog state
@@ -193,28 +196,7 @@ onMounted(async () => {
 async function loadData() {
     loading.value = true
     try {
-        const [lists, privileges] = await Promise.all([
-            authorizeService.listPrivilegeLists(),
-            authorizeService.listPrivileges()
-        ])
-        
-        // Helper sort function
-        const sortPrivs = (a: Privilege, b: Privilege) => {
-            const nameA = localizedAuthorizeLabel(a)
-            const nameB = localizedAuthorizeLabel(b)
-            return nameA.localeCompare(nameB)
-        }
-
-        // Sort Privileges within Lists
-        lists.forEach(l => {
-            l.privileges.sort(sortPrivs)
-        })
-
-        // Sort All Privileges (affects unassignedPrivileges computed)
-        privileges.sort(sortPrivs)
-
-        privilegeLists.value = lists
-        allPrivileges.value = privileges
+        await Promise.all([catalogue.loadPrivilegeLists(), catalogue.loadPrivileges()])
     } catch (e) {
         console.error("Error loading data", e)
         $q.notify({ color: 'negative', message: t('authorize.privilegeLists.loadError') })
@@ -242,10 +224,8 @@ async function onDropToList(_event: DragEvent, targetList: PrivilegeList) {
     if (sourceList.value?.id === targetList.id) return
 
     try {
-        // Optimistic UI update could go here, but doing simple reload for safety first
-        await authorizeService.addPrivilegesToList(targetList.id, [draggedPrivilege.value.id])
+        await catalogue.setListPrivilege(targetList.id, draggedPrivilege.value.id, true)
         $q.notify({ color: 'positive', message: t('authorize.privilegeLists.assigned'), timeout: 500 })
-        await loadData()
     } catch (e) {
         console.error(e)
         $q.notify({ color: 'negative', message: t('authorize.privilegeLists.assignError') })
@@ -263,9 +243,8 @@ async function onDropToUnassigned(_event: DragEvent) {
     if (!sourceList.value) return
 
     try {
-        await authorizeService.removePrivilegesFromList(sourceList.value.id, [draggedPrivilege.value.id])
+        await catalogue.setListPrivilege(sourceList.value.id, draggedPrivilege.value.id, false)
          $q.notify({ color: 'positive', message: t('authorize.privilegeLists.removed'), timeout: 500 })
-         await loadData()
     } catch (e) {
          console.error(e)
         $q.notify({ color: 'negative', message: t('authorize.privilegeLists.removeError') })
@@ -298,19 +277,18 @@ async function saveList() {
     if (!canManage.value) return
   try {
     if (isEdit.value) {
-      await authorizeService.updatePrivilegeList(editedItem.value.id, {
+      await catalogue.savePrivilegeList({
         display_name: editedItem.value.display_name === initialDisplayName.value
           ? originalDisplayName.value : editedItem.value.display_name
-      })
+      }, editedItem.value.id)
       $q.notify({ color: 'positive', message: t('authorize.privilegeLists.updated') })
     } else {
-      await authorizeService.createPrivilegeList({
+      await catalogue.savePrivilegeList({
         display_name: editedItem.value.display_name
       })
       $q.notify({ color: 'positive', message: t('authorize.privilegeLists.created') })
     }
     showDialog.value = false
-    await loadData()
   } catch (error) {
     console.error(error)
     $q.notify({ color: 'negative', message: t('authorize.privilegeLists.saveError'), icon: 'report_problem' })
@@ -324,9 +302,8 @@ function confirmDelete(item: PrivilegeList) {
     cancel: true
   }).onOk(async () => {
     try {
-      await authorizeService.deletePrivilegeList(item.id)
+      await catalogue.deletePrivilegeList(item.id)
       $q.notify({ color: 'positive', message: t('authorize.privilegeLists.deleted') })
-      await loadData()
     } catch (error) {
        console.error(error)
       $q.notify({ color: 'negative', message: t('authorize.privilegeLists.deleteError'), icon: 'report_problem' })

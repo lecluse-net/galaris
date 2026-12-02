@@ -27,10 +27,12 @@ function setup(initial = 'first') {
     '@/core/authorize': { privileges: {}, usePrivilegeStore: () => ({ hasPrivilege: () => true }) },
     '@/core/util': {}, '@/core/params': {},
     '../branding': { harnessBrand: () => ({ icon: 'test' }) },
-    '../services/harnessService': { harnessService: {
-      catalogEntry: request, catalog: () => request('catalog'),
-      updateCatalogEntry: (id, payload) => request({ id, payload }),
-    } },
+    '../services/harnessService': { harnessService: { catalogEntry: request } },
+    '../stores/harnessCatalogueStore': { useHarnessCatalogueStore: () => ({
+      entries: [],
+      async loadEntries() { this.entries = (await request('catalog')).data },
+      async update(id, payload) { return (await request({ id, payload })).data },
+    }) },
   }
   const module = { exports: {} }
   new Function('require', 'module', 'exports', code)(name => {
@@ -51,6 +53,7 @@ function entry(id) {
 }
 async function resolve(request, data) {
   request.resolve({ data })
+  await vue.nextTick()
   await vue.nextTick()
 }
 

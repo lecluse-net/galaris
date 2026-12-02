@@ -18,6 +18,8 @@ export default {
     close: '关闭',
     confirm: '确认',
     retry: '重试',
+    catalogueStale: '无法刷新列表。当前显示最近可用的数据。',
+    catalogueAccessDenied: '您已无权访问此列表。',
     refresh: '刷新',
     search: '搜索',
     loading: '加载中…',

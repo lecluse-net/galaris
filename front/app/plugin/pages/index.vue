@@ -34,12 +34,14 @@ import { navigationIcon } from '@/core/navigation'
 import { PageHeader } from '@/core/util'
 import PluginImportDialog from '../components/PluginImportDialog.vue'
 import PluginCard from '../components/PluginCard.vue'
-import { pluginApi, type PluginAction, type PluginInventoryEntry, type PluginPreview } from '../services/pluginApi'
+import type { PluginAction, PluginInventoryEntry, PluginPreview } from '../services/pluginApi'
+import { usePluginStore } from '../stores/pluginStore'
 
 const { t, locale } = useI18n()
 const privilegesStore = usePrivilegeStore()
 const canEdit = computed(() => privilegesStore.hasPrivilege(privileges.PLUGIN_EDIT))
-const inventory = ref<PluginInventoryEntry[]>([])
+const plugins = usePluginStore()
+const inventory = computed(() => plugins.inventory)
 const loading = ref(true), error = ref(''), query = ref<string | null>('')
 const importSource = ref<'file' | 'catalogue' | null>(null)
 const pagination = ref({ page: 1, rowsPerPage: 50 })
@@ -62,8 +64,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const result = await pluginApi.list()
-    if (request === generation) inventory.value = result
+    await plugins.loadInventory()
   } catch {
     if (request === generation) error.value = t('plugins.messages.request_failed')
   } finally {
@@ -72,7 +73,7 @@ async function load() {
 }
 
 async function installRelease(file: File, preview: PluginPreview, force: boolean) {
-  const release = await pluginApi.install(file, preview, force)
+  const release = await plugins.install(file, preview, force)
   if (mounted) {
     query.value = ''
     await load()
@@ -85,16 +86,12 @@ async function installRelease(file: File, preview: PluginPreview, force: boolean
 }
 
 async function changeRelease(release: PluginInventoryEntry, action: PluginAction) {
-  const { code, version } = release.manifest
+  const { code } = release.manifest
   if (!canEdit.value || changing.has(code)) return
   changing.add(code)
   try {
-    const updated = await pluginApi.change(release, action)
-    if (mounted) {
-      inventory.value = inventory.value.map(entry => entry.manifest.code === code &&
-        (entry.manifest.version === version || ('selected' in updated && updated.selected)) ? updated : entry)
-      await load()
-    }
+    const updated = await plugins.change(release, action)
+    if (mounted) await load()
     return updated
   } finally {
     changing.delete(code)

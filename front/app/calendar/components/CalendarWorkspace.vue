@@ -55,7 +55,7 @@
     <MemoryItemDialog v-if="selectedEvent?.memory_event && canReadMemory && agentId" :key="`${agentId}:${selectedEvent.memory_event.memory_id}`"
       :item-id="selectedEvent.memory_event.memory_id" :agent-id="agentId" @close="selectedEvent = null; loadEvents(false)" @changed="loadEvents(false)" />
     <CalendarEventEditor v-if="editor" :key="editorKey" :feeds="feeds" :detail="editor.detail" :master="editor.master" :recurrence-key="editor.recurrenceKey" :date="editor.date" :time="editor.time" :end-time="editor.endTime" :timezone="timezone" :calendar-id="editor.calendarId" @close="editor = null" @saved="saved" @reload="reloadEditor" />
-    <CalendarSettings v-if="settingsOpen" :feeds="feeds" :colors="calendarColors" :initial-id="settingsId" :can-edit="canEdit" @close="settingsOpen = false" @changed="loadFeeds(true)" @color="setCalendarColor" />
+    <CalendarSettings v-if="settingsOpen" :feeds="feeds" :colors="calendarColors" :initial-id="settingsId" :can-edit="canEdit" @close="settingsOpen = false" @changed="force => loadFeeds(true, force)" @color="setCalendarColor" />
     <q-dialog :model-value="syncFeedId !== null" @update:model-value="!$event && (syncFeedId = null)">
       <q-card class="galaris-dialog-card">
         <DialogHeader :title="t('agenda.syncHistory')" :close-label="t('agenda.close')" :close-popup="false" @close="syncFeedId = null" />
@@ -77,14 +77,15 @@ import { useQuasar } from 'quasar'
 import { AUTH_TOKEN_CHANGED_EVENT, apiErrorDetail, isCancelledRequest, sessionGeneration } from '@/core/api'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { useAuthStore } from '@/core/user'
-import { AgentSelect, getAgentSelection } from '@/app/agent'
+import { AgentSelect, useAgentChoices } from '@/app/agent'
 import { GoalAgendaPanel, goalService, type GoalAgendaEvent } from '@/app/goal'
 import { MemoryItemDialog, memoryService, type MemoryAgendaOccurrence } from '@/app/memory'
 import { PageHeader, solaireColors, solaireCss, type SolaireColor } from '@/core/util'
 import { calendarLabel, calendarSourceLabel, defaultCalendarColor } from '../presentation'
 import { retainCalendarEvents, retainExecutionStates } from '../calendarState'
 import { MONTH_VISIBLE_EVENTS, addDays, addMonths, eventsByDay, isoWeekNumber, occurrenceKey, queryWindows, visibleDays, wallTime, zonedInstant, type CalendarView } from '../calendarDates'
-import { calendarService, type CalendarConnection, type CalendarEvent, type CalendarFeed, type EventDetail, type EventScope, type MutationReceipt } from '../services/calendarService'
+import { calendarService, type CalendarEvent, type EventDetail, type EventScope, type MutationReceipt } from '../services/calendarService'
+import { useCalendarCatalogueStore } from '../stores/calendarCatalogueStore'
 import CalendarBoard from './CalendarBoard.vue'
 import CalendarConfirmDialog from './CalendarConfirmDialog.vue'
 import CalendarTimezoneSelect from './CalendarTimezoneSelect.vue'
@@ -122,8 +123,13 @@ const timezone = ref(validZone(route.query.timezone) ? route.query.timezone : In
 const today = computed(() => wallTime(new Date(), timezone.value).slice(0, 10))
 const date = ref(validDay(route.query.date) ? route.query.date : today.value)
 const view = ref<CalendarView>(views.includes(route.query.view as CalendarView) ? route.query.view as CalendarView : $q.screen.lt.md ? 'list' : 'month')
-const agentId = ref<number | null>(null), agentOptions = ref<{ value: number; label: string; hasAvatar: boolean }[]>([]), connections = ref<CalendarConnection[]>([])
-const feeds = ref<CalendarFeed[]>([]), selectedIds = ref<number[]>([]), events = shallowRef<CalendarEvent[]>([]), executions = shallowRef<Record<string, EventExecutionSummary>>({})
+const catalogue = useCalendarCatalogueStore()
+const agentChoices = useAgentChoices()
+const agentId = ref<number | null>(null)
+const agentOptions = computed(() => agentChoices.agents.filter(agent => catalogue.connections.some(option => option.agent_id === agent.id))
+  .map(agent => ({ value: agent.id, label: agent.label, hasAvatar: agent.has_avatar })))
+const feeds = computed(() => agentId.value === null ? [] : catalogue.byAgent[agentId.value] ?? [])
+const selectedIds = ref<number[]>([]), events = shallowRef<CalendarEvent[]>([]), executions = shallowRef<Record<string, EventExecutionSummary>>({})
 const loading = ref(false), refreshing = ref(false), error = ref(''), feedError = ref(''), stale = ref(false), sidebarOpen = ref(false)
 const selectedEvent = ref<CalendarEvent | null>(null), selectedFeed = computed(() => feeds.value.find(feed => feed.id === selectedEvent.value?.calendar_id))
 interface Editor { date: string; time?: string; endTime?: string; calendarId?: number; detail?: EventDetail; master?: EventDetail; recurrenceKey?: string }
@@ -186,7 +192,7 @@ async function reloadEditor(): Promise<void> {
 function resetContext(): void {
   syncFeedId.value = null
   context.abort(); eventController.abort(); stateController.abort(); context = new AbortController(); feedGeneration++; eventGeneration++; stateGeneration++
-  feeds.value = []; selectedIds.value = []; events.value = []; executions.value = {}; selectedEvent.value = null; editor.value = null; moving.value = null; moveBusy.value = false; settingsOpen.value = false; error.value = ''; feedError.value = ''; goalError.value = ''; stale.value = false
+  selectedIds.value = []; events.value = []; executions.value = {}; selectedEvent.value = null; editor.value = null; moving.value = null; moveBusy.value = false; settingsOpen.value = false; error.value = ''; feedError.value = ''; goalError.value = ''; stale.value = false
 }
 async function initialize(): Promise<void> {
   const token = ++initialGeneration
@@ -194,10 +200,8 @@ async function initialize(): Promise<void> {
   loading.value = true; error.value = ''
   try {
     const requestedId = typeof route.query.calendar_id === 'string' && /^[1-9][0-9]*$/.test(route.query.calendar_id) ? Number(route.query.calendar_id) : null
-    const [options, agents, requestedFeed] = await Promise.all([calendarService.connections(context.signal), getAgentSelection('management', context.signal), requestedId ? calendarService.get(requestedId, context.signal) : Promise.resolve(null)])
+    const [, , requestedFeed] = await Promise.all([catalogue.loadConnections(), agentChoices.fetchAgents(), requestedId ? calendarService.get(requestedId, context.signal) : Promise.resolve(null)])
     if (!alive || token !== initialGeneration) return
-    connections.value = options
-    agentOptions.value = agents.filter(agent => options.some(option => option.agent_id === agent.id)).map(agent => ({ value: agent.id, label: agent.label, hasAvatar: agent.has_avatar }))
     const requested = requestedFeed?.agent_id ?? Number(route.query.agent_id), chosen = agentOptions.value.find(agent => agent.value === requested)?.value ?? agentOptions.value.find(agent => agent.value === agentId.value)?.value ?? agentOptions.value[0]?.value ?? null
     const changed = agentId.value !== chosen
     ready = false
@@ -210,28 +214,15 @@ async function initialize(): Promise<void> {
   } catch (caught) { if (alive && token === initialGeneration && !isCancelledRequest(caught)) error.value = apiErrorDetail(caught) ?? t('agenda.loadError') }
   finally { if (alive && token === initialGeneration) loading.value = false }
 }
-async function loadFeeds(preserve = false): Promise<void> {
+async function loadFeeds(preserve = false, force = false): Promise<void> {
   const agent = agentId.value, token = ++feedGeneration
   if (!agent || !canRead.value) { loading.value = false; return }
   loading.value = true; feedError.value = ''
-  const options = connections.value.filter(connection => connection.agent_id === agent)
-  let existingFeeds: CalendarFeed[] = []
-  try { if (options.length > 1) existingFeeds = await calendarService.listForAgent(agent, context.signal) }
+  const previous = new Set(feeds.value.map(feed => feed.id)), existing = selectedIds.value
+  try { await catalogue.loadFeeds(agent, force) }
   catch (caught) { if (isCancelledRequest(caught)) return }
   if (!alive || token !== feedGeneration || agentId.value !== agent) return
-  const grouped = new Map<number, CalendarFeed[]>()
-  for (const feed of existingFeeds) {
-    const rows = grouped.get(feed.connection_id) ?? []
-    rows.push(feed); grouped.set(feed.connection_id, rows)
-  }
-  // Existing sources share one read. Missing projections retain their original
-  // connection initialization, and a failed grouped read falls back independently.
-  const result = await Promise.allSettled(options.map(option => grouped.has(option.id)
-    ? Promise.resolve(grouped.get(option.id)!) : calendarService.list(option.id, context.signal)))
-  if (!alive || token !== feedGeneration || agentId.value !== agent) return
-  const previous = new Set(feeds.value.map(feed => feed.id)), existing = selectedIds.value
-  feeds.value = result.flatMap(row => row.status === 'fulfilled' ? row.value : [])
-  feedError.value = result.some(row => row.status === 'rejected') ? t('agenda.loadError') : ''
+  feedError.value = catalogue.failed[agent] ? t('agenda.loadError') : ''
   selectedIds.value = feeds.value.filter(feed => feed.active && (!preserve || !previous.has(feed.id) || existing.includes(feed.id))).map(feed => feed.id)
   if (focusedCalendar !== null) {
     selectedIds.value = feeds.value.filter(feed => feed.id === focusedCalendar && feed.active).map(feed => feed.id)
@@ -325,7 +316,7 @@ async function loadStates(): Promise<void> {
   }
   await Promise.all([worker(), worker()])
 }
-async function refresh(): Promise<void> { await loadFeeds(true) }
+async function refresh(): Promise<void> { await loadFeeds(true, true) }
 async function saved(receipt: MutationReceipt): Promise<void> {
   editor.value = null; selectedEvent.value = null; $q.notify({ type: 'positive', message: t(receipt.sync_state === 'pending' ? 'agenda.pendingSync' : 'agenda.saved') }); await loadEvents(false)
   if (alive) selectedEvent.value = events.value.find(event => event.event_id === receipt.event_id) ?? null
@@ -365,9 +356,9 @@ watch(() => [route.query.agent_id, route.query.date, route.query.view, route.que
   if (validZone(route.query.timezone)) timezone.value = route.query.timezone
 })
 watch(() => route.query.calendar_id, value => { if (ready && value) void initialize() })
-watch(canRead, allowed => { if (!allowed) { initialGeneration++; resetContext(); connections.value = []; agentOptions.value = []; agentId.value = null } else void initialize() })
+watch(canRead, allowed => { if (!allowed) { initialGeneration++; resetContext(); agentId.value = null } else void initialize() })
 watch(canEdit, allowed => { if (!allowed) { editor.value = null; moving.value = null; syncFeedId.value = null } })
-function sessionChanged(): void { const current = sessionGeneration(); if (current !== session) { session = current; initialGeneration++; resetContext(); connections.value = []; agentOptions.value = []; agentId.value = null; void initialize() } }
+function sessionChanged(): void { const current = sessionGeneration(); if (current !== session) { session = current; initialGeneration++; resetContext(); agentId.value = null; void initialize() } }
 onMounted(() => { void initialize(); window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, sessionChanged); poll = setInterval(() => { if (!document.hidden && !refreshing.value && !loading.value) void loadEvents(false) }, 30_000) })
 onBeforeUnmount(() => { alive = false; initialGeneration++; context.abort(); eventController.abort(); stateController.abort(); clearInterval(poll); window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, sessionChanged) })
 </script>
