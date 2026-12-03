@@ -98,6 +98,24 @@ def _key(ctx: ResourceContext, uri: str, info: ResourceDescriptor, identity: obj
                                      preparation_version(info.name)]).encode()).hexdigest()
 
 
+@asynccontextmanager
+async def prepared_https_snapshot(
+    ctx: ResourceContext, info: ResourceDescriptor, source: Path,
+) -> AsyncGenerator[PreparedDocument]:
+    # A fresh GET must succeed on every call; only extraction of identical bytes
+    # can be reused. Volatile HTTP timestamps do not identify the snapshot.
+    digest = await complete_io(_digest, source)
+    identity = info.model_copy(update={"checksum": digest})
+    key = _key(ctx, info.uri, identity, digest)
+    entry = _entry(key, ctx, info.uri, None, digest)
+
+    async def build() -> PreparedDocument:
+        return await prepare_document(source, info.name, info.media_type, entry.directory)
+
+    async with _prepared(entry, build) as document:
+        yield document
+
+
 def _entry(key: str, ctx: ResourceContext, uri: str, file_id: UUID | None, sha256: str, *, replace: bool = False) -> _Entry:
     entry = _entries.get(key)
     if entry is None or replace or entry.invalidated or not entry.directory.is_dir():

@@ -17,15 +17,22 @@ class _ResolverLoop:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["/report.txt", "/reports/latest/"])
-async def test_mcp_search_defaults_to_lexical_passages_for_public_file(db, monkeypatch, path):
+@pytest.mark.parametrize(("path", "head_status", "pending_input"), [
+    ("/report.txt", 200, False),
+    ("/reports/latest/", 403, False),
+    ("/reports/latest/", 200, True),
+])
+async def test_mcp_search_uses_current_public_get_snapshot(db, monkeypatch, path, head_status, pending_input):
     import json
+    from types import SimpleNamespace
 
     from app.file_share.mcp import search_files
     from app.services import McpToolContext
 
     uri = f"https://files.example{path}"
     body = b"The synthetic Quartz inventory totals 47 units."
+    get_status = 200
+    requests = []
 
     async def resolve(value):
         assert value == uri
@@ -33,16 +40,37 @@ async def test_mcp_search_defaults_to_lexical_passages_for_public_file(db, monke
             host_header="files.example", addresses=("1.1.1.1",))
 
     async def handle(request):
-        headers = {"content-length": str(len(body)), "content-type": "text/plain"}
-        return httpx.Response(200, headers=headers, content=body if request.method == "GET" else b"")
+        requests.append(request.method)
+        if request.method == "HEAD":
+            # A public origin may reject HEAD or return metadata from a different representation.
+            headers = {"content-length": str(len(body) + len(requests)), "content-type": "text/plain"}
+            return httpx.Response(head_status, headers=headers)
+        return httpx.Response(get_status, headers={"content-type": "text/plain"}, content=body)
 
     monkeypatch.setattr(web_transport, "_resolve_public_https", resolve)
     monkeypatch.setattr(web_transport, "_new_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handle)))
-    result = json.loads(await search_files(McpToolContext(agent_id=1, runtime="internal"),
-                                          uri, "Quartz inventory"))
+    resources = {"conversation_turn": SimpleNamespace(
+        round_id="synthetic-round",
+        source_request="Find the inventory",
+        messages=(),
+        pending_interactions=({"kind": "process_input_preparation"},),
+    )} if pending_input else {}
+    ctx = McpToolContext(agent_id=1, runtime="internal", resources=resources)
+    result = json.loads(await search_files(ctx, uri, "Quartz inventory"))
     assert result["mode"] == "text"
     assert result["hits"][0]["resource"]["uri"] == uri
     assert "47 units" in result["hits"][0]["passages"][0]["text"]
+
+    body = body.replace(b"47", b"52")
+    refreshed = json.loads(await search_files(ctx, uri, "Quartz inventory"))
+    assert "52 units" in refreshed["hits"][0]["passages"][0]["text"]
+    assert refreshed["index_coverage"]["source_sha256"] != result["index_coverage"]["source_sha256"]
+
+    get_status = 403
+    with pytest.raises(httpx.HTTPStatusError) as refused:
+        await search_files(ctx, uri, "Quartz inventory")
+    assert refused.value.response.status_code == 403
+    assert requests == ["GET", "GET", "GET"]
 
 
 @pytest.mark.asyncio

@@ -563,7 +563,9 @@ for authored HTML and Datasets for editable JSON when those are the requested re
   max_results: int = 50, cursor: str = "") -> str`
   For an exact public HTTPS page or document URL, including a URL ending in `/`, use
   `mode="text"` for lexical passages (the default) or `mode="semantic"` for a question
-  about its content. Use `search_web` to discover sources across sites.
+  about its content. Use `search_web` to discover sources across sites. If the origin refuses
+  access, choose another authorized source instead of repeating the same URL with another
+  file tool or search mode.
   Collection and title discovery default to `name`. Use `file_read` to inspect an exact
   `galaris://` resource and `file_search` with its collection URI to discover resources.
 - `file_read(uri: str, offset: int = 0, max_chars: int = 20000) -> str`
@@ -609,6 +611,8 @@ described above; copy an object to another scheme when a
 durable JSON snapshot is needed. The separately authorized `galaris://skill/` collection exposes
 managed skill package files and allows safe file mutations on non-system skills.
 When `file_list` returns `next_cursor`, pass it unchanged as `cursor` to read the next page.
+For an unverified Nextcloud path, list the closest known parent first and use the exact child
+URI returned by `file_list`. Do not guess the spelling, case, or hierarchy of a folder.
 Nextcloud listing and search use opaque cursors. Continue even after a search page with no
 matches when `next_cursor` is present. Keep the same URI, query, mode and recursive setting;
 restart discovery if the folder changes during pagination. Text search reports `degraded`

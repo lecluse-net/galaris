@@ -96,7 +96,9 @@ async def search_with_replay(ctx: ResourceContext, uri: str, query: str, *, mode
     turn = ctx.conversation_turn
     scope = [str(getattr(turn, "round_id", "")), getattr(turn, "source_request", None), getattr(turn, "messages", None)]
     # Only conversation input collection needs this short-lived loop protection.
-    enabled = bool(personal_record_for_turn(query, agent_id=ctx.agent_id, turn=turn) is None and turn is not None
+    # Public HTTPS search must see a fresh GET, even during input collection.
+    enabled = bool(not uri.strip().lower().startswith("https://")
+        and personal_record_for_turn(query, agent_id=ctx.agent_id, turn=turn) is None and turn is not None
         and any(item.get("kind") == "process_input_preparation"
         for item in getattr(turn, "pending_interactions", ())))
     key = memo_key(ctx, "search/v1", [scope, uri, query, mode, recursive, max_results, cursor])
