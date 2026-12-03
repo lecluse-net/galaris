@@ -1,4 +1,4 @@
-//! Save an existing internal Agent's profile and transfer its human management.
+//! Save a managed Agent's profile where no external runtime has been provisioned.
 
 use std::{future::Future, pin::Pin};
 
@@ -30,6 +30,13 @@ pub type ManagerProjection =
         &'a Settings,
         i32,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+
+/// Harnesses owns the proof that a locked Agent only has a pending preference.
+pub type PendingHarnessPreference =
+    for<'a> fn(
+        &'a mut PgConnection,
+        i32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + 'a>>;
 
 pub enum Rejection {
     Invalid(&'static str),
@@ -287,6 +294,7 @@ pub async fn update(
     project: Initializer,
     settings: &Settings,
     project_manager: ManagerProjection,
+    pending_harness: PendingHarnessPreference,
 ) -> Result<browse::CatalogueEntry, Rejection> {
     let missing = || {
         if actor.global {
@@ -331,7 +339,7 @@ pub async fn update(
         false
     };
     const MANAGED_AGENT: &str =
-        "SELECT user_id,code,agent_driver,(task_harness_id IS NULL) AS embedded
+        "SELECT user_id,code,agent_driver,(task_harness_id IS NULL) AS without_catalogue
          FROM public.agents WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3)";
     let lock = if transfer_intended {
         " FOR NO KEY UPDATE NOWAIT"
@@ -371,10 +379,14 @@ pub async fn update(
     {
         return Err(Rejection::ManagerScope);
     }
-    if current.try_get::<&str, _>("agent_driver")? != "internal"
-        || !current.try_get::<bool, _>("embedded")?
-    {
+    let driver: &str = current.try_get("agent_driver")?;
+    if !current.try_get::<bool, _>("without_catalogue")? {
         return Err(Rejection::OtherDriver);
+    }
+    match driver {
+        "internal" => {}
+        "openai_messages" if pending_harness(tx, id).await? => {}
+        _ => return Err(Rejection::OtherDriver),
     }
     if draft.teams {
         return Err(Rejection::Teams);
@@ -400,8 +412,7 @@ pub async fn update(
     if draft
         .driver
         .as_ref()
-        .and_then(Option::as_deref)
-        .is_some_and(|driver| driver != "internal")
+        .is_some_and(|requested| requested.as_deref().unwrap_or("internal") != driver)
     {
         return Err(Rejection::DriverChange);
     }
@@ -411,8 +422,13 @@ pub async fn update(
         }
         None => manager,
     };
-    validate_catalogue(tx, &draft.profile_fields).await?;
     let transferred = requested != manager;
+    // The form echoes the manager before saving the Harness choice. A real
+    // transfer, which rotates scoped authority, remains an internal-only edit.
+    if transferred && driver != "internal" {
+        return Err(Rejection::OtherDriver);
+    }
+    validate_catalogue(tx, &draft.profile_fields).await?;
     if transferred {
         if !transfer_intended {
             return Err(Rejection::ManagerBusy);

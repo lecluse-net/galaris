@@ -32,6 +32,7 @@ members = [
     "app/calendar",
     "app/chat",
     "app/connection",
+    "app/contact",
     "app/conversation",
     "app/dashboard",
     "app/document",
@@ -44,6 +45,7 @@ members = [
     "app/harnesses",
     "app/incident",
     "app/llm",
+    "app/mcp",
     "app/memory",
     "app/messenger",
     "app/plugin",
@@ -68,6 +70,7 @@ galaris-agent = { path = "app/agent" }
 galaris-authorize = { path = "core/authorize" }
 galaris-connection = { path = "app/connection" }
 galaris-checkpoint = { path = "app/harness/checkpoint" }
+galaris-contact = { path = "app/contact" }
 galaris-conversation = { path = "app/conversation" }
 galaris-document = { path = "app/document" }
 galaris-file-share = { path = "app/file_share" }
@@ -105,8 +108,10 @@ galaris-goal = { path = "app/goal" }
 galaris-harness.workspace = true
 galaris-harnesses = { path = "app/harnesses" }
 galaris-http = { path = "core/http" }
+galaris-i18n = { path = "core/i18n" }
 galaris-incident = { path = "app/incident" }
 galaris-llm.workspace = true
+galaris-mcp = { path = "app/mcp" }
 galaris-memory = { path = "app/memory" }
 galaris-params = { path = "core/params" }
 galaris-hermes = { path = "bridge/hermes" }

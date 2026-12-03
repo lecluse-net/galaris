@@ -6,18 +6,15 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use galaris_database::{
     Error, PgConnection, Postgres, Row, Settings, Transaction, query, query_scalar, sanitize_jsonb,
 };
+use galaris_runtime_protocol::ai_execution::AIMessage;
 use reqwest::{Client, Url, header, redirect::Policy};
 use serde_json::{Map, Value, json};
 
 use crate::{
     call_admission::reserve_standalone_responses_gateway,
-    call_lifecycle::{Trace, settle_standalone_call},
+    call_lifecycle::Trace,
     inference_journal::append_gateway,
-    inference_lifecycle::{
-        Owner, admit_gateway, finish_gateway, gateway_messages, keep_gateway, owned,
-        request_gateway_stop,
-    },
-    inference_result::blank,
+    inference_lifecycle::{Owner, admit_gateway, keep_gateway},
     responses::GatewayFunction,
     standalone_anthropic::{self, SerialClientTool},
     standalone_profile_gateway::{TextBinding, text_binding},
@@ -31,6 +28,8 @@ mod messages;
 #[path = "standalone_anthropic_count.rs"]
 mod messages_count;
 pub use messages_count::count_messages;
+#[path = "standalone_gateway_settlement.rs"]
+pub(crate) mod gateway_settlement;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 const MAX_TEXT: usize = 96 * 1024;
@@ -928,7 +927,8 @@ impl Call {
                 );
             }
             progress.text.push_str(delta);
-            events.push(object(json!({"kind":"message","message":{"type":"text","content":delta,"stream_id":"text:0"}})));
+            let message = AIMessage::Text { content: delta, stream_id: Some("text:0") };
+            events.push(object(json!({"kind":"message","message":message})));
         }
         for event in &mut events {
             let mut value = Value::Object(std::mem::take(event));
@@ -951,7 +951,8 @@ impl Call {
             && !text.is_empty()
         {
             progress.text.push_str(text);
-            events.push(object(json!({"kind":"message","message":{"type":"text","content":text,"stream_id":"text:0"}})));
+            let message = AIMessage::Text { content: text, stream_id: Some("text:0") };
+            events.push(object(json!({"kind":"message","message":message})));
         }
         append_gateway(tx, &self.owner, &self.id, events).await
     }
@@ -964,13 +965,6 @@ impl Call {
         request_id: Option<String>,
         settlement: Settlement,
     ) -> Result<(), Error> {
-        // Take the lifecycle fence before writing the physical call or events.
-        owned(tx, self.owner.clone())
-            .await
-            .map_err(|error| match error {
-                crate::inference_lifecycle::Failure::Database(error) => error,
-                _ => Error::Protocol("Standalone Responses lost its terminal fence".into()),
-            })?;
         let stopped = matches!(settlement, Settlement::Stopped);
         let (error, terminal) = match settlement {
             Settlement::Complete(receipt) => (None, Some(receipt)),
@@ -1055,28 +1049,22 @@ impl Call {
             error: error.map(str::to_owned),
             effective_model: Some(self.model.name.clone()),
         };
-        settle_standalone_call(tx, settings, self.id.clone(), trace, accounting, stopped)
-            .await
-            .map_err(|error| Error::Protocol(error.into()))?;
-        let mut result = blank(&self.input.prompt, &self.input.instructions);
-        result["success"] = json!(error.is_none());
-        result["execution_time"] = json!(progress.elapsed);
-        gateway_messages(tx, &self.owner, &mut result).await?;
-        result["metadata"]["llm_call_id"] = json!(self.id);
-        if let Some(error) = error {
-            result["metadata"]["error"] = json!(error);
-        }
-        append_gateway(
+        gateway_settlement::finish(
             tx,
+            settings,
             &self.owner,
             &self.id,
-            vec![object(json!({"kind":"result","result":result}))],
+            "Standalone Responses lost its terminal fence",
+            gateway_settlement::Terminal {
+                prompt: &self.input.prompt,
+                instructions: &self.input.instructions,
+                elapsed: progress.elapsed,
+                trace,
+                accounting,
+                stopped,
+            },
         )
-        .await?;
-        if stopped {
-            request_gateway_stop(tx, &self.owner).await?;
-        }
-        finish_gateway(tx, self.owner.clone(), result).await
+        .await
     }
 }
 

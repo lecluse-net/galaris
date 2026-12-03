@@ -4,8 +4,9 @@
 //! Turning it into a serde_json::Value first would sort keys and could round
 //! integers before we render their display names.
 
-use std::{borrow::Cow, fmt, fmt::Write};
+use std::{borrow::Cow, collections::BTreeMap, fmt, fmt::Write};
 
+use galaris_database::{Error, PgConnection, Row, query};
 use serde::{Deserialize, Deserializer, de::{MapAccess, Visitor}};
 use serde_json::value::RawValue;
 
@@ -155,6 +156,51 @@ pub fn from_db(raw: Option<&str>) -> Result<Option<String>, &'static str> {
     Ok(selected.then_some(out))
 }
 
+/// Render the contact-only label used for historical conversation attribution.
+/// No sender alias or account display name is substituted here.
+pub fn canonical_label(
+    raw_override: Option<&str>, raw_name: Option<&str>, title: &str,
+) -> Result<String, &'static str> {
+    fn trim(value: &str) -> &str {
+        value.trim_matches(|ch: char| ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch))
+    }
+    for raw in [raw_override, raw_name] {
+        if let Some(value) = from_db(raw)? {
+            let value = trim(&value);
+            if !value.is_empty() {
+                return Ok(value.to_owned());
+            }
+        }
+    }
+    let shortened = trim(title.strip_prefix("Contact — ").unwrap_or(title));
+    Ok(if shortened.is_empty() { title } else { shortened }.to_owned())
+}
+
+/// Resolve the owner-scoped Contact labels carried by already authorized
+/// journal rows. Call in the caller's admission transaction. An unknown,
+/// soft-deleted or foreign contact is absent, not a requester identity.
+pub async fn projected_human_labels(
+    db: &mut PgConnection, agent: i32, contacts: &[String],
+) -> Result<BTreeMap<String, String>, Error> {
+    if contacts.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let rows = query(
+        "SELECT m.id::text, m.title, (m.metadata->'display_name_override')::text AS override_name,
+                (m.metadata->'display_name')::text AS display_name
+           FROM public.memory_items m
+          WHERE m.owner_agent_id=$1 AND m.id=ANY($2::text[]::uuid[]) AND m.deleted_at IS NULL
+            AND m.source_managed AND m.managed_source_kind='messenger_contact'
+          ORDER BY m.id FOR SHARE OF m",
+    ).bind(agent).bind(contacts).fetch_all(db).await?;
+    rows.into_iter().map(|row| {
+        let label = canonical_label(
+            row.try_get("override_name")?, row.try_get("display_name")?, row.try_get("title")?,
+        ).map_err(|detail| Error::Protocol(detail.into()))?;
+        Ok((row.try_get("id")?, label))
+    }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +224,13 @@ mod tests {
         }
         assert_eq!(from_db(Some(&"9".repeat(MAX_INTEGER_DIGITS + 1))), Err(INVALID));
         assert_eq!(from_db(Some("broken")), Err(INVALID));
+    }
+
+    #[test]
+    fn canonical_labels_use_override_name_then_contact_title() {
+        assert_eq!(canonical_label(Some(r#""\u001d Éloïse \u00a0""#), Some(r#""Alias""#), "Contact — Fallback").as_deref(), Ok("Éloïse"));
+        assert_eq!(canonical_label(Some(r#""  ""#), Some("[true, false]"), "Contact — Fallback").as_deref(), Ok("[True, False]"));
+        assert_eq!(canonical_label(Some("false"), None, "Contact —   Fallback ").as_deref(), Ok("Fallback"));
+        assert_eq!(canonical_label(None, None, "Contact — ").as_deref(), Ok("Contact — "));
     }
 }

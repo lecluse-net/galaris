@@ -4,6 +4,7 @@ use std::io::{BufRead, Read, Write};
 
 use serde_json::Value;
 
+pub mod ai_execution;
 pub mod failure_journal;
 pub mod http_transport;
 pub mod sse;

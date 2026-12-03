@@ -328,11 +328,10 @@ async def committed_database(monkeypatch):
 @pytest.fixture
 def legacy_structured_output(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep FunctionModel tests on the compatibility SDK while testing it."""
-    from app.llm import rust_recording_tools, rust_structured_provider
+    from app.llm import rust_structured_provider
 
     monkeypatch.setattr(rust_structured_provider, "generic_output_available", lambda _request: False)
     monkeypatch.setattr(rust_structured_provider, "scoped_output_binary", lambda: None)
-    monkeypatch.setattr(rust_recording_tools, "recording_tools_binary", lambda: None)
 
 
 @pytest_asyncio.fixture

@@ -53,6 +53,8 @@ struct TaskLoop {
     #[serde(default)]
     legacy_skill_local_reads: bool,
     #[serde(default)]
+    legacy_skill_chat: bool,
+    #[serde(default)]
     external_reads: BTreeSet<String>,
     replay: Option<replay::Startup>,
     #[serde(default)]
@@ -293,8 +295,26 @@ fn run_loop(
     {
         return Err("Voice protocol fallback requires the governed stateless Responses lane");
     }
-    if task.fallback_protocol.is_some() && !task.task_profile_fallback && !task.voice_profile_fallback {
-        return Err("A different fallback protocol requires an admitted Task or Voice journal");
+    // The reply allowance has already excluded tools, effects and multiple
+    // logical turns. Only its direct profiled Chat and stateless Responses
+    // routes may change codec, without weakening the Task and Voice checks.
+    let reply_protocol_fallback = task.reply_provider_limit.is_some()
+        && task.project_reply
+        && task.responses_profile.is_none()
+        && task.fallback_responses_profile.is_none()
+        && match (task.protocol, task.fallback_protocol) {
+            (Protocol::Chat, Some(Protocol::Responses)) => {
+                task.chat_profile.is_some() && task.fallback_openai_responses
+            }
+            (Protocol::Responses, Some(Protocol::Chat)) => {
+                task.openai_responses && task.fallback_chat_profile.is_some()
+            }
+            _ => false,
+        };
+    if task.fallback_protocol.is_some() && !task.task_profile_fallback
+        && !task.voice_profile_fallback && !reply_protocol_fallback
+    {
+        return Err("A different fallback protocol requires an admitted Task, Voice or stateless reply route");
     }
     if task.protocol_fallback_chat.as_ref().is_some_and(|profile| {
         task.protocol != Protocol::Responses
@@ -397,6 +417,16 @@ fn run_loop(
     let scoped_skills = task.skills.is_some();
     let mut skills = SkillCatalog::new(task.skills.unwrap_or_default(), &task.tools)?;
     let legacy_skill = skills.is_legacy();
+    let legacy_skill_responses = legacy_skill && !task.legacy_skill_chat;
+    if task.legacy_skill_chat
+        && (!legacy_skill
+            || task.protocol != Protocol::Chat
+            || task.chat_profile.is_none()
+            || task.openai_responses
+            || task.responses_profile.is_some())
+    {
+        return Err("the legacy Galaris Skill Chat route requires its admitted profile");
+    }
     if task.legacy_skill_local_reads
         && (!legacy_skill || task.tools.is_empty() || !task.external_reads.is_empty()
             || replay.as_ref().is_none_or(|journal| task.tools.iter().any(|tool|
@@ -405,13 +435,14 @@ fn run_loop(
         return Err("the legacy Galaris Skill's whole Service catalogue must be locally read-only");
     }
     if legacy_skill
-        && (task.protocol != Protocol::Responses || !task.openai_responses || !task.mounted_tools
+        && ((legacy_skill_responses && (task.protocol != Protocol::Responses || !task.openai_responses))
+            || !task.mounted_tools
             || effects != task.legacy_skill_local_reads
             || task.task_effect_control != task.legacy_skill_local_reads || task.conversation_effect_control
             || (!task.legacy_skill_local_reads && !task.tools.is_empty())
             || task.profile_fallback || task.protocol_fallback_chat.is_some() || !task.history.is_empty())
     {
-        return Err("the legacy Galaris Skill requires an unscoped stateless Responses Task");
+        return Err("the legacy Galaris Skill requires an admitted local Task");
     }
     let mut history = task.history;
     history.push(json!({"role":"user","content":task.prompt}));
@@ -528,9 +559,9 @@ fn run_loop(
             Some(evidence) => evidence.append_to(&instructions),
             None => instructions,
         };
-        // The SDK exposes the newly loaded reader in Responses history rather
-        // than appending another top-level tool. Local call validation sees both.
-        let provider_tools: &[Value] = if legacy_skill {
+        // Responses carries the revealed reader in history. Chat has no such
+        // item, so send the full current catalogue, still hidden until loaded.
+        let provider_tools: &[Value] = if legacy_skill_responses {
             &tools[..tools.len().min(task.tools.len() + 1)]
         } else {
             &tools
@@ -543,7 +574,7 @@ fn run_loop(
             chat_profile,
             &thoughts,
         );
-        if legacy_skill && !provider_tools.is_empty() {
+        if legacy_skill_responses && !provider_tools.is_empty() {
             body["tools"][0]["strict"] = json!(true);
         }
         if let Some(profile) = responses_profile {
@@ -781,7 +812,9 @@ fn run_loop(
                     if duplicate_load {
                         return Err("a duplicate Galaris Skill load cannot reveal another reader");
                     }
-                    additional_tools = Some(json!({"type":"additional_tools", "role":"developer", "tools":[reader]}));
+                    if legacy_skill_responses {
+                        additional_tools = Some(json!({"type":"additional_tools", "role":"developer", "tools":[reader]}));
+                    }
                     let guide: String = serde_json::from_str(content).map_err(|_| "invalid legacy Galaris guide receipt")?;
                     Some(json!({"instructions": guide}).to_string())
                 } else {

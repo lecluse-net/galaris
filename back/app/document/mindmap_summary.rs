@@ -147,7 +147,7 @@ pub(super) fn extract(source: &str) -> Result<String, &'static str> {
         }
         if !node.body_html.is_empty() {
             let body =
-                galaris_editorial::visible_text(&node.body_html, false).map_err(|_| INVALID)?;
+                galaris_editorial::visible_stored_document_text(&node.body_html, false).map_err(|_| INVALID)?;
             if !body.is_empty() {
                 output.push(body);
             }

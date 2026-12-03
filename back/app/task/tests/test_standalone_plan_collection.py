@@ -12,13 +12,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.contracts import ExecutionResult
 from app.document.data import service as datasets
+from app.document.models import Document, DocumentRevision
 from app.file_share import ResourceContext, resource_create
 from app.llm.models import LLMCall
 from app.task import native_plan, task_service
 from app.task.file_links import complete_task_file_link
 from app.task.models import Task, TaskAttempt, TaskFileLinkRepair, TaskStatus
 from app.task.task_service import submission_identity
-from app.task.tests.test_standalone_plan import ledger, scheduler, submit
+from app.task.tests.test_standalone_plan import ledger, scheduler, settled, submit
 from app.task.tests.test_standalone_task_worker import SyntheticAgent, configure_agent, event
 from core.database import get_db_session
 from core.http.tests.test_native_http import _standalone
@@ -84,7 +85,7 @@ async def historical_discovery(
                     **fields, status=TaskStatus.EXEC, data={"plan_step": 0, "plan_tools": SPEC["inventory_tools"],
                                                           "execution_scope": scope}))
 
-    entries = ITEMS[:2] if journey == "lost_item_ack" else ITEMS
+    entries = [] if journey.startswith("empty_") else ITEMS[:2] if journey == "lost_item_ack" else ITEMS
     manifest = {"schema_version": "galaris.collection/v1", "collection_task": f"galaris://task/{group}",
                 "complete": True, "item_count": len(entries), "items": entries}
     async with get_db_session():
@@ -126,7 +127,7 @@ async def historical_discovery(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("journey", ["lost_item_ack", "missing_workset", "changed_revision", "owner_revoked", "disabled",
+@pytest.mark.parametrize("journey", ["lost_item_ack", "missing_workset", "changed_revision", "owner_revoked",
                                      *sorted(SECOND_WAVE_JOURNEYS)])
 async def test_standalone_runs_bounded_verified_collection_waves(
     committed_database: async_sessionmaker[AsyncSession], unused_tcp_port: int, monkeypatch: pytest.MonkeyPatch,
@@ -143,7 +144,8 @@ async def test_standalone_runs_bounded_verified_collection_waves(
             assert held
             held.status = TaskStatus.PLAN
             task_service.suspend(held, task_service.PAUSE_USER)
-    if journey != "disabled":
+    monkeypatch.setenv("APP_ENV", "test")
+    if journey == "lost_item_ack":
         monkeypatch.setenv(FLAG, "1")
     else:
         monkeypatch.delenv(FLAG, raising=False)
@@ -233,14 +235,23 @@ async def test_standalone_runs_bounded_verified_collection_waves(
                 await db.execute(text("UPDATE tasks SET lease_expires_at=clock_timestamp()-interval '1 second'"
                                       " WHERE id=:id"), {"id": keys[0]})
 
+        # A previously leased item must also resume after the operator removes the discovery flag.
+        monkeypatch.delenv(FLAG, raising=False)
         async with scheduler() as (worker, _http):
-            async with asyncio.timeout(10):
-                while True:
-                    async with committed_database() as db:
-                        current = await db.get(Task, group)
-                        if current and current.plan and current.plan["cursor"] == 3:
-                            break
-                    await asyncio.sleep(.02)
+            try:
+                async with asyncio.timeout(10):
+                    while True:
+                        async with committed_database() as db:
+                            current = await db.get(Task, group)
+                            if current and current.plan and current.plan["cursor"] == 3:
+                                break
+                        await asyncio.sleep(.02)
+            except TimeoutError:
+                async with committed_database() as db:
+                    current = await db.get(Task, group)
+                    assert current and current.plan
+                    raise AssertionError(f"No continuation without discovery flag. Cursor {current.plan['cursor']}, "
+                                         f"provider requests {len(seen)}.") from None
             async with committed_database() as db:
                 originals = [await db.get(Task, key) for key in keys]
                 assert [item.status if item else None for item in originals] == [
@@ -407,6 +418,12 @@ async def test_standalone_runs_bounded_verified_collection_waves(
                 assert [call.task_id for call in summary_calls] == [group, root]
                 assert all(call.status == "completed" and call.purpose == "agent.plan.synthesis" for call in summary_calls)
                 assert (summary_calls[-1].id, summary_calls[-1].task_attempt_id) == (root_receipt.id, root_receipt.task_attempt_id)
+                assert published.cost == pytest.approx(sum(call.cost for call in [*calls, *summary_calls]))
+                assert list(await db.scalars(select(Document.id).where(Document.owner_agent_id == agent.agent))) == [dataset]
+                revisions = (await db.scalars(select(DocumentRevision.revision).where(
+                    DocumentRevision.document_id == dataset,
+                ))).all()
+                assert revisions == [1]
                 assert "Verified activity 4." in seen[4] and group_outcome["result"] in seen[5]
                 assert unrelated
                 other = await db.get(Task, unrelated)
@@ -420,4 +437,110 @@ async def test_standalone_runs_bounded_verified_collection_waves(
         third_release.set()
         root_synthesis_release.set()
         await checkpoint_barrier.close()
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("journey", ["empty_lost_group_ack", "empty_owner_revoked"])
+async def test_standalone_closes_a_verified_empty_collection_without_item_tasks(
+    committed_database: async_sessionmaker[AsyncSession], unused_tcp_port: int,
+    monkeypatch: pytest.MonkeyPatch, journey: str,
+) -> None:
+    agent = await configure_agent(committed_database, unused_tcp_port)
+    root, group, discovery, uri, manifest = await historical_discovery(committed_database, agent, journey)
+    dataset = UUID(uri.removeprefix("data://"))
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.delenv(FLAG, raising=False)
+    group_seen, release = asyncio.Event(), asyncio.Event()
+    calls: list[str] = []
+    group_answer = "The verified inventory contains no remaining entries."
+    root_answer = "There is no remaining activity to summarize."
+
+    async def responses(request: web.Request) -> web.Response:
+        assert request.headers.get("Authorization") == "Bearer synthetic-standalone-key"
+        body = await request.json()
+        assert body["stream"] is True and "tools" not in body
+        objective = body["input"][-1]["content"]
+        assert "Completed leaf results:" in objective
+        calls.append(objective)
+        if len(calls) == 1:
+            assert uri in objective
+            group_seen.set()
+            await release.wait()
+        else:
+            assert len(calls) == 2 and group_answer in objective
+        answer = group_answer if len(calls) == 1 else root_answer
+        return web.Response(body=event({"type": "response.output_text.delta", "output_index": 0, "delta": answer}) + event({
+            "type": "response.completed",
+            "response": {"id": f"resp_synthetic_empty_collection_{len(calls)}", "status": "completed", "output": [],
+                         "usage": {"input_tokens": 8, "output_tokens": 4, "total_tokens": 12}},
+        }), content_type="text/event-stream")
+
+    server = web.Application()
+    server.router.add_post("/v1/responses", responses)
+    runner = web.AppRunner(server)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
+        async with scheduler() as (worker, _http):
+            try:
+                await asyncio.wait_for(group_seen.wait(), 8)
+            except TimeoutError:
+                async with committed_database() as db:
+                    held = await db.get(Task, group)
+                    assert held is not None and held.plan is not None
+                    raise AssertionError(
+                        f"Verified empty collection did not reach group synthesis. "
+                        f"Cursor={held.plan['cursor']}, frozen={'inventory' in held.plan}, provider calls={len(calls)}."
+                    ) from None
+            async with committed_database.begin() as db:
+                await db.execute(text("SELECT id FROM tasks WHERE id=:id FOR NO KEY UPDATE"), {"id": root})
+                release.set()
+                saved = await ledger(committed_database, group, True, "agent.plan.synthesis")
+                worker.kill()
+                await worker.wait()
+            async with committed_database.begin() as db:
+                pending = await db.get(Task, group)
+                assert pending and pending.plan and pending.lease_token and pending.execution_result is None
+                assert pending.plan["inventory"] == manifest and pending.plan["cursor"] == 1
+                await db.execute(text("UPDATE tasks SET lease_expires_at=clock_timestamp()-interval '1 second'"
+                                      " WHERE id=:id"), {"id": group})
+                if journey == "empty_owner_revoked":
+                    await db.execute(text("UPDATE documents SET owner_agent_id=NULL, owner_user_id=:owner WHERE id=:dataset"),
+                                     {"owner": agent.owner, "dataset": dataset})
+
+        async with scheduler() as (_worker, http):
+            if journey == "empty_owner_revoked":
+                await asyncio.sleep(.8)
+            else:
+                await settled(committed_database, root, TaskStatus.SUCCESS)
+                result = await http.get(f"/api/tasks/{root}", headers=agent.headers)
+                assert result.status_code == 200 and result.json()["status"] == "SUCCESS"
+            async with committed_database() as db:
+                held = await db.get(Task, group)
+                published = await db.get(Task, root)
+                children = list(await db.scalars(select(Task.id).where(Task.parent_id == group)))
+                journal = (await db.scalars(select(LLMCall).where(LLMCall.task_id.in_([group, root, discovery]))
+                                            .order_by(LLMCall.started_at))).all()
+                inventory = (await db.execute(text("SELECT revision,content FROM documents WHERE id=:dataset"),
+                                               {"dataset": dataset})).one()
+                assert held and held.plan and published
+                assert children == [discovery]
+                assert inventory.revision == 1 and json.loads(inventory.content) == manifest
+                assert held.plan["inventory_uri"] == uri and held.plan["inventory"] == manifest
+                assert (journal[0].id, journal[0].task_attempt_id) == (saved.id, saved.task_attempt_id)
+                if journey == "empty_owner_revoked":
+                    assert held.status == published.status == TaskStatus.PLAN
+                    assert held.execution_result is None and published.execution_result is None
+                    assert len(calls) == len(journal) == 1
+                else:
+                    assert held.status == published.status == TaskStatus.SUCCESS
+                    assert held.execution_result and held.execution_result["result"] == group_answer
+                    assert published.execution_result and published.execution_result["result"] == root_answer
+                    assert held.execution_result["metadata"]["child_task_ids"] == [str(discovery)]
+                    assert published.execution_result["metadata"]["child_task_ids"] == [str(group)]
+                    assert [entry.task_id for entry in journal] == [group, root] and len(calls) == 2
+                    assert all(entry.status == "completed" and entry.purpose == "agent.plan.synthesis" for entry in journal)
+    finally:
+        release.set()
         await runner.cleanup()

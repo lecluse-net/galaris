@@ -1,4 +1,4 @@
-//! Effective binary format registration owned by Documents.
+//! Effective format catalogue and binary codec registration owned by Documents.
 //!
 //! The composition root supplies signed contributions. Documents owns the
 //! registration rules and selects the codec for the exact document identity.
@@ -123,6 +123,8 @@ impl Registry {
         Self { formats }
     }
 
+    /// Only signed contributions. Digest-specific plugin effectiveness must
+    /// never be inferred from a built-in descriptor.
     pub fn catalogue(&self) -> Vec<FormatSummary> {
         self.formats
             .values()
@@ -136,7 +138,7 @@ impl Registry {
                 contract_version: 1,
                 capability_complete: true,
                 qualification: "not_run",
-                import_extensions: [format.import_extension.clone()],
+                import_extensions: vec![format.import_extension.clone()],
                 capabilities: [
                     ("editor", "native"),
                     ("preview", "fallback"),
@@ -147,7 +149,7 @@ impl Registry {
                     ("import", "native"),
                 ]
                 .into(),
-                plugin_editor: PluginEditor {
+                plugin_editor: Some(PluginEditor {
                     module_url: format!(
                         "/api/plugins/assets/{}/{}.mjs",
                         format.archive_digest, format.code
@@ -157,9 +159,18 @@ impl Registry {
                         ("fr", format.label_fr.clone()),
                     ]
                     .into(),
-                },
+                }),
             })
             .collect()
+    }
+
+    /// Formats whose bundled surfaces or signed editors are available to the
+    /// standalone HTTP host. Storage and reference resolution can know other
+    /// historical formats without advertising an editor for them here.
+    pub fn document_catalogue(&self) -> Vec<FormatSummary> {
+        let mut formats = vec![FormatSummary::ordinary_text()];
+        formats.extend(self.catalogue());
+        formats
     }
 
     pub fn editor(&self, digest: &str, code: &str) -> Option<&[u8]> {
@@ -173,6 +184,10 @@ impl Registry {
         self.formats
             .values()
             .map(|format| format.archive_digest.as_str())
+    }
+
+    pub(super) fn take_binary(&mut self, code: &str) -> Option<BinaryFormat> {
+        self.formats.remove(code)
     }
 
     /// Callers must authorize access to the document source before decoding it.
@@ -204,8 +219,37 @@ pub struct FormatSummary {
     capabilities: BTreeMap<&'static str, &'static str>,
     capability_complete: bool,
     qualification: &'static str,
-    import_extensions: [String; 1],
-    plugin_editor: PluginEditor,
+    import_extensions: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin_editor: Option<PluginEditor>,
+}
+
+impl FormatSummary {
+    fn ordinary_text() -> Self {
+        Self {
+            code: "text".into(),
+            provider: "galaris".into(),
+            version: 1,
+            media_type: "text/html".into(),
+            storage_kind: "text",
+            icon: "description",
+            contract_version: 1,
+            capabilities: [
+                ("editor", "native"),
+                ("preview", "native"),
+                ("embed", "native"),
+                ("thumbnail", "unavailable"),
+                ("pdf", "unavailable"),
+                ("native_export", "unavailable"),
+                ("import", "unavailable"),
+            ]
+            .into(),
+            capability_complete: false,
+            qualification: "not_run",
+            import_extensions: Vec::new(),
+            plugin_editor: None,
+        }
+    }
 }
 
 #[derive(Serialize)]

@@ -15,6 +15,7 @@ use super::{
 type Tx<'a> = Transaction<'a, Postgres>;
 
 const KIND: &str = "process_human_activity";
+pub const TOPIC_APPROVAL_KIND: &str = "topic_creation_approval";
 pub(super) const NATIVE_MARKER: &str = "standalone_process_binary_choice";
 // Commit hints travel independently of Conversation round notifications.
 const CHAT_CHOICE_CHANNEL: &str = "galaris_chat_choice_commit";
@@ -162,6 +163,7 @@ pub struct Snapshot {
     pub title: String,
     pub body: String,
     pub body_html: Option<String>,
+    pub process_diagram: Option<Value>,
     pub options: Vec<OptionLabel>,
     pub free_text: bool,
     pub status: String,
@@ -175,6 +177,7 @@ pub struct Stored {
     pub snapshot: Snapshot,
     pub kind: String,
     pub metadata: Value,
+    pub processing_expired: bool,
     prompt_external: String,
 }
 
@@ -190,9 +193,17 @@ impl Stored {
         self.snapshot.can_answer = can_answer && self.snapshot.status == "PENDING";
         if !may_view_body {
             self.snapshot.body_html = None;
+            self.snapshot.process_diagram = None;
         }
         self.snapshot
     }
+}
+
+pub(crate) fn authorization_process_diagram<'a>(kind: &str, metadata: &'a Value) -> Option<&'a Value> {
+    if kind != "tool_action_authorization" {
+        return None;
+    }
+    metadata.get("_authorization_process_diagram").filter(|value| value.is_object())
 }
 
 fn stored(row: PgRow) -> Result<Stored, Error> {
@@ -207,6 +218,7 @@ fn stored(row: PgRow) -> Result<Stored, Error> {
         title: row.try_get("title")?,
         body: row.try_get("body")?,
         body_html: metadata["_body_html"].as_str().map(str::to_owned),
+        process_diagram: authorization_process_diagram(&kind, &metadata).cloned(),
         options: options
             .as_array()
             .into_iter()
@@ -235,6 +247,7 @@ fn stored(row: PgRow) -> Result<Stored, Error> {
         snapshot,
         kind,
         metadata,
+        processing_expired: row.try_get("processing_expired")?,
         prompt_external: row.try_get("prompt_external")?,
     })
 }
@@ -250,6 +263,8 @@ pub async fn load(
 ) -> Result<Option<Stored>, Error> {
     let sql = format!(
         r#"SELECT i.id::text,i.reference,i.kind,i.title,i.body,i.options,i.metadata,i.free_text,i.resolution,
+                  (i.status='PROCESSING' AND (i.processing_expires_at IS NULL
+                   OR i.processing_expires_at<=clock_timestamp())) AS processing_expired,
                   p.remote_message_id AS prompt_external,
                   CASE WHEN i.status='PENDING' AND i.expires_at<=clock_timestamp() THEN 'EXPIRED' ELSE i.status END AS status,
                   to_char(i.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires
@@ -363,15 +378,25 @@ pub async fn answer_receipt(
     choice: &Stored,
     option: &str,
 ) -> Result<bool, Error> {
+    Ok(answer_message(tx, target, choice, option).await?.is_some())
+}
+
+async fn answer_message(
+    tx: &mut Tx<'_>,
+    target: &Target,
+    choice: &Stored,
+    option: &str,
+) -> Result<Option<String>, Error> {
     query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM public.messenger_messages
+        "SELECT id::text FROM public.messenger_messages
          WHERE connection_id=$1 AND service_id=$2 AND messenger_room_id=$3::text::uuid
            AND remote_message_id=$4 AND direction='inbound' AND platform='internal' AND status='admitted'
            AND sender_messenger_user_id=$5::text::uuid AND requester_user_id=$6
-           AND metadata->>'interaction_reference'=$7 AND metadata->>'selected_option_id'=$8 AND deleted_at IS NULL)",
+           AND metadata->>'interaction_reference'=$7 AND metadata->>'selected_option_id'=$8
+           AND reply_to=$9 AND deleted_at IS NULL",
     ).bind(target.connection).bind(target.service).bind(&target.room).bind(format!("interaction:{}:answer",choice.snapshot.id))
-        .bind(&target.human_id).bind(target.requester).bind(&choice.snapshot.reference).bind(option)
-        .fetch_one(&mut **tx).await
+        .bind(&target.human_id).bind(target.requester).bind(&choice.snapshot.reference).bind(option).bind(&choice.prompt_external)
+        .fetch_optional(&mut **tx).await
 }
 
 /// Rendered text is a presentation of the exact selected persisted label;
@@ -414,7 +439,7 @@ pub async fn finish_answer(
         .bind(&choice.snapshot.id).bind(resolution).execute(&mut **tx).await?.rows_affected();
     if updated != 1 {
         return Err(Error::Protocol(
-            "Process binary Choice lost its resolution fence".into(),
+            "Chat Choice lost its resolution fence".into(),
         ));
     }
     query("UPDATE public.messenger_rooms SET updated_at=clock_timestamp(),updated_by=$2 WHERE id=$1::text::uuid")
@@ -422,7 +447,52 @@ pub async fn finish_answer(
     notify(tx, "answer", &target.room, &choice.snapshot.id, &answer).await
 }
 
-async fn notify(
+/// Complete the Topic owner action for a response previously captured by
+/// Python. A live handler keeps its lease. The old journal stays the receipt
+/// and no new observation, answer message or inference occurs here.
+pub async fn reconcile_topic_answer(
+    tx: &mut Tx<'_>,
+    target: &Target,
+    choice: &Stored,
+    option: &str,
+) -> Result<(), Error> {
+    if choice.kind != TOPIC_APPROVAL_KIND
+        || choice.snapshot.status != "PROCESSING"
+        || !choice.processing_expired
+        || !matches!(option, "create" | "reject")
+        || choice.snapshot.selected_option_id.as_deref() != Some(option)
+    {
+        return Err(Error::Protocol("invalid captured Topic answer".into()));
+    }
+    let Some(answer) = answer_message(tx, target, choice, option).await? else {
+        return Err(Error::Protocol(
+            "captured Topic answer has no receipt".into(),
+        ));
+    };
+    let updated = query(
+        "UPDATE public.messenger_interactions SET status='RESOLVED',resolved_at=clock_timestamp(),
+               processing_token=NULL,processing_expires_at=NULL
+         WHERE id=$1::text::uuid AND kind=$2 AND status='PROCESSING'
+           AND resolution->>'interaction_id'=$1 AND resolution->>'kind'=$2
+           AND resolution->>'option_id'=$3
+           AND (processing_expires_at IS NULL OR processing_expires_at<=clock_timestamp())",
+    )
+    .bind(&choice.snapshot.id)
+    .bind(TOPIC_APPROVAL_KIND)
+    .bind(option)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if updated != 1 {
+        return Err(Error::Protocol(
+            "captured Topic answer lost its resolution fence".into(),
+        ));
+    }
+    notify(tx, "answer", &target.room, &choice.snapshot.id, &answer).await?;
+    Ok(())
+}
+
+pub(super) async fn notify(
     tx: &mut Tx<'_>,
     stage: &str,
     room: &str,
@@ -454,7 +524,18 @@ pub async fn visible_choice_wakeup(
            AND p.deleted_at IS NULL AND p.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb
          JOIN public.messenger_users sender ON sender.id=p.sender_messenger_user_id AND sender.service_id=i.service_id
            AND sender.agent_id=i.agent_id AND sender.is_ai AND sender.deleted_at IS NULL
-         WHERE i.room_id=$1 AND i.id=$2::text::uuid AND i.kind=$5 AND i.metadata->($6::text)='true'::jsonb
+         WHERE i.room_id=$1 AND i.id=$2::text::uuid
+           AND ((i.kind=$5 AND i.metadata->($6::text)='true'::jsonb)
+            OR (i.kind=$7 AND i.metadata->>'subject_kind'='message' AND EXISTS (
+              SELECT FROM public.messenger_messages m
+              JOIN public.messenger_users human ON human.id=m.sender_messenger_user_id
+                 AND human.service_id=m.service_id AND human.external_id=i.user_id
+                 AND human.galaris_user_id=m.requester_user_id AND NOT human.is_ai AND human.deleted_at IS NULL
+              WHERE m.id::text=i.metadata->>'subject_id' AND m.messenger_room_id=p.messenger_room_id
+                AND m.connection_id=i.connection_id AND m.service_id=i.service_id
+                AND m.direction='inbound' AND m.platform='internal' AND m.status='admitted'
+                AND m.remote_message_id=p.reply_to AND m.deleted_at IS NULL
+            )))
            AND CASE WHEN $4 THEN i.status='RESOLVED' AND EXISTS (
               SELECT 1 FROM public.messenger_messages a
               JOIN public.messenger_users actor ON actor.id=a.sender_messenger_user_id AND actor.service_id=i.service_id
@@ -465,9 +546,11 @@ pub async fn visible_choice_wakeup(
                  AND a.remote_message_id='interaction:' || i.id::text || ':answer'
                  AND a.deleted_at IS NULL AND a.metadata->>'interaction_reference'=i.reference
                  AND a.metadata->>'selected_option_id'=i.resolution->>'option_id'
-                 AND a.requester_user_id::text=i.metadata->>'assigned_user_id'
+                 AND a.reply_to=p.remote_message_id
+                 AND ((i.kind=$5 AND a.requester_user_id::text=i.metadata->>'assigned_user_id')
+                   OR (i.kind=$7 AND i.resolution->>'option_id' IN ('create','reject')))
            ) ELSE p.id=$3::text::uuid END",
     )
-    .bind(room).bind(choice).bind(message).bind(is_answer).bind(KIND).bind(NATIVE_MARKER)
+    .bind(room).bind(choice).bind(message).bind(is_answer).bind(KIND).bind(NATIVE_MARKER).bind(TOPIC_APPROVAL_KIND)
     .fetch_optional(db).await
 }

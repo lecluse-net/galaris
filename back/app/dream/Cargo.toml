@@ -11,3 +11,6 @@ path = "lib.rs"
 galaris-database = { path = "../../core/database" }
 galaris-dbadmin = { path = "../../core/dbadmin" }
 serde_json.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

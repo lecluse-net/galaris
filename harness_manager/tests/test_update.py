@@ -35,6 +35,7 @@ def archive(version='1.1.0', extra=None, symlink=False):
 
 
 @pytest.mark.parametrize('extra,symlink', [('../outside', False), ('harness_manager/.env', False),
+    ('harness_manager/.galaris-creation-receipt.json', False),
     ('harness_manager/main.py', False), (None, True)])
 def test_archive_rejects_paths_credentials_duplicates_and_symlinks(tmp_path, extra, symlink):
     with pytest.raises(updater.UpdateError):

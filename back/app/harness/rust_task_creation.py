@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from html import escape
 from uuid import UUID, uuid4
 
+from httpx import InvalidURL, URL
 from pydantic import BaseModel, JsonValue
 
 from app.agent import get_agent_record
@@ -13,13 +14,19 @@ from app.conversation import (
     ConversationExecutionError, ConversationOutcome, ConversationSuperseded, ConversationTurn, run_preparation,
 )
 from app.conversation.facade import recover_conversation_task_creation
-from app.llm import llm_service, model_usages
+from app.llm import LLM, LLMCallPurpose, llm_service, model_usages
 from app.llm.contracts import RustConversationTaskCreation, RustTaskCreationOutcome
-from app.llm.facade import EmbeddedRoundInference, run_rust_conversation_creation, rust_conversation_creation_available
+from app.llm.facade import (
+    EmbeddedRoundInference, run_rust_conversation_creation, rust_conversation_creation_available,
+    rust_task_objective_available,
+)
+from app.services import list_enabled_native_mcp_definitions
 from app.services.contracts import ToolExecutionContext, tool_execution
 from app.services.facade import AuthorizationClosed, AuthorizationRequired, authorization_status, finish_action
+from core import settings
 from core.database import release_db_transaction
 from core.i18n import t
+from core.native_runtime import RuntimeFeature, runtime_binary
 
 from .contracts import RUST_HARNESS_CODE
 from .mcp_toolset import mount_native_conversation_tool
@@ -59,6 +66,28 @@ def _creation_request(turn: ConversationTurn) -> tuple[str, dict[str, str]] | No
     return prompt, {"objective": f"<p>{escape(objective, quote=False)}</p>", "label": " ".join(objective.split())[:120]}
 
 
+def _fresh_internal_creation(turn: ConversationTurn) -> bool:
+    requester = turn.messaging_context.get("requester_user_id")
+    return (not settings.is_dev and turn.driver_code == "internal" and turn.attempt == 1
+            and turn.messaging_context.get("room_kind") == "direct" and isinstance(requester, int) and requester > 0
+            and not turn.omitted_input_count and turn.desktop_screen_session is None
+            and not any(turn.messages[0].get(key) for key in ("files", "file_ids", "attachments"))
+            and runtime_binary(RuntimeFeature.PRODUCTION_EMBEDDED_HARNESS) is not None)
+
+
+def _direct_openrouter(creation_model: LLM) -> bool:
+    provider = creation_model.provider
+    if provider.catalog_code != "openrouter" or not provider.is_active or creation_model.is_subscription:
+        return False
+    try:
+        url = URL(provider.base_url)
+    except InvalidURL:
+        return False
+    return (url.raw_path.rstrip(b"/") == b"/api/v1" and not (url.userinfo or url.query or url.fragment)
+            and ((url.scheme == "https" and url.host == "openrouter.ai" and url.port is None)
+                 or (url.scheme == "http" and url.host in {"127.0.0.1", "::1"})))
+
+
 async def try_rust_task_creation(turn: ConversationTurn) -> ConversationOutcome | None:
     previous = turn.resume_checkpoint
     persisted = previous.data.get(_CHECKPOINT_KEY) if previous is not None else None
@@ -71,15 +100,38 @@ async def try_rust_task_creation(turn: ConversationTurn) -> ConversationOutcome 
         return None
     prompt, arguments = requested
     agent = await get_agent_record(turn.agent_id)
-    if persisted is None and (agent is None or agent.agent_driver != RUST_HARNESS_CODE):
+    if agent is None:
+        if persisted is not None:
+            raise RuntimeError("The recovered Rust Task creation engine is unavailable.")
+        return None
+    fresh_internal = persisted is None and agent.agent_driver == "internal" and _fresh_internal_creation(turn)
+    if persisted is None and agent.agent_driver != RUST_HARNESS_CODE and not fresh_internal:
         return None
     admit, save = turn.admit_inference, turn.save_checkpoint
-    llm = await llm_service.get_profile_llm(model_usages.CONVERSATION, agent=agent) if agent is not None else None
+    llm = await llm_service.get_profile_llm(model_usages.CONVERSATION, agent=agent)
     if llm is None or admit is None or save is None or not rust_conversation_creation_available(llm):
         if persisted is not None:
             raise RuntimeError("The recovered Rust Task creation engine is unavailable.")
         return None
     reasoning = await llm_service.get_profile_reasoning_effort(model_usages.CONVERSATION, agent=agent)
+    if fresh_internal:
+        if llm.llm_name != "deepseek/deepseek-chat" or reasoning not in {None, "none"} or not _direct_openrouter(llm):
+            return None
+        executor = await llm_service.get_profile_llm(model_usages.EXECUTOR, agent=agent)
+        if (executor is None or executor.llm_provider_id != llm.llm_provider_id or not rust_task_objective_available(executor)
+                or await llm_service.get_agent_fallback_model(turn.agent_id, llm.id, model_field=model_usages.CONVERSATION,
+                                                            purpose=LLMCallPurpose.CONVERSATION_TEXT) is not None
+                or await llm_service.get_agent_fallback_model(turn.agent_id, executor.id, model_field=model_usages.EXECUTOR,
+                                                            purpose=LLMCallPurpose.CONVERSATION_TASK_OBJECTIVE) is not None):
+            return None
+        # Discovery never creates an approval. The existing MCP invocation
+        # still binds the exact function, current arguments and live grant.
+        visible = await list_enabled_native_mcp_definitions(
+            turn.agent_id, runtime="internal", conversation_only=True, allowed_tool_names={_TOOL},
+            resources={"conversation_turn": turn},
+        )
+        if len(visible) != 1 or visible[0].service_code != "task":
+            return None
     admission = await admit(ResolvedModel(
         id=llm.id, code=llm.code, model_name=llm.llm_name, label=llm.label,
         requested_effort="standard", reasoning_effort=reasoning,

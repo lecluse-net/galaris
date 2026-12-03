@@ -133,6 +133,23 @@ pub(super) async fn new_summary_pending(tx: &mut Transaction<'_, Postgres>, cont
     Ok(content.chars().count() > min_chars)
 }
 
+pub(super) async fn live_thresholds(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<Policy, galaris_database::Error> {
+    let rows = query("SELECT name,value FROM public.params WHERE name IN ($1,$2) ORDER BY name FOR SHARE")
+        .bind(MIN_CHARS).bind(MIN_CHANGED).fetch_all(&mut **tx).await?;
+    let mut result = Policy { min_chars: 1000, min_changed: 100 };
+    for row in rows {
+        let changed = row.try_get::<&str, _>("name")? == MIN_CHANGED;
+        if let Some(value) = row.try_get::<Option<&str>, _>("value")?.and_then(integer_parameter)
+            .filter(|value| (usize::from(changed)..=2_000_000).contains(value))
+        {
+            if changed { result.min_changed = value; } else { result.min_chars = value; }
+        }
+    }
+    Ok(result)
+}
+
 // Match the existing difflib SequenceMatcher for strings: no user junk,
 // autojunk on the new middle only, earliest old/start tie-breaking and
 // extension through popular characters after locating an indexed match.

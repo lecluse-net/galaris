@@ -12,7 +12,8 @@ use std::{
 use crate::{
     Corpus, Error, Search,
     corpus::{identities, sha},
-    invalid, load_corpus, search,
+    invalid, load_corpus,
+    search::search_for_readiness,
     unicode::space,
 };
 
@@ -214,7 +215,7 @@ async fn attempt(
             let page = corpus
                 .page_at(&path)
                 .ok_or_else(|| invalid(format!("Missing documentation entrypoint: {path}")))?;
-            let result = search(
+            let result = search_for_readiness(
                 &mut tx,
                 corpus,
                 &Search::navigation(&page.title, language, &path),

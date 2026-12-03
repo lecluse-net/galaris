@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 from dataclasses import asdict
+from functools import partial
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -13,7 +15,9 @@ from sqlalchemy import select, text
 from app.documentation import facade
 from app.documentation.models import DocumentationPassage
 from app.documentation.readiness import check_corpus
+from app.documentation.tests.test_documentation import indexing_agent as indexing_agent
 from app.documentation.tests.test_documentation import release_sources as release_sources
+from app.services import documentation_service
 from core.database import get_db_session, run_postgres_command
 from core.database.native import NativePostgresError
 
@@ -130,6 +134,62 @@ async def test_native_publication_reuses_existing_fingerprints_and_read_offsets(
     native_result = await _native(release_sources, "search", request=request)
     assert native_result == python_result
     assert native_result["mode"] == "hybrid" and native_result["degradation_reason"] == "semantic_index_incomplete"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("embedding", ["unconfigured", "unavailable", "indexed"])
+async def test_interactive_search_matches_installed_service_with_current_sources_and_optional_vectors(
+    indexing_agent, release_sources, monkeypatch, embedding,
+):
+    path = "docs/fr/user/été et stations.md"
+    key = "a" * 64
+    await _native(release_sources, "refresh")
+    _bilingual(release_sources, "user/été et stations.md",
+        "# Éphémérides\n\n## Stations d’été\n\nTélescope boréal et coordonnées synthétiques.\n",
+        "# Ephemerides\n\n## Summer stations\n\nSynthetic telescope coordinates.\n")
+    load = partial(facade.load_corpus, root=release_sources)
+    corpus = load()
+    monkeypatch.setattr(facade, "load_corpus", load)
+    request = {"query": "télescope boréal", "language": "fr", "domain": "user",
+               "kind": "documentation", "path_prefix": path, "limit": 2}
+    vector_request = dict(request)
+    provider = None
+    embed = AsyncMock(return_value=[[1.0, 0.0]])
+    if embedding == "unavailable":
+        embed.side_effect = RuntimeError("synthetic private provider diagnostic")
+        provider = SimpleNamespace(key=key, embed=embed)
+        vector_request.update(model_key=key, degradation_reason="semantic_provider_unavailable")
+    elif embedding == "indexed":
+        await _native(release_sources, "refresh", expected_revision=check_corpus(corpus))
+        async with get_db_session():
+            await facade.index_embeddings(corpus, model_key=key,
+                embed=AsyncMock(return_value=[[1.0, 0.0]] * len(corpus.passages)),
+                batch_size=len(corpus.passages))
+        provider = SimpleNamespace(key=key, embed=embed)
+        vector_request.update(model_key=key, query_vector=[1.0, 0.0])
+    monkeypatch.setattr(documentation_service, "configured_embedding_model", AsyncMock(return_value=provider))
+
+    async with get_db_session():
+        oracle = json.loads(json.dumps(await documentation_service.documentation_search(indexing_agent, **request)))
+    native = await _native(release_sources, "search", request=vector_request)
+    assert oracle["hits"]
+    assert native == oracle
+    if embedding == "unconfigured":
+        embed.assert_not_awaited()
+        assert native["mode"] == "lexical" and native["degradation_reason"] == "no_vector_model"
+    else:
+        embed.assert_awaited_once_with([request["query"]])
+        if embedding == "indexed":
+            assert native["mode"] == "hybrid" and native["indexed_passages"] > 0
+        else:
+            assert native["mode"] == "lexical" and native["degradation_reason"] == "semantic_provider_unavailable"
+            assert "private provider diagnostic" not in json.dumps(native)
+    for hit in native["hits"]:
+        assert hit["uri"] == "galaris://documentation/docs/fr/user/%C3%A9t%C3%A9%20et%20stations.md"
+        read = await _native(release_sources, "read", path=path, offset=hit["offset"], max_chars=hit["max_chars"])
+        page = corpus.pages[next(index for index, page in enumerate(corpus.pages) if page.path == path)]
+        assert read["content"] == page.content[hit["offset"]:hit["offset"] + hit["max_chars"]]
+        assert read["checksum"] == hit["checksum"] and read["offset_unit"] == "character"
 
 
 @pytest.mark.asyncio

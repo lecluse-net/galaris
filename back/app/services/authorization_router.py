@@ -148,9 +148,10 @@ async def get_request(identifier: UUID) -> dict[str, Any]:
         result["decision_scope"] = approval_scope(row, language=language, can_remember=result["can_remember"])
     result["can_cancel"] = scope.allows(row.agent_id) and row.status in ("pending", "approved")
     if can_answer and row.encrypted_arguments is not None:
-        result["arguments"] = redacted(json.loads(get_encryption_service().decrypt(row.encrypted_arguments)))
+        arguments = json.loads(get_encryption_service().decrypt(row.encrypted_arguments))
+        result["arguments"] = redacted(arguments)
         result["presentation"] = await present_authorization(row,
-            arguments=result["arguments"], language=language, service=service)
+            arguments=arguments, language=language, service=service)
     return result
 
 

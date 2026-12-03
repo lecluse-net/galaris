@@ -11,13 +11,20 @@ path = "lib.rs"
 tokio = { workspace = true, features = ["macros", "sync"] }
 fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"] }
 sha2 = "0.10"
+galaris-agent.workspace = true
 galaris-checkpoint.workspace = true
 galaris-authorize.workspace = true
+galaris-contact.workspace = true
 galaris-database = { path = "../../core/database" }
+galaris-dream = { path = "../dream" }
+galaris-harness.workspace = true
 galaris-llm.workspace = true
+galaris-memory = { path = "../memory" }
 galaris-messenger.workspace = true
 galaris-params = { path = "../../core/params" }
 galaris-runtime-protocol.workspace = true
 galaris-services.workspace = true
+galaris-skill = { path = "../skill" }
+galaris-task = { path = "../task" }
 serde.workspace = true
 serde_json = { workspace = true, features = ["arbitrary_precision"] }

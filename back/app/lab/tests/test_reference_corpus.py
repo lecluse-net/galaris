@@ -9,6 +9,8 @@ from app.lab.models import LabEvaluationDataset
 from app.lab.schemas import EvaluationCaseCreate, MechanismCaseUpdate
 from app.lab.contracts import resolve_input
 from app.lab.objective_checks import check_output
+from tests.conftest import responses_sse  # noqa: F401
+from tests.test_text_inference import configure_provider
 
 
 @pytest.mark.asyncio
@@ -77,42 +79,31 @@ async def test_reference_corpus_can_be_saved_resolved_and_checked(db, filename):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("language", ["fr", "en"])
-@pytest.mark.usefixtures("legacy_structured_output")
-async def test_latency_campaign_uses_native_effect_free_tools_and_separate_measurements(monkeypatch, language):
-    from types import SimpleNamespace
-    from pydantic_ai import UsageLimits
-    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
-    from app.llm import legacy_inference, structured_service
+async def test_latency_campaign_uses_native_effect_free_tools_and_separate_measurements(
+    inference_db, monkeypatch, responses_sse, language,
+):
     from app.lab.mechanism_registry import evaluate_mechanism, get_mechanism
 
+    llm, requests, mode = await configure_provider(inference_db, monkeypatch, responses_sse)
     corpus = json.loads((Path(__file__).parents[1] / f"latency_corpus_{language}.json").read_text())
     calls = [None, ("memory_search", {"query": "Orbe"}),
         ("task_get", {"task_id": "galaris://task/00000000-0000-0000-0000-000000000041"}),
         ("task_run", {"objective": "<p>Compare Orbe, Nacre and Sillage, sources, costs and final report.</p>"})]
-    monkeypatch.setattr(legacy_inference, "UsageLimits", lambda **kw: UsageLimits(**{**kw, "count_tokens_before_request": False}))
-    monkeypatch.setattr(legacy_inference, "estimate_cost_from_usage", lambda *_: 0.01)
     for case, proposed in zip(corpus["cases"][:4], calls, strict=True):
-        step = 0
+        start = len(requests)
 
-        async def stream(_messages, _info):
-            nonlocal step
-            step += 1
-            if proposed and step == 1:
-                yield {0: DeltaToolCall(name=proposed[0], json_args=json.dumps(proposed[1]))}
-            else:
-                yield "Synthetic final answer."
+        def replay(_body, *, proposal=proposed, first=start + 1):
+            return [(f"synthetic-latency-{first}", *proposal)] if proposal and len(requests) == first else []
 
-        async def build(*_args, **_kwargs):
-            return FunctionModel(stream_function=stream)
-
-        monkeypatch.setattr(legacy_inference, "build_model_for_llm", build)
+        mode.update(concurrent=True, tool_calls_for=replay,
+                    outputs=[""] * (start + int(proposed is not None)) + ["Synthetic final answer."])
         _, native = resolve_input(corpus["mechanism"], case["input_data"], corpus["parameters"])
         observations = {}
-        with structured_service.reasoning_effort_scope(None):
-            actual, cost = await evaluate_mechanism(get_mechanism(corpus["mechanism"]), input_data=native,
-                llm=SimpleNamespace(), system_prompt_override="Synthetic conversation benchmark.", observations=observations)
+        actual, cost = await evaluate_mechanism(get_mechanism(corpus["mechanism"]), input_data=native,
+            llm=llm, system_prompt_override="Synthetic conversation benchmark.", observations=observations)
         assert actual["action"] == case["expected_output"]["action"]
-        assert cost == 0.01
+        assert len(requests) - start == (2 if proposed else 1)
+        assert cost > 0
         assert observations["performance"]["first_output_seconds"] >= 0
         assert "performance" not in actual
         if proposed:

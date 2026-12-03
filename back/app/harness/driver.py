@@ -22,7 +22,7 @@ from app.agent.registry import INTERNAL_HARNESS
 
 from .checkpoint import completed_internal_result
 from .legacy_task_completion import (
-    authorize_completed_legacy_sources, complete_legacy_task, historical_read_recovery_required, historical_task_resume,
+    authorize_completed_legacy_sources, complete_legacy_task, historical_exchange_recovery_required, historical_task_resume,
 )
 
 
@@ -42,7 +42,7 @@ async def _terminal_delivery(request: AgentRunRequest) -> AsyncGenerator[Executi
             await authorize_completed_legacy_sources(request)
         elif recover_original:
             result = await complete_legacy_task(request)
-            if result is None and (historical_read_recovery_required(request) or find_spec("pydantic_ai") is None):
+            if result is None and (historical_exchange_recovery_required(request) or find_spec("pydantic_ai") is None):
                 raise HarnessCheckpointError(
                     "The original internal Task exchange cannot be verified without its legacy runtime. "
                     "No provider request or tool was replayed."

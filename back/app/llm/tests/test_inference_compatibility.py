@@ -53,6 +53,31 @@ def test_historical_output_requires_an_unsent_initial_owned_attempt(monkeypatch,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("history", ["sent", "resumed", "replay", "different-owner", "queued"])
+async def test_historical_provider_options_do_not_replace_existing_submission(history, monkeypatch):
+    resolve_model = AsyncMock(side_effect=AssertionError("An existing submission needs no routing lookup."))
+    monkeypatch.setattr(llm_service, "get_llm", resolve_model)
+    request = TextInferenceRequest(
+        llm_id=1, purpose="synthetic.summary", prompt="Summarize the synthetic note.",
+        parameters={"openai_truncation": "auto"}, profile_fallback_resolved=True,
+    )
+    attempt = InferenceAttempt(
+        id=uuid4(), status="queued" if history == "queued" else "running",
+        number=2 if history == "resumed" else 1, call_ids=[uuid4()] if history == "sent" else [],
+    )
+    snapshot = InferenceRead(
+        id=uuid4(), request=request, status="running", attempts=[attempt],
+        replay_of_id=uuid4() if history == "replay" else None,
+    )
+    if history == "resumed":
+        snapshot.attempts.insert(0, InferenceAttempt(id=uuid4(), status="interrupted", number=1, call_ids=[uuid4()]))
+    owner = uuid4() if history == "different-owner" else attempt.id
+
+    assert await worker_execution_request(snapshot, owner) == request
+    resolve_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("catalog", "history"), [
     (provider, history)
     for provider in ("gemini", "openrouter", "openai-api")

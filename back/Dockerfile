@@ -27,6 +27,7 @@ COPY app/agent/assets/galaris-avatar.jpg app/agent/assets/
 COPY app/calendar/Cargo.toml app/calendar/*.rs app/calendar/
 COPY app/chat/Cargo.toml app/chat/*.rs app/chat/
 COPY app/connection/Cargo.toml app/connection/*.rs app/connection/
+COPY app/contact/Cargo.toml app/contact/*.rs app/contact/
 COPY app/conversation/Cargo.toml app/conversation/*.rs app/conversation/
 COPY app/dashboard/Cargo.toml app/dashboard/*.rs app/dashboard/
 COPY app/document/Cargo.toml app/document/*.rs app/document/
@@ -43,12 +44,12 @@ COPY app/harnesses/Cargo.toml app/harnesses/*.rs app/harnesses/runtime_catalogue
 COPY app/incident/Cargo.toml app/incident/*.rs app/incident/
 COPY app/llm/Cargo.toml app/llm/*.rs app/llm/*.sql app/llm/bootstrap_catalogue.json app/llm/
 COPY app/llm/provider_catalogue_builtins.json app/llm/
-COPY app/mcp/token_projection.rs app/mcp/
-COPY app/memory/Cargo.toml app/memory/*.rs app/memory/contact_email_profile.dat app/memory/
+COPY app/mcp/Cargo.toml app/mcp/*.rs app/mcp/
+COPY app/memory/Cargo.toml app/memory/*.rs app/memory/contact_email_profile.dat app/memory/context_policy.md app/memory/
 COPY app/messenger/Cargo.toml app/messenger/*.rs app/messenger/
 COPY app/plugin/Cargo.toml app/plugin/*.rs app/plugin/
 COPY app/process/Cargo.toml app/process/*.rs app/process/
-COPY app/services/Cargo.toml app/services/*.rs app/services/deferred_configuration.sql app/services/builtin_seed.json app/services/descriptions.catalog.json app/services/protocol_parameters.json app/services/file_indexing_modes.json app/services/
+COPY app/services/Cargo.toml app/services/*.rs app/services/deferred_configuration.sql app/services/builtin_seed.json app/services/descriptions.catalog.json app/services/protocol_parameters.json app/services/file_indexing_modes.json app/services/native_permission_catalog.json app/services/
 COPY app/services/file_share_function_catalogue.json app/services/
 COPY app/services/service_catalog/ app/services/service_catalog/
 COPY app/services/tool_rename_catalog.json app/services/
@@ -291,11 +292,11 @@ RUN uv sync --frozen --no-cache --no-install-project --group dev
 COPY --from=bpmn-schemas /opt/galaris-bpmn /opt/galaris-bpmn
 COPY core/dbadmin/_internal/expand.hcl /opt/galaris/dbadmin/expand.hcl
 COPY app/skill/system_skills/ /opt/galaris/system-skills/
-COPY --from=native-runtime /src/target/release/galaris-runtime /opt/galaris/runtime-v122/galaris-runtime
+COPY --from=native-runtime /src/target/release/galaris-runtime /opt/galaris/runtime-v126/galaris-runtime
 COPY app/memory/contact_email_profile.LICENSE /usr/share/doc/galaris/IDNA-profile-LICENSE
 COPY app/voice/assets/LICENSE-*.txt app/voice/assets/README.md /usr/share/doc/galaris/voice/
 COPY --from=native-runtime /src/target/release/galaris-claude-launch /opt/galaris/galaris-claude-launch
-RUN ln -s /opt/galaris/runtime-v122/galaris-runtime /usr/local/bin/galaris-runtime \
+RUN ln -s /opt/galaris/runtime-v126/galaris-runtime /usr/local/bin/galaris-runtime \
     && ln -s galaris-claude-launch /opt/galaris/galaris-claude-task
 COPY --from=plugin-fixtures /preview-note.wasm /document-note.wasm /opt/galaris/samples/
 
@@ -348,11 +349,11 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
 COPY --from=prod-builder --chown=app:app /opt/venv /opt/venv
 COPY --from=bpmn-schemas /opt/galaris-bpmn /opt/galaris-bpmn
 COPY core/dbadmin/_internal/expand.hcl /opt/galaris/dbadmin/expand.hcl
-COPY --from=native-runtime /src/target/release/galaris-runtime /opt/galaris/runtime-v122/galaris-runtime
+COPY --from=native-runtime /src/target/release/galaris-runtime /opt/galaris/runtime-v126/galaris-runtime
 COPY app/memory/contact_email_profile.LICENSE /usr/share/doc/galaris/IDNA-profile-LICENSE
 COPY app/voice/assets/LICENSE-*.txt app/voice/assets/README.md /usr/share/doc/galaris/voice/
 COPY --from=native-runtime /src/target/release/galaris-claude-launch /opt/galaris/galaris-claude-launch
-RUN ln -s /opt/galaris/runtime-v122/galaris-runtime /usr/local/bin/galaris-runtime \
+RUN ln -s /opt/galaris/runtime-v126/galaris-runtime /usr/local/bin/galaris-runtime \
     && ln -s galaris-claude-launch /opt/galaris/galaris-claude-task
 COPY --chown=app:app . /app/
 # Only distributable files, never host .env, instances or local environments.

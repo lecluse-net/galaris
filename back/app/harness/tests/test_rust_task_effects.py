@@ -17,7 +17,6 @@ from app.connection.facade import set_connection_function_state
 from app.document.models import Document
 from app.harness import rust_driver, rust_task_effects, rust_task_loop
 from app.harness.mcp_toolset import ExecutionEvidenceClient
-from app.llm import legacy_protocol_decoder
 from app.llm.models import LLMCall, LLMInference
 from app.llm.provider_models import LLM, LLMProvider
 from app.services import ServiceModel, sync_integrated_service_connections
@@ -91,7 +90,6 @@ async def test_task_write_survives_approval_and_restart_without_repeating_dispat
     )))
     fallback = AsyncMock(side_effect=AssertionError("The admitted Task must use the native effect loop."))
     monkeypatch.setattr(rust_driver, "run_rust_task_text", fallback)
-    monkeypatch.setattr(legacy_protocol_decoder, "decode_protocol", fallback)
 
     def forbid_checkpoint_fallback(*_args):
         pytest.fail("The Task loop used the contextual checkpoint codec.")

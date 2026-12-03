@@ -15,6 +15,7 @@ from .decision_contracts import ChoiceQuestion
 from .embedded_runtime import EmbeddedInferenceOrigin, EmbeddedRoundInference, EmbeddedTaskInference
 from .profile_route import ProfileFallbackRoute as ProfileFallbackRoute
 from .provider_errors import NativeTurnOpeningError as NativeTurnOpeningError
+from .provider_errors import ProviderHTTPError as ProviderHTTPError
 from .round_attachment_contract import (
     RoundAttachmentGroup as RoundAttachmentGroup,
     RoundAttachmentManifest as RoundAttachmentManifest,
@@ -166,6 +167,7 @@ class StructuredInferenceRequest(InferenceInput):
     rust_structured_wire: bool = False
     rust_generic_output: bool = False
     rust_responses_truncation: bool = False
+    # Keep the persisted admission key from the original Anthropic cohort.
     rust_anthropic_chat_stop: bool = Field(default=False, exclude_if=lambda value: not value)
     rust_groq_serial_output: bool = Field(default=False, exclude_if=lambda value: not value)
 

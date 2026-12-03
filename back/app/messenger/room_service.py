@@ -24,6 +24,7 @@ async def resolve_messenger_room(
     label: str | None = None,
     kind: str = "group",
     conversation_type: ConversationType = ConversationType.TEXT,
+    update_topology: bool = True,
 ) -> UUID:
     """Resolve or create one room without duplicating its transport scope."""
 
@@ -62,15 +63,15 @@ async def resolve_messenger_room(
     if existing is None:
         raise RuntimeError("The Messenger room disappeared while it was being resolved.")
     room_id, _deleted_at = existing
+    topology = {"kind": "direct" if kind == "direct" else "group", "conversation_type": conversation_type.value} if update_topology else {}
     await get_db().execute(
         update(Room)
         .where(Room.id == room_id)
         .values(
             label=normalized_label,
-            kind="direct" if kind == "direct" else "group",
-            conversation_type=conversation_type.value,
             deleted_at=None,
             deleted_by=None,
+            **topology,
         )
     )
     return room_id

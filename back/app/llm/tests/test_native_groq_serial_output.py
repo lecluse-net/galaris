@@ -25,6 +25,7 @@ from core.user.user_service import encrypt_password
 from core.util import get_encryption_service
 from main import app
 from tests import conftest as inference_fixtures
+from .stored_inference import remove_admission_flags
 
 
 responses_sse = inference_fixtures.responses_sse
@@ -36,9 +37,14 @@ class Count(BaseModel):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["validation", "ambiguous", "partial", "fallback", "fallback_partial", "fallback_open"])
+@pytest.mark.parametrize(("outcome", "historical"), [
+    (outcome, False) for outcome in ("validation", "ambiguous", "partial", "fallback", "fallback_partial", "fallback_open")
+] + [
+    pytest.param("fallback", True, id="historical_backup"),
+    pytest.param("fallback_partial", True, id="historical_partial"),
+])
 async def test_groq_structured_output_requires_one_result_and_keeps_each_receipt(
-    inference_db, committed_database, monkeypatch, unused_tcp_port, responses_sse, outcome,
+    inference_db, committed_database, monkeypatch, unused_tcp_port, responses_sse, outcome, historical,
 ):
     monkeypatch.setattr(middleware, "AsyncSessionLocal", committed_database)
     monkeypatch.setattr(settings, "APP_ENV", "prod")
@@ -174,6 +180,9 @@ async def test_groq_structured_output_requires_one_result_and_keeps_each_receipt
                 fallback_profile.text_low_reasoning_effort = "medium"
                 await db.commit()
             url = f"{_API}/{prepared.id}"
+            if historical:
+                await remove_admission_flags(committed_database, prepared.id, "rust_groq_serial_output")
+                prepared = InferenceRead.model_validate_json((await client.get(url)).content)
             started = await client.post(url + "/commands", json={"action": "start", "expected_revision": prepared.revision})
             assert started.status_code == 200, started.text
             stream = await client.get(url + "/events")
@@ -241,4 +250,4 @@ async def test_groq_structured_output_requires_one_result_and_keeps_each_receipt
         assert attempt.result.metadata["llm_call_ids"] == [str(call.id) for call in calls]
         assert attempt.result.metadata.get("inference_backend") == "rust_structured"
     assert isinstance(prepared.request, StructuredInferenceRequest)
-    assert prepared.request.rust_groq_serial_output and not prepared.request.rust_generic_output
+    assert prepared.request.rust_groq_serial_output is not historical and not prepared.request.rust_generic_output

@@ -1794,8 +1794,14 @@ make qualify-backend MODE=prepare-native SNAPSHOT="$empreinte"
 
 Pour qualifier l'empaquetage du serveur HTTP autonome, utiliser
 `make qualify-backend MODE=prepare-native-http SNAPSHOT="$empreinte"`.
-Le rapport vérifie hors réseau le point d'entrée Rust, la révision, l'UID et
-l'absence de Python dans l'image, puis enregistre l'empreinte du binaire.
+Le gel enregistre aussi la version hôte issue des tags Git, selon la même
+règle que `make build-release`. Le builder et le paquet HTTP réutilisent
+cette version, même si les tags changent ensuite, ce qui permet de tester
+les plugins signés sans remplacer la version du conteneur. Les anciens
+gels sans cette métadonnée conservent leur comportement historique.
+Le rapport vérifie hors réseau le point d'entrée Rust, la révision, la
+version figée lorsqu'elle existe, l'UID et l'absence de Python dans l'image,
+puis enregistre l'empreinte du binaire.
 Cette vérification ne démarre pas le serveur ni PostgreSQL.
 
 Pour itérer sur du Python compatible avec l'image préparée, ajouter une liste

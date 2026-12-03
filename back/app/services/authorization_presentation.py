@@ -1,9 +1,11 @@
 """Human-readable projections of an approval's immutable, redacted arguments."""
 
 import re
+from collections.abc import Callable
 from html import escape
 from typing import Literal, NotRequired, TypedDict, cast
 from uuid import UUID
+from pydantic import JsonValue
 
 from app.agent import management_scope_for
 from core.database import get_db
@@ -168,6 +170,18 @@ class ApprovalPresentation(TypedDict):
     title: str
     fields: list[ApprovalField]
     explanation: NotRequired[str]
+    process_diagram: NotRequired[dict[str, JsonValue] | None]
+
+
+ProcessDiagramProjector = Callable[[dict[str, object], Callable[[str], str]], dict[str, JsonValue] | None]
+_process_diagram: ProcessDiagramProjector | None = None
+
+
+def register_process_approval_diagram(
+    project: ProcessDiagramProjector,
+) -> None:
+    global _process_diagram
+    _process_diagram = project
 
 
 def runtime_label(runtime: str, language: str) -> str:
@@ -355,9 +369,12 @@ def present_action(
     kind: str = "tool", service: Service | None = None, runtime: str = "",
     references: dict[str, tuple[str, str | None]] | None = None,
 ) -> ApprovalPresentation:
+    native = _native_action(name, source, kind, service)
+    process_creation = native and name == "process_create"
+    diagram = _process_diagram(arguments, lambda label: cast(str, redacted_action_arguments(label))) \
+        if process_creation and _process_diagram is not None else None
     arguments = cast(dict[str, object], redacted_action_arguments(arguments))
     fields: list[ApprovalField] = []
-    native = _native_action(name, source, kind, service)
     agent_profile = native and name in _AGENT_ARGUMENTS
     html_fields = {html_field} if html_field else set[str]()
     if native and (native_html_field := _NATIVE_HTML_FIELDS.get(name)):
@@ -381,6 +398,8 @@ def present_action(
         values = _codex_review_values(name, arguments) if source == "runtime" and runtime == "codex" else arguments
     goal = native and name.startswith("goal_")
     for key, value in values.items():
+        if process_creation and key in {"graph", "xml", "process_ref"}:
+            continue
         empty = value is None or value == "" or value == [] or value == {}
         show_empty = agent_profile and name == "agent_update" and key in _AGENT_FIELD_LABELS
         if (empty and not show_empty) or (goal and key == "expected_revision"):
@@ -420,12 +439,39 @@ def present_action(
     presentation: ApprovalPresentation = {"title": title, "fields": fields}
     if (native or html_field is not None) and (explanation := _EXPLANATIONS.get(name)):
         presentation["explanation"] = t(f"approval_preview.{explanation}", language)
+    if process_creation:
+        presentation["process_diagram"] = diagram
     return presentation
 
 
 def _escape_markdown(value: str) -> str:
     # Treat every value in the text notification as literal.
     return re.sub(r"([\\`*_\[\]#|~])", r"\\\1", escape(value, quote=False))
+
+
+def _process_text_diagram(diagram: dict[str, JsonValue], language: str) -> str:
+    nodes = diagram.get("nodes")
+    flows = diagram.get("flows")
+    labels: dict[str, str] = {}
+    if isinstance(nodes, list):
+        for node in nodes:
+            if isinstance(node, dict) and isinstance(identifier := node.get("id"), str):
+                title = node.get("title")
+                kind = node.get("kind")
+                label = title if isinstance(title, str) and title.strip() else (
+                    t(f"approval_preview.process_{kind}", language) if kind in ("start", "end") else identifier)
+                labels[identifier] = " ".join(label.split())[:72]
+    lines: list[str] = []
+    if isinstance(flows, list):
+        for route in flows:
+            if not isinstance(route, dict):
+                continue
+            source, target = route.get("source"), route.get("target")
+            if isinstance(source, str) and isinstance(target, str) and source in labels and target in labels:
+                lines.append(f"• {labels[source]} → {labels[target]}")
+    if not lines:
+        lines = [f"• {label}" for label in labels.values()]
+    return "\n".join([t("approval_preview.process_outline", language), *lines[:10], *(["…"] if len(lines) > 10 else [])])
 
 
 def notification_content(
@@ -440,6 +486,12 @@ def notification_content(
         value = field["value"]
         text = visible_text(value) if field.get("format") == "html" else value
         text_parts.append(f"{_escape_markdown(field['label'])} :\n{_escape_markdown(text)}")
+    diagram_status = None
+    if diagram := presentation.get("process_diagram"):
+        text_parts.append(_escape_markdown(_process_text_diagram(diagram, language)))
+    elif "process_diagram" in presentation:
+        diagram_status = t("approval_preview.process_diagram_unavailable", language)
+        text_parts.append(_escape_markdown(diagram_status))
     decision_scope = scope or t("approval_preview.once", language)
     body = "\n\n".join(text_parts)
     if len(body) > _NOTIFICATION_LIMIT:
@@ -466,6 +518,8 @@ def notification_content(
     if rows:
         html_parts.extend(('<table class="galaris-table-gray galaris-table-minimal"><tbody>', *rows, "</tbody></table>"))
     html_parts.extend(sections)
+    if diagram_status is not None:
+        html_parts.append(f"<p>{escape(diagram_status)}</p>")
     html_parts.append(f"<blockquote><p>{escape(decision_scope)}</p></blockquote>")
     body_html = "".join(html_parts)
     return body, body_html if len(body_html) <= _NOTIFICATION_LIMIT else None

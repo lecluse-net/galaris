@@ -65,6 +65,10 @@ default: dict[str, object] = {
         "objective": "Objectif de la tâche",
         "process_code": "Processus",
         "workflow_id": "Processus",
+        "process_outline": "Parcours proposé",
+        "process_start": "Début",
+        "process_end": "Fin",
+        "process_diagram_unavailable": "Le diagramme proposé n’a pas pu être affiché.",
         "run_id": "Exécution",
         "changes": "Modifications proposées",
         "actions": {

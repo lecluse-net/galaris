@@ -6,7 +6,7 @@ import json
 import os
 import socket
 import sys
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from importlib.util import resolve_name
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -21,7 +21,7 @@ from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_context, get_http_request
 from fastmcp.server.providers.proxy import ProxyProvider, ProxyTool
 from mcp.types import ToolAnnotations
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sse_starlette.sse import AppStatus
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -36,10 +36,12 @@ from app.connection.facade import set_connection_function_state
 from app.conversation import controller, deep
 from app.conversation import facade as chat_facade
 from app.conversation import scheduler as chat_scheduler
-from app.conversation.checkpoint_journal import RoundCheckpointWriter
+from app.conversation.checkpoint_journal import RoundCheckpointWriter, read_checkpoint_payload
 from app.conversation.models import ConversationRound, DeepSubmission
 from app.conversation.service import claim_next_round
+from app.conversation.tests.standalone_site import configure_empty_normal_chat
 from app.harness import conversation, rust_driver, rust_tool_turn
+from app.harness.mcp_toolset import ExecutionEvidenceClient
 from app.llm import LlmProfile
 from app.llm.models import LLMCall
 from app.llm.provider_models import LLM, LLMProvider
@@ -48,7 +50,7 @@ from app.messenger.events import Signal
 from app.messenger.service import handle_incoming
 from app.services import ServiceModel, authorization, mcp_loader, sync_integrated_service_connections
 from app.services.authorization_models import ActionAuthorization
-from app.services.contracts import EXECUTION_META_KEY
+from app.services.contracts import EXECUTION_META_KEY, ToolCallRejectedError
 from app.services.facade import answer_action, wake_authorization_context
 from app.services.models import TaskMcpReceipt
 from app.task import initialize_scope
@@ -187,13 +189,79 @@ async def test_chat_stdio_read_uses_the_live_lease_and_current_authority(
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", [
+    "production_ask_resume", "production_ask_revoked", "production_ask_enabled_late",
+    "production_ask_stdio_command_changed", "production_ask_transport_changed",
+])
+async def test_production_sonnet_chat_asks_once_for_its_bound_stdio_read(
+    attachment_context, inference_db, monkeypatch, tmp_path, unused_tcp_port, responses_sse, chat_completions_sse, scenario,
+):
+    assert runtime_binary(RuntimeFeature.MCP_STDIO_TRANSPORT) is not None
+    async with AsyncExitStack() as local_services:
+        alternative = None
+        if scenario == "production_ask_transport_changed":
+            alternative = await local_services.enter_async_context(remote_service("http"))
+        await _exercise(
+            inference_db, monkeypatch, unused_tcp_port, responses_sse, chat_completions_sse,
+            "chat", scenario, "stdio", None, None, [],
+            stdio_trace=tmp_path / "synthetic-stdio-only", chat_context=attachment_context,
+            production_chat_provider="anthropic-api", replacement=alternative[:2] if alternative else None,
+        )
+        if alternative is not None:
+            assert not alternative[2] and not alternative[3]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("chat_provider", "scenario", "transport"), [
+    *(("openai-api", scenario, "http") for scenario in (
+        "production_ask", "production_ask_denied", "production_ask_rotated", "production_ask_rebound",
+        "production_ask_resume", "production_ask_remembered", "production_ask_enabled_late",
+    )),
+    *(("anthropic-api", scenario, "http") for scenario in (
+        "production_ask_resume", "production_ask_revoked", "production_ask_enabled_late", "production_ask_rebound",
+    )),
+    *(("anthropic-api", scenario, "sse") for scenario in (
+        "production_ask_resume", "production_ask_revoked", "production_ask_enabled_late", "production_ask_transport_changed",
+        "production_ask_native_unavailable",
+    )),
+])
+async def test_production_internal_chat_asks_once_for_its_bound_http_read(
+    attachment_context, inference_db, monkeypatch, unused_tcp_port, responses_sse, chat_completions_sse, scenario, chat_provider,
+    transport,
+):
+    monkeypatch.setattr(AppStatus, "should_exit", False)
+    for key in tuple(os.environ):
+        if key.lower() in {"http_proxy", "https_proxy", "all_proxy", "ssl_cert_file", "ssl_cert_dir"}:
+            monkeypatch.delenv(key)
+    async with AsyncExitStack() as local_services:
+        url, port, remote_calls, session_headers = await local_services.enter_async_context(remote_service(transport))
+        alternative = None
+        if scenario == "production_ask_transport_changed":
+            alternative = await local_services.enter_async_context(remote_service("http"))
+        await _exercise(inference_db, monkeypatch, unused_tcp_port, responses_sse, chat_completions_sse,
+                        "chat", scenario, transport, url, port, remote_calls, chat_context=attachment_context,
+                        production_chat_provider=chat_provider, replacement=alternative[:2] if alternative else None)
+        assert len(session_headers) == len(remote_calls)
+        if alternative is not None:
+            assert not alternative[2] and not alternative[3]
+
+
 async def _exercise(db, monkeypatch, model_port, responses_sse, chat_completions_sse,
-                    entry, scenario, transport, url, mcp_port, remote_calls, *, stdio_trace=None, chat_context=None):
-    chat_wire = entry != "chat"
+                    entry, scenario, transport, url, mcp_port, remote_calls, *, stdio_trace=None, chat_context=None,
+                    production_chat_provider="openai-api", replacement=None):
+    sonnet = production_chat_provider == "anthropic-api"
+    chat_wire = entry != "chat" or sonnet
     unplanned = scenario.startswith("unplanned")
     stdio_ask = stdio_trace is not None and scenario.startswith("ask")
+    production_ask = scenario.startswith("production_ask")
+    late_enable = scenario == "production_ask_enabled_late"
+    native_unavailable = scenario == "production_ask_native_unavailable"
+    chat_ask = stdio_ask or (production_ask and not late_enable)
+    denied = scenario in {"ask_denied", "production_ask_denied"}
+    revoked = scenario in {"ask_revoked", "production_ask_revoked"}
     monkeypatch.setattr(rust_driver.settings, "APP_ENV",
-                        "prod" if stdio_trace is not None or scenario == "legacy_production" else "dev")
+                        "prod" if stdio_trace is not None or scenario == "legacy_production" or production_ask else "dev")
     monkeypatch.setitem(registry._DRIVER_SPECS, rust_driver.RUST_HARNESS.code, rust_driver.RUST_HARNESS)
     monkeypatch.setitem(authorization._context_guards, "deep", deep._authorization_scope)
     if chat_context is None:
@@ -203,9 +271,13 @@ async def _exercise(db, monkeypatch, model_port, responses_sse, chat_completions
         agent = await db.get(Agent, chat_context["agent_id"])
         assert agent is not None
         owner_id = chat_context["user_id"]
-    agent.agent_driver = rust_driver.RUST_HARNESS.code
+    agent.agent_driver = "internal" if production_ask else rust_driver.RUST_HARNESS.code
     await grant_privileges(db, owner_id, "PERMISSION_DECIDE")
-    await sync_integrated_service_connections(agent.id)
+    if sonnet:
+        await configure_empty_normal_chat(db, agent.id)
+        await db.execute(update(LlmProfile).where(LlmProfile.is_default_fallback.is_(True)).values(is_default_fallback=False))
+    else:
+        await sync_integrated_service_connections(agent.id)
     process = await db.scalar(select(Connection).join(ServiceModel).where(
         Connection.agent_id == agent.id, ServiceModel.code == "process",
     ))
@@ -218,19 +290,38 @@ async def _exercise(db, monkeypatch, model_port, responses_sse, chat_completions
         outcome = "unqualified" if scenario == "unqualified" else "enabled"
         config = {"type": "stdio", "command": sys.executable, "args": [str(fixture), str(stdio_trace), outcome],
                   "env": {"MCP_FIXTURE_VALUE": "synthetic configured"}}
-    service = ServiceModel(code="synthetic-inventory", label="Synthetic inventory", mcp_config=config,
-                           conversation_tools={"external": ["lookup"] if entry == "chat" else ["lookup", "mutate"]})
-    db.add(service)
-    await db.flush()
+    if production_ask and stdio_trace is not None:
+        # Executable Services are created by local human administrators, not by the signed plugin catalogue.
+        assert chat_context is not None
+        service_client, headers = chat_context["client"], chat_context["headers"]
+        created = await service_client.post("/api/services", headers=headers, json={
+            "code": "synthetic-inventory", "label": "Synthetic inventory", "mcp_config": config,
+        })
+        assert created.status_code == 201, created.text
+        created_id = created.json()["id"]
+        enabled = await service_client.patch(f"/api/services/{created_id}/conversation-tools", headers=headers, json={
+            "source": "external", "name": "lookup", "enabled": True,
+        })
+        assert enabled.status_code == 200 and enabled.json() == {"enabled": True}, enabled.text
+        service = await db.get(ServiceModel, created_id)
+        assert service is not None and service.catalog is None and service.capabilities == ["stdio.mcp"]
+    else:
+        installation = {"capabilities":[f"{transport}.mcp"], "catalog":{
+            "version":"1.0.0", "plugin_code":"synthetic.inventory", "plugin_version":"1.0.0",
+        }} if production_ask else {}
+        service = ServiceModel(code="synthetic-inventory", label="Synthetic inventory", mcp_config=config, **installation,
+                               conversation_tools={"external": ["lookup"] if entry == "chat" else ["lookup", "mutate"]})
+        db.add(service)
+        await db.flush()
     connection = Connection(agent_id=agent.id, service_id=service.id, active=True)
     db.add(connection)
     await db.flush()
     connection_id = connection.id
-    mode = "ask" if scenario == "ask" or stdio_ask or scenario == "unqualified" else "enabled"
+    mode = "ask" if scenario == "ask" or chat_ask or late_enable or scenario == "unqualified" else "enabled"
     await set_connection_function_state(connection_id, "lookup", mode, commit=False)
     if unplanned:
         await set_connection_function_state(connection_id, "unselected", "disabled", commit=False)
-    provider_code = "deepseek" if chat_wire else "openrouter"
+    provider_code = production_chat_provider if production_ask else "deepseek" if chat_wire else "openrouter"
     provider = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == provider_code))
     if provider is None:
         provider = LLMProvider(name="Synthetic external read model provider", catalog_code=provider_code)
@@ -239,14 +330,17 @@ async def _exercise(db, monkeypatch, model_port, responses_sse, chat_completions
     provider.api_key = get_encryption_service().encrypt("synthetic-model-key")
     provider.is_active = True
     model = LLM(provider=provider, code=f"external-read-{uuid4().hex}", label="Synthetic model",
-                llm_name="deepseek-chat" if chat_wire else "deepseek/deepseek-chat",
+                llm_name=("claude-sonnet-4-6" if sonnet else "gpt-4o-synthetic-inventory" if production_ask
+                          else "deepseek-chat" if chat_wire else "deepseek/deepseek-chat"),
                 cost_per_input_token=1, cost_per_output_token=2)
     db.add(model)
     await db.flush()
-    db.add(profile := LlmProfile(label="Rust external read", text_low_llm_id=model.id, text_standard_llm_id=model.id))
+    db.add(profile := LlmProfile(label="Rust external read", text_low_llm_id=model.id, text_standard_llm_id=model.id,
+                                 text_low_reasoning_effort="none" if sonnet else None))
     await db.flush()
     agent.profile_id = profile.id
     model_id, agent_id, service_id = model.id, agent.id, service.id
+    model_code = model.code
     service_code = service.code
     uses_native_mcp = transport in {"http", "stdio"} or runtime_binary(RuntimeFeature.MCP_SSE_TRANSPORT) is not None
     if uses_native_mcp:
@@ -270,6 +364,13 @@ async def _exercise(db, monkeypatch, model_port, responses_sse, chat_completions
             return await sdk_tool_call(proxy, arguments, context)
 
         monkeypatch.setattr(ProxyTool, "run", call_with_sdk)
+        if native_unavailable:
+            async def fail_before_native_dispatch(*args, **kwargs):
+                # The native pipe returned "unsupported" before dispatch.
+                # A fallback would be caught by the real proxy sentinel above.
+                return None
+
+            monkeypatch.setattr(mcp_loader.NativeProxyTool, "_invoke_native", fail_before_native_dispatch)
     # Service codes are published exactly. MCP's own namespace uses an underscore separator.
     read_tool, write_tool = f"{service_code}_lookup", f"{service_code}_mutate"
     item_code = "SYN-42" if stdio_trace is not None else "TEST-42"
@@ -339,7 +440,7 @@ async def _exercise(db, monkeypatch, model_port, responses_sse, chat_completions
 
     def intercept(send):
         async def route(transport, request):
-            if request.url.port == mcp_port:
+            if request.url.port == mcp_port or (replacement is not None and request.url.port == replacement[1]):
                 if request.method == "POST":
                     payload = json.loads(await request.aread())
                     assert payload.get("method") != "tools/call", "MCP read used the Python HTTP transport"
@@ -357,9 +458,25 @@ async def _exercise(db, monkeypatch, model_port, responses_sse, chat_completions
         monkeypatch.setattr(transport, "handle_async_request", intercept(transport.handle_async_request))
 
     requests = []
+    verified_owner_receipts = []
+    sealed_before_resume = None
     boundary = asyncio.Event()
+    if sonnet:
+        read_committed = ExecutionEvidenceClient.production_chat_ask_receipt
+
+        async def verify_owner_receipt(self, name, arguments, schema, binding, round_id, operation, request):
+            receipt = await read_committed(self, name, arguments, schema, binding, round_id, operation, request)
+            if receipt is not None:
+                verified_owner_receipts.append((request, round_id, name))
+            return receipt
+
+        monkeypatch.setattr(ExecutionEvidenceClient, "production_chat_ask_receipt", verify_owner_receipt)
     blocked_recovery = scenario in {"changed_on_recovery", "requires_new_approval"}
-    blocked_approval = scenario in {"ask_revoked", "ask_consumed"}
+    drift = scenario in {"production_ask_rotated", "production_ask_rebound", "production_ask_transport_changed",
+                         "production_ask_stdio_command_changed"}
+    replacement_trace = (stdio_trace.with_name("synthetic-stdio-rebound")
+                         if stdio_trace is not None and scenario == "production_ask_stdio_command_changed" else None)
+    blocked_approval = revoked or scenario == "ask_consumed" or drift
     recovery = scenario == "recover" or blocked_recovery
     if recovery:
         relay = rust_tool_turn.relay_native_turn
@@ -371,7 +488,7 @@ async def _exercise(db, monkeypatch, model_port, responses_sse, chat_completions
             return await relay(process, request, inference_id=inference_id, replay=replay, **options)
 
         monkeypatch.setattr(rust_tool_turn, "relay_native_turn", hold)
-    if scenario == "ask_consumed":
+    if scenario in {"ask_consumed", "production_ask_resume"}:
         save = RoundCheckpointWriter.save
 
         async def hold_after_read(self, checkpoint):
@@ -390,7 +507,8 @@ async def _exercise(db, monkeypatch, model_port, responses_sse, chat_completions
             live = await db.get(ServiceModel, service_id)
             live.mcp_config = {**config, "headers": {"Authorization": "Bearer rotated-synthetic-mcp-key"}}
 
-    changed = scenario in {"changed_before_dispatch", "changed_at_dispatch", "changed_during_probe", "unplanned_rotated"}
+    changed = (scenario in {"changed_before_dispatch", "changed_at_dispatch", "changed_during_probe", "unplanned_rotated"}
+               or late_enable or native_unavailable)
     if scenario in {"changed_at_dispatch", "changed_during_probe"}:
         authorize = mcp_loader.MountedAgentMcp.authorize_external_read
         checks = 0
@@ -410,7 +528,7 @@ async def _exercise(db, monkeypatch, model_port, responses_sse, chat_completions
 
         monkeypatch.setattr(mcp_loader.MountedAgentMcp, "authorize_external_read", change_after_authorization)
 
-    answer = ("External inventory access was denied." if (changed and stdio_trace is not None) or scenario == "ask_denied"
+    answer = ("External inventory access was denied." if (changed and stdio_trace is not None) or denied
               else "External inventory checked.")
 
     async def respond(request):
@@ -420,11 +538,16 @@ async def _exercise(db, monkeypatch, model_port, responses_sse, chat_completions
         requests.append(body)
         offered = {item["function"]["name"] if chat_wire else item["name"] for item in body.get("tools", [])}
         assert read_tool in offered and write_tool not in offered
+        if sonnet:
+            assert offered == {read_tool} and body["model"] == "claude-sonnet-4-6"
         assert f"{service_code}_unselected" not in offered and "synthetic-mcp-key" not in json.dumps(body)
         args = json.dumps({"code": item_code})
         if not index:
             if scenario in {"changed_before_dispatch", "unplanned_rotated"}:
                 await rotate_connection()
+            if late_enable:
+                async with get_db_session():
+                    await set_connection_function_state(connection_id, "lookup", "enabled")
             item = {"type": "function_call", "status": "completed", "id": "tool-item", "call_id": "read-1",
                     "name": read_tool, "arguments": args}
             text = ""
@@ -438,7 +561,7 @@ async def _exercise(db, monkeypatch, model_port, responses_sse, chat_completions
                 [receipt] = [item for item in body["input"] if item.get("type") == "function_call_output"]
                 assert receipt["call_id"] == "read-1"
                 content = receipt["output"]
-            if scenario == "ask_denied":
+            if denied:
                 assert json.loads(content) == {"status": "error", "authorization_status": "denied"}
                 assert not attempted_reads()
             elif changed:
@@ -513,28 +636,77 @@ async def _exercise(db, monkeypatch, model_port, responses_sse, chat_completions
                                 await set_connection_function_state(connection_id, "lookup", "ask")
                         _, lease, work = await start_chat("rust-external-read-recovery", expected_round=round_id, previous_lease=lease)
                     await work
-                    if stdio_ask:
+                    if chat_ask:
                         context_key = f"round:{round_id}"
                         async with get_db_session() as observer:
                             waiting = await observer.get(ConversationRound, round_id)
-                            assert waiting is not None and waiting.status == "WAITING_APPROVAL", waiting.last_error
+                            assert waiting is not None
+                            assert waiting.status == "WAITING_APPROVAL", (waiting.last_error, legacy_attempts)
                             assert waiting.lease_token is None and len(requests) == 1 and not attempted_reads()
                             [approval] = list(await observer.scalars(select(ActionAuthorization).where(
                                 ActionAuthorization.context_key == context_key,
                             )))
                             assert approval.status == "pending" and approval.capability_name == "lookup"
+                            assert approval.agent_id == agent_id and approval.service_id == service_id
+                            assert approval.connection_id == connection_id and approval.claimed_at is None
+                            assert approval.encrypted_receipt is None and json.loads(
+                                get_encryption_service().decrypt(approval.encrypted_arguments)) == {"code":item_code}
                             approval_id = approval.id
-                            assert await answer_action(approval_id, user_id=owner_id, approved=scenario != "ask_denied")
+                            assert await answer_action(approval_id, user_id=owner_id, approved=not denied,
+                                                       remember=scenario == "production_ask_remembered")
+                            if scenario == "production_ask":
+                                checkpoint = read_checkpoint_payload(waiting.encrypted_checkpoint)
+                                [proposal] = checkpoint["data"]["rust_tool_turn"]["entries"][0]["receipts"]
+                                # Probe the same owner API against the real approved continuation, with different arguments.
+                                with pytest.raises(ToolCallRejectedError, match="continuation is invalid"):
+                                    await authorization.claim_action(authorization.AuthorizationAction(
+                                        agent_id=agent_id, service_id=service_id, connection_id=connection_id,
+                                        runtime="internal", context_key=context_key, callback_key=proposal["operation_id"],
+                                        name="lookup", arguments={"code":"UNAPPROVED-SYNTHETIC"},
+                                        configuration={}, continuation=proposal["continuation"],
+                                    ), require_ask=True)
+                                assert not remote_calls
                         assert await wake_authorization_context(agent_id, context_key)
-                        if scenario == "ask_revoked":
+                        if revoked:
                             async with get_db_session():
                                 await set_connection_function_state(connection_id, "lookup", "disabled")
+                        if scenario == "production_ask_rotated":
+                            await rotate_connection()
+                        if scenario == "production_ask_transport_changed":
+                            assert replacement is not None
+                            async with get_db_session() as writer:
+                                previous = await writer.get(ServiceModel, service_id)
+                                assert previous is not None
+                                # Keep the exact Service/Connection IDs. The
+                                # alternative is a live HTTP server. Its
+                                # availability must not reuse old transport consent.
+                                previous.mcp_config = {"type": "http", "url": replacement[0],
+                                    "headers": {"Authorization": "Bearer synthetic-mcp-key"}}
+                                previous.capabilities = ["http.mcp"]
+                        if replacement_trace is not None:
+                            assert chat_context is not None
+                            # Same Service, connection, effect policy and schema, but a different configured argv.
+                            updated = await chat_context["client"].put(f"/api/services/{service_id}",
+                                headers=chat_context["headers"], json={"mcp_config": {
+                                    **config, "args": [str(fixture), str(replacement_trace), outcome],
+                                }})
+                            assert updated.status_code == 200, updated.text
+                        if scenario == "production_ask_rebound":
+                            async with get_db_session() as writer:
+                                old = await writer.get(Connection, connection_id)
+                                assert old is not None
+                                old.active = False
+                                replacement = Connection(agent_id=agent_id, service_id=service_id, active=True, singleton_key=None)
+                                writer.add(replacement)
+                                await writer.flush()
+                                await set_connection_function_state(replacement.id, "lookup", "ask", commit=False)
                         _, lease, work = await start_chat("rust-stdio-decision", expected_round=round_id, previous_lease=lease)
-                        if scenario == "ask_consumed":
+                        if scenario in {"ask_consumed", "production_ask_resume"}:
                             await interrupt_chat_after_read(work)
                             async with get_db_session() as observer:
                                 ended = await observer.get(ActionAuthorization, approval_id)
                                 assert ended is not None and ended.status == "completed" and ended.encrypted_receipt
+                                sealed_before_resume = ended.encrypted_receipt
                             _, lease, work = await start_chat("rust-stdio-consumed", expected_round=round_id, previous_lease=lease)
                         await work
                     if blocked_recovery or blocked_approval:
@@ -544,7 +716,7 @@ async def _exercise(db, monkeypatch, model_port, responses_sse, chat_completions
                             frozen = await observer.get(ConversationRound, round_id)
                             assert frozen is not None and frozen.status == "FROZEN" and frozen.lease_token is None
                             assert len(requests) == 1
-                            assert attempted_reads() == ([] if scenario == "ask_revoked" else [item_code])
+                            assert attempted_reads() == ([] if revoked or drift else [item_code])
                         _, lease, work = await start_chat("rust-external-read-last-recovery", expected_round=round_id, previous_lease=lease)
                         await work
                     lineage = LLMCall.conversation_round_id == round_id
@@ -595,6 +767,10 @@ async def _exercise(db, monkeypatch, model_port, responses_sse, chat_completions
             blocked = blocked_recovery or blocked_approval
             assert len(requests) == len(ledger) == (0 if compatibility else 1 if blocked else 2)
             assert all(call.status == "completed" for call in ledger)
+            if sonnet:
+                assert all(call.provider_code == "anthropic-api" and call.requested_model == model_code
+                           and call.effective_model == "claude-sonnet-4-6"
+                           and call.fallback_from_llm_id is None for call in ledger)
             if entry == "task":
                 saved = await observer.get(Task, task_id)
                 assert saved is not None and saved.status == TaskStatus.SUCCESS, saved.last_error
@@ -617,7 +793,7 @@ async def _exercise(db, monkeypatch, model_port, responses_sse, chat_completions
                     Message.messenger_room_id == room_id, Message.direction == "outbound",
                 )))
                 assert outputs == ([] if compatibility or blocked else [answer])
-                if stdio_trace is not None:
+                if stdio_trace is not None or production_ask:
                     saved = await observer.get(ConversationRound, round_id)
                     assert saved is not None
                     if compatibility:
@@ -629,21 +805,34 @@ async def _exercise(db, monkeypatch, model_port, responses_sse, chat_completions
                     approvals = list(await observer.scalars(select(ActionAuthorization).where(
                         ActionAuthorization.context_key == f"round:{round_id}",
                     )))
-                    if stdio_ask:
+                    if chat_ask:
                         [approval] = approvals
                         assert approval.id == approval_id
-                        if scenario == "ask_revoked":
+                        if revoked or drift:
                             assert approval.status not in {"executing", "completed"} and approval.encrypted_receipt is None
-                        elif scenario == "ask_denied":
+                        elif native_unavailable:
+                            assert approval.status == "outcome_unknown" and approval.encrypted_receipt is None
+                        elif denied:
                             assert approval.status == "denied" and approval.encrypted_receipt is None
                         else:
                             assert approval.status == "completed" and approval.encrypted_receipt
+                            if sonnet and scenario == "production_ask_resume":
+                                assert approval.encrypted_receipt == sealed_before_resume
+                                assert verified_owner_receipts == [(approval_id, round_id, read_tool)]
+                            if scenario == "production_ask_remembered":
+                                assert approval.mode == "enabled" and approval.policy_source == "connection"
                     else:
                         assert not approvals
-        expected = (0 if changed or compatibility or scenario in {"ask_revoked", "ask_denied"}
+        expected = (0 if changed or compatibility or denied or revoked or drift
                     else 2 if scenario == "recover" else 1)
         assert attempted_reads() == [item_code] * expected
-        if blocked_approval:
+        if replacement_trace is not None and replacement_trace.exists():
+            # A fresh catalogue may be queried, but the new command must
+            # neither inherit nor consume the previous command's one-use Ask.
+            assert "lookup" not in replacement_trace.read_text().splitlines()
+        if sonnet and scenario != "production_ask_resume":
+            assert not verified_owner_receipts
+        if blocked_approval and not production_ask:
             assert progress.await_count > 0
             assert all("Synthetic label" not in call.args[1].model_dump_json() for call in progress.await_args_list)
         sdk.assert_not_called()

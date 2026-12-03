@@ -1,9 +1,11 @@
 //! Committed function authority for a specific account and Service.
 
-use galaris_database::{Error, Postgres, Row, Transaction, query, query_scalar};
-use serde::Deserialize;
+use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+use galaris_database::{Error, Postgres, Row, Transaction, query, query_scalar};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Enabled,
@@ -21,9 +23,11 @@ impl State {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Source {
     Connection,
+    #[serde(rename = "tool")]
     Service,
     Software,
 }
@@ -44,6 +48,7 @@ pub struct Decision {
     pub source: Source,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Account {
     pub connection: i32,
     pub service: i32,
@@ -118,8 +123,20 @@ pub async fn committed(
 pub async fn committed_tools_disabled(
     tx: &mut Transaction<'_, Postgres>, account: &Account, names: &[String],
 ) -> Result<bool, Error> {
+    let defaults = names.iter().map(|name| (name.as_str(), State::Enabled)).collect();
+    Ok(committed_tools(tx, account, &defaults).await?
+        .is_some_and(|decisions| decisions.values().all(|decision| decision.state == State::Disabled)))
+}
+
+/// One policy snapshot for each owner-declared tool. Keep the source of each
+/// decision so a read admitted in one round cannot switch authorizing account
+/// or silently switch to a different layer of the cascade on replay.
+pub(super) async fn committed_tools<'a>(
+    tx: &mut Transaction<'_, Postgres>, account: &Account, defaults: &BTreeMap<&'a str, State>,
+) -> Result<Option<BTreeMap<&'a str, Decision>>, Error> {
+    let names = defaults.keys().copied().collect::<Vec<_>>();
     let rows = query(
-        "SELECT l.state AS local_state, l.enabled AS local_enabled,
+        "SELECT requested.tool, l.state AS local_state, l.enabled AS local_enabled,
                 g.state AS global_state, g.enabled AS global_enabled
          FROM public.connections c CROSS JOIN unnest($4::text[]) requested(tool)
          LEFT JOIN public.connection_function_state l ON l.connection_id=c.id
@@ -127,15 +144,19 @@ pub async fn committed_tools_disabled(
          LEFT JOIN public.service_function_state g ON g.service_id=c.service_id
            AND g.function_name=requested.tool AND g.capability_kind='tool'
          WHERE c.id=$1 AND c.service_id=$2 AND c.agent_id=$3 AND c.active",
-    ).bind(account.connection).bind(account.service).bind(account.agent).bind(names)
+    ).bind(account.connection).bind(account.service).bind(account.agent).bind(&names)
         .fetch_all(&mut **tx).await?;
-    if rows.len() != names.len() { return Ok(false); }
+    if rows.len() != defaults.len() { return Ok(None); }
+    let mut decisions = BTreeMap::new();
     for row in rows {
+        let name: &str = row.try_get("tool")?;
+        let (name, software) = defaults.get_key_value(name)
+            .ok_or_else(|| Error::Protocol("unrequested committed function state".into()))?;
         let local = stored(row.try_get("local_state")?, row.try_get("local_enabled")?)?;
         let global = stored(row.try_get("global_state")?, row.try_get("global_enabled")?)?;
-        if resolve(local, global, State::Enabled).state != State::Disabled { return Ok(false); }
+        decisions.insert(*name, resolve(local, global, *software));
     }
-    Ok(true)
+    Ok(Some(decisions))
 }
 
 /// Lock the single current native Tasks account for a historical task_get
@@ -156,6 +177,17 @@ pub async fn lock_native_file_read(
 
 async fn lock_native_historical_read(
     tx: &mut Transaction<'_, Postgres>, agent: i32, service_code: &str, tool: &str,
+) -> Result<Option<Account>, Error> {
+    let Some(account) = lock_native_account(tx, agent, service_code).await? else { return Ok(None) };
+    let enabled = committed(tx, account, tool, "tool", State::Enabled)
+        .await?.is_some_and(|decision| decision.state == State::Enabled);
+    Ok(enabled.then_some(account))
+}
+
+/// Prove a single integrated Service account of canonical shape. Never pick
+/// one row just because another account's tool permission is disabled.
+pub(super) async fn lock_native_account(
+    tx: &mut Transaction<'_, Postgres>, agent: i32, service_code: &str,
 ) -> Result<Option<Account>, Error> {
     let service = query_scalar::<_, i32>("SELECT id FROM public.services WHERE code=$1")
         .bind(service_code)
@@ -182,10 +214,7 @@ async fn lock_native_historical_read(
     ).bind(service).bind(agent).bind(service_code).fetch_all(&mut **tx).await?;
     let [row] = rows.as_slice() else { return Ok(None) };
     if row.try_get::<Option<i32>, _>("singleton_key")? != Some(0) { return Ok(None); }
-    let connection = row.try_get("id")?;
-    let enabled = committed(tx, Account { connection, service, agent }, tool, "tool", State::Enabled)
-        .await?.is_some_and(|decision| decision.state == State::Enabled);
-    Ok(enabled.then_some(Account { connection, service, agent }))
+    Ok(Some(Account { connection: row.try_get("id")?, service, agent }))
 }
 
 #[cfg(test)]

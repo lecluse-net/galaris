@@ -3,6 +3,7 @@
 import json
 from collections.abc import Sequence
 from hashlib import sha256
+from pathlib import Path
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -11,7 +12,7 @@ from pydantic import BaseModel, JsonValue, TypeAdapter
 from app.agent import ConversationReplyFilter, HarnessCheckpointError, conversation_reply_text
 from app.agent.contracts import AIMessage, AIResult, AgentRunCheckpoint, ExecutionResult, ResolvedModel, TaskMessage
 from app.conversation import ConversationExecutionError, ConversationOutcome, ConversationTurn, run_preparation
-from app.llm import LLM, ReasoningEffort
+from app.llm import LLM, ReasoningEffort, llm_service
 from app.llm.contracts import ProtocolInferenceRequest, RoundAttachmentManifest
 from app.llm.facade import (
     ChatLoopProfile, EmbeddedRoundInference, chat_loop_profile, negotiate_native_inference, receive_reply_projection,
@@ -22,9 +23,12 @@ from core.database import get_db_session, release_db_transaction
 from core.native_runtime import RuntimeFeature, native_process, runtime_binary, runtime_supports
 
 from .conversation_protocol import CONVERSATION_TURN_BOUNDARY
-from .rust_chat_attachments import build_round_attachment_manifest, chat_history_slots
-from .rust_profile import FallbackTarget, FailedOpening, Opened, ProfiledSlot, relay_profiled_turn, select_fallback
-from .rust_tool_turn import has_rust_tool_checkpoint, interrupted_chat_effects
+from .rust_chat_attachments import build_round_attachment_manifest, chat_history_slots, immutable_document_attachment_manifest
+from .rust_profile import (
+    FallbackTarget, FailedOpening, Opened, ProfiledSlot, qualified_direct_text_chat, qualified_direct_text_responses,
+    relay_profiled_turn, select_fallback,
+)
+from .rust_tool_turn import has_production_local_chat_checkpoint, has_rust_tool_checkpoint, interrupted_chat_effects
 
 
 _KEY = "rust_reply"
@@ -68,6 +72,25 @@ def _interrupted_effect_summary(effects: Sequence[dict[str, JsonValue]]) -> str:
             + json.dumps({"completed": confirmed, "not_confirmed": unexecuted}, ensure_ascii=False))
 
 
+async def _qualified_legacy_standby(
+    target: FallbackTarget, binary: Path, protocol: Literal["chat", "responses"],
+) -> bool:
+    """Revalidate the direct text transport bound to the secondary profile."""
+    if target.reply_cross_protocol:
+        if target.protocol is None or target.protocol == protocol:
+            return False
+        protocol = target.protocol
+    model = await llm_service.get_llm(target.model_id, fresh=True)
+    if (model is None or not model.provider.is_active or not target.rust_transport
+            or (model.code, model.llm_name, model.llm_provider_id, model.provider.base_url)
+            != (target.model_code, target.model_name, target.provider_id, target.provider_url)
+            or rust_turn_protocol(model, binary) != protocol):
+        return False
+    if protocol == "responses":
+        return model.provider.catalog_code == "openai-api" and target.openai_responses and rust_openai_stateless(model)
+    return target.chat_profile is not None and qualified_direct_text_chat(model, binary, target.reasoning_effort)
+
+
 async def try_rust_reply(
     turn: ConversationTurn, llm: LLM, *, selected: bool, has_media: bool,
     reasoning_effort: ReasoningEffort | None, history: Sequence[TaskMessage], prompt: str, instructions: str,
@@ -79,32 +102,42 @@ async def try_rust_reply(
     replacing_draft = persisted is None and turn.force_response and has_rust_tool_checkpoint(turn)
     if previous is not None and persisted is None and not replacing_draft:
         return None
-    fresh_internal = (
-        not selected and legacy_internal and not settings.is_dev and previous is None
+    automatic_internal = (
+        not selected and legacy_internal and not settings.is_dev
         and turn.driver_code == "internal" and turn.origin == "text"
-        and turn.messaging_context.get("platform") == "internal" and not has_media
+        and turn.messaging_context.get("platform") == "internal"
         and turn.editor_tool_surface is None and turn.desktop_screen_session is None
     )
-    if persisted is None and not (turn.force_response and (selected or fresh_internal)):
+    fresh_internal = automatic_internal and previous is None and not has_media
+    replacing_local_draft = automatic_internal and replacing_draft and has_production_local_chat_checkpoint(turn)
+    if persisted is None and not (turn.force_response and (selected or fresh_internal or replacing_local_draft)):
         return None
     admit, save = turn.admit_inference, turn.save_checkpoint
     binary = runtime_binary(RuntimeFeature.NATIVE_TURN)
     protocol = rust_turn_protocol(llm, binary) if binary is not None else None
     if (not turn.force_response or turn.origin != "text" or binary is None
             or protocol is None or admit is None or save is None):
-        if persisted is not None:
+        if persisted is not None or replacing_local_draft:
             raise RuntimeError("The saved native reply is unavailable for this conversation.")
         return None
-    if fresh_internal and (llm.provider.catalog_code != "openai-api" or protocol != "responses"
-                           or not rust_openai_stateless(llm)
-                           or not runtime_supports(binary, RuntimeFeature.PRODUCTION_EMBEDDED_HARNESS)):
-        return None
+    if fresh_internal or replacing_local_draft:
+        qualified = runtime_supports(binary, RuntimeFeature.PRODUCTION_EMBEDDED_HARNESS) and (
+            llm.provider.catalog_code == "openai-api" and rust_openai_stateless(llm) if protocol == "responses"
+            else llm.provider.is_active and qualified_direct_text_chat(llm, binary, reasoning_effort)
+        )
+        if not qualified:
+            if replacing_local_draft:
+                raise HarnessCheckpointError("The stopped native draft no longer has a qualified reply provider.")
+            return None
     saved = _ReplyCheckpoint.model_validate(persisted) if persisted is not None else None
     slots = chat_history_slots(history, turn.agent_id) if saved is None else []
     media = (saved.round_attachments if saved is not None else
              build_round_attachment_manifest(slots, turn.messages, prompt, language=turn.language))
     if fresh_internal and media is not None:
         return None
+    if replacing_local_draft and (has_media or media is not None) and (
+            protocol != "responses" or media is None or not immutable_document_attachment_manifest(media)):
+        raise HarnessCheckpointError("The stopped native draft no longer has a qualified attachment scope.")
     unsupported_editor = turn.editor_tool_surface is not None and not (
         turn.editor_tool_surface == "document" and turn.document_editor_id is not None
         or (turn.editor_tool_surface == "process" and turn.process_editor_code and turn.process_editor_revision
@@ -133,11 +166,25 @@ async def try_rust_reply(
     if saved is not None and saved.chat_profile is not None and not runtime_supports(binary, RuntimeFeature.PROFILED_CHAT_LOOP):
         raise HarnessCheckpointError("The saved reply Chat profile requires the current Rust runtime.")
     openai_responses = rust_openai_stateless(llm)
+    allow_reply_cross_protocol = (
+        media is None and not has_media and not replacing_draft
+        and (saved is None or (saved.fallback is not None and saved.fallback.reply_cross_protocol))
+        and turn.messaging_context.get("platform") == "internal"
+        and turn.editor_tool_surface is None and turn.desktop_screen_session is None
+        and ((protocol == "chat" and qualified_direct_text_chat(llm, binary, reasoning_effort)
+              and runtime_supports(binary, RuntimeFeature.REPLY_SECONDARY_PROTOCOL_FALLBACK))
+             or (protocol == "responses" and qualified_direct_text_responses(llm, binary)
+                 and runtime_supports(binary, RuntimeFeature.REPLY_RESPONSES_TO_CHAT_FALLBACK)))
+    )
     supports_profile, fallback = await select_fallback(
         turn.agent_id, llm.id, binary, protocol, RuntimeFeature.CONVERSATION_REPLY_PROFILE,
         restoring=saved is not None, saved=saved.fallback if saved is not None else None,
+        allow_reply_cross_protocol=allow_reply_cross_protocol,
     )
-    if not supports_profile or (fresh_internal and fallback is not None):
+    if replacing_local_draft and (not supports_profile or fallback is not None):
+        raise HarnessCheckpointError("The stopped native draft cannot change its provider allowance.")
+    if not supports_profile or (fresh_internal and fallback is not None
+                                and not await _qualified_legacy_standby(fallback, binary, protocol)):
         return None
     if saved is not None and (
         saved.origin.round_id != turn.round_id or saved.origin.agent_id != turn.agent_id
@@ -238,6 +285,8 @@ async def try_rust_reply(
                     "project_reply": project_reply,
                     "openai_responses": state.openai_responses,
                     "fallback_openai_responses": state.fallback is not None and state.fallback.openai_responses,
+                    **({"fallback_protocol": state.fallback.protocol}
+                       if state.fallback is not None and state.fallback.reply_cross_protocol else {}),
                     "chat_profile": state.chat_profile.model_dump(mode="json") if state.chat_profile else None,
                     "fallback_chat_profile": (state.fallback.chat_profile.model_dump(mode="json")
                                               if state.fallback and state.fallback.chat_profile else None),
@@ -252,8 +301,11 @@ async def try_rust_reply(
                 bound = state.origin
                 if recover:
                     attempt_id = slot.attempt_id if slot is not None else state.origin.attempt_id
+                    # The logical reply ID still identifies the failed primary
+                    # after a switch. Negotiate against the current physical job.
+                    active_inference = slot.id if slot is not None else state.inference_id
                     decision = await negotiate_native_inference(
-                        process, state.inference_id if replay else None, tail=True,
+                        process, active_inference if replay else None, tail=True,
                         new_lease=attempt_id != origin.attempt_id,
                     )
                     if replay and decision == "start":
@@ -292,6 +344,7 @@ async def try_rust_reply(
                     inferred = await relay_profiled_turn(
                         process, request, slot, state.fallback, restored=replay, relay=relay,
                         persist=persist, record_failure=failed_opening,
+                        allow_reply_cross_protocol=allow_reply_cross_protocol,
                     )
                 if project_reply:
                     remainder, projected = await receive_reply_projection(process)

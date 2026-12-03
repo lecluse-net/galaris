@@ -66,6 +66,7 @@ def _speech_mp3(pcm: bytes) -> bytes:
 @pytest.mark.parametrize(("approval", "configured_driver", "external_catalog"), [
     pytest.param("none", RUST_HARNESS_CODE, None, id="rust-live"),
     pytest.param("none", "internal", None, id="internal-live"),
+    pytest.param("none", "claude_embedded", None, id="claude-task-native-voice"),
     pytest.param("accept", "internal", None, id="internal-approval"),
     pytest.param("none", "internal", "read", id="external-live"),
     pytest.param("recover", "internal", "read", id="external-recovery"),

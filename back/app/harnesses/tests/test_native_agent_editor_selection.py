@@ -62,7 +62,7 @@ async def test_edit_internal_agent_after_reading_harness_choices_without_changin
         assert old_choices.status_code == 200 and len(old_choices.json()) == 4
         choices = await native.get(catalogue, headers=headers)
         assert choices.status_code == 200, choices.text
-        assert all(row["selectable"] is False for row in choices.json())
+        assert [row["provider_code"] for row in choices.json() if row["selectable"]] == ["codex"]
         assert [{k: v for k, v in row.items() if k != "selectable"} for row in choices.json()] == old_choices.json()
         row = next(item for item in choices.json() if item["id"] == str(harness_id))
         assert row["enabled"] and row["assigned_agents"] == 1 and row["token_configured"]
@@ -97,7 +97,7 @@ async def test_edit_internal_agent_after_reading_harness_choices_without_changin
         assert edited.status_code == 200 and edited.json()["first_name"] == "Renamed", edited.text
         assert (await native.get(selection, headers=headers)).json() == current.json()
         assert (await native.get(external_selection, headers=headers)).json() == bound.json()
-        assert (await native.put(external_selection, headers=headers, json={"driver_code": "internal"})).status_code == 405
+        assert (await native.put(external_selection, headers=headers, json={"driver_code": "internal"})).status_code == 409
 
         async with committed_database.begin() as writer:
             stored = await writer.get(AgentHarness, assignment_id)

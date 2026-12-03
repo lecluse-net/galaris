@@ -53,7 +53,8 @@ class ExternalAuthorizationMiddleware(Middleware):
                  before_tool_effect: Callable[[], Awaitable[None]] | None = None,
                  authorize_external_read: Callable[[], Awaitable[None]] | None = None,
                  claim_dispatch: McpDispatchClaim | None = None,
-                 task_id: UUID | None = None, namespace: str = "", allow_stdio_approval: bool = False) -> None:
+                 task_id: UUID | None = None, namespace: str = "", allow_stdio_approval: bool = False,
+                 requires_chat_ask: Callable[[str], bool] | None = None) -> None:
         self.agent_id, self.connection_id, self.service_id = agent_id, connection_id, service_id
         self.runtime, self.context_key, self.conversation_only = runtime, context_key, conversation_only
         self.runtime_grant_id = runtime_grant_id
@@ -64,6 +65,7 @@ class ExternalAuthorizationMiddleware(Middleware):
         self.claim_dispatch = claim_dispatch
         self.task_id, self.namespace = task_id, namespace
         self.allow_stdio_approval = allow_stdio_approval
+        self.requires_chat_ask = requires_chat_ask
 
     async def _claim(self, context: MiddlewareContext[Any], name: str, arguments: dict[str, Any],
                      kind: Literal["tool", "resource", "prompt"], schema: object, *, policy_name: str | None = None,
@@ -111,7 +113,8 @@ class ExternalAuthorizationMiddleware(Middleware):
                             or self.before_tool_effect is not None or on_dispatch is not None
                             or self.authorize_external_read is None or (continuation and not one_use_stdio)):
             raise ToolPermissionRejectedError("The bound MCP stdio read requires a live conversation authority.")
-        identifier = await claim_action(action, on_dispatch=on_dispatch,
+        require_ask = read_binding is not None and self.requires_chat_ask is not None and self.requires_chat_ask(name)
+        identifier = await claim_action(action, on_dispatch=on_dispatch, require_ask=require_ask,
                                         enabled_only=verify_read or (bound_stdio and not one_use_stdio))
         stdio = None
         if bound_stdio and not one_use_stdio and identifier is not None:

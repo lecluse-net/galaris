@@ -301,6 +301,15 @@ arguments; this refusal does not automatically create an approval request or a w
 <a id="action-approval"></a>
 ## Review an action authorization
 
+Galaris sends the authorization to the verified private conversation that triggered the action
+when its participant is the designated reviewer. Otherwise it chooses the reviewer's most
+recent verified private conversation with the agent. Private Galaris Chat is the fallback if
+no matching channel is available. Authorization details are not posted to groups.
+
+On Telegram, reply to the authorization message with your choice number or include the
+request reference in your reply. A request to create a Process shows a text outline on
+Telegram and an interactive diagram in Galaris Chat.
+
 In **Monitor → Permissions**, select the agent and open its pending request. Check what the agent wants to do and which resource it will affect. To decide just this request, allow or deny the action. The “Always” options also apply to future requests within the indicated scope.
 
 To create and then extend a document, the agent can request creation approval and hand the
@@ -370,7 +379,7 @@ sets a cursor for new arrivals.
 Human IMAP browsing in [Files](files.md) is separate: users can read other folders without
 authorizing the agent to process their messages.
 
-If a Mail connection requires human approval, its designated approver receives a private Chat
+If a Mail connection requires human approval, its designated approver receives a private
 request for each prepared email. Review the recipients, subject, content preview, and attachment
 list, then allow or deny the action. The **Mail journal** shows the complete content and delivery
 result and also lets you answer the same authorization. A decision in either place applies to

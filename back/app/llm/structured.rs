@@ -58,7 +58,7 @@ impl Call {
     }
 }
 
-fn prompted_json(text: &str) -> Option<Value> {
+pub(crate) fn prompted_json(text: &str) -> Option<Value> {
     if let Ok(value) = serde_json::from_str(text) {
         return Some(value);
     }

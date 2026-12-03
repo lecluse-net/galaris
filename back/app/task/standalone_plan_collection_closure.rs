@@ -8,6 +8,7 @@ pub(super) struct Context<'a> {
     pub plan: &'a Value,
     pub frozen: &'a Value,
     pub leaves: &'a [PgRow],
+    pub root_children: &'a [PgRow],
     pub discovery: &'a str,
     pub last: Option<&'a Flight>,
     pub root_held: bool,
@@ -42,6 +43,7 @@ pub(super) async fn advance<W: Wire>(
         plan,
         frozen,
         leaves,
+        root_children,
         discovery,
         last,
         root_held,
@@ -109,7 +111,7 @@ pub(super) async fn advance<W: Wire>(
             encryption,
             root,
             root,
-            std::slice::from_ref(holder),
+            root_children,
             Placement::AfterCollection { group, plan },
             frozen,
             last,
@@ -131,7 +133,7 @@ pub(super) async fn advance<W: Wire>(
     let Some(model) =
         galaris_llm::standalone_responses::model(tx, root.try_get("profile_id")?, false)
             .await?
-            .filter(|model| W::supports(model) && model_matches(model, frozen))
+            .filter(|model| supports_model::<W>(model, frozen) && model_matches(model, frozen))
     else {
         return Ok(Action::Idle);
     };
@@ -172,7 +174,7 @@ pub(super) async fn advance<W: Wire>(
 
 /// A root may reference only the exact terminal Group publication backed by
 /// the same PLAN synthesis attempt, never an edited report or another run.
-async fn completed_group(
+pub(super) async fn completed_group(
     tx: &mut Tx<'_>,
     root: &str,
     group: &str,
@@ -241,7 +243,12 @@ pub(super) async fn summary_proof(
         AND (CASE WHEN t.id=g.id THEN r.paused AND r.plan->'cursor'='0'::jsonb AND r.lease_token IS NULL
                 AND r.data->'pause_reasons'='[\"plan\"]'::jsonb AND (CASE WHEN jsonb_typeof(g.plan->'steps')='array'
                   THEN g.plan #> '{inventory,item_count}'=to_jsonb(jsonb_array_length(g.plan->'steps')-1) ELSE false END)
-             ELSE t.id=r.id AND r.plan->'cursor'='1'::jsonb AND g.status='SUCCESS' END))")
+             ELSE t.id=r.id AND g.status='SUCCESS'
+               AND (CASE WHEN jsonb_typeof(r.plan->'steps')='array'
+                    THEN r.plan->'cursor'=to_jsonb(jsonb_array_length(r.plan->'steps'))
+                       AND (jsonb_array_length(r.plan->'steps')=1 OR (jsonb_array_length(r.plan->'steps')=2
+                            AND r.plan->'_native_collection_successor'='true'::jsonb))
+                    ELSE false END) END))")
         .bind(root).bind(group).bind(task).bind(lease).bind(WORKER).fetch_one(&mut **tx).await?;
     Ok(live.then_some(receipt))
 }

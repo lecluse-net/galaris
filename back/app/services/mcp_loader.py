@@ -412,12 +412,16 @@ class _ResilientProxyProvider(ProxyProvider):
         discovery_failures: set[str] | None = None,
         live_connection: tuple[int, int, int, bool] | None = None,
         authorize_external_read: Callable[[], Awaitable[None]] | None = None,
+        require_native_read: Callable[[], bool] | None = None,
+        native_read_type: type[NativeProxyTool] | type[NativeStdioProxyTool] = NativeProxyTool,
         mcp_apps: bool = False,
         reserved_tool_names: frozenset[str] = frozenset(),
         selected_tools: frozenset[str] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)  # pyright: ignore[reportUnknownMemberType]
+        self._require_native_read = require_native_read
+        self._native_read_type = native_read_type
         self._disabled_functions = disabled_functions
         self._discovery_source = discovery_source
         self._discovery_failures = discovery_failures
@@ -482,7 +486,15 @@ class _ResilientProxyProvider(ProxyProvider):
         if name in blocked or (allowed is not None and name not in allowed):
             return None
         tool = await super()._get_tool(name, version)
+        if (self._require_native_read is not None and self._require_native_read()
+                and not isinstance(tool, self._native_read_type)):
+            return None
         return tool if tool is None or not self._mcp_apps or app_tool_visible_to(tool, "model") else None
+
+    async def has_native_read_tool(self, name: str, schema: dict[str, Any]) -> bool:
+        tool = await self._get_tool(name)
+        return (isinstance(tool, self._native_read_type) and mcp_declares_read_only(tool.annotations)
+                and tool.parameters == schema)
 
     async def _bound_http_connection(self, name: str) -> NativeMcpEndpoint | None:
         expected = dispatch_connection.get()
@@ -538,6 +550,8 @@ class _ResilientProxyProvider(ProxyProvider):
                         bound.url, bound.headers, mcp_apps=self._mcp_apps, transport=bound.transport,
                     )
             if catalog is None:
+                if self._require_native_read is not None and self._require_native_read():
+                    return []
                 tools = await super()._list_tools()
             else:
                 native_tools: list[Tool] = []
@@ -559,7 +573,7 @@ class _ResilientProxyProvider(ProxyProvider):
                         self.client_factory, item,  # pyright: ignore[reportUnknownMemberType]
                     ))
                     tool.bind_native_connection(self._bound_http_connection, self._authorize_bound_read,
-                                                mcp_apps=self._mcp_apps)
+                                                mcp_apps=self._mcp_apps, require_native=self._require_native_read)
                     native_tools.append(tool)
                 tools = native_tools
                 # Adopt the catalogue through the same lookup cache as the SDK path.
@@ -1611,6 +1625,49 @@ def _external_transport(tool: Any, params: dict[str, Any]) -> Any:
     )
 
 
+@dataclass(frozen=True)
+class _ChatExternalRead:
+    agent: int
+    connection: int
+    service: int
+    namespace: str
+    raw: str
+    transport: Literal["http", "sse", "stdio"]
+
+    @property
+    def public(self) -> str:
+        return f"{self.namespace}_{self.raw}"
+
+
+def _declared_chat_external_read(
+    agent: int, bindings: ActiveServiceBindings, *, allow_stdio_ask: bool,
+) -> _ChatExternalRead | None:
+    declared = [(connection, service, conversation_tool_names(service, source="external"))
+                for connection, service in bindings if service.mcp is not None
+                and conversation_tool_names(service, source="external")]
+    if len(declared) != 1:
+        return None
+    connection, service, names = declared[0]
+    mcp = service.mcp
+    if (len(names) != 1 or mcp is None or mcp.auth.type == "oauth"
+            or not service.can_disable or service.capabilities != [f"{mcp.type}.mcp"]
+            or (mcp.type == "sse" and (runtime_binary(RuntimeFeature.MCP_SSE_TRANSPORT) is None
+                                       or not _native_mcp_catalogue_enabled()))
+            or any(value is not None for value in (service.rest, service.file_share, service.messenger,
+                                                    service.listener, service.mail, service.calendar))):
+        return None
+    if mcp.type == "stdio" and (not allow_stdio_ask or not mcp.command or not Path(mcp.command).is_absolute()
+                                 or runtime_binary(RuntimeFeature.MCP_STDIO_TRANSPORT) is None
+                                 or not _native_mcp_catalogue_enabled()):
+        return None
+    candidate = _ChatExternalRead(agent, connection.id, connection.service_id, service.code, next(iter(names)), mcp.type)
+    qualified = candidate.public
+    if (not candidate.raw or candidate.raw == "rest_request" or len(qualified) > 64 or not qualified.isascii()
+            or not all(char.isalnum() or char in "_-" for char in qualified)):
+        return None
+    return candidate
+
+
 class MountedAgentMcp(FastMCP):
     """Agent server with access to its local catalog without discovering remote tools."""
 
@@ -1621,18 +1678,119 @@ class MountedAgentMcp(FastMCP):
     claim_dispatch: McpDispatchClaim | None = None
     tracked_prepared_tools: frozenset[str] = frozenset()
     external_read_guard: Callable[[], Awaitable[None]] | None = None
+    # Keep the existing harness accessor. The bound candidate also identifies local stdio.
+    declared_chat_http_read: _ChatExternalRead | None = None
+    _chat_external_ask: _ChatExternalRead | None = None
 
     def __init__(self, name: str) -> None:
         super().__init__(name)
         self._external_connections: dict[str, tuple[int, int, int, bool]] = {}
+        self._external_proxy_sources: dict[str, _ResilientProxyProvider] = {}
 
     async def authorize_external_read(self) -> None:
         if self.external_read_guard is None:
             raise ToolPermissionRejectedError("The live run no longer authorizes this external MCP read.")
         await self.external_read_guard()
 
-    def register_external_connection(self, namespace: str, connection: tuple[int, int, int, bool]) -> None:
+    def register_external_connection(self, namespace: str, connection: tuple[int, int, int, bool],
+                                     provider: _ResilientProxyProvider) -> None:
         self._external_connections[namespace] = connection
+        self._external_proxy_sources[namespace] = provider
+
+    def requires_chat_ask(self, connection: int, service: int, name: str) -> bool:
+        expected = self._chat_external_ask
+        return expected is not None and (expected.connection, expected.service, expected.raw) == (connection, service, name)
+
+    async def _chat_external_live(
+        self, expected: _ChatExternalRead, *, restoring: bool,
+    ) -> tuple[ServiceConfiguration, dict[str, Any]] | None:
+        from sqlalchemy import select
+        from app.connection.facade import resolve_function_states_many
+        from .models import Service
+
+        if (_declared_chat_external_read(expected.agent, await active_service_bindings(expected.agent),
+                                         allow_stdio_ask=expected.transport == "stdio") != expected
+                or self._external_connections.get(expected.namespace) != (expected.agent, expected.connection, expected.service, True)):
+            return None
+        provenance = await get_db().scalar(select(Service.catalog).where(Service.id == expected.service))
+        if expected.transport == "stdio":
+            # Only a local Service definition can own a configured executable, never a catalogue preset.
+            if provenance is not None:
+                return None
+        elif not isinstance(provenance, dict) or not all(
+            isinstance(provenance.get(key), str) and provenance[key].strip() for key in ("plugin_code", "plugin_version")
+        ):
+            return None
+        mode = (await resolve_function_states_many((expected.connection,), expected.raw)).get(expected.connection)
+        if mode != "ask" and not (restoring and mode == "enabled"):
+            return None
+        try:
+            service, params, blocked = await _resolve_live_connection(
+                expected.agent, expected.connection, expected.service, function_name=expected.raw, conversation_only=True,
+            )
+            if service.mcp is None or service.mcp.type != expected.transport or expected.raw in blocked:
+                return None
+            mcp = service.mcp
+            if mcp.type == "stdio":
+                command = resolve_stdio_command(mcp, params)
+                if not Path(command.command).is_absolute():
+                    return None
+            else:
+                endpoint = NativeMcpEndpoint(_external_http_url(mcp, params), _resolve_auth_headers(mcp, params), mcp.type)
+                if not endpoint.url or not endpoint.url.startswith(("http://", "https://")):
+                    return None
+        except (PermissionError, ValueError):
+            return None
+        return service, params
+
+    async def production_chat_ask_bindings(self, tools: Mapping[str, McpTool], *, restoring: bool) -> dict[str, str] | None:
+        expected = self.declared_chat_http_read
+        if (expected is None or set(tools) != {expected.public}
+                or not mcp_declares_read_only(tools[expected.public].annotations)):
+            return None
+        live = await self._chat_external_live(expected, restoring=restoring)
+        if live is None:
+            return None
+        if expected.transport in {"sse", "stdio"}:
+            provider = self._external_proxy_sources.get(expected.namespace)
+            if provider is None or not await provider.has_native_read_tool(expected.raw, tools[expected.public].input_schema):
+                return None
+        service, params = live
+        identity = connection_fingerprint(expected.agent, expected.connection, expected.service, service, params)
+        self._chat_external_ask = expected
+        return {expected.public:tool_fingerprint(identity, expected.raw, tools[expected.public].input_schema)}
+
+    async def current_chat_ask_binding(self, name: str, schema: dict[str, Any], binding: str) -> bool:
+        expected = self._chat_external_ask
+        if expected is None or expected.public != name:
+            return False
+        live = await self._chat_external_live(expected, restoring=True)
+        if live is None:
+            return False
+        service, params = live
+        identity = connection_fingerprint(expected.agent, expected.connection, expected.service, service, params)
+        return tool_fingerprint(identity, expected.raw, schema) == binding
+
+    async def production_chat_ask_receipt(self, name: str, arguments: dict[str, JsonValue], schema: dict[str, Any],
+                                          binding: str, round_id: UUID, operation: UUID, request: UUID) -> str | None:
+        from .authorization import AuthorizationAction, closed_chat_read_receipt, tool_authorization_configuration
+
+        expected = self._chat_external_ask
+        if expected is None or expected.public != name:
+            return None
+        live = await self._chat_external_live(expected, restoring=True)
+        if live is None:
+            return None
+        service, params = live
+        identity = connection_fingerprint(expected.agent, expected.connection, expected.service, service, params)
+        if tool_fingerprint(identity, expected.raw, schema) != binding:
+            return None
+        return await closed_chat_read_receipt(AuthorizationAction(
+            agent_id=expected.agent, service_id=expected.service, connection_id=expected.connection,
+            runtime="internal", context_key=f"round:{round_id}", callback_key=str(operation),
+            name=expected.raw, arguments=arguments, kind="tool",
+            configuration={"tool":tool_authorization_configuration(service), "params":params, "schema":schema},
+        ), request)
 
     async def external_read_bindings(
         self, tools: Mapping[str, McpTool], *, allow_enabled_stdio: bool = False, allow_stdio_approval: bool = False,
@@ -1800,6 +1958,9 @@ async def build_agent_mcp(
             service.mcp is not None and conversation_tool_names(service, source="external")
             for _, service in bindings
         )
+        mcp.declared_chat_http_read = _declared_chat_external_read(
+            agent_id, bindings, allow_stdio_ask=allow_stdio and allow_stdio_approval and runtime == "internal" and task_id is None,
+        )
     if include_task_context:
         from .agent_registry import task_context_from_bindings
         mcp.initial_task_context = await task_context_from_bindings(bindings)
@@ -1852,6 +2013,7 @@ async def build_agent_mcp(
                 task_id=task_id, namespace=tool.code,
                 authorize_external_read=authorize_external_read,
                 allow_stdio_approval=allow_stdio_approval,
+                requires_chat_ask=functools.partial(mcp.requires_chat_ask, connection.id, connection.service_id),
             ))
             # Capture identities only. An old run must not capture old credentials.
             def live_factory(agent: int, connection_id: int, service_id: int, conversational: bool,
@@ -1871,19 +2033,25 @@ async def build_agent_mcp(
                 return client
 
             mcp_apps = presentation_sink is not None and tool.mcp.type == "http"
-            proxy.add_provider(_ResilientProxyProvider(
+            planned = mcp.declared_chat_http_read
+            native_bound_ask = (functools.partial(mcp.requires_chat_ask, planned.connection, planned.service, planned.raw)
+                if planned is not None and planned.transport in {"sse", "stdio"} and planned.connection == connection.id else None)
+            provider = _ResilientProxyProvider(
                 live_factory(agent_id, connection.id, connection.service_id, conversation_only, mcp_apps),
                 discovery_source=tool.code,
                 discovery_failures=discovery_failures,
                 live_connection=(agent_id, connection.id, connection.service_id, conversation_only),
                 authorize_external_read=authorize_external_read,
+                require_native_read=native_bound_ask,
+                native_read_type=NativeStdioProxyTool if tool.mcp.type == "stdio" else NativeProxyTool,
                 mcp_apps=mcp_apps,
                 selected_tools=selected,
                 reserved_tool_names=frozenset(name.removeprefix(prefix) for name in native_names
                                               if name.startswith(prefix)),
-            ))
+            )
+            proxy.add_provider(provider)
             mcp.mount(proxy, namespace=tool.code)
-            mcp.register_external_connection(tool.code, (agent_id, connection.id, connection.service_id, conversation_only))
+            mcp.register_external_connection(tool.code, (agent_id, connection.id, connection.service_id, conversation_only), provider)
             logger.info("MCP loader: proxy mounted {} ({})", tool.code, tool.mcp.type)
         except Exception as exc:
             logger.warning(

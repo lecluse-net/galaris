@@ -191,14 +191,22 @@ class RuntimeFeature(IntEnum):
     LEGACY_CHAT_TASK_READ_COMPLETION = 134
     LEGACY_DOCUMENT_TASK_READ_COMPLETION = 135
     LEGACY_DOCUMENT_TASK_READ_PAGE_COMPLETION = 136
+    LEGACY_GALARIS_SKILL_CHAT_TASK = 137
+    LEGACY_GALARIS_SKILL_CHAT_READS = 138
+    REPLY_SECONDARY_PROTOCOL_FALLBACK = 139
+    REPLY_RESPONSES_TO_CHAT_FALLBACK = 140
 
 
-NATIVE_RUNTIME_BINARY = Path("/opt/galaris/runtime-v122/galaris-runtime")
+NATIVE_RUNTIME_BINARY = Path("/opt/galaris/runtime-v126/galaris-runtime")
 _MAX_CORE_FRAME_BYTES = 16 * 1024 * 1024
 
 # Keep historical development executables usable until the image is rebuilt.
 _COMPATIBLE_REVISIONS: dict[Path, int] = {
-    NATIVE_RUNTIME_BINARY: RuntimeFeature.LEGACY_DOCUMENT_TASK_READ_PAGE_COMPLETION,
+    NATIVE_RUNTIME_BINARY: RuntimeFeature.REPLY_RESPONSES_TO_CHAT_FALLBACK,
+    Path("/opt/galaris/runtime-v125/galaris-runtime"): RuntimeFeature.REPLY_SECONDARY_PROTOCOL_FALLBACK,
+    Path("/opt/galaris/runtime-v124/galaris-runtime"): RuntimeFeature.LEGACY_GALARIS_SKILL_CHAT_READS,
+    Path("/opt/galaris/runtime-v123/galaris-runtime"): RuntimeFeature.LEGACY_GALARIS_SKILL_CHAT_TASK,
+    Path("/opt/galaris/runtime-v122/galaris-runtime"): RuntimeFeature.LEGACY_DOCUMENT_TASK_READ_PAGE_COMPLETION,
     Path("/opt/galaris/runtime-v121/galaris-runtime"): RuntimeFeature.LEGACY_DOCUMENT_TASK_READ_COMPLETION,
     Path("/opt/galaris/runtime-v120/galaris-runtime"): RuntimeFeature.LEGACY_CHAT_TASK_READ_COMPLETION,
     Path("/opt/galaris/runtime-v119/galaris-runtime"): RuntimeFeature.LEGACY_TASK_READ_COMPLETION,

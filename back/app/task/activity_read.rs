@@ -48,13 +48,13 @@ fn visible(raw: &str) -> String {
     galaris_editorial::visible_text(archived.as_deref().unwrap_or(raw), false).unwrap_or_default()
 }
 
-struct Work {
-    id: String,
-    agent: Option<i32>,
-    phase: String,
-    data: Value,
-    objective: Option<String>,
-    plan: bool,
+pub(super) struct Work {
+    pub id: String,
+    pub agent: Option<i32>,
+    pub phase: String,
+    pub data: Value,
+    pub objective: Option<String>,
+    pub plan: bool,
 }
 
 impl Work {
@@ -125,22 +125,7 @@ pub async fn read(
     let now: Clock = snapshot
         .parse()
         .map_err(|_| Error::Protocol("invalid Task activity observation time".into()))?;
-    let mut children = BTreeMap::<String, Vec<Work>>::new();
-    for row in query(CHILDREN)
-        .bind(&authorized)
-        .fetch_all(&mut *connection)
-        .await?
-    {
-        let parent: String = row.try_get("parent")?;
-        children.entry(parent).or_default().push(Work {
-            id: row.try_get("id")?,
-            agent: row.try_get("agent_id")?,
-            phase: row.try_get("phase")?,
-            data: decode(row.try_get("body")?)?,
-            objective: row.try_get("objective")?,
-            plan: row.try_get("planned")?,
-        });
-    }
+    let mut children = active_children(connection, &authorized).await?;
     let mut calls = timing::intervals(connection, &authorized).await?;
     let mut inputs = Vec::with_capacity(tasks.len());
     for row in tasks {
@@ -337,7 +322,7 @@ fn scope_summary(value: &Value) -> Value {
     summary
 }
 
-fn operations(
+pub(super) fn operations(
     work: &Work,
     children: &[Work],
     parent: Option<&str>,
@@ -491,3 +476,24 @@ const CHILDREN: &str = r#"
     FROM public.tasks WHERE parent_id = ANY($1::text[]::uuid[]) AND deleted_at IS NULL
       AND status NOT IN ('SUCCESS','ERROR') ORDER BY created_at,id
 "#;
+
+/// Direct active children of Tasks already scoped by the caller, in the same
+/// order as the canonical Task child reader. Shared by Chat and the panel.
+pub(super) async fn active_children(
+    connection: &mut PgConnection, authorized: &[String],
+) -> Result<BTreeMap<String, Vec<Work>>, Error> {
+    let mut children = BTreeMap::<String, Vec<Work>>::new();
+    if authorized.is_empty() { return Ok(children); }
+    for row in query(CHILDREN).bind(authorized).fetch_all(connection).await? {
+        let parent: String = row.try_get("parent")?;
+        children.entry(parent).or_default().push(Work {
+            id: row.try_get("id")?,
+            agent: row.try_get("agent_id")?,
+            phase: row.try_get("phase")?,
+            data: decode(row.try_get("body")?)?,
+            objective: row.try_get("objective")?,
+            plan: row.try_get("planned")?,
+        });
+    }
+    Ok(children)
+}

@@ -178,12 +178,12 @@ async def submit(
                 resolved.profile_fallback_llm_id = secondary.id
                 resolved.profile_fallback_reasoning_effort = effort
         if isinstance(resolved, TextInferenceRequest):
-            from .rust_text import openai_text_truncation, text_wire_available
+            from .rust_text import responses_text_truncation, text_wire_available
 
             resolved.rust_text_wire = text_wire_available(resolved.parameters)
             # Keep the SDK spelling and don't opt an older worker into the
             # generic text renderer, which would drop this Responses option.
-            resolved.rust_text_truncation = openai_text_truncation(resolved, llm) is not None
+            resolved.rust_text_truncation = responses_text_truncation(resolved, llm) is not None
         if isinstance(resolved, StructuredInferenceRequest):
             # Select the physical transport for each admitted model, including fallback.
             resolved.rust_transport_llm_ids = ()
@@ -193,7 +193,7 @@ async def submit(
             resolved.rust_responses_truncation = False
             from .rust_structured import PLANNER_PURPOSES, dispatch_available, planner_available
             from .rust_structured_provider import (
-                anthropic_chat_stop_sequences, generic_output_available, groq_serial_output,
+                chat_stop_sequences, generic_output_available, groq_serial_output,
                 openai_serial_output, responses_truncation, structured_wire_available,
             )
 
@@ -215,7 +215,7 @@ async def submit(
             resolved.rust_generic_output = not resolved.rust_structured_wire and generic_output_available(resolved)
             # Keep the original SDK spelling and don't opt older workers into
             # generic output if they cannot project the stop option to Chat.
-            resolved.rust_anthropic_chat_stop = anthropic_chat_stop_sequences(resolved, llm) is not None
+            resolved.rust_anthropic_chat_stop = chat_stop_sequences(resolved, llm) is not None
             resolved.rust_groq_serial_output = groq_serial_output(
                 resolved, llm, secondary=fallback[1] if fallback is not None else None,
             )

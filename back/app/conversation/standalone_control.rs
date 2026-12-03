@@ -3,7 +3,7 @@
 use galaris_database::{Error, Postgres, Row, Transaction, query, query_scalar};
 use serde::Serialize;
 
-use crate::standalone_round::supports_response_only;
+use crate::standalone_round::admit_response_only;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -24,7 +24,7 @@ pub enum Control {
 /// Caller holds the exact authorized room lock. Do not change the driver,
 /// checkpoint or attempt identity, even when the response is requested again.
 pub async fn respond(
-    db: &mut Tx<'_>, room: &str, round: &str, requester: i32, expected: i32,
+    db: &mut Tx<'_>, room: &str, round: &str, requester: i32, role_id: Option<i32>, expected: i32,
 ) -> Result<Control, Error> {
     let row = query(
         "SELECT status,control_action,attempt_count,response_only,
@@ -44,7 +44,7 @@ pub async fn respond(
         && matches!(status.as_str(), "FROZEN" | "CLAIMED" | "RUNNING")
     {
         let native = if status == "FROZEN" {
-            supports_response_only(db, round).await?
+            admit_response_only(db, round, role_id, false).await?
         } else {
             row.try_get::<bool, _>("leased")?
                 && row.try_get::<Option<&str>, _>("lease_owner")? == Some(crate::standalone_round::OWNER)
@@ -70,7 +70,7 @@ pub async fn respond(
     if newer {
         return Ok(Control::Conflict("conversation.control.newer_input"));
     }
-    if !supports_response_only(db, round).await? {
+    if !admit_response_only(db, round, role_id, true).await? {
         return Ok(Control::Unsupported);
     }
     query(

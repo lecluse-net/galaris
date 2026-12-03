@@ -50,8 +50,9 @@ from .rust_skills import (
 )
 from .rust_task_attachments import build_task_attachment_manifest, require_task_png_access, task_png_delivery_fingerprint
 from .rust_task_admission import (
-    groq_text_task_scope, plan_local_read_feature, qualified_groq_text_task, qualified_task_responses, qualified_task_standby,
-    task_fallback_fingerprint,
+    plan_local_read_feature, profiled_task_read_scope, profiled_task_skill_scope, qualified_direct_task_protocol,
+    qualified_chat_task_with_standby, qualified_task_responses, qualified_task_standby,
+    single_text_task_scope, task_fallback_fingerprint,
 )
 from .rust_task_effects import (PREPARED_BROWSER_TOOLS, PROCESS_LAUNCH_TOOL, TaskToolCall, TaskToolReceipt,
     mount_admitted_task_reads, mount_task_effects, settle_task_tool)
@@ -445,20 +446,43 @@ async def try_task_loop(
         # requested attachments or opening a provider call.
         return None
     plan_release = LEGACY_PLAN_RELEASE_TRACE_KEY in request.metadata
-    groq_text_admission = (
-        text_admission and read_admission is None and skill_admission is None
+    without_standby = fallback is None and fallback_admission is None
+    direct_standby = (
+        protocol == "chat" and fallback is not None and fallback_admission is not None and fallback.protocol == "responses"
+        and fallback.openai_responses and qualified_chat_task_with_standby(llm, binary, origin.reasoning_effort)
+    )
+    direct_admission = (
+        guarded_admission
+        and not scope.delivery_recovery
+        and attachment_admission is None and not request.conversation_history and not request.attachments
+        and (qualified_direct_task_protocol(llm, binary, origin.reasoning_effort) == protocol or direct_standby)
+    )
+    single_text_admission = (
+        direct_admission and (without_standby or direct_standby)
+        and text_admission and read_admission is None and skill_admission is None
         # A PLAN's private release fixes an empty tool selection; an
         # underscore in an objective is not an implicit tool grant.
-        and (plan_release or not scope.eager_names) and not scope.delivery_recovery
-        and fallback is None and fallback_admission is None and attachment_admission is None
-        and not request.conversation_history and not request.attachments
+        and (plan_release or not scope.eager_names)
         and (request.parent_id is not None) == plan_release
         and (not plan_release or runtime_supports(binary, RuntimeFeature.LEGACY_PLAN_LEAF_TASK_ADMISSION))
-        and groq_text_task_scope(request.task_data, plan_leaf=plan_release)
-        and qualified_groq_text_task(llm, binary, origin.reasoning_effort)
+        and single_text_task_scope(request.task_data, plan_leaf=plan_release)
+    )
+    direct_read_admission = (
+        direct_admission and without_standby and read_admission is not None and skill_admission is None
+        and not plan_release and request.parent_id is None
+        and profiled_task_read_scope(llm, binary, protocol, request.task_data)
+    )
+    direct_skill_admission = (
+        direct_admission and without_standby and skill_admission is not None
+        and (request.parent_id is not None) == plan_release
+        and profiled_task_skill_scope(
+            llm, binary, protocol, origin.reasoning_effort, request.task_data, plan_leaf=plan_release,
+            names=read_admission.names if read_admission is not None else (),
+        )
     )
     if guarded_admission and (
-        protocol != "responses" or not rust_transport or not (rust_openai_stateless(llm) or groq_text_admission)
+        not rust_transport or not ((protocol == "responses" and rust_openai_stateless(llm))
+                                   or single_text_admission or direct_read_admission or direct_skill_admission)
         or protocol_fallback is not None
         or (attachments is None) != (attachment_admission is None)
     ):
@@ -488,7 +512,8 @@ async def try_task_loop(
     # Keep the established standalone route for legacy unscoped providers
     # unless this execution has a secondary that needs a durable lane.
     text_only = supports_text_only and (
-        fallback is not None or attachments is not None or llm.provider.catalog_code not in {"deepseek", "openrouter"}
+        single_text_admission or fallback is not None or attachments is not None
+        or llm.provider.catalog_code not in {"deepseek", "openrouter"}
     )
     if not has_catalogue_scope and not text_only and restored is None:
         return None
@@ -822,6 +847,7 @@ async def _run_loop(
                                            if journal.fallback and journal.fallback.responses_profile else None),
             "recover_inferences": recover_inferences, "skills": skill_manifest(journal.skills),
             **({"legacy_skill_local_reads": True} if legacy_skill and catalog is not None else {}),
+            **({"legacy_skill_chat": True} if legacy_skill and journal.protocol == "chat" else {}),
             "protocol_fallback_chat": (journal.protocol_fallback.chat_profile.model_dump(mode="json")
                                        if journal.protocol_fallback else None),
             "protocol_rejection": primary_rejection,
@@ -1049,7 +1075,12 @@ async def _run_loop(
                     if (primary is None or primary.code != origin.model_code
                             or (primary.provider.id, primary.provider.base_url, primary.llm_name)
                             != (journal.provider_id, journal.provider_url, journal.model_name)
-                            or not qualified_task_responses(primary, binary)):
+                            or not (
+                                qualified_task_responses(primary, binary)
+                                or (journal.protocol == "chat" and journal.fallback is not None
+                                    and journal.fallback.protocol == "responses" and journal.fallback.openai_responses
+                                    and qualified_chat_task_with_standby(primary, binary, origin.reasoning_effort))
+                            )):
                         raise HarnessCheckpointError("The admitted primary Task provider changed.")
                     return None if primary.provider.is_active else "primary_provider_inactive_before_submission"
 

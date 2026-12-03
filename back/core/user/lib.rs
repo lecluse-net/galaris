@@ -3,10 +3,12 @@
 pub mod access;
 pub mod account_removal;
 pub mod admin_account;
+pub mod admin_creation;
 pub mod admin_directory;
 pub mod avatar_mutation;
 pub mod help;
 pub mod invitation;
+pub mod invitation_issuance;
 pub mod login;
 pub mod mfa;
 pub mod mfa_enrollment;

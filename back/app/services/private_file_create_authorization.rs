@@ -38,6 +38,16 @@ const SCOPE: &str = "
             AND p.data->>'native_inventory_authorization' = a.id::text
       )";
 
+/// Compose the existing private inventory review branch into a paginated
+/// multi-owner view without reimplementing its admission predicate.
+pub fn review_scope_sql() -> &'static str {
+    SCOPE
+}
+
+pub fn review_projection_sql() -> &'static str {
+    PROJECTION
+}
+
 fn violation(reason: &str) -> Error {
     Error::Protocol(reason.into())
 }
@@ -67,6 +77,10 @@ pub struct FingerprintKey(hmac::Key);
 impl FingerprintKey {
     pub fn from_master(master: &str) -> Option<Self> {
         (!master.is_empty()).then(|| Self(hmac::Key::new(hmac::HMAC_SHA256, master.as_bytes())))
+    }
+
+    pub fn fingerprint_json(&self, value: &Value) -> Result<String, Error> {
+        Ok(self.digest(&canonical(value)?))
     }
 
     fn digest(&self, canonical: &str) -> String {

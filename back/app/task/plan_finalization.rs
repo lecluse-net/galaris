@@ -60,10 +60,19 @@ pub(super) fn ordinary_leaf(step: &Value) -> bool {
         && step.get("steps").is_none_or(|steps| steps.is_null() || steps.as_array().is_some_and(Vec::is_empty))
 }
 
+pub(super) fn collection_successor(step: &Value) -> bool {
+    ordinary_leaf(step) && step["effort"] == "standard" && step["tools"] == json!([])
+        && step["organization"] == "direct" && step["artifact_policy"] == "none"
+        && step["delivery_policy"] == "forbidden" && step["label"].is_string()
+        && step["objective"].is_string()
+}
+
 /// Private standalone placement. Wire/IPC requests always validate as Flat.
 #[derive(Clone, Copy)]
 pub(super) enum Placement<'a> {
     Flat,
+    TaskRead,
+    AfterRecovery { slot: usize, blocked: &'a str },
     InsideGroup(&'a str),
     Collection { root: &'a str, discovery: &'a str },
     AfterGroup { group: &'a str, plan: &'a Value },
@@ -85,6 +94,13 @@ impl<'a> Placement<'a> {
     pub(super) fn supports_steps(self, steps: &[Value]) -> bool {
         match self {
             Self::Flat | Self::InsideGroup(_) => steps.iter().all(ordinary_leaf),
+            Self::TaskRead => matches!(steps, [step] if ordinary_leaf(step)
+                && step["effort"] == "standard" && step["tools"] == json!(["task_get"])
+                && step["organization"] == "direct" && step["artifact_policy"] == "none"
+                && step["delivery_policy"] == "forbidden"),
+            // The sealed splice keeps the blocker and inserts its alternative
+            // immediately after it, even when there was no later step.
+            Self::AfterRecovery { slot, .. } => steps.len() >= slot + 2 && steps.iter().all(collection_successor),
             Self::Collection { .. } => steps.split_first().is_some_and(|(discovery, items)|
                 ordinary_leaf(discovery) && discovery.get("collection_key").is_none()
                     && !items.is_empty() && items.iter().all(|step|
@@ -95,14 +111,23 @@ impl<'a> Placement<'a> {
                         && first["steps"] == plan["steps"] && plan["cursor"].as_u64() == Some(nested.len() as u64))
                     && !suffix.is_empty() && suffix.iter().all(ordinary_leaf)
             }),
-            Self::AfterCollection { plan, .. } => matches!(steps, [first]
-                if plan.get("collection").is_some_and(Value::is_object)
-                    && first["collection"] == plan["collection"] && exhausted_collection(plan)),
+            Self::AfterCollection { plan, .. } => steps.split_first().is_some_and(|(first, rest)|
+                plan.get("collection").is_some_and(Value::is_object)
+                    && first["collection"] == plan["collection"] && exhausted_collection(plan)
+                    && (rest.is_empty() || matches!(rest, [tail] if collection_successor(tail)))),
         }
     }
 
     pub(super) fn discovery(self) -> Option<&'a str> {
         match self { Self::Collection { discovery, .. } => Some(discovery), _ => None }
+    }
+
+    pub(super) fn recovered(self) -> Option<&'a str> {
+        self.recovery().map(|(_, blocked)| blocked)
+    }
+
+    fn recovery(self) -> Option<(usize, &'a str)> {
+        match self { Self::AfterRecovery { slot, blocked } => Some((slot, blocked)), _ => None }
     }
 
     pub(super) fn completed_collection(self) -> Option<&'a str> {
@@ -116,7 +141,13 @@ pub(super) fn exhausted_collection(plan: &Value) -> bool {
     plan["collection"].is_object()
         && plan["inventory"]["schema_version"] == "galaris.collection/v1"
         && plan["inventory"]["complete"] == true
-        && (1..=crate::plan_collection::MAX_INVENTORY_ITEMS).contains(&items.len())
+        && (if items.is_empty() {
+            plan["_native_empty_collection"] == true
+                && matches!(steps.as_slice(), [discovery]
+                    if ordinary_leaf(discovery) && discovery.get("collection_key").is_none())
+        } else {
+            items.len() <= crate::plan_collection::MAX_INVENTORY_ITEMS
+        })
         && plan["inventory"]["item_count"].as_u64() == Some(items.len() as u64)
         && steps.len() == items.len() + 1 && plan["cursor"].as_u64() == Some(steps.len() as u64)
         && steps[1..].iter().zip(items).all(|(step, item)| step["collection_key"].is_string()
@@ -124,14 +155,24 @@ pub(super) fn exhausted_collection(plan: &Value) -> bool {
 }
 
 pub(super) fn valid_completed_leaves(
-    leaves: &[CompletedLeaf], size: usize, root: &str, successor: Option<&str>,
+    leaves: &[CompletedLeaf], size: usize, root: &str, successor: Option<&str>, placement: Placement<'_>,
 ) -> bool {
     let mut ids = BTreeSet::new();
     let mut slots = BTreeSet::new();
-    leaves.len() == size && leaves.iter().all(|child| {
+    leaves.len() == size
+        && (!matches!(placement, Placement::TaskRead) || size == 1)
+        && placement.recovery().is_none_or(|(slot, blocked)| leaves.iter().any(|child| child.is_step(slot, blocked)))
+        && leaves.iter().all(|child| {
+        let valid_result = if let Some((slot, id)) = placement.recovery().filter(|(_, id)| *id == child.id) {
+            child.is_step(slot, id) && child.evidence["success"] == true && child.evidence["recovered"] == true
+                && child.evidence["skipped"] != true && child.evidence["tools_used"] == json!([])
+                && child.evidence["result"].as_str().is_some_and(|text|
+                    text.trim_start().get(..8).is_some_and(|prefix| prefix.eq_ignore_ascii_case("BLOCKED:")))
+        } else { clean_success(&child.evidence) };
         child.id != root && successor != Some(child.id.as_str()) && ids.insert(child.id.as_str())
             && child.step < size && slots.insert(child.step) && child.revision > 0
-            && child.cost.is_finite() && child.cost >= 0.0 && clean_success(&child.evidence)
+            && child.cost.is_finite() && child.cost >= 0.0 && valid_result
+            && (!matches!(placement, Placement::TaskRead) || child.evidence["tools_used"] == json!(["task_get"]))
     })
 }
 
@@ -152,7 +193,12 @@ impl FinalizePlanSuccess {
             && steps.len() == size
             && plan.get("cursor").and_then(Value::as_u64) == Some(size as u64)
             && plan.get("failure_task_id").is_none_or(Value::is_null)
-            && placement.supports_steps(steps)
+            // A sealed empty collection has only its already-completed discovery.
+            // This exception is for finalization, not for launching a leaf.
+            && (placement.supports_steps(steps)
+                || (placement.discovery().is_some() && self.original_plan["_native_empty_collection"] == true
+                    && matches!(steps.as_slice(), [discovery]
+                        if ordinary_leaf(discovery) && discovery.get("collection_key").is_none())))
             && (self.original_data.is_object() || self.original_data.is_null())
             && self.original_data.get("pause_reasons")
                 .is_none_or(|pauses| pauses.is_null() || pauses.as_array().is_some_and(Vec::is_empty))
@@ -164,7 +210,7 @@ impl FinalizePlanSuccess {
             && self.result["prompt"].as_str() == Some(self.objective.as_deref().unwrap_or_default())
             && self.result["result"].is_string()
             && self.result["cost"].as_f64().is_some_and(|cost| cost.is_finite() && cost >= self.child_cost)
-            && valid_completed_leaves(&self.children, size, &self.task, None)
+            && valid_completed_leaves(&self.children, size, &self.task, None, placement)
             && self.result["metadata"]["child_task_ids"]
                 == json!(self.children.iter().map(|child| &child.id).collect::<Vec<_>>())
     }

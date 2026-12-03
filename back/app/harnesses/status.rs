@@ -155,7 +155,7 @@ impl ManagedStatus {
 }
 
 #[derive(Clone)]
-pub struct ManagerClient(Client);
+pub struct ManagerClient(pub(crate) Client);
 
 pub fn manager_client() -> Option<ManagerClient> {
     Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
@@ -174,36 +174,97 @@ async fn prepare_probe(
     encryption: Option<&ParameterEncryption>,
 ) -> Result<Option<ManagerProbe>, Error> {
     // The deployed manager only accepts a single safe path segment.
-    if !instance.bytes().next().is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-        || !instance.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
-    { return Ok(None); }
+    if !valid_instance(instance) { return Ok(None); }
     let Some(encryption) = encryption else { return Ok(None) };
-    let rows = query("SELECT name, value FROM public.params WHERE name IN ('HARNESS_MANAGER_URL', 'HARNESS_MANAGER_SECRET')")
-        .fetch_all(connection).await?;
-    let mut origin = None;
-    let mut encoded = None;
-    for row in &rows {
-        match row.try_get::<&str, _>("name")? {
-            "HARNESS_MANAGER_URL" => origin = row.try_get::<Option<&str>, _>("value")?,
-            "HARNESS_MANAGER_SECRET" => encoded = row.try_get::<Option<&str>, _>("value")?,
-            _ => {}
+    let Some(manager) = ManagerEndpoint::load(connection, encryption).await? else { return Ok(None); };
+    let Some(token) = manager.token() else { return Ok(None); };
+    Ok(Some(ManagerProbe {
+        url: manager.route(&["instances", instance, "status"]),
+        instance: instance.to_owned(),
+        token,
+    }))
+}
+
+pub(crate) fn valid_instance(instance: &str) -> bool {
+    instance
+        .bytes()
+        .next()
+        .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        && instance.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
+}
+
+/// A checked manager origin and an in-memory signing key. Read this on the
+/// caller's authorized snapshot, then release PostgreSQL before network IO.
+pub struct ManagerEndpoint {
+    origin: Url,
+    signer: Fernet,
+}
+
+impl ManagerEndpoint {
+    pub async fn load(
+        connection: &mut PgConnection,
+        encryption: &ParameterEncryption,
+    ) -> Result<Option<Self>, Error> {
+        let rows = query("SELECT name, value FROM public.params WHERE name IN ('HARNESS_MANAGER_URL', 'HARNESS_MANAGER_SECRET')")
+            .fetch_all(connection).await?;
+        let mut origin = None;
+        let mut encoded = None;
+        for row in &rows {
+            match row.try_get::<&str, _>("name")? {
+                "HARNESS_MANAGER_URL" => origin = row.try_get::<Option<&str>, _>("value")?,
+                "HARNESS_MANAGER_SECRET" => encoded = row.try_get::<Option<&str>, _>("value")?,
+                _ => {}
+            }
         }
+        let Some(key) = encoded.and_then(|value| encryption.decrypt_credential(value).ok()) else {
+            return Ok(None);
+        };
+        Ok(Self::from_settings(
+            origin.unwrap_or("http://host.docker.internal:8485"),
+            &key,
+        ))
     }
-    let origin = origin.unwrap_or("http://host.docker.internal:8485").trim().trim_end_matches('/');
-    if origin.chars().any(|value| value.is_whitespace() || value.is_control()) { return Ok(None); }
-    let Ok(mut url) = Url::parse(origin) else { return Ok(None) };
-    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() || !url.username().is_empty()
-        || url.password().is_some() || url.query().is_some() || url.fragment().is_some() { return Ok(None); }
-    let Ok(mut path) = url.path_segments_mut() else { return Ok(None) };
-    path.pop_if_empty().extend(["instances", instance, "status"]);
-    drop(path);
-    let Some(key) = encoded.and_then(|value| encryption.decrypt_credential(value).ok()) else { return Ok(None) };
-    let normalized = key.trim().trim_end_matches('=');
-    if normalized.len() != 43 { return Ok(None); }
-    let Some(signer) = Fernet::new(&format!("{normalized}=")) else { return Ok(None) };
-    let Ok(mut token) = reqwest::header::HeaderValue::from_str(&signer.encrypt(b"auth")) else { return Ok(None) };
-    token.set_sensitive(true);
-    Ok(Some(ManagerProbe { url, instance: instance.to_owned(), token }))
+
+    pub(crate) fn from_settings(origin: &str, key: &str) -> Option<Self> {
+        let origin = origin.trim().trim_end_matches('/');
+        if origin.chars().any(|value| value.is_whitespace() || value.is_control()) {
+            return None;
+        }
+        let origin = Url::parse(origin).ok()?;
+        if !matches!(origin.scheme(), "http" | "https")
+            || origin.host().is_none()
+            || !origin.username().is_empty()
+            || origin.password().is_some()
+            || origin.query().is_some()
+            || origin.fragment().is_some()
+            || origin.cannot_be_a_base()
+        {
+            return None;
+        }
+        let normalized = key.trim().trim_end_matches('=');
+        if normalized.len() != 43 {
+            return None;
+        }
+        let signer = Fernet::new(&format!("{normalized}="))?;
+        Some(Self { origin, signer })
+    }
+
+    pub(crate) fn route(&self, suffix: &[&str]) -> Url {
+        let mut url = self.origin.clone();
+        url.path_segments_mut()
+            .expect("checked manager origin")
+            .pop_if_empty()
+            .extend(suffix);
+        url
+    }
+
+    pub(crate) fn token(&self) -> Option<reqwest::header::HeaderValue> {
+        let mut token = reqwest::header::HeaderValue::from_str(&self.signer.encrypt(b"auth")).ok()?;
+        token.set_sensitive(true);
+        Some(token)
+    }
 }
 
 #[derive(Deserialize)]

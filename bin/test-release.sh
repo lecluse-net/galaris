@@ -1,14 +1,64 @@
 #!/usr/bin/env bash
 # Qualify loaded immutable images, then bind the evidence to their identities.
+
+release_image_id() {
+  local directory=$1 component=$2 image
+  image=$(awk -v prefix="galaris-release-$component:" 'index($2, prefix) == 1 {print $1}' "$directory/IMAGE_IDS") || return
+  if [[ ! "$image" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    printf 'Release must identify exactly one immutable %s image.\n' "$component" >&2
+    return 2
+  fi
+  printf '%s\n' "$image"
+}
+
+release_evidence_runner() {
+  local directory=$1 candidate=$2 entrypoint runner
+  entrypoint=$(docker image inspect --format '{{json (index .Config "Entrypoint")}}' "$candidate") || return
+  case "$entrypoint" in
+    '["/usr/local/bin/galaris-runtime","serve-native-http"]')
+      # The stdlib evidence tool runs outside the backend, in an image already
+      # loaded and checked by the release inventory. Never lend its interpreter
+      # to the candidate or use it as an application/harness substitute.
+      runner=$(release_image_id "$directory" ssh-executor) || return
+      if [[ "$runner" == "$candidate" ]]; then
+        echo 'A native release needs a distinct bundled evidence runner.' >&2
+        return 2
+      fi
+      printf '%s\n' "$runner"
+      ;;
+    '["/usr/local/bin/galaris-runtime","serve"]'|'["/app/entrypoint.sh"]')
+      printf '%s\n' "$candidate"
+      ;;
+    *) echo 'Unrecognized backend entrypoint for release qualification.' >&2; return 2 ;;
+  esac
+}
+
+release_evidence_command() {
+  local operation=$1 directory=$2 runner=$3 evidence_mount
+  shift 3
+  case "$operation" in
+    check-upgrade) evidence_mount="$directory:/evidence:ro" ;;
+    qualify) evidence_mount="$directory:/evidence" ;;
+    *) return 2 ;;
+  esac
+  docker run --rm --pull never --network none --read-only --user "$(id -u):$(id -g)" \
+    --entrypoint python3 -v "$PWD/back/scripts/release_qualification.py:/qualification.py:ro" \
+    -v "$evidence_mount" "$runner" /qualification.py "$operation" /evidence "$@"
+}
+
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export RELEASE_DIR=$(realpath "${RELEASE_DIR:?RELEASE_DIR is required}")
+RELEASE_DIR=$(realpath "${RELEASE_DIR:?RELEASE_DIR is required}")
+export RELEASE_DIR
 bash bin/load-release.sh "$RELEASE_DIR"
-candidate_id=$(awk '$2 ~ /^galaris-release-back:/ {print $1}' "$RELEASE_DIR/IMAGE_IDS")
-qualification=(docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint python3
-  -v "$PWD/back/scripts/release_qualification.py:/qualification.py:ro"
-  -v "$RELEASE_DIR:/evidence" "$candidate_id" /qualification.py)
-"${qualification[@]}" check-upgrade /evidence
+candidate_id=$(release_image_id "$RELEASE_DIR" back)
+evidence_runner=$(release_evidence_runner "$RELEASE_DIR" "$candidate_id")
+release_evidence_command check-upgrade "$RELEASE_DIR" "$evidence_runner"
+if [[ "$evidence_runner" != "$candidate_id" ]]; then
+  printf 'Upgrade evidence checked offline by bundled image %s.\n' "$evidence_runner"
+  echo 'The full browser gate also remains required. Its current Compose command starts Python tests.e2e_app and needs its /api/__test fixtures.'
+fi
 EMBEDDED_HARNESS_IMAGE="$candidate_id" EMBEDDED_HARNESS_REVISION="$(<"$RELEASE_DIR/SOURCE_COMMIT")" \
   EMBEDDED_HARNESS_MODE=full EMBEDDED_HARNESS_LOAD_ROOMS=5 CLAUDE_MAX_PROCESSES=4 \
   bash bin/test-embedded-harness-image.sh
@@ -35,7 +85,8 @@ done < "$RELEASE_DIR/IMAGE_IDS"
 tests_sha256=$(sha256sum bin/test-release.sh bin/test-e2e.sh bin/security-check.sh bin/test-embedded-harness-image.sh \
   back/scripts/qualify_embedded_harness_image.py back/scripts/release_qualification.py e2e/fixtures/browser-token \
   | sha256sum | cut -d ' ' -f1)
-"${qualification[@]}" qualify /evidence --tests-commit "$(git rev-parse HEAD)" --tests-sha256 "$tests_sha256"
+release_evidence_command qualify "$RELEASE_DIR" "$evidence_runner" \
+  --tests-commit "$(git rev-parse HEAD)" --tests-sha256 "$tests_sha256"
 cp "$RELEASE_DIR/IMAGE_IDS" "$RELEASE_DIR/TESTED_IMAGE_IDS"
 (
   cd "$RELEASE_DIR"

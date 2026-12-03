@@ -1,10 +1,14 @@
 //! Auth-free core of the shipped documentation. Transports own live grants.
 
+pub mod agent_search;
+pub mod chat_search;
+mod catalogue;
 mod corpus;
 mod readiness;
 mod search;
 mod unicode;
 
+pub use catalogue::{ROOT_URI, catalogue};
 pub use corpus::{Corpus, DISTRIBUTION_ROOT, Page, Passage, load_corpus};
 pub use readiness::{Check, Ready, offline_check, refresh};
 pub use search::{Search, SearchHit, SearchResult, search};

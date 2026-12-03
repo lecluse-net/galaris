@@ -24,6 +24,7 @@ from core.user.user_service import encrypt_password
 from core.util import get_encryption_service
 from main import app
 from tests import conftest as inference_fixtures
+from .stored_inference import remove_admission_flags
 
 
 responses_sse = inference_fixtures.responses_sse
@@ -35,14 +36,19 @@ class Count(BaseModel):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["validation", "stop_before_read", "stop_after_read"])
+@pytest.mark.parametrize(("mode", "historical"), [
+    ("validation", False),
+    ("stop_before_read", False),
+    ("stop_after_read", False),
+    pytest.param("validation", True, id="historical"),
+])
 @pytest.mark.parametrize(("model_name", "effort"), [
     pytest.param("gpt-4o-mini", None, id="plain"),
     pytest.param("gpt-5.4", "low", id="reasoning_low"),
     pytest.param("gpt-5.4", "medium", id="reasoning_medium"),
 ])
 async def test_openai_responses_serial_output_through_public_inference(
-    inference_db, committed_database, monkeypatch, unused_tcp_port, responses_sse, mode, model_name, effort,
+    inference_db, committed_database, monkeypatch, unused_tcp_port, responses_sse, mode, model_name, effort, historical,
 ):
     assert runtime_binary(RuntimeFeature.STRUCTURED_OUTPUT) is not None
     assert runtime_binary(RuntimeFeature.LIVE_CHAT_PROVIDER_TRANSPORT) is not None
@@ -181,6 +187,11 @@ async def test_openai_responses_serial_output_through_public_inference(
             prepared = InferenceRead.model_validate_json(response.content)
             assert prepared.status == "prepared" and prepared.request.parameters == request.parameters and not sent
             url = f"{_API}/{prepared.id}"
+            if historical:
+                await remove_admission_flags(
+                    committed_database, prepared.id, "rust_generic_output", "rust_transport_llm_ids",
+                )
+                prepared = InferenceRead.model_validate_json((await client.get(url)).content)
             started = await client.post(url + "/commands", json={"action": "start", "expected_revision": prepared.revision})
             assert started.status_code == 200, started.text
             if mode != "validation":
@@ -251,7 +262,8 @@ async def test_openai_responses_serial_output_through_public_inference(
     assert attempt.result is not None, complete
     assert complete.status == "completed" and attempt.result.structured_output == {"count": 4}, attempt.result.metadata
     assert attempt.result.metadata.get("inference_backend") == "rust_structured"
-    assert prepared.request.rust_generic_output and prepared.request.rust_transport_llm_ids == (llm.id,)
+    assert prepared.request.rust_generic_output is not historical
+    assert prepared.request.rust_transport_llm_ids == (() if historical else (llm.id,))
     assert prepared.request.reasoning_effort == effort
     rows = (await db.scalars(select(LLMCall).where(LLMCall.llm_id == llm.id).order_by(LLMCall.started_at))).all()
     assert len(rows) == len(sent) == 2

@@ -632,6 +632,23 @@ pub(crate) async fn reserve_standalone_responses_gateway(
     }
 }
 
+/// Reserve a Dream Topic slot after its owner has locked the source receipt
+/// and approved the canonical inbound message. Attribute and charge the
+/// message's requesting account, not the Agent or a fabricated round.
+pub(crate) async fn reserve_standalone_topic_creation(
+    tx: &mut Tx<'_>, call_id: String, provider_id: i32, message: &str, call: Value,
+) -> DbResult<Value> {
+    let request = Request {
+        call_id, provider_id, priority: 2, owner: None, authenticated_user: None,
+        source_kind: Some("message".into()), source_ref: Some(message.into()), call, capture_request: None,
+        task_scope: None, conversation_scope: None, subscription: None,
+    };
+    match provider_capacity(tx, &request).await? {
+        Ok(_) => record_reservation(tx, request, None).await,
+        Err(denial) => Ok(denial),
+    }
+}
+
 fn access_exchange(
     input: &mut impl BufRead,
     output: &mut impl Write,

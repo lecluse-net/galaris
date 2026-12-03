@@ -39,12 +39,15 @@ pub(super) const CANDIDATE: &str = "
     AND t.lease_token IS NOT NULL AND t.lease_expires_at <= clock_timestamp()
     AND t.attempt_count = 1 AND t.parent_id IS NULL AND t.source_task_id IS NULL
     AND t.data#>>'{_agent_run_checkpoint,driver_code}' = 'internal'
-    AND t.data#>>'{_agent_run_checkpoint,status}' = 'completed'
-    AND t.data#>'{_agent_run_checkpoint,data,version}' = '5'::jsonb
     AND (
-        t.data#>'{_agent_run_checkpoint,data,effects}' = '[]'::jsonb
-          AND t.data#>'{_agent_run_checkpoint,data,message_history}' = '[]'::jsonb
-        OR t.data#>>'{_agent_run_checkpoint,data,effects,0,tool_name}' IN ('task_get','file_read')
+        t.data#>>'{_agent_run_checkpoint,status}' = 'completed'
+          AND t.data#>'{_agent_run_checkpoint,data,version}' = '5'::jsonb
+          AND (t.data#>'{_agent_run_checkpoint,data,effects}' = '[]'::jsonb
+                 AND t.data#>'{_agent_run_checkpoint,data,message_history}' = '[]'::jsonb
+               OR t.data#>>'{_agent_run_checkpoint,data,effects,0,tool_name}' IN ('task_get','file_read'))
+        OR t.data#>>'{_agent_run_checkpoint,status}' IN ('running','interrupted')
+          AND t.data#>'{_agent_run_checkpoint,data,version}' = '4'::jsonb
+          AND t.data#>>'{_agent_run_checkpoint,data,effects,0,tool_name}' = 'task_get'
     )";
 
 const LOCKED: &str = "
@@ -69,9 +72,13 @@ const AUTHORITY: &str = "
        AND (t.messages IS NULL OR t.messages IN ('null'::jsonb,'[]'::jsonb))
        AND NOT EXISTS (SELECT FROM public.tasks child WHERE child.deleted_at IS NULL
                         AND (child.parent_id=t.id OR child.source_task_id=t.id))
-       AND t.data#>'{execution_scope,grants}' = '[]'::jsonb
-       AND t.data#>>'{execution_scope,source_task_id}' = t.id::text
-       AND t.data#>>'{execution_scope,delivery_owner_task_id}' = t.id::text
+       AND (saved.checkpoint#>'{data,version}' = '5'::jsonb
+                 AND t.data#>'{execution_scope,grants}' = '[]'::jsonb
+                 AND t.data#>>'{execution_scope,source_task_id}' = t.id::text
+                 AND t.data#>>'{execution_scope,delivery_owner_task_id}' = t.id::text
+            OR saved.checkpoint#>'{data,version}' = '4'::jsonb
+                 AND NOT (t.data ?| ARRAY['execution_scope','working_set']) AND NOT (a.data ? 'scope_preflights')
+                 AND a.data#>>'{agent_run,execution_strategy}' = 'direct')
        AND (t.data - ARRAY['_agent_run_checkpoint','_agent_run_identity','_original_demand',
                            '_startup_timing','execution_scope','language','working_set']) = '{}'::jsonb
        AND (NOT (t.data ? 'working_set')
@@ -93,18 +100,21 @@ const AUTHORITY: &str = "
        AND saved.checkpoint=a.data->'agent_checkpoint'
        AND saved.checkpoint->'result'=t.execution_result
        AND saved.checkpoint#>'{data,resume_safe}'='true'::jsonb
-       AND saved.checkpoint#>'{data,waiting_for_children}'='false'::jsonb
+       AND (saved.checkpoint#>'{data,waiting_for_children}'='false'::jsonb
+            OR saved.checkpoint#>'{data,version}' = '4'::jsonb
+                AND NOT ((saved.checkpoint->'data') ? 'waiting_for_children'))
        AND NOT ((saved.checkpoint->'data') ?| ARRAY['legacy_completed_exchange','amendment_resume'])
        AND octet_length(saved.checkpoint::text) <= 2097152
      FOR NO KEY UPDATE OF t, a
      FOR SHARE OF agent, u";
 
-fn terminal_result(result: &Value, read: Option<SavedRead>) -> bool {
+fn terminal_result(result: &Value, read: Option<SavedRead>, v4_without_preview: bool) -> bool {
     let Some(text) = result["result"].as_str().filter(|text| !text.trim().is_empty()) else {
         return false;
     };
     let message = match (read, result["messages"].as_array().map(Vec::as_slice)) {
         (None, Some([message])) | (Some(_), Some([_, message])) => message,
+        (Some(SavedRead::Task), Some([message])) if v4_without_preview => message,
         _ => return false,
     };
     result["schema_version"] == "galaris.execution-result/v1"
@@ -198,14 +208,8 @@ async fn permit_saved_read<P: ReadPolicy>(
     { return Ok(None); }
     let (service, connection) = match kind {
         SavedRead::Task => {
-            if target == task || read["arguments"] != json!({"task_id":uri}) { return Ok(None); }
-            let Some(account) = P::lock_task_get_account(tx, agent).await? else { return Ok(None) };
-            // Reauthorize the exact resource without reading its payload.
-            if query_scalar::<_, bool>(
-                "SELECT true FROM public.tasks WHERE id=$1::text::uuid AND agent_id=$2
-                  AND requester_user_id=$3 AND deleted_at IS NULL FOR SHARE SKIP LOCKED",
-            ).bind(target).bind(agent).bind(requester).fetch_optional(&mut **tx).await? != Some(true)
-            { return Ok(None); }
+            let Some(account) = lock_saved_task::<P>(tx, task, requester, agent, target, &uri, read).await?
+            else { return Ok(None) };
             account
         }
         SavedRead::Document => {
@@ -237,6 +241,85 @@ async fn permit_saved_read<P: ReadPolicy>(
         receipt["content_sha256"] = read["content_sha256"].clone();
     }
     Ok(Some(receipt))
+}
+
+async fn lock_saved_task<P: ReadPolicy>(
+    tx: &mut Tx<'_>, task: &str, requester: i32, agent: i32, target: &str, uri: &str, read: &Value,
+) -> Result<Option<(i32, i32)>, Error> {
+    if target == task || read["arguments"] != json!({"task_id":uri}) { return Ok(None); }
+    let Some(account) = P::lock_task_get_account(tx, agent).await? else { return Ok(None) };
+    // Reauthorize the exact resource without reading any mutable payload. A
+    // second source Task could hold this target, so never wait for its lock.
+    if query_scalar::<_, bool>(
+        "SELECT true FROM public.tasks WHERE id=$1::text::uuid AND agent_id=$2
+          AND requester_user_id=$3 AND deleted_at IS NULL FOR SHARE SKIP LOCKED",
+    ).bind(target).bind(agent).bind(requester).fetch_optional(&mut **tx).await? != Some(true)
+    { return Ok(None); }
+    Ok(Some(account))
+}
+
+fn project_v4_result(partial: &Value, proof: &Value) -> Option<Value> {
+    let read = &proof["task_read"];
+    let mut result = proof["result"].clone();
+    let answer = result["result"].as_str()?;
+    // This profile delivers proven plain text, not an echoed legacy context
+    // header that the old host would have removed before publication.
+    let leading = answer.trim_start();
+    if leading.starts_with('[') || leading.starts_with("<galaris_")
+        || partial["schema_version"] != "galaris.execution-result/v1"
+        || partial["success"] != true || !partial["failure"].is_null() || !partial["structured_output"].is_null()
+        || !partial["authorization_requests"].is_null()
+        || !partial["disposition"].is_null()
+        || !answer.starts_with(partial["result"].as_str()?)
+        || (partial["tools_used"] != json!([]) && partial["tools_used"] != json!(["task_get"]))
+    { return None; }
+    let tool = match partial["messages"].as_array()?.as_slice() {
+        [] => None,
+        [tool] if tool["type"] == "tool" && tool["tool_name"] == "task_get" && tool["success"] == true
+            && tool["stream_mode"] == "snapshot" && tool["tool_arguments"] == read["arguments"]
+            && tool["tool_call_external_id"] == read["tool_call_id"] && tool["tool_result"] == read["trace_result"]
+            && tool["content"].as_str().is_some_and(|text| !text.is_empty() && text.chars().count() <= 550) => Some(tool),
+        _ => return None,
+    };
+    let [message] = result["messages"].as_array()?.as_slice() else { return None };
+    let message = message.clone();
+    result["messages"] = match tool { Some(tool) => json!([tool, message]), None => json!([message]) };
+    result["tools_used"] = json!(["task_get"]);
+    result["schema_version"] = json!("galaris.execution-result/v1");
+    result["disposition"] = json!("completed");
+    result["authorization_requests"] = json!([]);
+    result["failure"] = Value::Null;
+    result["metadata"] = json!({"llm_call_id":proof["call_id"], "inference_backend":"rust_legacy_recovery"});
+    // Validate the final shape with the same terminal-result checks as v5.
+    // v4 can lack a public tool preview even when its private receipt is complete.
+    terminal_result(&result, Some(SavedRead::Task), true).then_some(result)
+}
+
+async fn settle_v4<P: ReadPolicy>(
+    tx: &mut Tx<'_>, task: &str, attempt: &str, lease: &str, requester: i32, agent: i32,
+    checkpoint: &Value, proof: Value, fingerprint: &str,
+) -> Result<bool, Error> {
+    let read = &proof["task_read"];
+    let Some(target) = read["saved_id"].as_str().filter(|id| canonical_uuid(id)) else { return Ok(false); };
+    let uri = format!("galaris://task/{target}");
+    if read["saved_uri"] != uri || proof["source_attempt_id"] != attempt { return Ok(false); }
+    let partial = &checkpoint["result"];
+    let Some(result) = project_v4_result(partial, &proof) else { return Ok(false); };
+    let Some((service, connection)) = lock_saved_task::<P>(tx, task, requester, agent, target, &uri, read).await?
+    else { return Ok(false); };
+    let receipt = json!({
+        "schema_version":"galaris.standalone-legacy-terminal/v1", "checkpoint_version":4,
+        "run_id":checkpoint["request_run_id"], "call_id":proof["call_id"], "inference_id":proof["inference_id"],
+        "inference_attempt_id":proof["inference_attempt_id"], "source_attempt_id":proof["source_attempt_id"],
+        "provider_response_id":proof["provider_response_id"], "objective_fingerprint":fingerprint,
+        "task_read": {
+            "operation_id": read["operation_id"], "tool_call_id": read["tool_call_id"], "saved_id": target, "saved_uri": uri,
+            "first_call_id":read["first_call_id"], "first_provider_response_id":read["first_provider_response_id"],
+            "live_service_id":service, "live_connection_id":connection,
+        },
+    });
+    scheduler_outcome::finish_legacy_terminal(tx, task, attempt, lease, requester,
+        scheduler_outcome::LegacyTerminal { saved_result: partial, recovered_result: Some(result), receipt }).await
 }
 
 /// Read, authorize, and settle an already terminal legacy Task with the old
@@ -273,9 +356,15 @@ pub async fn apply<P: ReadPolicy>(tx: &mut Tx<'_>, task: &str) -> Result<bool, E
         || trace["objective_fingerprint"] != fingerprint
         || checkpoint["data"]["objective_fingerprint"] != fingerprint
         || checkpoint["request_run_id"] != run
-        || read.is_none() && !galaris_checkpoint::read_task_history(checkpoint.clone(), run).is_ok_and(|history| history.is_empty())
-        || !terminal_result(&checkpoint["result"], read)
     { return Ok(false) }
+    if checkpoint["data"]["version"] == 4 {
+        let Some(proof) = galaris_llm::read_legacy_expired_v4_task_get(tx, task, attempt, run, agent, model_id, model_code).await?
+        else { return Ok(false); };
+        return settle_v4::<P>(tx, task, attempt, lease, requester, agent, &checkpoint, proof, fingerprint).await;
+    }
+    if read.is_none() && !galaris_checkpoint::read_task_history(checkpoint.clone(), run).is_ok_and(|history| history.is_empty())
+        || !terminal_result(&checkpoint["result"], read, false)
+    { return Ok(false); }
     let proof = match read {
         Some(SavedRead::Task) => galaris_llm::read_legacy_terminal_task_get(tx, task, attempt, run, agent, model_id, model_code).await?,
         Some(SavedRead::Document) => galaris_llm::read_legacy_terminal_document(tx, task, attempt, run, agent, model_id, model_code).await?,
@@ -310,5 +399,6 @@ pub async fn apply<P: ReadPolicy>(tx: &mut Tx<'_>, task: &str) -> Result<bool, E
     } else if result["cost"] != proof["result"]["cost"] {
         return Ok(false);
     }
-    scheduler_outcome::finish_legacy_terminal(tx, task, attempt, lease, requester, result.clone(), receipt).await
+    scheduler_outcome::finish_legacy_terminal(tx, task, attempt, lease, requester,
+        scheduler_outcome::LegacyTerminal { saved_result: result, recovered_result: None, receipt }).await
 }

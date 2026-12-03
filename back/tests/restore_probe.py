@@ -3,7 +3,9 @@
 import asyncio
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
 from uuid import uuid4
 import sys
 from io import BytesIO
@@ -11,15 +13,8 @@ from io import BytesIO
 from cryptography.fernet import Fernet, InvalidToken
 import jwt
 from sqlalchemy import select, text
-from fastapi import UploadFile
+from fastapi import FastAPI, UploadFile
 import httpx
-
-import main  # Register the same ORM models as the application, without starting workers.
-from core.database import get_db_session
-from core.params.models import Param
-from core.settings import settings
-from core.util.encryption import EncryptionService, decrypt_value, encrypt_value
-
 
 ROOT = Path("/restore")
 CANARY = "restore-canary-only-not-a-production-credential"
@@ -39,6 +34,7 @@ async def seed_application_document() -> None:
     from core.user.models import User
     from core.user.user_service import encrypt_password
     from app.dataset.models import Dataset, DatasetRevision
+    from core.database import get_db_session
 
     async with get_db_session() as db:
         owner = User(email="restore-owner@example.com", display_name="Restore owner", hashed_password=encrypt_password(PASSWORD), is_active=True)
@@ -95,44 +91,52 @@ async def seed_application_document() -> None:
         }))
 
 
-async def verify_application_document() -> None:
-    identifiers = json.loads((ROOT / "application.json").read_text())
+async def verify_document_http(
+    client: httpx.AsyncClient, identifiers: dict[str, str | int], *, report: bool = False,
+) -> None:
     document_url = f"/api/documents/{identifiers['document_id']}"
     attachment_url = f"{document_url}/attachments/{identifiers['attachment_id']}?agent_id={identifiers['agent_id']}"
+    failures: list[tuple[str, str, int]] = []
+    for identity, allowed in (("owner", True), ("outsider", False)):
+        login = await client.post("/api/auth/login-json", json={"email": f"restore-{identity}@example.com", "password": PASSWORD})
+        assert login.status_code == 200, login.text
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        document = await client.get(document_url, headers=headers)
+        attachment = await client.get(attachment_url, headers=headers)
+        summary = await client.get(f"{document_url}/summary?agent_id={identifiers['agent_id']}", headers=headers)
+        historical = await client.get(f"{document_url}/content-revisions/1", headers=headers)
+        dataset = await client.get(f"/api/datasets/{identifiers['dataset_id']}", headers=headers)
+        dataset_history = await client.get(f"/api/datasets/{identifiers['dataset_id']}/revisions/1", headers=headers)
+        responses = {
+            "document": document, "attachment": attachment, "summary": summary,
+            "revision": historical, "dataset": dataset, "dataset_revision": dataset_history,
+        }
+        if report:
+            print(f"{identity}: " + " ".join(f"{name}={response.status_code}" for name, response in responses.items()), flush=True)
+        expected = {200} if allowed else {403, 404}
+        failures.extend(
+            (identity, name, response.status_code)
+            for name, response in responses.items() if response.status_code not in expected
+        )
+        if allowed and not failures:
+            assert document.json()["item"]["payload"]["text"] == CURRENT_DOCUMENT_CONTENT
+            assert document.json()["item"]["revision"] == 2
+            assert summary.json()["payload"]["text"] == DOCUMENT_SUMMARY
+            assert summary.json()["keywords"] == ["synthetic", "restore"]
+            assert historical.json()["content"] == FIRST_DOCUMENT_CONTENT
+            assert attachment.content == b"restored application attachment"
+            assert dataset.json()["content"] == DATASET_CONTENT
+            assert dataset_history.json()["content"] == DATASET_CONTENT
+    assert not failures, failures
+
+
+async def verify_application_document(app: FastAPI) -> None:
+    from core.database import get_db_session
+
+    identifiers = json.loads((ROOT / "application.json").read_text())
     # A fresh process imports the real routers, middleware and authorization after restore.
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://localhost") as client:
-        for identity, allowed in (("owner", True), ("outsider", False)):
-            login = await client.post("/api/auth/login-json", json={"email": f"restore-{identity}@example.com", "password": PASSWORD})
-            assert login.status_code == 200, login.text
-            headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
-            document = await client.get(document_url, headers=headers)
-            attachment = await client.get(attachment_url, headers=headers)
-            summary = await client.get(f"{document_url}/summary?agent_id={identifiers['agent_id']}", headers=headers)
-            historical = await client.get(f"{document_url}/content-revisions/1", headers=headers)
-            dataset = await client.get(f"/api/datasets/{identifiers['dataset_id']}", headers=headers)
-            dataset_history = await client.get(f"/api/datasets/{identifiers['dataset_id']}/revisions/1", headers=headers)
-            if allowed:
-                assert document.status_code == 200, document.text
-                assert document.json()["item"]["payload"]["text"] == CURRENT_DOCUMENT_CONTENT
-                assert document.json()["item"]["revision"] == 2
-                assert summary.status_code == 200, summary.text
-                assert summary.json()["payload"]["text"] == DOCUMENT_SUMMARY
-                assert summary.json()["keywords"] == ["synthetic", "restore"]
-                assert historical.status_code == 200, historical.text
-                assert historical.json()["content"] == FIRST_DOCUMENT_CONTENT
-                assert attachment.status_code == 200, attachment.text
-                assert attachment.content == b"restored application attachment"
-                assert dataset.status_code == 200, dataset.text
-                assert dataset.json()["content"] == DATASET_CONTENT
-                assert dataset_history.status_code == 200, dataset_history.text
-                assert dataset_history.json()["content"] == DATASET_CONTENT
-            else:
-                assert document.status_code in {403, 404}
-                assert attachment.status_code in {403, 404}
-                assert summary.status_code in {403, 404}
-                assert historical.status_code in {403, 404}
-                assert dataset.status_code in {403, 404}
-                assert dataset_history.status_code in {403, 404}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+        await verify_document_http(client, identifiers)
     async with get_db_session() as db:
         if await db.scalar(text("SELECT to_regclass('public.document_summary_revisions')")):
             assert await db.scalar(text("SELECT content FROM document_summary_revisions WHERE id=CAST(:id AS uuid)"),
@@ -143,7 +147,68 @@ async def verify_application_document() -> None:
             assert not await db.scalar(text("SELECT EXISTS(SELECT 1 FROM galaris_migration.document_summary_history_sources WHERE digest<>encode(sha256(convert_to(snapshot::text,'UTF8')),'hex'))"))
 
 
+def verify_files() -> None:
+    for name, digest in json.loads((ROOT / "manifest.json").read_text()).items():
+        assert hashlib.sha256((ROOT / name).read_bytes()).hexdigest() == digest
+
+
+def verify_wrong_key(value: str) -> None:
+    try:
+        Fernet(Fernet.generate_key()).decrypt(value.encode())
+    except InvalidToken:
+        return
+    raise AssertionError("The canary was not bound to the restored key.")
+
+
+async def run_native(base_url: str) -> None:
+    # This process is an external witness. Never import or launch any backend
+    # modules here, nor rely on the candidate having an interpreter.
+    import asyncpg
+
+    if (re.fullmatch(r"http://galaris-upgrade-[0-9]+-native:8000", base_url) is None
+            or os.environ.get("APP_ENV") != "test"
+            or os.environ.get("POSTGRES_HOST") != "db-test"
+            or os.environ.get("POSTGRES_DB") != "test_db"):
+        raise RuntimeError("The native restore probe requires its isolated test stack.")
+    identifiers = json.loads((ROOT / "application.json").read_text())
+    key_path = ROOT / "keys/ENCRYPTION_MASTER_KEY"
+    assert key_path.stat().st_mode & 0o777 == 0o600
+    master = Fernet(key_path.read_bytes().strip())
+    signing = (ROOT / "keys/AUTH_SECRET_KEY").read_text().strip()
+    connection = await asyncpg.connect(
+        host="db-test", port=5432, database="test_db",
+        user=os.environ["POSTGRES_USER"], password=os.environ["POSTGRES_PASSWORD"], timeout=10,
+    )
+    try:
+        async with connection.transaction(readonly=True):
+            encrypted = await connection.fetchval("SELECT value FROM public.params WHERE name='PROCESS_N8N_API_TOKEN'")
+            signed = await connection.fetchval("SELECT value FROM public.params WHERE name='PROCESS_N8N_WEBHOOK_AUTH_TOKEN'")
+            assert encrypted and master.decrypt(encrypted.encode()).decode() == CANARY
+            assert signed and jwt.decode(master.decrypt(signed.encode()), signing, algorithms=["HS256"])["sub"] == CANARY
+            verify_wrong_key(encrypted)
+            assert await connection.fetchval(
+                """SELECT snapshot->>'content' FROM galaris_migration.document_summary_history_sources
+                 WHERE identity=CAST($1 AS text)::uuid""", identifiers["summary_archive_identity"],
+            ) == ARCHIVED_SUMMARY
+            assert not await connection.fetchval(
+                """SELECT EXISTS(SELECT 1 FROM galaris_migration.document_summary_history_sources
+                 WHERE digest<>encode(sha256(convert_to(snapshot::text,'UTF8')),'hex'))""",
+            )
+    finally:
+        await connection.close()
+    verify_files()
+    print("Encrypted canaries, retained files and the historical summary archive passed.", flush=True)
+    async with httpx.AsyncClient(base_url=base_url, timeout=15, trust_env=False) as client:
+        await verify_document_http(client, identifiers, report=True)
+
+
 async def run(mode: str) -> None:
+    import main  # Register the ORM models without starting workers.
+    from core.database import get_db_session
+    from core.params.models import Param
+    from core.settings import settings
+    from core.util.encryption import EncryptionService, decrypt_value, encrypt_value
+
     if settings.APP_ENV != "test" or settings.POSTGRES_HOST != "db-test" or settings.POSTGRES_DB not in {"test_db", "test_restored", "test_rollback"}:
         raise RuntimeError("Restore probes require the isolated test stack.")
     key_path = ROOT / "keys/ENCRYPTION_MASTER_KEY"
@@ -200,14 +265,8 @@ async def run(mode: str) -> None:
             signed = await db.scalar(select(Param.value).where(Param.name == "PROCESS_N8N_WEBHOOK_AUTH_TOKEN"))
             assert signed and jwt.decode(decrypt_value(signed), auth_secret, algorithms=[settings.ALGORITHM])["sub"] == CANARY
             # A different key must fail; restoring only the database is insufficient.
-            try:
-                Fernet(Fernet.generate_key()).decrypt(value.encode())
-            except InvalidToken:
-                pass
-            else:
-                raise AssertionError("The canary was not bound to the restored key.")
-            for name, digest in json.loads((ROOT / "manifest.json").read_text()).items():
-                assert hashlib.sha256((ROOT / name).read_bytes()).hexdigest() == digest
+            verify_wrong_key(value)
+            verify_files()
     # Current binaries load the internal signing key before any authenticated API
     # call. The probe also runs against historical binaries during rollback drills.
     from core.params import params_service
@@ -216,10 +275,14 @@ async def run(mode: str) -> None:
     if mode == "seed":
         await seed_application_document()
     else:
-        await verify_application_document()
+        await verify_application_document(main.app)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["seed"], ["verify"]):
-        raise SystemExit("Usage: restore_probe.py seed|verify")
-    asyncio.run(run(sys.argv[1]))
+    match sys.argv[1:]:
+        case ["seed" | "verify" as mode]:
+            asyncio.run(run(mode))
+        case ["verify-native", base_url]:
+            asyncio.run(run_native(base_url))
+        case _:
+            raise SystemExit("Usage: restore_probe.py seed|verify|verify-native BASE_URL")

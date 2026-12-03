@@ -850,7 +850,7 @@ async def test_chat_rust_streams_and_closes_a_superseded_request(
     from app.chat.tests.test_native_facade import _scope as chat_scope
     from app.conversation import control_round, controller, facade, scheduler
     from app.harness import conversation as harness, rust_reply
-    from app.llm import LlmProfile, legacy_protocol_decoder
+    from app.llm import LlmProfile
     from app.harness.contracts import RUST_HARNESS_CODE
     from app.llm.models import LLMInference
     from app.llm.provider_models import LLM, LLMProvider
@@ -920,8 +920,6 @@ async def test_chat_rust_streams_and_closes_a_superseded_request(
     monkeypatch.setattr(harness, "analyze_conversation_work", AsyncMock(return_value=ConversationWorkAnalysis()))
     if native:
         monkeypatch.setattr(harness, "create_agent", AsyncMock(side_effect=AssertionError("The reply must run in Rust.")))
-        monkeypatch.setattr(legacy_protocol_decoder, "decode_protocol",
-                            AsyncMock(side_effect=AssertionError("The relay must decode the reply in Rust.")))
 
     async def python_http(_transport, request):
         assert request.method == "GET", "The Rust pilot must make the Responses POST."

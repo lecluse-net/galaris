@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import BaseModel
-from pydantic_ai import UsageLimits
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -31,7 +30,7 @@ def legacy_text_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("legacy_text_runtime")
-@pytest.mark.parametrize("mode", ["structured", "prompted", "text", "text_with_tools"])
+@pytest.mark.parametrize("mode", ["structured", "prompted", "text"])
 @pytest.mark.parametrize("subscription", [False, True])
 async def test_successful_inference_uses_persisted_gateway_cost(db, monkeypatch, mode, subscription):
     from app.llm import LLMCall, llm_call_service
@@ -56,10 +55,7 @@ async def test_successful_inference_uses_persisted_gateway_cost(db, monkeypatch,
     monkeypatch.setattr(legacy_inference, "estimate_cost_from_usage", lambda *_: 9.0)
     arguments = dict(llm=SimpleNamespace(), prompt="Work", system_prompt="Instructions",
                      temperature=0.0, request_limit=1)
-    if mode == "text_with_tools":
-        arguments["tools"] = []
-    else:
-        arguments.update(task_id=None, agent_id=None, count_tokens_before_request=False)
+    arguments.update(task_id=None, agent_id=None, count_tokens_before_request=False)
     if mode in {"structured", "prompted"}:
         arguments["output_type"] = _PromptedResult
     result = await getattr(structured_service, f"run_{mode}")(**arguments)
@@ -284,98 +280,3 @@ async def test_text_output_exposes_no_tools(
 
     assert result.output == '[{"title":"durable"}]'
     assert observed == {"function_tools": [], "output_tools": []}
-
-
-@pytest.mark.asyncio
-async def test_text_with_tools_records_the_exact_effect_free_call(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    step = 0
-
-    def respond(
-        _messages: list[ModelMessage],
-        info: AgentInfo,
-    ) -> ModelResponse:
-        nonlocal step
-        assert [tool.name for tool in info.function_tools] == ["record_action"]
-        step += 1
-        if step == 1:
-            return ModelResponse(
-                parts=[ToolCallPart("record_action", {"objective": "Prepare report"})]
-            )
-        return ModelResponse(parts=[TextPart(content="Work started.")])
-
-    async def fake_build_model(*_args: object, **_kwargs: object) -> FunctionModel:
-        return FunctionModel(respond)
-
-    async def record_action(objective: str) -> dict[str, object]:
-        return {"recorded": True, "objective": objective}
-
-    def local_usage_limits(**kwargs: object) -> UsageLimits:
-        kwargs["count_tokens_before_request"] = False
-        return UsageLimits(**kwargs)  # pyright: ignore[reportArgumentType]
-
-    monkeypatch.setattr(legacy_inference, "build_model_for_llm", fake_build_model)
-    monkeypatch.setattr(legacy_inference, "UsageLimits", local_usage_limits)
-    monkeypatch.setattr(
-        legacy_inference,
-        "estimate_cost_from_usage",
-        lambda *_args: 0.0,
-    )
-
-    result = await structured_service.run_text_with_tools(
-        llm=SimpleNamespace(),
-        prompt="Prepare a report.",
-        system_prompt="Use the recording tool.",
-        tools=[record_action],
-    )
-
-    assert result.output == "Work started."
-    assert result.tool_calls == [
-        {"name": "record_action", "arguments": {"objective": "Prepare report"}}
-    ]
-    assert result.first_output_seconds is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("with_tool", [False, True])
-async def test_stream_latency_keeps_first_meaningful_output_and_finishes_tools(monkeypatch, with_tool):
-    from pydantic_ai.models.function import DeltaToolCall
-
-    clock = [50.0]
-    steps, effects = [], []
-
-    async def stream(_messages, _info):
-        steps.append(True)
-        if len(steps) == 1:
-            if with_tool:
-                clock[0] = 52.0
-                yield {0: DeltaToolCall(name="record_action", json_args='{"objective":"Synthetic report"}')}
-                return
-            yield "   "  # Empty transport chunks must not count as useful output.
-            clock[0] = 52.0
-            yield "Work"
-        else:
-            clock[0] = 75.0
-            yield "Work"
-        clock[0] = 80.0
-        yield " started."
-
-    async def build(*_args, **_kwargs):
-        return FunctionModel(stream_function=stream)
-
-    async def record_action(objective: str) -> dict[str, str]:
-        effects.append(objective)
-        return {"status": "recorded"}
-
-    monkeypatch.setattr(legacy_inference, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    monkeypatch.setattr(legacy_inference, "build_model_for_llm", build)
-    monkeypatch.setattr(legacy_inference, "estimate_cost_from_usage", lambda *_: 0.0)
-    monkeypatch.setattr(legacy_inference, "UsageLimits", lambda **kw: UsageLimits(**{**kw, "count_tokens_before_request": False}))
-    result = await structured_service.run_text_with_tools(llm=SimpleNamespace(), prompt="Synthetic request",
-        system_prompt="Use the recording tool when requested.", tools=[record_action], measure_latency=True)
-    assert result.first_output_seconds == 2.0
-    assert result.first_text_seconds == (25.0 if with_tool else 2.0)
-    assert result.output.strip() == "Work started."
-    assert effects == (["Synthetic report"] if with_tool else [])
-    assert len(result.tool_calls) == int(with_tool)

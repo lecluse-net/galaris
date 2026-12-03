@@ -1,4 +1,4 @@
-//! Search only the manifest's current, published PostgreSQL passages.
+//! Search the current, manifest-authorized corpus with PostgreSQL rankings.
 
 use galaris_database::{PgConnection, Postgres, Row, query as sql, query_scalar};
 use regex::Regex;
@@ -161,6 +161,23 @@ pub async fn search(
     corpus: &Corpus,
     options: &Search,
 ) -> Result<SearchResult, Error> {
+    search_with_exact_matches(db, corpus, options, false).await
+}
+
+pub(crate) async fn search_for_readiness(
+    db: &mut PgConnection,
+    corpus: &Corpus,
+    options: &Search,
+) -> Result<SearchResult, Error> {
+    search_with_exact_matches(db, corpus, options, true).await
+}
+
+async fn search_with_exact_matches(
+    db: &mut PgConnection,
+    corpus: &Corpus,
+    options: &Search,
+    require_exact_matches_indexed: bool,
+) -> Result<SearchResult, Error> {
     let query = options.query.trim_matches(space);
     options.validate(query)?;
     let passages = corpus
@@ -222,18 +239,23 @@ pub async fn search(
         .into_iter()
         .map(|(_, _, _, key)| key)
         .collect::<Vec<_>>();
-    // Exact phrase fallback must still resolve to an indexed passage. Content
-    // from a stale manifest can never manufacture successful index readiness.
-    let available: HashSet<String> = if exact.is_empty() {
-        HashSet::new()
-    } else {
-        query_scalar::<_, String>("SELECT fingerprint FROM public.documentation_passages WHERE fingerprint=ANY($1::text[])")
+    // Interactive exact matches come from the same authoritative corpus as
+    // file_read, even during index refresh. The installation gate still has
+    // to prove that PostgreSQL actually contains the required sources.
+    let available: Option<HashSet<String>> = if require_exact_matches_indexed && !exact.is_empty() {
+        Some(query_scalar::<_, String>("SELECT fingerprint FROM public.documentation_passages WHERE fingerprint=ANY($1::text[])")
             .bind(&exact).fetch_all(&mut *db).await
-            .map_err(|error| Error::Database("verify exact documentation matches", error))?.into_iter().collect()
+            .map_err(|error| Error::Database("verify exact documentation matches", error))?.into_iter().collect())
+    } else {
+        None
     };
     let exact = exact
         .into_iter()
-        .filter(|key| available.contains(*key))
+        .filter(|key| {
+            available
+                .as_ref()
+                .is_none_or(|indexed| indexed.contains(*key))
+        })
         .take(100)
         .collect::<Vec<_>>();
 

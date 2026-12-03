@@ -281,22 +281,14 @@ async def run_text_with_tools(
 
     effort = await resolve_reasoning_effort(model_field, None)
     binary = structured_recording_binary() if output_type is not None else recording_tools_binary()
-    if binary is not None:
-        return await run_recording_tools(
-            binary, llm=llm, prompt=prompt, system_prompt=system_prompt, tools=tools, temperature=temperature,
-            request_limit=request_limit, tool_calls_limit=tool_calls_limit, purpose=str(purpose or ""),
-            model_field=model_field, reasoning_effort=effort, measure_latency=measure_latency,
-            max_tokens=max_tokens, output_type=output_type,
-        )
-    if output_type is not None or max_tokens is not None:
-        raise RuntimeError("The required native recording loop is unavailable.")
-
-    from .legacy_inference import run_recording_tools as run_legacy_recordings
-
-    return await run_legacy_recordings(
-        llm=llm, prompt=prompt, system_prompt=system_prompt, tools=tools, temperature=temperature,
-        request_limit=request_limit, tool_calls_limit=tool_calls_limit, purpose=purpose,
-        effort=effort, measure_latency=measure_latency,
+    if binary is None:
+        mode = "structured recording output" if output_type is not None else "recording tools"
+        raise RuntimeError(f"The local Galaris runtime does not support {mode}. Install or rebuild the matching backend runtime.")
+    return await run_recording_tools(
+        binary, llm=llm, prompt=prompt, system_prompt=system_prompt, tools=tools, temperature=temperature,
+        request_limit=request_limit, tool_calls_limit=tool_calls_limit, purpose=str(purpose or ""),
+        model_field=model_field, reasoning_effort=effort, measure_latency=measure_latency,
+        max_tokens=max_tokens, output_type=output_type,
     )
 
 

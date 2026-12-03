@@ -2,6 +2,7 @@
 
 use super::{
     Completed, Model as PhysicalModel, ReceiptDecoder, Submission as PhysicalSubmission, Wire,
+    openrouter,
 };
 use crate::{
     call_admission::reserve_standalone_conversation,
@@ -27,6 +28,8 @@ pub enum Provider {
     #[default]
     OpenAi,
     Groq,
+    #[serde(rename = "openrouter")]
+    OpenRouter,
 }
 
 impl Provider {
@@ -34,6 +37,7 @@ impl Provider {
         match self {
             Self::OpenAi => "openai-api",
             Self::Groq => "groq",
+            Self::OpenRouter => openrouter::CATALOG,
         }
     }
 
@@ -41,6 +45,7 @@ impl Provider {
         match self {
             Self::OpenAi => None,
             Self::Groq => Some(GROQ_EFFORT),
+            Self::OpenRouter => Some(openrouter::EFFORT),
         }
     }
 }
@@ -81,9 +86,9 @@ fn groq_endpoint(base: &str) -> Option<String> {
     (official || local).then(|| format!("{}/responses", url.as_str().trim_end_matches('/')))
 }
 
-/// Groq's Deep profile is distinct from Task, generic Chat, and other Groq
-/// models. A subscription, custom transport, or profile override cannot
-/// acquire this single direct portable slot.
+/// A tool-free Deep profile uses its agent's standard text model, not the
+/// ordinary Chat selection. Keep the explicit admitted provider family and
+/// wire controls throughout the session, including after an abandoned lease.
 pub async fn model(tx: &mut Tx<'_>, profile: i32, lock: bool) -> Result<Option<Model>, Error> {
     if let Some(physical) = super::model(tx, Some(profile), lock)
         .await?
@@ -95,15 +100,19 @@ pub async fn model(tx: &mut Tx<'_>, profile: i32, lock: bool) -> Result<Option<M
         }));
     }
     let sql = format!(
-        "SELECT l.id,l.code,p.id AS provider,p.name AS provider_name,p.base_url,p.api_key,
+        "SELECT l.id,l.code,l.llm_name,p.catalog_code,p.id AS provider,p.name AS provider_name,p.base_url,p.api_key,
                 l.cost_per_input_token,l.cost_per_cached_input_token,l.cost_per_output_token
            FROM public.llm_profiles f JOIN public.llms l ON l.id=f.text_standard_llm_id
            JOIN public.llm_providers p ON p.id=l.llm_provider_id
-          WHERE f.id=$1 AND f.text_standard_reasoning_effort=$2
-            AND l.llm_name=$3 AND l.deleted_at IS NULL
-            AND l.resource_type='model' AND l.primary_capability='chat' AND NOT l.is_subscription
+          WHERE f.id=$1 AND (
+                (p.catalog_code='groq' AND f.text_standard_reasoning_effort=$2 AND l.llm_name=$3
+                    AND l.primary_capability='chat')
+             OR (p.catalog_code=$4 AND f.text_standard_reasoning_effort=$5 AND l.llm_name=$6
+                    AND (l.primary_capability='chat' OR l.service_capabilities @> '[\"chat\"]'::jsonb)))
+            AND l.deleted_at IS NULL
+            AND l.resource_type='model' AND NOT l.is_subscription
             AND l.input_text AND l.output_text
-            AND p.catalog_code='groq' AND p.provider_type='openai_compatible'
+            AND p.provider_type='openai_compatible'
             AND p.is_active AND p.deleted_at IS NULL AND p.user_id IS NULL
             AND p.oauth_credentials IS NULL AND p.configuration='{{}}'::jsonb AND p.api_key IS NOT NULL {}",
         if lock { "FOR NO KEY UPDATE OF p FOR SHARE OF f,l" } else { "" },
@@ -112,28 +121,41 @@ pub async fn model(tx: &mut Tx<'_>, profile: i32, lock: bool) -> Result<Option<M
         .bind(profile)
         .bind(GROQ_EFFORT)
         .bind(GROQ_MODEL)
+        .bind(openrouter::CATALOG)
+        .bind(openrouter::EFFORT)
+        .bind(openrouter::MODEL)
         .fetch_optional(&mut **tx)
         .await?
     else {
         return Ok(None);
     };
-    let Some(endpoint) = groq_endpoint(row.try_get("base_url")?) else {
+    let base: &str = row.try_get("base_url")?;
+    let (provider, wire, endpoint) = match row.try_get::<&str, _>("catalog_code")? {
+        // Groq uses the same usage schema but retains its own reconciler for
+        // portable item receipts whose terminal frame may omit the output.
+        "groq" => (Provider::Groq, Wire::OpenAiReasoning, groq_endpoint(base)),
+        openrouter::CATALOG => (
+            Provider::OpenRouter,
+            Wire::OpenRouterResponses,
+            super::endpoint(base, Wire::OpenRouterResponses),
+        ),
+        _ => return Ok(None),
+    };
+    let Some(endpoint) = endpoint else {
         return Ok(None);
     };
     Ok(Some(Model {
-        provider: Provider::Groq,
+        provider,
         physical: PhysicalModel {
             id: row.try_get("id")?,
             code: row.try_get("code")?,
-            name: GROQ_MODEL.into(),
+            name: row.try_get("llm_name")?,
             profile_id: profile,
-            reasoning_effort: Some(GROQ_EFFORT.into()),
+            reasoning_effort: provider.effort().map(str::to_owned),
             provider: row.try_get("provider")?,
             provider_name: row.try_get("provider_name")?,
             endpoint,
-            // Same HTTP Responses transport and usage schema. The provider
-            // identity and portable receipt verifier remain Deep-owned.
-            wire: Wire::OpenAiReasoning,
+            wire,
             encrypted_key: row.try_get("api_key")?,
             rates: [
                 row.try_get("cost_per_input_token")?,
@@ -152,7 +174,7 @@ pub struct Submission {
 impl Submission {
     pub async fn send(self) -> Completed {
         let decode: Option<ReceiptDecoder> = match self.provider {
-            Provider::OpenAi => None,
+            Provider::OpenAi | Provider::OpenRouter => None,
             Provider::Groq => Some(groq_receipt),
         };
         self.physical.send_with_decoder(decode).await
@@ -197,11 +219,20 @@ pub async fn reserve<C: ConversationAuthorizer>(
         physical: model,
         provider,
     } = model;
-    let mut body = json!({"model":model.name,"input":history,"stream":true});
-    match provider {
-        Provider::OpenAi => body["store"] = json!(false),
-        Provider::Groq => body["reasoning"] = json!({"effort":GROQ_EFFORT}),
-    }
+    let body = match provider {
+        Provider::OpenAi => json!({"model":model.name,"input":history,"stream":true,"store":false}),
+        Provider::Groq => {
+            json!({"model":model.name,"input":history,"stream":true,"reasoning":{"effort":GROQ_EFFORT}})
+        }
+        Provider::OpenRouter => {
+            // Same typed, public history and provider receipt as ordinary
+            // OpenRouter text Chat, on the Deep-owned session and call slot.
+            let Some(body) = openrouter::body(&history, instructions) else {
+                return Ok(None);
+            };
+            body
+        }
+    };
     let outcome = reserve_standalone_conversation::<C>(
         tx,
         slot.submission.into(),

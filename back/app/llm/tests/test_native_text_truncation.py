@@ -1,4 +1,4 @@
-"""Standalone OpenAI Responses text keeps the legacy truncation wire option."""
+"""Standalone Responses text keeps the legacy truncation wire option."""
 
 import asyncio
 import json
@@ -20,6 +20,7 @@ from core.user.user_service import encrypt_password
 from core.util import get_encryption_service
 from main import app
 from tests import conftest as inference_fixtures
+from .stored_inference import remove_admission_flags
 
 
 responses_sse = inference_fixtures.responses_sse
@@ -27,14 +28,18 @@ _API = "/api/llm/openai/inferences"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("model_name", "strategy", "reasoning", "partial"), [
-    ("gpt-4o-mini", "auto", None, False),
-    ("gpt-5.4-nano", "disabled", "low", False),
-    ("gpt-4o-mini", "auto", None, True),
+@pytest.mark.parametrize(("catalog", "model_name", "strategy", "reasoning", "partial", "historical"), [
+    ("openai-api", "gpt-4o-mini", "auto", None, False, False),
+    ("openai-api", "gpt-5.4-nano", "disabled", "low", False, False),
+    ("openai-api", "gpt-4o-mini", "auto", None, True, False),
+    pytest.param("openai-api", "gpt-5.4-nano", "disabled", "low", False, True, id="openai-historical"),
+    pytest.param("huggingface", "openai/gpt-oss-120b:groq", "auto", None, False, False, id="hf-live"),
+    pytest.param("huggingface", "openai/gpt-oss-120b:groq", "disabled", None, False, True, id="hf-historical"),
+    pytest.param("huggingface", "openai/gpt-oss-120b:groq", "disabled", None, True, False, id="hf-truncated"),
 ])
-async def test_openai_responses_text_truncation_retains_original_terminal_and_cost(
+async def test_responses_text_truncation_retains_original_terminal_and_cost(
     inference_db, committed_database, monkeypatch, unused_tcp_port, responses_sse,
-    model_name, strategy, reasoning, partial,
+    catalog, model_name, strategy, reasoning, partial, historical,
 ):
     monkeypatch.setattr(middleware, "AsyncSessionLocal", committed_database)
     monkeypatch.setattr(settings, "APP_ENV", "prod")
@@ -47,9 +52,9 @@ async def test_openai_responses_text_truncation_retains_original_terminal_and_co
     db.add_all([role, user])
     await db.flush()
     db.add(Assignment(user_id=user.id, role_id=role.id, is_default=True))
-    provider = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == "openai-api"))
+    provider = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == catalog))
     if provider is None:
-        provider = LLMProvider(name="Synthetic OpenAI", catalog_code="openai-api")
+        provider = LLMProvider(name=f"Synthetic {catalog}", catalog_code=catalog)
         db.add(provider)
     provider.provider_type = "openai_compatible"
     provider.base_url = f"http://127.0.0.1:{unused_tcp_port}/v1"
@@ -77,7 +82,11 @@ async def test_openai_responses_text_truncation_retains_original_terminal_and_co
         sent.append(body)
         assert incoming.headers["Authorization"] == "Bearer synthetic-key"
         assert body["model"] == llm.llm_name and body["stream"] is True
-        assert body["store"] is False and body["truncation"] == strategy and body["max_output_tokens"] == 128
+        assert body["truncation"] == strategy and body["max_output_tokens"] == 128
+        if catalog == "huggingface":
+            assert "store" not in body
+        else:
+            assert body["store"] is False
         assert "openai_truncation" not in body and "previous_response_id" not in body and not body.get("tools")
         assert request.prompt in json.dumps(body["input"]) and request.system_prompt in json.dumps(body)
         if reasoning is not None:
@@ -116,6 +125,11 @@ async def test_openai_responses_text_truncation_retains_original_terminal_and_co
             prepared = InferenceRead.model_validate_json(admitted.content)
             assert prepared.status == "prepared" and prepared.request.parameters == request.parameters and not sent
             url = f"{_API}/{prepared.id}"
+            if historical:
+                await remove_admission_flags(committed_database, prepared.id, "rust_text_truncation")
+                prepared = InferenceRead.model_validate_json((await client.get(url)).content)
+                assert isinstance(prepared.request, TextInferenceRequest)
+                assert not prepared.request.rust_text_truncation and prepared.request.profile_fallback_resolved
             started = await client.post(url + "/commands", json={"action": "start", "expected_revision": prepared.revision})
             assert started.status_code == 200, started.text
             stream = await client.get(url + "/events")
@@ -156,4 +170,4 @@ async def test_openai_responses_text_truncation_retains_original_terminal_and_co
         assert attempt.result.cost > 0
         assert attempt.result.metadata.get("inference_backend") == "rust_text"
     assert isinstance(prepared.request, TextInferenceRequest)
-    assert prepared.request.rust_text_truncation and not prepared.request.rust_text_wire
+    assert prepared.request.rust_text_truncation is not historical and not prepared.request.rust_text_wire

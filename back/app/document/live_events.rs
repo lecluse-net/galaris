@@ -1,7 +1,7 @@
 //! Committed attachment changes use the same live audience as Document events.
 
 use galaris_database::{Error, PgConnection, query, query_scalar};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Run inside the single transaction publishing the attachment manifest.
 /// PostgreSQL drops this notification if its owning transaction rolls back.
@@ -10,6 +10,30 @@ pub async fn queue_update(connection: &mut PgConnection, document: &str) -> Resu
         .bind(document)
         .execute(connection)
         .await?;
+    Ok(())
+}
+
+/// Personal classification is visible only to the same human after commit.
+/// Chunk oversize tag lists so no NOTIFY exceeds PostgreSQL's payload bound.
+pub async fn queue_classification(
+    db: &mut PgConnection,
+    user: i32,
+    document_ids: &[String],
+    tag_ids: &[String],
+    tags_changed: bool,
+    list_changed: bool,
+) -> Result<(), Error> {
+    for tags in tag_ids
+        .chunks(120)
+        .chain(tag_ids.is_empty().then_some(&[][..]))
+    {
+        let payload = json!({"user_id":user,"document_ids":document_ids,"tag_ids":tags,
+                             "tags_changed":tags_changed,"list_changed":list_changed});
+        query("SELECT pg_notify('galaris_document_update',$1)")
+            .bind(format!("classification-v1:{payload}"))
+            .execute(&mut *db)
+            .await?;
+    }
     Ok(())
 }
 

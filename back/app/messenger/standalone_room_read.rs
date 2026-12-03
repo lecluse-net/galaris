@@ -202,6 +202,11 @@ pub mod message_previews;
 const VISIBLE: &str = "m.deleted_at IS NULL
     AND m.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb";
 
+// Older native Voice rows can share a whole-second timestamp. Their journal
+// positions still retain the order of the writes, unlike the random UUID.
+// Remote bridges keep their previous ordering for identical provider times.
+const NATIVE_TIME_TIE: &str = "CASE WHEN m.platform='internal' THEN m.journal_position END";
+
 const JOURNAL_SENDER: &str =
     "CASE WHEN m.direction='inbound' THEN m.user_id ELSE m.metadata->>'sender_id' END";
 
@@ -270,7 +275,7 @@ fn details() -> String {
          LEFT JOIN LATERAL (
             SELECT m.id, m.created_at FROM public.messenger_messages m
             WHERE m.messenger_room_id=v.id AND {VISIBLE}
-            ORDER BY m.created_at DESC, m.id DESC LIMIT 1
+            ORDER BY m.created_at DESC, {NATIVE_TIME_TIE} DESC, m.id DESC LIMIT 1
          ) latest ON true"
     )
 }
@@ -625,7 +630,7 @@ pub async fn messages(
     )).bind(room).fetch_one(&mut *db).await?;
     let ids: Vec<String> = query_scalar(&format!(
         "SELECT m.id::text FROM public.messenger_messages m WHERE m.messenger_room_id=$1::text::uuid AND {VISIBLE}
-         ORDER BY m.created_at DESC, m.id DESC LIMIT $2 OFFSET $3"
+         ORDER BY m.created_at DESC, {NATIVE_TIME_TIE} DESC, m.id DESC LIMIT $2 OFFSET $3"
     )).bind(room).bind(page.page_size).bind(page.offset()).fetch_all(&mut *db).await?;
     let items = project_messages(db, &ids, Some(viewer)).await?;
     Ok(Read::Found(MessagePage {
@@ -803,6 +808,9 @@ async fn choice_projections(
             "title": row.try_get::<String, _>("title")?,
             "body": row.try_get::<String, _>("body")?,
             "body_html": if authorized { metadata["_body_html"].as_str() } else { None },
+            "process_diagram": if authorized {
+                crate::standalone_choices::authorization_process_diagram(&kind, &metadata)
+            } else { None },
             "options": options,
             "free_text": row.try_get::<bool, _>("free_text")?,
             "status": status,
@@ -837,7 +845,7 @@ pub(crate) async fn project_messages(
              LEFT JOIN public.messenger_room_users ru ON ru.room_id=r.id AND ru.user_id=u.id
              LEFT JOIN public.users account ON account.id=({ACCOUNT})
             WHERE m.id=ANY($1::text[]::uuid[]) AND {VISIBLE}
-            ORDER BY m.created_at,m.id"#
+            ORDER BY m.created_at,{NATIVE_TIME_TIE},m.id"#
     );
     let rows = query(&sql).bind(ids).fetch_all(&mut *db).await?;
     let file_rows = query(

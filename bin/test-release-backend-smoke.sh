@@ -7,6 +7,7 @@ trap 'rm -rf -- "$work"' EXIT
 
 export SMOKE_IMAGE=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 export SMOKE_REVISION=0123456789abcdef0123456789abcdef01234567
+export SMOKE_VERSION=1.2.3
 export SMOKE_CALLS="$work/calls"
 cat > "$work/docker" <<'DOCKER'
 #!/usr/bin/env bash
@@ -37,12 +38,22 @@ shift 2
 if [[ "$entrypoint" == /bin/sh ]]; then
     test "$1" = "$SMOKE_IMAGE"
     test "$2" = -ec
-    test "$4" = release-native-smoke
     test "$5" = "$SMOKE_REVISION"
-    [[ "$3" == *'7f454c46'* && "$3" == *'dpkg-query'* ]]
+    test "$6" = "$SMOKE_VERSION"
+    [[ "$3" == *'/opt/galaris-version'* ]]
     [[ "$serialized" == *' --cap-drop=ALL '* ]]
-    echo native-contract >> "$SMOKE_CALLS"
-    [[ "$SMOKE_CASE" != native-invalid ]] || exit 17
+    case "$4" in
+        release-native-smoke)
+            [[ "$3" == *'7f454c46'* && "$3" == *'dpkg-query'* ]]
+            echo native-contract >> "$SMOKE_CALLS"
+            [[ "$SMOKE_CASE" != native-invalid ]] || exit 17
+            ;;
+        release-metadata)
+            echo metadata >> "$SMOKE_CALLS"
+            [[ "$SMOKE_CASE" != hybrid-version-invalid ]] || exit 18
+            ;;
+        *) exit 88 ;;
+    esac
 elif [[ "$entrypoint" == /usr/local/bin/galaris-runtime ]]; then
     test "$1 $2 $3" = "$SMOKE_IMAGE documentation check"
     [[ "$serialized" == *' --read-only '* ]]
@@ -67,7 +78,7 @@ export PATH="$work:$PATH"
 exercise() {
     local case=$1 expected_status=$2 expected_calls=$3 status=0
     : > "$SMOKE_CALLS"
-    SMOKE_CASE="$case" bash bin/release-backend-smoke.sh "$SMOKE_IMAGE" "$SMOKE_REVISION" > "$work/output" 2>&1 || status=$?
+    SMOKE_CASE="$case" bash bin/release-backend-smoke.sh "$SMOKE_IMAGE" "$SMOKE_REVISION" "$SMOKE_VERSION" > "$work/output" 2>&1 || status=$?
     if [[ "$status" != "$expected_status" || "$(cat "$SMOKE_CALLS")" != "$expected_calls" ]]; then
         printf 'FAIL: smoke case %s expected exit %s, got %s\n' "$case" "$expected_status" "$status" >&2
         cat "$SMOKE_CALLS" "$work/output" >&2
@@ -76,12 +87,13 @@ exercise() {
 }
 
 exercise native 0 $'inspect\nnative-contract\nrust-docs'
-exercise hybrid 0 $'inspect\npython-import\npython-docs'
-exercise historical 0 $'inspect\npython-import\npython-docs'
+exercise hybrid 0 $'inspect\nmetadata\npython-import\npython-docs'
+exercise historical 0 $'inspect\nmetadata\npython-import\npython-docs'
 exercise native-invalid 17 $'inspect\nnative-contract'
 exercise native-doc-invalid 22 $'inspect\nnative-contract\nrust-docs'
-exercise hybrid-import-invalid 19 $'inspect\npython-import'
-exercise historical-doc-invalid 20 $'inspect\npython-import\npython-docs'
+exercise hybrid-version-invalid 18 $'inspect\nmetadata'
+exercise hybrid-import-invalid 19 $'inspect\nmetadata\npython-import'
+exercise historical-doc-invalid 20 $'inspect\nmetadata\npython-import\npython-docs'
 exercise inspect-error 85 inspect
 exercise unknown 1 inspect
 exercise empty 1 inspect

@@ -3,7 +3,7 @@
 use std::io::{BufRead, Read, Write};
 
 use galaris_database::{Connection, Postgres, Row, Settings, Transaction, query, query_scalar};
-use galaris_runtime_protocol::{receive, send};
+use galaris_runtime_protocol::{ai_execution::AIResult, receive, send};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -827,9 +827,9 @@ pub(crate) async fn finish_gateway(
 }
 
 pub(crate) async fn gateway_messages(
-    tx: &mut Tx<'_>, owner: &Owner, result: &mut Value,
+    tx: &mut Tx<'_>, owner: &Owner, result: &mut AIResult<'_, Value>,
 ) -> Result<(), galaris_database::Error> {
-    attempt_messages(tx, &owner.attempt_id).await.map_err(gateway_error)?.apply(result, false);
+    attempt_messages(tx, &owner.attempt_id).await.map_err(gateway_error)?.apply_to_inference(result);
     Ok(())
 }
 

@@ -243,6 +243,7 @@ pub(super) async fn close(
     holder: &PgRow,
     flight: &Flight,
     cost: f64,
+    reason: &str,
 ) -> Result<Action, Error> {
     let group: &str = holder.try_get("id")?;
     let root_id = &flight.root;
@@ -252,7 +253,7 @@ pub(super) async fn close(
         &flight.task,
         &flight.lease,
         flight.kind,
-        "The one-time inventory creation authorization did not permit a file.",
+        reason,
         cost,
     )
     .await?;

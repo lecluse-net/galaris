@@ -144,10 +144,30 @@ pub(crate) async fn bind_plain_round(
     bind_standalone_round(tx, round, lease, model_id, model_code, 1, 0, 0).await
 }
 
+pub(crate) async fn bind_voice_failover_round(
+    tx: &mut Tx<'_>, round: &str, lease: &str, model_id: i32, model_code: &str, requests: u64,
+) -> Result<Option<String>, Error> {
+    if !matches!(requests, 1 | 2) { return Ok(None); }
+    bind_standalone_round(tx, round, lease, model_id, model_code, requests, 0, 0).await
+}
+
 pub(crate) async fn bind_read_round(
     tx: &mut Tx<'_>, round: &str, lease: &str, model_id: i32, model_code: &str, received: bool,
 ) -> Result<Option<String>, Error> {
     bind_standalone_round(tx, round, lease, model_id, model_code, 2, 1, u64::from(received)).await
+}
+
+pub(crate) async fn bind_serial_read_round(
+    tx: &mut Tx<'_>, round: &str, lease: &str, model_id: i32, model_code: &str, received: u64,
+) -> Result<Option<String>, Error> {
+    if received > 2 { return Ok(None); }
+    bind_standalone_round(tx, round, lease, model_id, model_code, 3, 2, received).await
+}
+
+pub(crate) async fn bind_task_proposal_round(
+    tx: &mut Tx<'_>, round: &str, lease: &str, model_id: i32, model_code: &str,
+) -> Result<Option<String>, Error> {
+    bind_standalone_round(tx, round, lease, model_id, model_code, 1, 1, 0).await
 }
 
 async fn bind_standalone_round(
@@ -168,10 +188,24 @@ async fn bind_standalone_round(
 }
 
 pub(crate) async fn debit_read_round(tx: &mut Tx<'_>, round: &str, lease: &str) -> Result<bool, Error> {
+    debit_standalone_round(tx, round, lease, 2, 1, None).await
+}
+
+pub(crate) async fn debit_serial_read_round(tx: &mut Tx<'_>, round: &str, lease: &str, received: u64) -> Result<bool, Error> {
+    debit_standalone_round(tx, round, lease, 3, 2, Some(received)).await
+}
+
+pub(crate) async fn debit_task_proposal_round(tx: &mut Tx<'_>, round: &str, lease: &str) -> Result<bool, Error> {
+    debit_standalone_round(tx, round, lease, 1, 1, None).await
+}
+
+async fn debit_standalone_round(tx: &mut Tx<'_>, round: &str, lease: &str, requests: u64, tools: u64,
+                               received: Option<u64>) -> Result<bool, Error> {
     let attempt = query(LOCK_ATTEMPT).bind(round).bind(lease).fetch_optional(&mut **tx).await?;
     let Some(attempt) = attempt else { return Ok(false); };
     let Some(binding) = attempt.try_get::<Option<Value>, _>("inference_admission")? else { return Ok(false); };
-    if limit(&binding, "tool_call_limit") != Some(1) || limit(&binding, "request_limit") != Some(2) {
+    if limit(&binding, "tool_call_limit") != Some(tools) || limit(&binding, "request_limit") != Some(requests)
+        || received.is_some_and(|received| used(&binding) != received) {
         return Ok(false);
     }
     let Some(next) = debit(binding, 0).ok().flatten() else { return Ok(false); };

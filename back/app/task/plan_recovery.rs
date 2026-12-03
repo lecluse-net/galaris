@@ -6,7 +6,10 @@ use galaris_database::{Error, Postgres, Row, Transaction, query, query_scalar};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{plan_finalization::ordinary_leaf, plan_storage::LOCK_ATTEMPT};
+use crate::{
+    plan_finalization::{CompletedLeaf, Placement, completed_leaves_match, ordinary_leaf, valid_completed_leaves},
+    plan_storage::LOCK_ATTEMPT,
+};
 
 #[derive(Deserialize)]
 struct BlockedLeaf {
@@ -54,15 +57,22 @@ fn historical_blocker(evidence: &Value) -> bool {
 
 impl SpliceBlockedRecovery {
     pub(super) fn validate(&self) -> bool {
+        // The existing IPC contract has no authority for a completed prefix.
+        self.validate_at(&[])
+    }
+
+    fn validate_at(&self, prefix: &[CompletedLeaf]) -> bool {
         let Some(plan) = self.original_plan.as_object() else { return false };
         let Some(steps) = plan.get("steps").and_then(Value::as_array) else { return false };
         let state = &self.original_data["blocked_recovery"];
         let mut ids = BTreeSet::new();
         let mut slots = BTreeSet::new();
-        self.parent != self.blocked.id && self.revision > 0 && self.blocked.revision > 0 && self.blocked.step == 0
+        self.parent != self.blocked.id && self.revision > 0 && self.blocked.revision > 0
+            && usize::try_from(self.blocked.step).ok() == Some(prefix.len())
+            && valid_completed_leaves(prefix, prefix.len(), &self.parent, Some(&self.blocked.id), Placement::Flat)
             && self.blocked.cost.is_finite() && self.blocked.cost >= 0.0 && historical_blocker(&self.blocked.evidence)
-            && (1..250).contains(&steps.len()) && steps.len() == self.suffix.len() + 1
-            && plan.get("cursor").and_then(Value::as_u64) == Some(0)
+            && (1..250).contains(&steps.len()) && steps.len() == prefix.len() + self.suffix.len() + 1
+            && plan.get("cursor").and_then(Value::as_u64) == Some(prefix.len() as u64)
             && plan.get("collection").is_none_or(Value::is_null)
             && plan.get("failure_task_id").is_none_or(Value::is_null)
             && steps.iter().all(ordinary_leaf) && ordinary_leaf(&self.inserted)
@@ -74,15 +84,16 @@ impl SpliceBlockedRecovery {
             && (self.base_cost + self.cost).is_finite()
             && self.suffix.iter().all(|leaf| {
                 leaf.id != self.parent && leaf.id != self.blocked.id && ids.insert(leaf.id.as_str())
-                    && leaf.step > 0 && (leaf.step as usize) < steps.len()
+                    && leaf.step > self.blocked.step && (leaf.step as usize) < steps.len()
                     && slots.insert(leaf.step) && leaf.revision > 0
             })
     }
 
     fn projected(&self) -> (String, String) {
         let mut plan = self.original_plan.clone();
-        plan["steps"].as_array_mut().expect("validated recovery plan").insert(1, self.inserted.clone());
-        plan["cursor"] = json!(1);
+        let next = self.blocked.step as usize + 1;
+        plan["steps"].as_array_mut().expect("validated recovery plan").insert(next, self.inserted.clone());
+        plan["cursor"] = json!(next);
         let mut data = self.original_data.clone();
         data["blocked_recovery"]["status"] = json!("replan");
         data["blocked_recovery"]["rationale"] = json!(self.rationale);
@@ -126,7 +137,7 @@ const UPDATE_PARENT: &str = "
 
 const UPDATE_CHILDREN: &str = "
     UPDATE public.tasks t
-    SET data = CASE WHEN s.step = 0 THEN jsonb_set(t.data, '{plan_blocked_recovered}', 'true'::jsonb)
+    SET data = CASE WHEN s.step = $4::integer THEN jsonb_set(t.data, '{plan_blocked_recovered}', 'true'::jsonb)
                     ELSE jsonb_set(t.data, '{plan_step}', to_jsonb(s.step + 1)) END,
         revision = t.revision + 1, updated_at = clock_timestamp(), updated_by = coalesce($3, t.updated_by)
     FROM jsonb_to_recordset($2::text::jsonb) AS s (id uuid, step integer)
@@ -135,6 +146,25 @@ const UPDATE_CHILDREN: &str = "
 pub(super) async fn apply(
     tx: &mut Transaction<'_, Postgres>,
     request: SpliceBlockedRecovery,
+) -> Result<Value, Error> {
+    apply_with_prefix(tx, request, &[]).await
+}
+
+pub(super) async fn apply_standalone(
+    tx: &mut Transaction<'_, Postgres>, request: Value, prefix: Vec<Value>,
+) -> Result<Value, Error> {
+    let request: SpliceBlockedRecovery = serde_json::from_value(request)
+        .map_err(|_| Error::Protocol("invalid standalone PLAN recovery splice".into()))?;
+    let prefix: Vec<CompletedLeaf> = serde_json::from_value(Value::Array(prefix))
+        .map_err(|_| Error::Protocol("invalid standalone PLAN recovery prefix".into()))?;
+    if !request.validate_at(&prefix) {
+        return Err(Error::Protocol("invalid standalone PLAN recovery placement".into()));
+    }
+    apply_with_prefix(tx, request, &prefix).await
+}
+
+async fn apply_with_prefix(
+    tx: &mut Transaction<'_, Postgres>, request: SpliceBlockedRecovery, prefix: &[CompletedLeaf],
 ) -> Result<Value, Error> {
     let stale = || json!({"state": "stale"});
     let (plan, data) = request.projected();
@@ -153,7 +183,10 @@ pub(super) async fn apply(
         let agent: Option<i32> = parent.try_get("agent_id")?;
         let children = query(LOCK_CHILDREN).bind(&request.parent).bind(request.blocked.evidence.to_string())
             .fetch_all(&mut **tx).await?;
-        if children.len() != request.suffix.len() + 1 {
+        if children.len() != prefix.len() + request.suffix.len() + 1
+            || (!prefix.is_empty() && !completed_leaves_match(tx, &request.parent, prefix,
+                agent, Some(request.blocked.step), Placement::Flat).await?)
+        {
             return Ok(stale());
         }
         let suffix: BTreeMap<_, _> = request.suffix.iter().map(|leaf| (leaf.id.as_str(), leaf)).collect();
@@ -168,12 +201,12 @@ pub(super) async fn apply(
                 return Ok(stale());
             }
             if id == request.blocked.id {
-                if phase != "SUCCESS" || step != Some(0) || observed_revision != request.blocked.revision
+                if phase != "SUCCESS" || step != Some(i64::from(request.blocked.step)) || observed_revision != request.blocked.revision
                     || row.try_get::<f64, _>("cost")? != request.blocked.cost || !row.try_get::<bool, _>("evidence_matches")?
                 {
                     return Ok(stale());
                 }
-            } else {
+            } else if step.is_none_or(|step| step >= i64::from(request.blocked.step)) {
                 let Some(leaf) = suffix.get(id.as_str()) else { return Ok(stale()) };
                 if !matches!(phase.as_str(), "PLAN" | "DISPATCH") || step != Some(i64::from(leaf.step))
                     || observed_revision != leaf.revision || !row.try_get::<bool, _>("paused")?
@@ -201,10 +234,11 @@ pub(super) async fn apply(
     {
         return Ok(stale());
     }
-    let edits = std::iter::once(json!({"id": request.blocked.id, "step": 0})).chain(
+    let edits = std::iter::once(json!({"id": request.blocked.id, "step": request.blocked.step})).chain(
         request.suffix.iter().map(|leaf| json!({"id": leaf.id, "step": leaf.step})),
     ).collect::<Vec<_>>();
     if query(UPDATE_CHILDREN).bind(&request.parent).bind(json!(edits).to_string()).bind(actor)
+        .bind(request.blocked.step)
         .execute(&mut **tx).await?.rows_affected() != edits.len() as u64
     {
         return Err(Error::Protocol("PLAN recovery lost a locked child".into()));

@@ -1,6 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { test, expect } from '@playwright/test'
+import { nativePwaFixture } from '../native-chat/pwa-fixture.mjs'
 
 test.use({ serviceWorkers: 'allow' })
 
@@ -20,6 +21,23 @@ function trackPrecache(browserContext, paths) {
     browserContext.off('requestfinished', finished)
     const rows = await Promise.all(pending)
     return { requests: rows.length, bytes: rows.reduce((total, row) => total + row.bytes, 0), paths: rows.map(row => row.path).sort() }
+  }
+}
+
+async function pwaFixture(page, request) {
+  if (process.env.NATIVE_CHAT_PROFILE === 'pwa') return nativePwaFixture(page, request)
+  const fixture = await (await request.post('/api/__test/seed')).json()
+  return {
+    email: fixture.email,
+    password: fixture.password,
+    room: fixture.rooms[0],
+    answer: 'Réponse progressive terminée.',
+    async submit(composer) {
+      await composer.fill('Conversation conservée pendant la mise à jour PWA')
+      await composer.press('Enter')
+      await expect(page.locator('.message-timeline')).toContainText('Réponse progressive', { timeout: 40_000 })
+      await request.post(`/api/__test/release/${fixture.rooms[0]}`)
+    },
   }
 }
 
@@ -51,12 +69,13 @@ test('a deployed update automatically replaces the cached shell while preserving
     await writeFile(`${directory}/${changedAsset}`, asset)
     await writeFile(`${directory}/sw.js`, worker)
   }
+  let fixture
   try {
     // Capture the app's periodic update timer before any page code runs.
     // Installing after navigation leaves existing native timers outside the clock.
     await page.clock.install()
     await deploy('A')
-    const fixture = await (await request.post('/api/__test/seed')).json()
+    fixture = await pwaFixture(page, request)
     const initialRefresh = page.waitForResponse(r => r.url().endsWith('/api/auth/refresh'))
     await page.goto('/user/login')
     await initialRefresh
@@ -66,19 +85,17 @@ test('a deployed update automatically replaces the cached shell while preserving
     await page.locator('input[type=password]').fill(fixture.password)
     await page.locator('button[type=submit]').click()
     await expect(page.locator('input[type=password]')).toHaveCount(0)
-    await page.goto(`/chat?room=${fixture.rooms[0]}`)
+    await page.goto(`/chat?room=${fixture.room}`)
     await expect(page.locator('meta[name="e2e-build"]')).toHaveAttribute('content', 'A')
     const composer = page.locator('.composer-fields textarea')
     await expect(composer).toBeVisible()
-    await composer.fill('Conversation conservée pendant la mise à jour PWA')
-    await composer.press('Enter')
-    await expect(page.locator('.message-timeline')).toContainText('Réponse progressive', { timeout: 40_000 })
-    await request.post(`/api/__test/release/${fixture.rooms[0]}`)
-    const reply = page.locator('.message-row').filter({ hasText: 'Réponse progressive terminée.' })
+    const durableId = await fixture.submit(composer)
+    const reply = page.locator('.message-row').filter({ hasText: fixture.answer })
     await expect(reply).toHaveAttribute('data-message-id', /.+/)
     const messageId = await reply.getAttribute('data-message-id')
+    if (durableId) expect(messageId).toBe(durableId)
     const otherTab = await page.context().newPage()
-    await otherTab.goto(`/chat?room=${fixture.rooms[0]}`)
+    await otherTab.goto(`/chat?room=${fixture.room}`)
     await expect(otherTab.locator('meta[name="e2e-build"]')).toHaveAttribute('content', 'A')
     await expect(otherTab.locator('.composer-fields textarea')).toBeVisible()
     await page.bringToFront()
@@ -146,7 +163,7 @@ test('a deployed update automatically replaces the cached shell while preserving
     await page.context().setOffline(false)
     await otherTab.close()
     const reopened = await page.context().newPage()
-    await reopened.goto(`/chat?room=${fixture.rooms[0]}`)
+    await reopened.goto(`/chat?room=${fixture.room}`)
     await expect(reopened.locator('meta[name="e2e-build"]')).toHaveAttribute('content', 'B')
     await expect(reopened.locator('.composer-fields textarea')).toBeVisible()
     await reopened.close()
@@ -183,6 +200,7 @@ test('a deployed update automatically replaces the cached shell while preserving
       console.log('PWA precache update', JSON.stringify(comparison))
       await testInfo.attach('pwa-precache-transfer', { body: JSON.stringify(comparison, null, 2), contentType: 'application/json' })
     }
+    await fixture.verify?.()
   } catch (error) {
     const states = await Promise.all(page.context().pages().map(tab => tab.evaluate(async () => {
       const registration = await navigator.serviceWorker.getRegistration()
@@ -210,6 +228,7 @@ test('a deployed update automatically replaces the cached shell while preserving
     })
     throw error
   } finally {
+    await fixture?.close?.()
     await writeFile(`${directory}/index.html`, originalHtml)
     await writeFile(`${directory}/${changedAsset}`, originalAsset)
     await writeFile(`${directory}/sw.js`, originalWorker)

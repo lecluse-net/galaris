@@ -182,6 +182,10 @@ backend, frontend, Browser, SSH and Code executors, to `artifacts/releases/<comm
 Uncommitted changes are excluded. Base images use digests;
 system packages are resolved at build time. Promote the same images without rebuilding; a bitwise
 reproducible rebuild is not promised.
+The bundle retains the full Git hash for the revision and image tags. The plugin host version
+uses the exact numeric `MAJOR.MINOR.PATCH` tag, or the highest reachable release tag if there
+is no exact one. With no usable tag it uses `0.0.0`. This does not publish a new version or
+relax any plugin compatibility bounds.
 
 Run `make tests-release RELEASE_DIR=<directory>` to exercise the exact application images
 without application source mounts, test the executors, and scan every image. The resulting

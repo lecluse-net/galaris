@@ -3,7 +3,7 @@
 import json
 from collections.abc import Collection
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from sqlalchemy import select
@@ -18,7 +18,10 @@ from .contracts import InferenceRead, InferenceRunEvent
 from .embedded_runtime import EmbeddedTaskInference
 from .inference_transcript import InferenceTranscript, decode_transcript
 from .inference_transport import NativeInferenceCommand
-from .models import LLMInference
+from .models import LLMCall, LLMInference
+
+if TYPE_CHECKING:
+    from .facade import LegacyTaskTextHistory
 
 type WirePage = tuple[str, list[tuple[int, dict[str, Any]]], AIResult | None]
 type ProviderReplayState = Literal["unsubmitted", "completed", "unavailable"]
@@ -49,6 +52,7 @@ class LegacyTaskReadCompletion(BaseModel):
     first_provider_response_id: str
     first_usage: AgentUsage
     first_cost: float
+    first_thinking_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class LegacyDocumentTaskReadCompletion(LegacyTaskReadCompletion):
@@ -66,7 +70,8 @@ class LegacyTaskCompletion(BaseModel):
     provider_response_id: str
     result: AIResult
     attachment: LegacyTaskCompletionAttachment | tuple[LegacyTaskCompletionAttachment, ...] | None = None
-    task_read: LegacyTaskReadCompletion | LegacyDocumentTaskReadCompletion | None = None
+    task_read: (LegacyTaskReadCompletion | LegacyDocumentTaskReadCompletion
+                | tuple[LegacyTaskReadCompletion, LegacyTaskReadCompletion] | None) = None
 
 
 async def _decode(process: NativeProcess) -> _Page:
@@ -126,17 +131,35 @@ async def transcript(inference_id: UUID, attempt_id: UUID) -> InferenceTranscrip
     return decode_transcript(value)
 
 
+async def has_detached_mistral_task_call(origin: EmbeddedTaskInference) -> bool:
+    """Classify old call provenance, without claiming that the wire is recoverable."""
+    async with get_db_session() as db:
+        call = await db.scalar(select(LLMCall.id).where(
+            LLMCall.task_id == origin.task_id, LLMCall.agent_run_id == origin.run_id,
+            LLMCall.agent_id == origin.agent_id, LLMCall.llm_id == origin.model_id,
+            LLMCall.purpose == origin.purpose, LLMCall.provider_code == "mistral",
+            LLMCall.effective_model == "mistral-small-2503", LLMCall.is_subscription.is_(False),
+        ).limit(1).execution_options(include_historized=True))
+    return call is not None
+
+
 async def legacy_task_completion(
     origin: EmbeddedTaskInference, *, document_png: bool = False, document_png_group: bool = False, task_read: bool = False,
-    document_task_read: bool = False, document_page_task_read: bool = False,
+    document_task_read: bool = False, document_page_task_read: bool = False, detached_text: bool = False,
+    task_text_history: "LegacyTaskTextHistory | None" = None,
+    sequential_task_reads: bool = False,
 ) -> LegacyTaskCompletion | None:
     """Observe the original exchange under the current Task lease, with no submission."""
     allow_jpeg = (
         document_png_group and _command.supported(RuntimeFeature.LEGACY_MIXED_DOCUMENT_IMAGE_TASK_COMPLETION)
     )
-    if (document_task_read and not task_read) or (document_page_task_read and not document_task_read):
+    if ((document_task_read and not task_read) or (document_page_task_read and not document_task_read)
+            or (detached_text and (task_read or document_png or document_png_group))
+            or (task_text_history is not None and not detached_text)):
         return None
     allow_chat_task_read = task_read and not document_task_read and _command.supported(RuntimeFeature.LEGACY_CHAT_TASK_READ_COMPLETION)
+    if sequential_task_reads and not allow_chat_task_read:
+        return None
     if document_page_task_read:
         feature = RuntimeFeature.LEGACY_DOCUMENT_TASK_READ_PAGE_COMPLETION
     elif document_task_read:
@@ -166,6 +189,9 @@ async def legacy_task_completion(
             **({"allow_chat_task_read": True} if allow_chat_task_read else {}),
             **({"document_task_read": True} if document_task_read else {}),
             **({"document_page_task_read": True} if document_page_task_read else {}),
+            **({"detached_text": True} if detached_text else {}),
+            **({"task_text_history": task_text_history} if task_text_history is not None else {}),
+            **({"sequential_task_reads": True} if sequential_task_reads else {}),
         }, _projection, feature=feature)
     except LookupError:
         return None

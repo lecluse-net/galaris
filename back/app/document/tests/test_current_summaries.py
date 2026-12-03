@@ -78,7 +78,7 @@ async def test_compiled_current_summaries_use_source_content_and_preserve_manual
     assert isinstance(reconciler, DbAdminNativeReconciler) and reconciler.required
     assert reconciler.depends_on == ("core.params.declarations", "core.storage.disk_identity")
     await _policy(db, 1000, 100)
-    source = "<p>" + "é" * 1001 + "</p>"
+    source = "<p>" + "é" * 1001 + "\ufffe</p>"
     pending = _document(owner, source, summary_pending=False,
                         created_at=datetime.now(timezone.utc) - timedelta(minutes=10))
     minimum = _document(owner, "<p>" + "é" * 1000 + "</p>", summary_pending=True)
@@ -89,10 +89,14 @@ async def test_compiled_current_summaries_use_source_content_and_preserve_manual
     smaller = _document(owner, f"<p>{'é' * 1101}{'京' * 99}</p>", summary_pending=True, **existing)
     changed = _document(owner, f"<p>{'é' * 1100}{'京' * 100}</p>", summary_pending=False, **existing)
     descendant, first, last = "Descendant " * 20, "First " * 30, "Last " * 32
+    card = ("&lt;blockquote class=&quot;galaris-link-card&quot;&gt;"
+            "&lt;p&gt;Card metadata&lt;/p&gt;&lt;/blockquote&gt;")
+    branch_body = (f'<p>visible <em><a href="https://example.test/branch" data-resource-mode="link" '
+                   f'data-resource-card="{card}" data-resource-size="640x360">editorial</a></em></p>')
     map_snapshot = {"version": 1, "nodes": [
         {"id": "descendant", "parent": "first", "title": descendant},
         {"id": "b", "parent": None, "title": "Root", "value": "a", "note": "n" * 1300,
-         "body_html": "<p>visible <em>editorial</em></p>", "link": "https://example.test/hidden"},
+         "body_html": branch_body, "link": "https://example.test/hidden"},
         {"id": "first", "parent": "b", "title": first},
         {"id": "last", "parent": "b", "title": last},
     ], "connectors": [{"source": "first", "target": "last", "label": "cross-link"}]}

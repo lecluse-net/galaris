@@ -1,0 +1,4 @@
+services:
+  backend:
+    # Use the packaged application Socket.IO transport for the subscription race.
+    command: [--bootstrap-compiled, --socket-avatar]

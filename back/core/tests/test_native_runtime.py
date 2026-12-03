@@ -124,6 +124,10 @@ _RUNTIME_V118 = Path("/opt/galaris/runtime-v118/galaris-runtime")
 _RUNTIME_V119 = Path("/opt/galaris/runtime-v119/galaris-runtime")
 _RUNTIME_V120 = Path("/opt/galaris/runtime-v120/galaris-runtime")
 _RUNTIME_V121 = Path("/opt/galaris/runtime-v121/galaris-runtime")
+_RUNTIME_V122 = Path("/opt/galaris/runtime-v122/galaris-runtime")
+_RUNTIME_V123 = Path("/opt/galaris/runtime-v123/galaris-runtime")
+_RUNTIME_V124 = Path("/opt/galaris/runtime-v124/galaris-runtime")
+_RUNTIME_V125 = Path("/opt/galaris/runtime-v125/galaris-runtime")
 _RUNTIME_V19 = Path("/opt/galaris/runtime-v19/galaris-runtime")
 _RUNTIME_V18 = Path("/opt/galaris/runtime-v18/galaris-runtime")
 _RUNTIME_V16 = Path("/opt/galaris/runtime-v16/galaris-runtime")
@@ -493,6 +497,18 @@ _RUNTIME_V14 = Path("/opt/galaris/runtime-v14/galaris-runtime")
     ({_RUNTIME_V121}, RuntimeFeature.LEGACY_DOCUMENT_TASK_READ_COMPLETION, _RUNTIME_V121),
     ({_RUNTIME_V121}, RuntimeFeature.LEGACY_DOCUMENT_TASK_READ_PAGE_COMPLETION, None),
     ({NATIVE_RUNTIME_BINARY, _RUNTIME_V121}, RuntimeFeature.LEGACY_DOCUMENT_TASK_READ_PAGE_COMPLETION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V122}, RuntimeFeature.LEGACY_DOCUMENT_TASK_READ_PAGE_COMPLETION, _RUNTIME_V122),
+    ({_RUNTIME_V122}, RuntimeFeature.LEGACY_GALARIS_SKILL_CHAT_TASK, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V122}, RuntimeFeature.LEGACY_GALARIS_SKILL_CHAT_TASK, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V123}, RuntimeFeature.LEGACY_GALARIS_SKILL_CHAT_TASK, _RUNTIME_V123),
+    ({_RUNTIME_V123}, RuntimeFeature.LEGACY_GALARIS_SKILL_CHAT_READS, None),
+    ({_RUNTIME_V123, NATIVE_RUNTIME_BINARY}, RuntimeFeature.LEGACY_GALARIS_SKILL_CHAT_READS, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V124}, RuntimeFeature.LEGACY_GALARIS_SKILL_CHAT_READS, _RUNTIME_V124),
+    ({_RUNTIME_V124}, RuntimeFeature.REPLY_SECONDARY_PROTOCOL_FALLBACK, None),
+    ({_RUNTIME_V124, NATIVE_RUNTIME_BINARY}, RuntimeFeature.REPLY_SECONDARY_PROTOCOL_FALLBACK, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V125}, RuntimeFeature.REPLY_SECONDARY_PROTOCOL_FALLBACK, _RUNTIME_V125),
+    ({_RUNTIME_V125}, RuntimeFeature.REPLY_RESPONSES_TO_CHAT_FALLBACK, None),
+    ({_RUNTIME_V125, NATIVE_RUNTIME_BINARY}, RuntimeFeature.REPLY_RESPONSES_TO_CHAT_FALLBACK, NATIVE_RUNTIME_BINARY),
 ])
 def test_selects_an_installed_runtime_with_the_requested_feature(
     monkeypatch: pytest.MonkeyPatch,

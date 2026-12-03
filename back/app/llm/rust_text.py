@@ -15,6 +15,7 @@ from .accounting_scope import llm_call_accounting
 from .call_capture import TextCallCapture, inference_owner
 from .contracts import ProtocolInferenceRequest, StructuredInferenceResult, TextInferenceRequest
 from .openai_profile import openai_wire_profile
+from .portable_responses import portable_responses_policy
 from .profile_route import (
     ProfileFallbackRoute, fallback_route_scope, profile_fallback_reason, provider_failure_allows_fallback,
 )
@@ -38,11 +39,12 @@ def text_wire_available(parameters: dict[str, JsonValue]) -> bool:
     return not (set(parameters) - _PARAMETERS) and runtime_binary(RuntimeFeature.TEXT_WIRE) is not None
 
 
-def openai_text_truncation(request: TextInferenceRequest, model: LLM) -> Literal["auto", "disabled"] | None:
-    """Keep the Responses option on the standalone API-key text route only."""
+def responses_text_truncation(request: TextInferenceRequest, model: LLM) -> Literal["auto", "disabled"] | None:
+    """Keep the Responses option on qualified direct API-key text routes."""
     setting = request.parameters.get("openai_truncation")
+    catalog = model.provider.catalog_code
     if (setting not in ("auto", "disabled") or request.llm_id != model.id
-            or model.provider.catalog_code != "openai-api"
+            or catalog not in {"openai-api", "huggingface"}
             or set(request.parameters) - {"openai_truncation", "temperature", "max_tokens", "top_p"}
             or not request.profile_fallback_resolved or request.profile_fallback is not None
             or request.profile_fallback_llm_id is not None
@@ -51,10 +53,14 @@ def openai_text_truncation(request: TextInferenceRequest, model: LLM) -> Literal
             or not rust_protocol_transport_available(model, protocol="responses")):
         return None
     policy = responses_policy_for_model(model)
-    if (policy is None or policy.store is not False or policy.chat_fallback_statuses
+    if (policy is None or policy.chat_fallback_statuses
             or "truncation" not in request_parameter_policy_for(
                 provider_connection(model.provider, None), model.llm_name,
             ).responses):
+        return None
+    if catalog == "openai-api" and policy.store is not False:
+        return None
+    if catalog == "huggingface" and (policy.store is not None or portable_responses_policy(model) is None):
         return None
     return "auto" if setting == "auto" else "disabled"
 
@@ -100,9 +106,9 @@ async def _wire_call(
         if await process.wait() != 0:
             raise RuntimeError("The Rust text request builder did not exit cleanly.")
     if request.rust_text_truncation:
-        truncation = openai_text_truncation(request, llm)
+        truncation = responses_text_truncation(request, llm)
         if protocol != "responses" or responses is None or truncation is None:
-            raise RuntimeError("The admitted OpenAI Responses text option is unavailable.")
+            raise RuntimeError("The admitted Responses text option is unavailable.")
         body["truncation"] = truncation
         if profile.supports_encrypted_reasoning:
             body["include"] = ["reasoning.encrypted_content"]

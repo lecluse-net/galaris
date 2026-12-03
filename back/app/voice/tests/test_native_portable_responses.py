@@ -1,7 +1,9 @@
 """Exercise portable Responses Voice and its durable boundary without a provider SDK."""
 
 import asyncio
+import builtins
 import json
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -11,16 +13,16 @@ from sqlalchemy import select
 from app.chat.tests.test_native_facade import _scope
 from app.connection import Connection
 from app.connection.facade import set_connection_function_state
-from app.conversation import ConversationRound, ConversationRoundAttempt, controller, scheduler
+from app.conversation import ConversationRound, ConversationRoundAttempt, ConversationRoundMessage, controller, scheduler
 from app.conversation.service import claim_next_round
 from app.harness import conversation as harness, rust_tool_turn
 from app.harness.contracts import RUST_HARNESS_CODE
 from app.llm import LLMCallPurpose, LlmProfile
 from app.llm.models import LLMCall, LLMInference
 from app.llm.provider_models import LLM, LLMProvider
-from app.memory import acquisition_service
+from app.memory import MessengerContactObservation, acquisition_service, observe_messenger_contact
 from app.memory.models import MemoryItem
-from app.messenger import create_internal_room
+from app.messenger import Message, create_internal_room
 from app.services import ServiceModel, sync_integrated_service_connections
 from app.services.authorization_models import ActionAuthorization
 from app.services.facade import answer_action, wake_authorization_context
@@ -32,6 +34,7 @@ from app.voice.tests.test_native_pipeline import _speech_mp3
 from app.voice.turn_detection import SpeechUtterance
 from core.database import get_db_session
 from core.params import runtime_settings
+from core.settings import settings
 from core.util import get_encryption_service
 from tests import conftest as inference_fixtures
 from tests.authorization_fixtures import grant_privileges
@@ -41,18 +44,33 @@ responses_sse = inference_fixtures.responses_sse
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider_code", ["fireworks", "groq"])
-@pytest.mark.parametrize("scenario", [
-    "live", "recover", "revoked", "unacknowledged", "wrong-profile", "unsupported-secondary",
-    "backup-live", "backup-inactive", "backup-recover", "backup-unacknowledged", "backup-503", "backup-after-approval",
+@pytest.mark.parametrize(("scenario", "provider_code"), [
+    pytest.param(scenario, provider, id=f"{scenario}-{provider}")
+    for scenario in (
+        "live", "recover", "revoked", "unacknowledged", "wrong-profile", "unsupported-secondary",
+        "backup-live", "backup-inactive", "backup-recover", "backup-unacknowledged", "backup-503", "backup-after-approval",
+    )
+    for provider in ("fireworks", "groq")
+] + [
+    pytest.param(scenario, "mammouth", id=f"{scenario}-mammouth")
+    for scenario in ("multi-turn", "multi-turn-high", "recover", "revoked", "unacknowledged", "preset", "backup-unqualified")
+] + [
+    pytest.param(scenario, "huggingface", id=f"{scenario}-huggingface")
+    for scenario in ("multi-turn", "recover", "revoked", "unacknowledged", "503", "wrong-profile", "preset",
+                     "subscription", "unsupported-secondary", "backup-unqualified")
 ])
 async def test_portable_voice_commits_only_acknowledged_responses(
     inference_db, monkeypatch, unused_tcp_port, responses_sse, scenario, provider_code,
 ):
+    if provider_code == "huggingface":
+        monkeypatch.setattr(settings, "APP_ENV", "prod")
+    high_reasoning = scenario == "multi-turn-high"
+    if high_reasoning:
+        scenario = "multi-turn"
     has_backup = scenario.startswith("backup-")
     scenario = scenario.removeprefix("backup-") if has_backup else scenario
     switched = has_backup and scenario in {"inactive", "recover"}
-    finished_live = scenario in {"live", "inactive"}
+    finished_live = scenario in {"live", "inactive", "multi-turn"}
     needs_approval = scenario in {"recover", "revoked", "after-approval"}
     effect_committed = scenario in {"recover", "after-approval"}
     if scenario == "inactive":
@@ -84,8 +102,17 @@ async def test_portable_voice_commits_only_acknowledged_responses(
     if scenario == "wrong-profile":
         primary.provider_type = "ollama"
     suffix = uuid4().hex
-    model_name = "accounts/fireworks/models/synthetic" if provider_code == "fireworks" else "openai/gpt-oss-20b"
+    model_name = {"fireworks": "accounts/fireworks/models/synthetic", "groq": "openai/gpt-oss-20b",
+                  "huggingface": "openai/gpt-oss-120b",
+                  "mammouth": "gpt-6-astra" if high_reasoning else "gpt-4.1-mini"}[provider_code]
     model = LLM(code=f"voice-{provider_code}-{suffix}", label="Synthetic portable Voice", llm_name=model_name, provider=primary)
+    if provider_code == "huggingface":
+        model.cost_per_input_token, model.cost_per_output_token = 2.0, 3.0
+    if scenario == "subscription":
+        model.is_subscription = True
+    if scenario == "preset":
+        model.llm_name = "mammouth-recommended" if provider_code == "mammouth" else "synthetic-recommended"
+        model.resource_type = "preset"
     stt = LLM(code=f"voice-stt-{suffix}", label="Synthetic STT", llm_name="synthetic-stt", provider=media,
               primary_capability="transcription", service_capabilities=["transcription"])
     tts = LLM(code=f"voice-tts-{suffix}", label="Synthetic TTS", llm_name="synthetic-tts", provider=media,
@@ -93,6 +120,10 @@ async def test_portable_voice_commits_only_acknowledged_responses(
     db.add_all([model, stt, tts])
     await db.flush()
     profile = LlmProfile(label="Synthetic portable Voice profile", text_low_llm_id=model.id, transcription_llm_id=stt.id)
+    if provider_code == "mammouth":
+        profile.text_low_reasoning_effort = "high" if high_reasoning else "none"
+    elif provider_code == "huggingface":
+        profile.text_low_reasoning_effort = "none"
     db.add(profile)
     await db.flush()
     agent.agent_driver, agent.profile_id, agent.voice = "internal", profile.id, f"tts:{tts.id}"
@@ -114,12 +145,22 @@ async def test_portable_voice_commits_only_acknowledged_responses(
     await db.commit()
     room = await create_internal_room(actor_user_id=owner_id, agent_id=agent_id)
     assert room is not None
+    caller_external_id = f"user:{owner_id}"
+    contact_id = None
+    if scenario == "multi-turn":
+        # A normal call with one identified participant projects this contact
+        # before running the engine. Unresolved callers get no room history.
+        contact_id = await observe_messenger_contact(MessengerContactObservation(
+            owner_agent_id=agent_id, messaging_id="internal", user_id=caller_external_id,
+            galaris_user_id=owner_id, display_name="Synthetic caller",
+        ))
     session = await conversation_service.start_session(
         agent_id=agent_id, connection_id=room.connection_id, transport_kind="internal",
         room_id=room.external_id, language="en", conversation_room_id=room.id,
+        contact_memory_item_id=contact_id, participant_external_ids=(caller_external_id,) if contact_id else (),
     )
     session_id = session.id
-    if scenario in {"wrong-profile", "unsupported-secondary"}:
+    if scenario in {"wrong-profile", "unsupported-secondary", "unqualified", "preset", "subscription"}:
         historical = await conversation_service.start_turn(session_id=session_id, transcript="Synthetic request", run_id=uuid4())
         assert historical.driver_code == "internal" and historical.lease_token is None
         assert await db.scalar(select(LLMCall.id).where(LLMCall.conversation_round_id == historical.id)) is None
@@ -130,12 +171,36 @@ async def test_portable_voice_commits_only_acknowledged_responses(
     voice = AgentVoiceEngine(
         transport=_Transport(), handle=object(), agent_id=agent_id, session_id=session_id,
         room_id=room.external_id, connection_id=room.connection_id, conversation_room_id=room.id,
-        requester_user_id=owner_id, language="en",
+        requester_user_id=owner_id, language="en", contact_memory_item_id=contact_id,
+        caller_external_id=caller_external_id if contact_id else "voice-caller",
     )
+    clock = datetime.now(timezone.utc).replace(microsecond=0)
+    if scenario == "multi-turn":
+        # Two exchanges can share a wall-clock second. Preserve a deterministic
+        # trusted local event order while exercising normal journal persistence.
+        original_input = conversation_service.record_turn_input
+        original_outputs = conversation_service.record_turn_outputs
+        input_count = output_count = 0
+
+        async def record_input(round_id, text, *, occurred_at=None):
+            nonlocal input_count
+            input_count += 1
+            return await original_input(round_id, text, occurred_at=clock + timedelta(milliseconds=20 * input_count - 10))
+
+        async def record_outputs(round_id, messages, *, response_sequence=1, occurred_at=None):
+            nonlocal output_count
+            output_count += 1
+            return await original_outputs(round_id, messages, response_sequence=response_sequence,
+                                          occurred_at=clock + timedelta(milliseconds=20 * output_count))
+
+        monkeypatch.setattr(conversation_service, "record_turn_input", record_input)
+        monkeypatch.setattr(conversation_service, "record_turn_outputs", record_outputs)
     audio = b"\x00\x18\x00\xe8" * (FRAME_BYTES // 4) * 15
     speech = _speech_mp3(audio)
     transcript, answer = "Check my synthetic format preference.", "The synthetic format is ready."
+    followup, followup_answer = "Does it apply tomorrow as well?", "Yes, use the same synthetic format tomorrow."
     requests, transcriptions, spoken, acquisitions = [], [], [], []
+    sdk_imports = []
     original_acquire = acquisition_service.acquire_memory
 
     async def observe_acquisition(data, *args, **kwargs):
@@ -153,7 +218,7 @@ async def test_portable_voice_commits_only_acknowledged_responses(
             fields[part.name] = bytes(await part.read())
         assert fields["model"] == b"synthetic-stt" and fields["file"].endswith(audio)
         transcriptions.append(fields)
-        return web.json_response({"text": transcript})
+        return web.json_response({"text": followup if len(transcriptions) == 2 and scenario == "multi-turn" else transcript})
 
     async def synthesize(request):
         assert request.headers["Authorization"] == "Bearer synthetic-deepseek"
@@ -172,10 +237,10 @@ async def test_portable_voice_commits_only_acknowledged_responses(
         body = await request.json()
         requests.append(body)
         assert body["model"] == upstream_model and body["stream"] is True
-        if is_backup or provider_code == "fireworks":
+        if is_backup or provider_code in {"fireworks", "mammouth"}:
             assert body["store"] is False
         else:
-            assert "store" not in body  # Groq omits this field by contract.
+            assert "store" not in body  # Groq and Hugging Face omit this field.
         assert "previous_response_id" not in body
         if not is_backup:
             assert "include" not in body
@@ -183,9 +248,33 @@ async def test_portable_voice_commits_only_acknowledged_responses(
             assert not body.get("tools")
         if scenario == "503":
             return web.json_response({"error": {"message": "Synthetic provider refusal"}}, status=503)
-        assert transcript in json.dumps(body["input"])
+        if provider_code == "mammouth":
+            assert body["reasoning"] == {"effort": "high" if high_reasoning else "none"}
+        is_followup = scenario == "multi-turn" and len(requests) == 2
+        expected_text = followup if is_followup else transcript
+        assert expected_text in json.dumps(body["input"])
+        if is_followup:
+            history = body["input"]
+            matching = []
+            for role, text in (("user", transcript), ("assistant", answer), ("user", followup)):
+                positions = [i for i, item in enumerate(history)
+                             if item.get("role") == role and text in json.dumps(item)]
+                assert len(positions) == 1, (role, text, history)
+                matching.extend(positions)
+            assert matching == sorted(set(matching))
+            assert all(json.dumps(history).count(text) == 1 for text in (transcript, answer, followup))
+            assert "synthetic-wire-response-1" not in json.dumps(body)
+            assert "provider-private-mammouth-reasoning" not in json.dumps(body)
+            assert "Synthetic private reasoning item." not in json.dumps(body)
+            assert "function_call_output" not in json.dumps(history)
         output = [{"type": "message", "id": "synthetic-answer", "role": "assistant", "status": "completed",
-                   "content": [{"type": "output_text", "text": answer, "annotations": []}]}]
+                   "content": [{"type": "output_text", "text": followup_answer if is_followup else answer,
+                                "annotations": []}]}]
+        if high_reasoning and not is_followup:
+            output.insert(0, {
+                "type": "reasoning", "id": "provider-private-mammouth-reasoning", "status": "completed",
+                "summary": [{"type": "summary_text", "text": "Synthetic private reasoning item."}],
+            })
         if not finished_live:
             if len(requests) == 1:
                 assert "memory_remember" in {tool["name"] for tool in body["tools"]}
@@ -242,15 +331,26 @@ async def test_portable_voice_commits_only_acknowledged_responses(
     await runner.setup()
     try:
         await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
+        if provider_code in {"mammouth", "huggingface"}:
+            original_import = builtins.__import__
+
+            def observe_import(name, *args, **kwargs):
+                if name == "pydantic_ai" or name.startswith("pydantic_ai."):
+                    sdk_imports.append(name)
+                return original_import(name, *args, **kwargs)
+
+            monkeypatch.setattr(builtins, "__import__", observe_import)
         async with asyncio.timeout(35):
-            await voice._respond(SpeechUtterance(pcm=audio, duration_s=0.3, voiced_s=0.3, reason="silence"),
-                                 generation=0, turn_index=1)
+            utterance = SpeechUtterance(pcm=audio, duration_s=0.3, voiced_s=0.3, reason="silence")
+            await voice._respond(utterance, generation=0, turn_index=1)
             async with get_db_session() as observe:
                 [saved] = list(await observe.scalars(select(ConversationRound).where(
                     ConversationRound.voice_session_id == session_id,
                 )))
                 round_id = saved.id
-                assert saved.driver_code == RUST_HARNESS_CODE and saved.lease_token is None, saved.last_error
+                assert saved.driver_code == RUST_HARNESS_CODE and saved.lease_token is None, (
+                    saved.status, saved.last_error, tuple(sdk_imports), len(requests), len(transcriptions), len(spoken),
+                )
                 context_key = f"voice:{session_id}:round:{round_id}"
                 authorizations = list(await observe.scalars(select(ActionAuthorization).where(
                     ActionAuthorization.context_key == context_key,
@@ -292,19 +392,57 @@ async def test_portable_voice_commits_only_acknowledged_responses(
                     assert recovered_lease != lease
                     lease = recovered_lease
                 await scheduler._execute(round_id, lease)
+            if scenario == "multi-turn":
+                await voice._respond(utterance, generation=0, turn_index=2)
+                async with get_db_session() as observe:
+                    [first, second] = list(await observe.scalars(select(ConversationRound).where(
+                        ConversationRound.voice_session_id == session_id,
+                    ).order_by(ConversationRound.sequence)))
+                    assert first.id == round_id and first.status == "COMPLETED"
+                    rows = list((await observe.execute(select(
+                        ConversationRoundMessage.role, Message.created_at, Message.journal_position,
+                    ).join(Message, Message.id == ConversationRoundMessage.message_id).where(
+                        ConversationRoundMessage.round_id.in_([first.id, second.id]),
+                    ).order_by(Message.journal_position))).all())
+                    assert [row.created_at for row in rows[:3]] == [
+                        clock + timedelta(milliseconds=offset) for offset in (10, 20, 30)
+                    ], (rows, [(item["role"], item["content"]) for item in requests[-1]["input"]])
+                    assert second.driver_code == RUST_HARNESS_CODE and second.status == "COMPLETED", second.last_error
+                    assert second.execution_result["result"] == followup_answer
+                    assert first.contact_memory_item_id == second.contact_memory_item_id == contact_id
+                    second_id = second.id
     finally:
         await runner.cleanup()
 
-    assert len(transcriptions) == 1 and len(requests) == (2 if scenario == "recover" else 1)
-    assert spoken == ([answer] if finished_live else [])
+    assert not sdk_imports
+    assert len(transcriptions) == (2 if scenario == "multi-turn" else 1)
+    assert len(requests) == (2 if scenario in {"recover", "multi-turn"} else 1)
+    assert spoken == ([answer, followup_answer] if scenario == "multi-turn" else [answer] if finished_live else [])
     assert len(acquisitions) == int(effect_committed)
     async with get_db_session() as observe:
         saved = await observe.get(ConversationRound, round_id)
         calls = list(await observe.scalars(select(LLMCall).where(LLMCall.conversation_round_id == round_id)))
         journals = list(await observe.scalars(select(LLMInference).where(LLMInference.request["conversation_round_id"].astext == str(round_id))))
-        assert len(calls) == len(journals) == len(requests)
+        assert len(calls) == len(journals) == (1 if scenario == "multi-turn" else len(requests))
+        if scenario == "multi-turn":
+            second_call = await observe.scalar(select(LLMCall).where(LLMCall.conversation_round_id == second_id))
+            assert second_call is not None
+            [second_journal] = list(await observe.scalars(select(LLMInference).where(
+                LLMInference.request["conversation_round_id"].astext == str(second_id),
+            )))
+            assert second_journal.status == "completed" and not second_journal.request["sdk_request"]
+            assert second_journal.request["protocol"] == "responses" and second_journal.request["rust_transport"]
         assert all(call.llm_id == (backup_id if switched else model_id)
                    and call.purpose == LLMCallPurpose.CONVERSATION_AUDIO for call in calls)
+        if provider_code == "huggingface":
+            accounted = [*calls, second_call] if scenario == "multi-turn" else calls
+            for call in accounted:
+                assert call.provider_code == provider_code
+                if scenario in {"503", "unacknowledged"}:
+                    assert (call.input_tokens, call.output_tokens, call.cost) == (0, 0, 0.0)
+                else:
+                    assert (call.input_tokens, call.output_tokens, call.total_tokens) == (9, 3, 12)
+                    assert (call.cost, call.inference_cost) == pytest.approx((27 / 1_000_000,) * 2)
         if switched:
             assert all(call.fallback_from_llm_id == model_id and call.fallback_profile_id == fallback_id
                        and call.fallback_reason == "primary_provider_inactive_before_submission" for call in calls)

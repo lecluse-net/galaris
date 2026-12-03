@@ -36,6 +36,8 @@ mod chat_resource_previews_http;
 mod chat_room_create_http;
 mod chat_voice_call_http;
 mod chat_write_http;
+#[cfg(test)]
+mod chat_document_owner_tests;
 mod connection_function_http;
 mod connection_management_http;
 mod conversation_round_http;
@@ -64,13 +66,21 @@ mod process_chat_choice_delivery;
 mod process_execution_http;
 mod responses_gateway_http;
 mod service_action_authorization_http;
+mod service_permission_catalog_http;
+mod messenger_permission_http;
 mod service_definition_update_http;
 mod service_detail_http;
 mod service_params_write_http;
 mod skill_read_http;
+mod skill_authorization_http;
 mod signed_chat_gateway_http;
 mod signed_provider_admin_http;
 mod standalone_chat_media;
+mod standalone_chat_documentation;
+#[path = "app/topic/standalone_conversation_classification.rs"]
+mod standalone_conversation_classification;
+mod standalone_topic_worker;
+mod standalone_managed_provision_worker;
 mod standalone_plan_worker;
 mod standalone_process_worker;
 mod standalone_task_worker;
@@ -389,7 +399,7 @@ fn standalone_routes(
     }
     let mcp = agent_mcp_http::router(reader.clone());
     let harness_status = harness_status_http::router(reader.clone());
-    let harness_selection = harness_selection_http::router(reader.clone());
+    let harness_selection = harness_selection_http::router(reader.clone(), writer.clone());
     let goals = goal_detail_http::router(reader.clone())
         .merge(goal_page_http::router(reader.clone()))
         .merge(goal_category_write_http::router(galaris_http::ApplicationReads::new(reader.clone()), writer.clone()));
@@ -399,7 +409,8 @@ fn standalone_routes(
             tx, settings, team, member,
         )),
     ));
-    let skills = skill_read_http::router(reader.clone(), writer.clone());
+    let skills = skill_read_http::router(reader.clone(), writer.clone())
+        .merge(skill_authorization_http::router(reader.clone(), writer.clone()));
     let llm_calls = llm_calls_http::router(reader.clone());
     let llm_openai_models = llm_openai_models_http::router(reader.clone());
     let llm_budgets = llm_budget_http::router(reader.clone());
@@ -425,6 +436,8 @@ fn standalone_routes(
     let llm_profiles = llm_profile_http::router(task_api.clone(), writer.clone());
     let personal_llm_preferences = personal_llm_preferences_http::router(task_api.clone(), writer.clone());
     let service_authorizations = service_action_authorization_http::router(task_api.clone(), writer.clone());
+    let messenger_permissions = messenger_permission_http::router(task_api.clone());
+    let service_permission_catalog = service_permission_catalog_http::router(task_api.clone());
     let service_management = service_detail_http::router(task_api.clone());
     let service_params_write = service_params_write_http::router(task_api.clone(), writer.clone());
     let service_definition_update = service_definition_update_http::router(
@@ -469,6 +482,27 @@ fn standalone_routes(
         Some(refresh_assistant),
         personal_llm_preferences_http::write_admin_section,
     );
+    let admin_creation = galaris_http::user_admin_creation_router(
+        galaris_http::ApplicationReads::new(reader.clone()), writer.clone(), settings.clone(),
+        |tx, settings, actor, user, teams, managed| Box::pin(async move {
+            use galaris_team::write::Rejection;
+            use galaris_user::admin_creation::TeamError;
+            galaris_team::write::initial_user_access(
+                tx, settings, actor, user, teams, managed,
+                |tx, settings, team, member| Box::pin(galaris_document::team_access::project_team_access(
+                    tx, settings, team, member,
+                )),
+            ).await.map_err(|error| match error {
+                Rejection::MissingTeam => TeamError::Missing,
+                Rejection::InvalidManager => TeamError::InvalidManager,
+                Rejection::Database(error) => TeamError::Database(error),
+                _ => TeamError::Database(galaris_database::Error::Protocol("initial Team access failed".into())),
+            })
+        }),
+        |connection, user_id| Box::pin(galaris_document::account_creation::project_new_active_user(connection, user_id)),
+        personal_llm_preferences_http::write_admin_section,
+        Some(refresh_assistant),
+    );
     let invite = galaris_http::invitation_router(
         writer.clone(),
         |connection, user_id| Box::pin(galaris_document::account_creation::project_activated_user(connection, user_id)),
@@ -486,6 +520,7 @@ fn standalone_routes(
         .merge(profile_write)
         .merge(role_write)
         .merge(admin_account)
+        .merge(admin_creation)
         .merge(dashboard)
         .merge(agents)
         .merge(mcp)
@@ -504,6 +539,8 @@ fn standalone_routes(
         .merge(signed_chat_gateway)
         .merge(signed_provider_admin)
         .merge(service_authorizations)
+        .merge(messenger_permissions)
+        .merge(service_permission_catalog)
         .merge(topic_catalogue)
         .merge(service_management)
         .merge(service_params_write)
@@ -548,11 +585,15 @@ async fn start_standalone_workers(
             "standalone Conversation scheduler",
             move |stop| async move {
                 let pool = settings.write_pool(
-                    "galaris-standalone-conversation", 2, std::time::Duration::from_secs(5),
+                    "galaris-standalone-conversation", 4, std::time::Duration::from_secs(5),
                 )?;
-                galaris_conversation::standalone_round::run_loop_with_attachments(
-                    pool, settings, stop, &standalone_chat_media::ManagedDocumentPng,
-                ).await
+                let documentation = standalone_chat_documentation::ShippedCatalogue::new(settings.clone());
+                tokio::try_join!(
+                    galaris_conversation::standalone_round::run_loop_with_resources(
+                        pool.clone(), settings.clone(), stop.clone(), &standalone_chat_media::ManagedDocumentPng, &documentation,
+                    ),
+                    standalone_topic_worker::run_loop(pool, settings, stop),
+                ).map(|_| ())
             },
         ) {
             Ok(worker) => Some(worker),
@@ -590,6 +631,12 @@ async fn start_standalone_workers(
     } else {
         None
     };
+    let (document_stop, document_stop_signal) = tokio::sync::oneshot::channel();
+    let mut document_revisions = tokio::spawn(galaris_document::standalone_revision_worker::run(
+        writer.clone(), document_stop_signal,
+    ));
+    let mut managed_harnesses =
+        standalone_managed_provision_worker::start(writer.clone(), process_settings.clone());
     let (process_stop, process_stop_signal) = tokio::sync::oneshot::channel();
     let shutdown_seconds = if schedule_tasks || schedule_conversations { 70 }
         else if process_runner.is_some() { 15 } else { 5 };
@@ -601,12 +648,27 @@ async fn start_standalone_workers(
         std::time::Duration::from_secs(shutdown_seconds),
         move |stop| async move {
             let mut process_stopped = false;
+            let mut document_stopped = false;
             let mut result = tokio::select! {
                 _ = stop => Ok(()),
                 result = &mut process => {
                     process_stopped = true;
                     result.map_err(|error| error.to_string())
                         .and(Err("native Process worker stopped unexpectedly".into()))
+                }
+                result = &mut document_revisions => {
+                    document_stopped = true;
+                    result.map_err(|error| error.to_string())
+                        .and(Err("native Document revision worker stopped unexpectedly".into()))
+                }
+                result = async {
+                    match managed_harnesses.as_mut() {
+                        Some(worker) => worker.wait().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    managed_harnesses = None;
+                    result.and(Err("native Harness directory worker stopped unexpectedly".into()))
                 }
                 result = async {
                     match plugin.as_mut() {
@@ -646,6 +708,10 @@ async fn start_standalone_workers(
                 }
             };
             let _ = process_stop.send(());
+            let _ = document_stop.send(());
+            if let Some(worker) = managed_harnesses.as_mut() {
+                worker.stop();
+            }
             if let Some(scheduler) = scheduler.as_ref() {
                 scheduler.stop();
             }
@@ -670,6 +736,12 @@ async fn start_standalone_workers(
             }
             if !process_stopped {
                 result = result.and(process.await.map_err(|error| error.to_string()));
+            }
+            if !document_stopped {
+                result = result.and(document_revisions.await.map_err(|error| error.to_string()));
+            }
+            if let Some(mut worker) = managed_harnesses {
+                result = result.and(worker.wait().await);
             }
             result
         },

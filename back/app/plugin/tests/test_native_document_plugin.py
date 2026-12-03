@@ -37,6 +37,17 @@ _LISTENING = b"Native HTTP listening on "
 _NUMERIC_BUILD = re.fullmatch(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}", settings.APP_VERSION)
 
 
+async def _signed_catalogue(client: httpx.AsyncClient, headers: dict[str, str]) -> list[dict]:
+    response = await client.get(_CATALOGUE, headers=headers)
+    assert response.status_code == 200, response.text
+    # The built-in editor is independent of every release and signer, and
+    # cannot prove that a digest is effective.
+    builtin, *plugins = response.json()
+    assert (builtin["code"], builtin["version"], builtin["provider"]) == ("text", 1, "galaris")
+    assert "plugin_editor" not in builtin
+    return plugins
+
+
 @asynccontextmanager
 async def _standalone(
     database: str, public_key: str, *, approved: bool = True, environment: Mapping[str, str] | None = None,
@@ -151,12 +162,7 @@ async def test_standalone_serves_only_effective_signed_wasm_formats(committed_da
         assert login.status_code == 200, login.text
         headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
-        async def catalogue() -> list[dict]:
-            response = await native.get(_CATALOGUE, headers=headers)
-            assert response.status_code == 200, response.text
-            return response.json()
-
-        [selected] = await catalogue()
+        [selected] = await _signed_catalogue(native, headers)
         assert (selected["code"], selected["provider"], selected["version"]) == (_FORMAT, _FORMAT, 1)
         assert selected["capabilities"]["editor"] == "native"
         assert selected["plugin_editor"]["module_url"] == first_url
@@ -168,7 +174,7 @@ async def test_standalone_serves_only_effective_signed_wasm_formats(committed_da
         assert (await native.get(second_url)).status_code == 404
 
         async with _standalone(settings.POSTGRES_DB, public_key, approved=False) as unqualified:
-            assert (await unqualified.get(_CATALOGUE, headers=headers)).json() == []
+            assert await _signed_catalogue(unqualified, headers) == []
             assert (await unqualified.get(first_url)).status_code == 404
 
         async with committed_database.begin() as writer:
@@ -178,12 +184,12 @@ async def test_standalone_serves_only_effective_signed_wasm_formats(committed_da
             await writer.flush()
             candidate.active = True
         # A selected row without a successful activation receipt serves neither the format nor its asset.
-        assert await catalogue() == []
+        assert await _signed_catalogue(native, headers) == []
         assert (await native.get(first_url)).status_code == 404
         assert (await native.get(second_url)).status_code == 404
         async with committed_database.begin() as writer:
             writer.add(PluginEvent(release_id=second_id, user_id=user_id, operation="activated", forced=False))
-        [selected] = await catalogue()
+        [selected] = await _signed_catalogue(native, headers)
         assert selected["version"] == 2 and selected["plugin_editor"]["module_url"] == second_url
         assert "version: 2" in (await native.get(second_url)).text
 
@@ -196,7 +202,7 @@ async def test_standalone_serves_only_effective_signed_wasm_formats(committed_da
             candidate.active = True
             writer.add(PluginEvent(release_id=rejected_id, user_id=user_id, operation="activated", forced=False))
         # Even with a historical receipt, startup qualifies the exact signed starter with the Rust codec.
-        assert await catalogue() == []
+        assert await _signed_catalogue(native, headers) == []
         assert (await native.get(second_url)).status_code == 404
         assert (await native.get(rejected_url)).status_code == 404
 
@@ -333,7 +339,7 @@ async def test_standalone_stages_a_signed_wasm_release_with_its_receipt(committe
         assert first.status_code == retry.status_code == 200, (first.text, retry.text)
         release = first.json()
         assert release == retry.json() == {**report, "installed": True, "selected": False, "active": False, "forced": False}
-        assert (await native.get(_CATALOGUE, headers=headers)).json() == []
+        assert await _signed_catalogue(native, headers) == []
         assert (await native.get(f"/api/plugins/assets/{candidate.digest}/{_FORMAT}.mjs")).status_code == 404
 
         conflict = await install(conflicting)
@@ -446,7 +452,7 @@ async def test_standalone_activates_only_a_chromium_qualified_signed_editor(comm
         next_report = await stage(next_release)
         result = await activate(next_release, next_report)
         assert result.status_code == 200 and result.json()["active"], result.text
-        [selected] = (await native.get(_CATALOGUE, headers=headers)).json()
+        [selected] = await _signed_catalogue(native, headers)
         assert selected["version"] == 3 and selected["plugin_editor"]["module_url"] == asset(next_release)
         assert (await native.get(asset(first))).status_code == 404
         assert "version: 3" in (await native.get(asset(next_release))).text
@@ -542,7 +548,7 @@ async def test_standalone_withdraws_a_wasm_release_without_discarding_document_h
             assert not result["selected"] and not result["active"]
             assert (await untrusted.post(path(active, "deactivate"), headers=headers, json=confirmation)).json() == result
         assert (await trusted.get(asset)).status_code == 404
-        assert (await trusted.get(_CATALOGUE, headers=headers)).json() == []
+        assert await _signed_catalogue(trusted, headers) == []
 
         for release, compatibility in ((active, "supported"), (revoked, "revoked")):
             removed = await trusted.post(path(release, "remove"), headers=headers, json=confirmation)

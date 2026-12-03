@@ -1,0 +1,29 @@
+# Qualification only. The backend uses the packaged host version and mounts the
+# normal browser credential, not the archive generator or frontend test scripts.
+services:
+  backend:
+    environment:
+      PLUGIN_TRUSTED_PUBLISHERS: ${NATIVE_PLUGIN_PUBLISHERS:?}
+      PLUGIN_EXECUTABLE_PUBLISHERS: ${NATIVE_PLUGIN_EXECUTABLE:?}
+    volumes:
+      - ../fixtures/browser-token:/run/galaris-browser/token:ro
+    depends_on:
+      browser-executor:
+        condition: service_healthy
+  browser-executor:
+    image: ${NATIVE_PLUGIN_BROWSER_IMAGE:?cached browser-executor image required}
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    shm_size: 1gb
+    volumes:
+      - ../fixtures/browser-token:/run/galaris-browser/token:ro
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  runner:
+    volumes:
+      - ../plugin-release-fixture.mjs:/tests/plugin-release-fixture.mjs:ro
+      - ${NATIVE_PLUGIN_FIXTURES:?}:/plugin-fixtures:ro

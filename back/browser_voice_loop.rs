@@ -187,42 +187,39 @@ impl<A: SessionAuthority> Effects<A> {
         cancel: &mut watch::Receiver<bool>,
     ) -> Result<Option<Vec<u8>>, String> {
         let db = |error| self.env.settings.diagnostic(&error);
-        let mut tx = self.env.db.begin().await.map_err(db)?;
-        if *cancel.borrow()
-            || !self
-                .env
-                .authority
-                .allows(&mut tx, &self.binding)
-                .await
-                .map_err(db)?
-        {
-            return Ok(None);
-        }
-        let submission = rounds::reserve(&mut tx, round, &self.env.encryption)
-            .await
-            .map_err(db)??;
-        tx.commit().await.map_err(db)?;
-        let receipt = {
-            let request = submission.send();
-            tokio::pin!(request);
-            loop {
-                let receipt = tokio::select! {
-                    biased;
-                    _ = cancelled(cancel) => Some(Completed::interrupted()),
-                    result = &mut request => Some(result),
-                    _ = sleep(LEASE_TICK) => None,
-                };
-                if let Some(receipt) = receipt {
-                    break receipt;
-                }
-                if !self.renew(round).await.unwrap_or(false) {
-                    break Completed::interrupted();
-                }
+        for _ in 0..2 {
+            let mut tx = self.env.db.begin().await.map_err(db)?;
+            if *cancel.borrow()
+                || !self.env.authority.allows(&mut tx, &self.binding).await.map_err(db)?
+            {
+                return Ok(None);
             }
-        };
-        let mut tx = self.env.db.begin().await.map_err(db)?;
-        rounds::record_call(&mut tx, &self.env.settings, round, receipt).await?;
-        tx.commit().await.map_err(db)?;
+            let (submission, secondary) = match rounds::next_provider(&mut tx, round, &self.env.encryption).await.map_err(db)?? {
+                rounds::ProviderNext::Submit { request, secondary } => (request, secondary),
+                rounds::ProviderNext::Receipt => break,
+                rounds::ProviderNext::NoReply => return Ok(None),
+            };
+            tx.commit().await.map_err(db)?;
+            let receipt = {
+                let request = submission.send();
+                tokio::pin!(request);
+                loop {
+                    let receipt = tokio::select! {
+                        biased;
+                        _ = cancelled(cancel) => Some(Completed::interrupted()),
+                        result = &mut request => Some(result),
+                        _ = sleep(LEASE_TICK) => None,
+                    };
+                    if let Some(receipt) = receipt { break receipt; }
+                    if !self.renew(round).await.unwrap_or(false) { break Completed::interrupted(); }
+                }
+            };
+            let explicit_refusal = !secondary && receipt.voice_primary_refused();
+            let mut tx = self.env.db.begin().await.map_err(db)?;
+            rounds::record_call(&mut tx, &self.env.settings, round, receipt, secondary).await?;
+            tx.commit().await.map_err(db)?;
+            if !explicit_refusal { break; }
+        }
         if *cancel.borrow() {
             return Ok(None);
         }

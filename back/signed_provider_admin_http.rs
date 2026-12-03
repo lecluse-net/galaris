@@ -1,4 +1,4 @@
-//! Administer one installed signed Chat provider without opening its endpoint.
+//! Administer compiled or verified provider settings without opening an endpoint.
 
 use std::sync::Arc;
 
@@ -8,12 +8,13 @@ use axum::{
     extract::{Path, Request, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Json, Response},
-    routing::{post, put},
+    routing::{get, post, put},
 };
 use galaris_authorize::role_privileges::lock_effective_privilege;
 use galaris_database::{PgConnection, PgPool, Postgres, Transaction};
-use galaris_http::{ApplicationReads, AuthorizedRead, secure_routes};
+use galaris_http::{ApplicationReads, AuthorizedRead, reject_method, secure_routes};
 use galaris_llm::{
+    provider_catalogue_write as builtin,
     provider_profile::{SignedChatProfile, validate_definition},
     standalone_signed_provider_admin::{self as admin, Configure, ModelDraft, Rejection},
 };
@@ -51,6 +52,12 @@ pub fn router(
     secure_routes(
         Router::new()
             .route("/api/llm-providers/catalog/{code}", put(configure))
+            .route(
+                "/api/llm-providers/{id}",
+                get(builtin_detail)
+                    .head(reject_method)
+                    .fallback(reject_method),
+            )
             .route("/api/llm-providers/llms", post(create_model))
             .with_state(Context {
                 api,
@@ -160,6 +167,9 @@ async fn configure(
     Path(code): Path<String>,
     req: Request,
 ) -> Response {
+    if code == builtin::CODE {
+        return configure_builtin(&context, req).await;
+    }
     let (headers, draft): (_, Configure) = match request(&context, req, PROVIDER_EDIT).await {
         Ok(draft) => draft,
         Err(denial) => return denial,
@@ -189,6 +199,64 @@ async fn configure(
         Err(error) => Err(error),
     };
     finish(tx, caller, StatusCode::OK, result, None, None).await
+}
+
+async fn configure_builtin(context: &Context, req: Request) -> Response {
+    let (headers, draft): (_, builtin::Configure) = match request(context, req, PROVIDER_EDIT).await
+    {
+        Ok(draft) => draft,
+        Err(denial) => return denial,
+    };
+    let (mut tx, caller) = match authorize(context, &headers, PROVIDER_EDIT).await {
+        Ok(authority) => authority,
+        Err(denial) => return denial,
+    };
+    let Some(encryption) = &context.encryption else {
+        return detail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Credential storage is unavailable.",
+        );
+    };
+    let result = match draft.seal(|key| {
+        encryption
+            .seal_legacy_credential(key)
+            .unwrap_or_else(|| key.to_owned())
+    }) {
+        Ok(draft) => builtin::configure(&mut tx, caller.identity.user_id, draft).await,
+        Err(error) => Err(error),
+    };
+    finish(tx, caller, StatusCode::OK, result, None, None).await
+}
+
+async fn builtin_detail(
+    State(context): State<Context>,
+    Path(raw): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    context
+        .api
+        .authorized_response(&headers, builtin::DETAIL_PRIVILEGES, move |db, caller| {
+            Box::pin(async move {
+                let Ok(id) = raw.parse::<i32>() else {
+                    return Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"detail":[{
+                    "type":"int_parsing","loc":["path","provider_id"],
+                    "msg":"Input should be a valid integer, unable to parse string as an integer",
+                }]}))).into_response());
+                };
+                if let Some(value) = builtin::detail(db, id).await? {
+                    return Ok(Json(value).into_response());
+                }
+                Ok(localized(
+                    db,
+                    &caller,
+                    StatusCode::NOT_FOUND,
+                    "llm_api.errors.provider_not_found",
+                    Some(("${provider_id}", &raw)),
+                )
+                .await)
+            })
+        })
+        .await
 }
 
 async fn create_model(State(context): State<Context>, req: Request) -> Response {

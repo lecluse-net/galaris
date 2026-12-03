@@ -14,6 +14,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::de::DeserializeOwned;
 
 use crate::{
+    admin::CatalogueRevocations,
     bundles::VerifiedArchive,
     manifest::{Manifest, WasmContribution},
     registry_read::{StoredArchive, verified_archive},
@@ -201,6 +202,38 @@ pub async fn read(
     })
     .await
     .map_err(|_| Error::Protocol("Plugin document preparation did not complete".to_owned()))
+}
+
+/// Upper bound before a caller decodes a binary editor's transport envelope.
+pub const MAX_DOCUMENT_INPUT_BYTES: usize = crate::wasm_guest::MAX_TRANSFER_BYTES;
+
+/// Read Document mutation candidates under the executable trust policy. A digest
+/// selection is the final admission and holds its release row through the
+/// caller's write, so withdrawal or SQL revocation cannot overtake the commit.
+/// The signed catalogue watermark may also be ahead of SQL reconciliation.
+pub async fn read_for_mutation(
+    connection: &mut PgConnection,
+    policy: &HostPolicy,
+    revocations: &CatalogueRevocations,
+    selection: Selection<'_>,
+) -> Result<Vec<Vec<WasmDocument>>, Error> {
+    let rows = selected(
+        connection, policy, selection, matches!(selection, Selection::Digest(_)),
+    ).await?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let revoked = revocations.cached().await
+        .map_err(|_| Error::Protocol("Plugin catalogue revocation watermark unavailable".into()))?;
+    let policy = policy.clone();
+    tokio::task::spawn_blocking(move || {
+        rows.into_iter()
+            .filter(|row| !revoked.contains(&row.digest))
+            .filter_map(|row| admitted_documents(row, &policy))
+            .collect()
+    })
+    .await
+    .map_err(|_| Error::Protocol("Plugin document preparation did not complete".into()))
 }
 
 /// A v3 contribution's declarative codec, never an executable source file.

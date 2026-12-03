@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from html import escape
 from uuid import UUID, uuid4
 
 import pytest
@@ -18,6 +19,7 @@ from app.services.authorization_models import ActionAuthorization
 from app.services.mandatory_services import sync_integrated_service_connections
 from app.services.models import Service
 from app.task.models import Task, TaskAttempt, TaskStatus
+from app.task.tests.test_standalone_deepseek_chat import chat_data, configure_deepseek
 from app.task.tests.test_standalone_plan import ledger, scheduler, settled, submit
 from app.task.tests.test_standalone_plan_collection import FLAG, ITEMS
 from app.task.tests.test_standalone_task_worker import configure_agent, event
@@ -49,19 +51,39 @@ async def tree(db: AsyncSession, root: UUID) -> tuple[Task, Task]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("journey", [
-    "lost_ack", "failure_before_assoc", "revoked_before_assoc", "ask_once", "ask_denied", "ask_revoked", "invented_item",
-    "ask_cancel_pending", "ask_cancel_approved",
+@pytest.mark.parametrize(("provider_code", "journey"), [
+    pytest.param("openai-api", journey, id=journey) for journey in (
+        "lost_ack", "failure_before_assoc", "revoked_before_assoc", "ask_once", "ask_denied", "ask_revoked", "invented_item",
+        "ask_cancel_pending", "ask_cancel_approved", "discovery-opt-in-required", "ask_missing_item", "ask_reordered_items",
+    )
+] + [
+    pytest.param("deepseek", journey, id=f"deepseek-{journey}") for journey in (
+        "ask_once", "ask_denied", "ask_missing_item", "ask_with_following", "discovery-opt-in-required",
+    )
 ])
 async def test_standalone_discovers_and_commits_one_private_inventory(
     committed_database: async_sessionmaker[AsyncSession], unused_tcp_port: int,
-    monkeypatch: pytest.MonkeyPatch, journey: str,
+    monkeypatch: pytest.MonkeyPatch, provider_code: str, journey: str,
 ) -> None:
     cancels = journey in {"ask_cancel_pending", "ask_cancel_approved"}
-    asks = journey in {"ask_once", "ask_denied", "ask_revoked"} or cancels
-    agent = await configure_agent(committed_database, unused_tcp_port,
-                                  email_domain="example.com" if asks else "example.test")
-    monkeypatch.setenv(FLAG, "1")
+    rejects_inventory = journey in {"ask_missing_item", "ask_reordered_items"}
+    rejects_following = journey == "ask_with_following"
+    asks = journey in {"ask_once", "ask_denied", "ask_revoked"} or cancels or rejects_inventory or rejects_following
+    explicit = asks or journey == "discovery-opt-in-required"
+    deepseek = provider_code == "deepseek"
+    if deepseek:
+        agent = await configure_deepseek(committed_database, unused_tcp_port, reasoning="none")
+    else:
+        agent = await configure_agent(committed_database, unused_tcp_port,
+                                      email_domain="example.com" if asks else "example.test")
+    monkeypatch.setenv("APP_ENV", "test")
+    if explicit:
+        monkeypatch.delenv(FLAG, raising=False)
+    else:
+        monkeypatch.setenv(FLAG, "1")
+    labels = [item["inputs"]["detail"] for item in ITEMS]
+    selected_items = [{"key": str(index), "label": label, "inputs": {"detail": label}}
+                      for index, label in enumerate(labels, 1)] if explicit else ITEMS
     answer_password = "Synthetic-one-time-PLAN-password-7"
     answer_headers = None
     approval_privilege = None
@@ -103,7 +125,17 @@ async def test_standalone_discovers_and_commits_one_private_inventory(
             login = await http.post("/api/auth/login-json", json={"email": email, "password": answer_password})
             assert login.status_code == 200, login.text
             answer_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
-        root = await submit(http, agent, DEMAND)
+        if explicit:
+            ordered_list = "".join(f"<li>{escape(label)}</li>" for label in labels)
+            response = await http.post("/api/tasks", headers=agent.headers, json={
+                "label": "Synthetic PLAN for the stated activities", "agent_id": agent.agent, "ai": True,
+                "objective": f"<p>Summarize exactly the four announced activities in order.</p><ol>{ordered_list}</ol>",
+                "forced_route": "PLAN",
+            })
+            assert response.status_code == 201, response.text
+            root = UUID(response.json()["id"])
+        else:
+            root = await submit(http, agent, DEMAND)
     async with committed_database() as db:
         before = await db.get(Task, root)
         assert before and before.status is TaskStatus.CREATE and before.plan is None and before.data
@@ -116,22 +148,38 @@ async def test_standalone_discovers_and_commits_one_private_inventory(
     requests: list[str] = []
 
     async def responses(request: web.Request) -> web.Response:
-        assert request.headers.get("Authorization") == "Bearer synthetic-standalone-key"
+        token = "synthetic-deepseek-key" if deepseek else "synthetic-standalone-key"
+        assert request.headers.get("Authorization") == f"Bearer {token}"
         body = await request.json()
-        assert body["stream"] is True and "tools" not in body
-        prompt = body["input"][-1]["content"]
+        if deepseek:
+            assert body == {
+                "model": "deepseek-v4-pro", "messages": body["messages"],
+                "thinking": {"type": "disabled"}, "stream": True, "stream_options": {"include_usage": True},
+            }
+            assert [message["role"] for message in body["messages"]] == ["system", "user"]
+        else:
+            assert body["stream"] is True and "tools" not in body
+        prompt = body["messages" if deepseek else "input"][-1]["content"]
         index = len(requests)
         requests.append(prompt)
         if index == 0:
-            answer = OUTLINE
+            if deepseek:
+                assert "Do not use ordinary groups." in body["messages"][0]["content"]
+                assert 'one top-level "following"' not in body["messages"][0]["content"]
+            answer = json.dumps({**json.loads(OUTLINE), "following": {
+                "label": "Additional work", "objective": "Write a separate suggestion.",
+            }}) if rejects_following else OUTLINE
         elif index == 1:
             async with committed_database() as db:
                 group, discovery = await tree(db, root)
                 assert await document_for(db, discovery.id) is None
+            proposed = selected_items[:-1] if journey == "ask_missing_item" else (
+                list(reversed(selected_items)) if journey == "ask_reordered_items" else selected_items
+            )
             manifest = {"schema_version": "galaris.collection/v1", "collection_task": f"galaris://task/{group.id}",
-                        "complete": True, "item_count": len(ITEMS), "items": ITEMS}
+                        "complete": True, "item_count": len(proposed), "items": proposed}
             assert f"galaris://task/{group.id}" in prompt
-            assert all(item["inputs"]["detail"] in prompt for item in ITEMS)
+            assert all(label in prompt for label in labels)
             discovery_reached.set()
             await finish_discovery.wait()
             answer = json.dumps(manifest if journey != "invented_item" else {**manifest, "items": [
@@ -139,13 +187,24 @@ async def test_standalone_discovers_and_commits_one_private_inventory(
             ]})
         else:
             answer = f"Published synthetic result {index}."
+        if deepseek:
+            call = {"id": f"chatcmpl_synthetic_inventory_{index}", "object": "chat.completion.chunk",
+                    "model": "deepseek-v4-pro"}
+            payload = chat_data({**call, "choices": [
+                {"index": 0, "delta": {"role": "assistant", "content": answer}, "finish_reason": None},
+            ], "usage": None}) + chat_data({**call, "choices": [
+                {"index": 0, "delta": {"content": None}, "finish_reason": "stop"},
+            ], "usage": {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12,
+                         "prompt_cache_hit_tokens": 3, "prompt_cache_miss_tokens": 5,
+                         "prompt_tokens_details": {"cached_tokens": 3}}}) + b"data: [DONE]\n\n"
+            return web.Response(body=payload, content_type="text/event-stream")
         return web.Response(body=event({"type":"response.output_text.delta","output_index":0,"delta":answer}) + event({
             "type":"response.completed", "response":{"id":f"resp_inventory_native_{index}","status":"completed",
                 "output":[],"usage":{"input_tokens":8,"output_tokens":4,"total_tokens":12,
                     "input_tokens_details":{"cached_tokens":3}}}}), content_type="text/event-stream")
 
     app = web.Application()
-    app.router.add_post("/v1/responses", responses)
+    app.router.add_post("/v1/chat/completions" if deepseek else "/v1/responses", responses)
     runner = web.AppRunner(app)
     await runner.setup()
     barrier = committed_database()
@@ -153,6 +212,23 @@ async def test_standalone_discovers_and_commits_one_private_inventory(
     try:
         await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
         async with scheduler() as (worker, http):
+            if journey == "discovery-opt-in-required" or rejects_following:
+                if deepseek and not rejects_following:
+                    await asyncio.sleep(.8)
+                    async with committed_database() as db:
+                        failed = await db.get(Task, root)
+                        assert failed and failed.status is TaskStatus.CREATE and failed.attempt_count == 0
+                else:
+                    failed = await settled(committed_database, root, TaskStatus.ERROR)
+                assert failed.plan is None and failed.data and "working_set" not in failed.data
+                assert len(requests) == (0 if deepseek and not rejects_following else 1)
+                async with committed_database() as db:
+                    assert await db.scalar(select(Task.id).where(Task.parent_id == root)) is None
+                    assert await db.scalar(select(Document.id).where(Document.owner_agent_id == agent.agent)) is None
+                    assert await db.scalar(select(ActionAuthorization.id).where(
+                        ActionAuthorization.agent_id == agent.agent,
+                    )) is None
+                return
             try:
                 async with asyncio.timeout(8):
                     await discovery_reached.wait()
@@ -194,6 +270,16 @@ async def test_standalone_discovers_and_commits_one_private_inventory(
                                       {"namespace": 0x47414C, "agent": agent.agent})
             finish_discovery.set()
             call = await ledger(committed_database, discovered, True, "agent.exec")
+            if rejects_inventory:
+                failed = await settled(committed_database, root, TaskStatus.ERROR)
+                assert failed.data and "working_set" not in failed.data and len(requests) == 2
+                async with committed_database() as db:
+                    assert await document_for(db, discovered) is None
+                    assert await db.scalar(select(ActionAuthorization.id).where(
+                        ActionAuthorization.agent_id == agent.agent,
+                    )) is None
+                    assert list(await db.scalars(select(Task.id).where(Task.parent_id == group.id))) == [discovered]
+                return
             saved_identity = None
             if asks:
                 assert answer_headers is not None
@@ -227,7 +313,7 @@ async def test_standalone_discovers_and_commits_one_private_inventory(
                     ))
                     assert operation.fingerprint == fingerprint(payload)
                     assert payload["path"] == "data://" and payload["encoding"] == "utf-8"
-                    assert payload["name"] == group.label and json.loads(payload["content"])["items"] == ITEMS
+                    assert payload["name"] == group.label and json.loads(payload["content"])["items"] == selected_items
             if journey == "lost_ack":
                 published = await settled(committed_database, discovered, TaskStatus.SUCCESS)
                 assert published.execution_result
@@ -353,6 +439,10 @@ async def test_standalone_discovers_and_commits_one_private_inventory(
             async with get_db_session():
                 await connections.set_connection_function_state(account, "file_create", "disabled")
 
+        if journey == "lost_ack":
+            # Only consuming the already-published Data is allowed after this restart.
+            monkeypatch.delenv(FLAG, raising=False)
+
         if cancels or journey in {"ask_denied", "ask_revoked"}:
             assert request_id
             async with scheduler():
@@ -388,7 +478,7 @@ async def test_standalone_discovers_and_commits_one_private_inventory(
                 assert stored and (saved_identity is None or stored.id == saved_identity)
                 assert stored.owner_agent_id == agent.agent and stored.owner_user_id is None and stored.visibility == "private"
                 assert stored.revision == 1 and stored.creation_key == f"task-file-create:v1:{agent.agent}:{discovered}:{call.id}"
-                assert stored.content and json.loads(stored.content)["items"] == ITEMS
+                assert stored.content and json.loads(stored.content)["items"] == selected_items
                 rev = (await db.scalars(select(DocumentRevision).where(DocumentRevision.document_id == stored.id))).one()
                 assert rev.revision == 1 and rev.author_agent_id == agent.agent and rev.content_hash == stored.content_hash
                 assert group.plan and group.plan["cursor"] == 5 and group.plan["inventory_uri"] == f"data://{stored.id}"
@@ -409,6 +499,12 @@ async def test_standalone_discovers_and_commits_one_private_inventory(
                     assert result["operation"] == "create" and result["state"] == "created"
                     assert result["size"] == len(stored.content.encode("utf-8"))
                 assert [entry.purpose for entry in calls] == ["agent.plan", *["agent.exec"] * 5, *["agent.plan.synthesis"] * 2]
+                if deepseek:
+                    for index, entry in enumerate(calls):
+                        assert entry.provider_code == provider_code and entry.llm_id == agent.model
+                        assert entry.upstream_request_id == f"chatcmpl_synthetic_inventory_{index}"
+                        assert (entry.input_tokens, entry.output_tokens, entry.cache_read_tokens, entry.total_tokens) == (8, 4, 3, 12)
+                        assert entry.cost == pytest.approx((5 * 2 + 3 + 4 * 4) / 1_000_000)
                 assert discovery.cost == pytest.approx(call.cost)
                 assert finished.cost == pytest.approx(sum(entry.cost for entry in calls))
             if journey == "ask_once":
@@ -422,4 +518,265 @@ async def test_standalone_discovers_and_commits_one_private_inventory(
     finally:
         finish_discovery.set()
         await barrier.close()
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("journey", [
+    "successor-replay", "revoked-successor", "blocked-item", "orphan-bound", "orphan-missing-proof",
+])
+async def test_standalone_collection_releases_one_text_successor_after_its_group(
+    committed_database: async_sessionmaker[AsyncSession], unused_tcp_port: int,
+    monkeypatch: pytest.MonkeyPatch, journey: str,
+) -> None:
+    revoke = journey == "revoked-successor"
+    orphan = journey.startswith("orphan-")
+    blocked = journey == "blocked-item" or orphan
+    agent = await configure_agent(committed_database, unused_tcp_port)
+    monkeypatch.setenv(FLAG, "1")
+    async with get_db_session() as db:
+        await sync_integrated_service_connections(agent.agent)
+        account = (await db.scalars(select(Connection).join(Service).where(
+            Connection.agent_id == agent.agent, Connection.active.is_(True), Service.code == "file_sharing"))).one()
+        await connections.set_connection_function_state(account.id, "file_create", "enabled")
+        await db.execute(text("UPDATE params SET value=:value WHERE name='TASK_PLAN_MAX_LEAVES'"),
+                         {"value": "3" if blocked else "2"})
+        await db.commit()
+    items = ITEMS[:3] if blocked else ITEMS[:2]
+    demand = "Summarize these announced activities in order, then write one separate takeaway from those summaries. " + " ".join(
+        f"{item['key']} — {item['label']}: {item['inputs']['detail']}." for item in items
+    )
+    tail_objective = "Write one separate takeaway from the verified summaries."
+    outline = json.dumps({**json.loads(OUTLINE), "following": {"label": "Takeaway", "objective": tail_objective}})
+    group_answer = "The bird seed exchange and community tree walk involve neighbors."
+    tail_answer = "The common takeaway is that neighbors can participate in both activities."
+    final_answer = "Two activities bring neighbors together through birds and trees."
+    prompts: list[str] = []
+    reached, release = asyncio.Event(), asyncio.Event()
+    async with _standalone(settings.POSTGRES_DB) as http:
+        root = await submit(http, agent, demand)
+
+    async def responses(request: web.Request) -> web.Response:
+        assert request.headers.get("Authorization") == "Bearer synthetic-standalone-key"
+        body = await request.json()
+        assert body["stream"] is True and "tools" not in body
+        prompt = body["input"][-1]["content"]
+        index = len(prompts)
+        prompts.append(prompt)
+        if index == 0:
+            answer = outline
+        elif index == 1:
+            async with committed_database() as db:
+                children = (await db.scalars(select(Task).where(Task.parent_id == root)
+                            .order_by(Task.data["plan_step"].as_integer()))).all()
+                assert len(children) == 2 and children[1].paused
+                assert children[1].attempt_count == 0
+                group = children[0]
+            assert f"galaris://task/{group.id}" in prompt
+            answer = json.dumps({"schema_version": "galaris.collection/v1", "collection_task": f"galaris://task/{group.id}",
+                                 "complete": True, "item_count": len(items), "items": items})
+        elif index in (2, 3):
+            assert items[index - 2]["inputs"]["detail"] in prompt
+            if blocked and index == 3:
+                reached.set()
+                await release.wait()
+                answer = "BLOCKED: The second activity lacks a reliable description."
+            else:
+                answer = f"Verified activity {index - 1}."
+        elif index == 4:
+            assert "Verified activity 1." in prompt and "Verified activity 2." in prompt
+            answer = group_answer
+        elif index == 5:
+            assert tail_objective in prompt and group_answer in prompt
+            reached.set()
+            await release.wait()
+            answer = tail_answer
+        else:
+            assert index == 6 and group_answer in prompt and tail_answer in prompt
+            answer = final_answer
+        return web.Response(body=event({"type": "response.output_text.delta", "output_index": 0, "delta": answer}) + event({
+            "type": "response.completed",
+            "response": {"id": f"resp_native_collection_successor_{index}", "status": "completed", "output": [],
+                         "usage": {"input_tokens": 8, "output_tokens": 4, "total_tokens": 12}},
+        }), content_type="text/event-stream")
+
+    server = web.Application()
+    server.router.add_post("/v1/responses", responses)
+    runner = web.AppRunner(server)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
+        async with scheduler() as (worker, _http):
+            try:
+                await asyncio.wait_for(reached.wait(), 10)
+            except TimeoutError:
+                async with committed_database() as db:
+                    pending = await db.get(Task, root)
+                    assert pending
+                    raise AssertionError(f"Native PLAN did not reach the text successor. "
+                                         f"Root {pending.status}, provider requests {len(prompts)}, "
+                                         f"error {pending.last_error}.") from None
+            async with committed_database.begin() as db:
+                group, tail = (await db.scalars(select(Task).where(Task.parent_id == root)
+                               .order_by(Task.data["plan_step"].as_integer()))).all()
+                assert group.plan and group.plan["inventory_uri"].startswith("data://")
+                dataset = UUID(group.plan["inventory_uri"].removeprefix("data://"))
+                original_group, group_result = group.id, group.execution_result
+                tail_id = tail.id
+                if orphan:
+                    parked = (await db.scalars(text("SELECT to_jsonb(t) FROM tasks t WHERE t.id IN (:root,:tail)"),
+                                              {"root": root, "tail": tail_id})).all()
+                    assert len(parked) == 2 and all(snapshot["paused"] for snapshot in parked)
+                if blocked:
+                    discovery, first, stopped, dependent = (await db.scalars(select(Task).where(Task.parent_id == group.id)
+                        .order_by(Task.data["plan_step"].as_integer()))).all()
+                    assert group.status is TaskStatus.PLAN and group.plan["cursor"] == 2
+                    assert discovery.status is first.status is TaskStatus.SUCCESS
+                    assert stopped.status is TaskStatus.EXEC and stopped.execution_result is None
+                    assert dependent.status is tail.status is TaskStatus.DISPATCH
+                    assert dependent.paused and tail.paused
+                    stopped_id, preserved_id, downstream_id = stopped.id, first.id, dependent.id
+                    preserved_outcome = first.execution_result
+                    interrupted = stopped_id
+                else:
+                    assert group.status is TaskStatus.SUCCESS and group_result and group_result["result"] == group_answer
+                    assert tail.status is TaskStatus.EXEC and tail.execution_result is None
+                    interrupted = tail_id
+                await db.execute(text("SELECT id FROM tasks WHERE id=:id FOR NO KEY UPDATE"), {"id": root})
+                release.set()
+                saved = await ledger(committed_database, interrupted, True, "agent.exec")
+                worker.kill()
+                await worker.wait()
+            async with committed_database.begin() as db:
+                await db.execute(text("UPDATE tasks SET lease_expires_at=clock_timestamp()-interval '1 second'"
+                                      " WHERE id=:id"), {"id": interrupted})
+                if revoke:
+                    await db.execute(text("UPDATE documents SET owner_agent_id=NULL, owner_user_id=:owner WHERE id=:dataset"),
+                                     {"owner": agent.owner, "dataset": dataset})
+        async with scheduler() as (settler, http):
+            if blocked:
+                failed_group = await settled(committed_database, original_group, TaskStatus.ERROR)
+                assert failed_group.plan and failed_group.plan["failure_task_id"] == str(stopped_id)
+                failed_root = await settled(committed_database, root, TaskStatus.ERROR)
+                detail = await http.get(f"/api/tasks/{root}", headers=agent.headers)
+                assert detail.status_code == 200 and detail.json()["status"] == "ERROR"
+                async with committed_database() as db:
+                    first = await db.get(Task, preserved_id)
+                    stopped = await db.get(Task, stopped_id)
+                    artifact = await db.get(Document, dataset)
+                    journal = (await db.scalars(select(LLMCall).where(LLMCall.agent_id == agent.agent))).all()
+                    assert first and first.status is TaskStatus.SUCCESS and first.execution_result == preserved_outcome
+                    assert stopped and stopped.status is TaskStatus.ERROR and stopped.attempt_count == 1
+                    assert len(prompts) == len(journal) == 4 and all(entry.status == "completed" for entry in journal)
+                    assert saved.response_text == "BLOCKED: The second activity lacks a reliable description."
+                    assert [(entry.id, entry.task_attempt_id, entry.response_text)
+                            for entry in journal if entry.task_id == stopped_id] == [
+                        (saved.id, saved.task_attempt_id, saved.response_text)
+                    ]
+                    assert artifact and artifact.revision == 1 and artifact.content
+                    assert json.loads(artifact.content)["items"] == items
+                    assert failed_root.plan and failed_root.plan["failure_task_id"] == str(original_group)
+                    assert failed_root.cost == pytest.approx(sum(entry.cost for entry in journal))
+                    for child_id, upstream in ((downstream_id, stopped_id), (tail_id, original_group)):
+                        child = await db.get(Task, child_id)
+                        assert child and child.data and child.status is TaskStatus.ERROR
+                        assert not child.lease_token and child.attempt_count == 0
+                        assert child.data["plan_skipped"] is True
+                        assert child.data["plan_skipped_after_task_id"] == str(upstream)
+                if orphan:
+                    # The older scheduler committed the same failed group,
+                    # but left the root and its outer dependency untouched.
+                    # Recreate only that boundary. The group's evidence,
+                    # inner leaves, Data, and provider ledger stay genuine.
+                    settler.kill()
+                    await settler.wait()
+                    async with committed_database.begin() as db:
+                        later_root_attempts = (await db.scalars(select(TaskAttempt).where(
+                            TaskAttempt.task_id == root, TaskAttempt.attempt_number > 1,
+                        ))).all()
+                        assert len(later_root_attempts) == 1 and later_root_attempts[0].status == "ERROR"
+                        later = later_root_attempts[0]
+                        assert await db.scalar(select(LLMCall.id).where(LLMCall.task_attempt_id == later.id)) is None
+                        await db.delete(later)
+                        for snapshot in parked:
+                            await db.execute(text("""
+                                UPDATE public.tasks AS t SET
+                                    status=saved.status, paused=saved.paused, revision=saved.revision,
+                                    data=saved.data, plan=saved.plan, cost=saved.cost, feedback=saved.feedback,
+                                    execution_result=saved.execution_result, lifecycle_timing=saved.lifecycle_timing,
+                                    attempt_count=saved.attempt_count, consecutive_failures=saved.consecutive_failures,
+                                    last_error=saved.last_error, next_attempt_at=saved.next_attempt_at,
+                                    lease_token=saved.lease_token, lease_owner=saved.lease_owner,
+                                    lease_expires_at=saved.lease_expires_at,
+                                    updated_at=saved.updated_at, updated_by=saved.updated_by
+                                FROM jsonb_populate_record(NULL::public.tasks, CAST(:snapshot AS jsonb)) saved
+                                WHERE t.id=saved.id
+                                """), {"snapshot": json.dumps(snapshot)})
+                        if journey == "orphan-missing-proof":
+                            terminal = (await db.scalars(select(TaskAttempt).where(
+                                TaskAttempt.task_id == original_group, TaskAttempt.status == "ERROR",
+                            ))).one()
+                            assert await db.scalar(select(LLMCall.id).where(LLMCall.task_attempt_id == terminal.id)) is None
+                            await db.delete(terminal)
+                    async with scheduler() as (_restarted, real_http):
+                        if journey == "orphan-bound":
+                            resumed = await settled(committed_database, root, TaskStatus.ERROR)
+                            assert resumed.cost == pytest.approx(failed_root.cost)
+                            assert resumed.execution_result == failed_root.execution_result
+                        else:
+                            await asyncio.sleep(.8)
+                        view = await real_http.get(f"/api/tasks/{root}", headers=agent.headers)
+                        assert view.status_code == 200
+                        assert view.json()["status"] == ("ERROR" if journey == "orphan-bound" else "PLAN")
+                        async with committed_database() as db:
+                            group = await db.get(Task, original_group)
+                            retained = await db.get(Task, tail_id)
+                            assert group and retained and group.revision == failed_group.revision
+                            assert group.execution_result == failed_group.execution_result
+                            if journey == "orphan-bound":
+                                assert retained.status is TaskStatus.ERROR and retained.data and retained.data["plan_skipped"]
+                            else:
+                                assert retained.status is TaskStatus.DISPATCH and retained.paused and not retained.execution_result
+                            after = (await db.scalars(select(LLMCall).where(LLMCall.agent_id == agent.agent))).all()
+                            assert {(e.id, e.task_attempt_id, e.response_text, e.cost) for e in after} == {
+                                (e.id, e.task_attempt_id, e.response_text, e.cost) for e in journal
+                            }
+                            assert len(prompts) == 4 and len(after) == 4
+                return
+            if revoke:
+                await asyncio.sleep(.8)
+                async with committed_database() as db:
+                    held, retained = await db.get(Task, root), await db.get(Task, tail_id)
+                    assert held and held.status is TaskStatus.PLAN and held.paused and not held.execution_result
+                    assert retained and retained.status is TaskStatus.EXEC and not retained.execution_result
+                    group = await db.get(Task, original_group)
+                    assert group and group.status is TaskStatus.SUCCESS and group.execution_result == group_result
+                    journal = (await db.scalars(select(LLMCall).where(LLMCall.agent_id == agent.agent))).all()
+                    assert len(prompts) == len(journal) == 6
+                    assert [(entry.id, entry.task_attempt_id) for entry in journal if entry.task_id == tail_id] == [
+                        (saved.id, saved.task_attempt_id)
+                    ]
+                return
+            finished = await settled(committed_database, root, TaskStatus.SUCCESS)
+            detail = await http.get(f"/api/tasks/{root}", headers=agent.headers)
+            assert detail.status_code == 200 and detail.json()["status"] == "SUCCESS"
+            async with committed_database() as db:
+                group, tail = await db.get(Task, original_group), await db.get(Task, tail_id)
+                journal = (await db.scalars(select(LLMCall).where(LLMCall.agent_id == agent.agent)
+                                            .order_by(LLMCall.started_at))).all()
+                documents = (await db.scalars(select(Document).where(Document.owner_agent_id == agent.agent,
+                    Document.document_format == "data"))).all()
+                assert group and tail and group.execution_result == group_result
+                assert tail.status is TaskStatus.SUCCESS and tail.execution_result and tail.execution_result["result"] == tail_answer
+                assert len(documents) == 1 and documents[0].revision == 1 and documents[0].content
+                assert json.loads(documents[0].content)["items"] == items
+                assert len(prompts) == len(journal) == 7
+                assert all(entry.status == "completed" for entry in journal)
+                assert [(entry.id, entry.task_attempt_id) for entry in journal if entry.task_id == tail_id] == [
+                    (saved.id, saved.task_attempt_id)
+                ]
+                assert finished.execution_result and finished.execution_result["result"] == final_answer
+                assert finished.execution_result["metadata"]["child_task_ids"] == [str(original_group), str(tail_id)]
+    finally:
+        release.set()
         await runner.cleanup()

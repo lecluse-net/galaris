@@ -29,6 +29,7 @@ from core.native_http import NativeHttpTransport
 from core.native_runtime import RuntimeFeature, native_process, runtime_binary
 
 from .admin_network import McpAddressPin, PinnedMcpDiagnosticClient
+from .contracts import ToolPermissionRejectedError
 from .mcp_client import McpConnectionOptions, append_bounded_mcp_tools
 from .mcp_presentation import MCP_APP_MIME
 
@@ -189,13 +190,16 @@ class NativeProxyTool(ProxyTool):
     _native_connection: BoundHttpConnection = PrivateAttr()
     _native_guard: Callable[[], Awaitable[None]] = PrivateAttr()
     _native_mcp_apps: bool = PrivateAttr(default=False)
+    _native_required: Callable[[], bool] | None = PrivateAttr(default=None)
 
     def bind_native_connection(
         self, resolve: BoundHttpConnection, guard: Callable[[], Awaitable[None]], *, mcp_apps: bool,
+        require_native: Callable[[], bool] | None = None,
     ) -> None:
         self._native_connection = resolve
         self._native_guard = guard
         self._native_mcp_apps = mcp_apps
+        self._native_required = require_native
 
     async def run(self, arguments: dict[str, Any], context: Context | None = None) -> ToolResult:
         name = self._backend_name or self.name
@@ -209,6 +213,8 @@ class NativeProxyTool(ProxyTool):
                 result = await self._invoke_native(target, connection, name, arguments, ctx)
                 if result is not None:
                     return result
+        if self._native_required is not None and self._native_required():
+            raise ToolPermissionRejectedError("The admitted MCP read has no usable native SSE transport.")
         return await super().run(arguments, context)
 
     async def _invoke_native(

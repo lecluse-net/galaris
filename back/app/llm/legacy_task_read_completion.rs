@@ -1,7 +1,10 @@
-//! Verify the original Responses function call and following text request for a v5 Task read.
+//! Verify the original Responses function call and following text request for a historical Task read.
 
-use galaris_checkpoint::{RecoveredEffect, RecoveryAction, inspect_completed_document_task_read,
-    inspect_completed_task_read, inspect_terminal_document_task_read, inspect_terminal_task_read};
+use galaris_checkpoint::{
+    RecoveredEffect, RecoveryAction, inspect_completed_chat_document_task_read,
+    inspect_completed_document_task_read, inspect_completed_task_read,
+    inspect_completed_v4_task_read, inspect_terminal_document_task_read, inspect_terminal_task_read,
+};
 use serde_json::{Value, json};
 
 use super::{Decoder, decode_frame, plain_request};
@@ -126,10 +129,55 @@ fn exact_wire(evidence: &Value, read: &RecoveredEffect) -> Option<()> {
 }
 
 pub(super) fn verify(evidence: &Value, run: &str) -> Option<Value> {
-    let read = inspect_completed_task_read(evidence["read_checkpoint"].clone(), run).ok()?;
+    verify_task_read(evidence, run, false)
+}
+
+pub(super) fn verify_expired_v4(evidence: &Value, run: &str) -> Option<Value> {
+    verify_task_read(evidence, run, true)
+}
+
+fn verify_task_read(evidence: &Value, run: &str, expired_v4: bool) -> Option<Value> {
+    let checkpoint = &evidence["read_checkpoint"];
+    let v4 = checkpoint["data"]["version"] == 4;
+    if expired_v4 && !v4 { return None; }
+    let read = if v4 {
+        inspect_completed_v4_task_read(checkpoint.clone(), run).ok()?
+    } else {
+        inspect_completed_task_read(checkpoint.clone(), run).ok()?
+    };
     let RecoveryAction::ReuseReceipt { result } = &read.action else { return None };
+    if v4 {
+        verify_v4_receipt(evidence, &read, result)?;
+    }
     verify_exchange(evidence, &read, result)?;
-    read_receipt(evidence, &read, result)
+    let mut receipt = read_receipt(evidence, &read, result)?;
+    if expired_v4 {
+        receipt["first_call_id"] = evidence["first"]["physical_id"].clone();
+        receipt["trace_result"] = trace_result(result.as_object()?);
+    }
+    Some(receipt)
+}
+
+fn verify_v4_receipt(evidence: &Value, read: &RecoveredEffect, result: &Value) -> Option<()> {
+    let first = &evidence["first"];
+    let [physical] = first["tool_calls"].as_array()?.as_slice() else { return None };
+    if physical["id"] != read.tool_call_id || physical["type"] != "function" || physical["name"] != "task_get"
+        || physical["arguments"].as_object() != Some(&read.arguments) || physical["status"] != "completed"
+        || !exact_result(&physical["result"], result)
+        || first["body"]["tool_choice"] == "none"
+        || first["body"]["tools"].as_array()?.iter()
+            .filter(|tool| tool["type"] == "function" && tool["name"] == "task_get").count() != 1
+    {
+        return None;
+    }
+    for (wire, owner) in [(&evidence["first_wire"], &first["physical_id"]), (&evidence["wire"], &evidence["call_id"])] {
+        let headers = wire.as_array()?.first()?["headers"].as_object()?;
+        let mut candidates = headers.iter().filter(|(key, _)| key.eq_ignore_ascii_case("x-galaris-llm-call-id"));
+        if candidates.next()?.1 != owner || candidates.next().is_some() {
+            return None;
+        }
+    }
+    Some(())
 }
 
 pub(super) fn verify_terminal(evidence: &Value, run: &str) -> Option<Value> {
@@ -175,6 +223,10 @@ fn verify_exchange(evidence: &Value, read: &RecoveredEffect, result: &Value) -> 
 }
 
 pub(super) fn read_receipt(evidence: &Value, read: &RecoveredEffect, result: &Value) -> Option<Value> {
+    read_receipt_from_exchange(&evidence["first"], read, result)
+}
+
+pub(super) fn read_receipt_from_exchange(first: &Value, read: &RecoveredEffect, result: &Value) -> Option<Value> {
     let parsed;
     let object = if let Some(text) = result.as_str() {
         parsed = serde_json::from_str::<Value>(text).ok()?;
@@ -182,10 +234,10 @@ pub(super) fn read_receipt(evidence: &Value, read: &RecoveredEffect, result: &Va
     } else {
         result
     };
-    Some(receipt(evidence, read, object["id"].as_str()?, object["resource_uri"].as_str()?))
+    Some(receipt(first, read, object["id"].as_str()?, object["resource_uri"].as_str()?))
 }
 
-fn receipt(evidence: &Value, read: &RecoveredEffect, id: &str, uri: &str) -> Value {
+fn receipt(first: &Value, read: &RecoveredEffect, id: &str, uri: &str) -> Value {
     json!({
         "operation_id": read.operation_id,
         "tool_call_id": read.tool_call_id,
@@ -193,8 +245,8 @@ fn receipt(evidence: &Value, read: &RecoveredEffect, id: &str, uri: &str) -> Val
         "saved_id": id,
         "saved_uri": uri,
         "first_provider_response_id": read.provider_response_id,
-        "first_usage": evidence["first"]["usage"],
-        "first_cost": evidence["first"]["cost"],
+        "first_usage": first["usage"],
+        "first_cost": first["cost"],
     })
 }
 
@@ -206,25 +258,36 @@ pub(super) struct DocumentReadProof {
 
 pub(super) fn verify_document(evidence: &Value, run: &str, page: bool, terminal: bool) -> Option<DocumentReadProof> {
     let journal = evidence["read_checkpoint"].clone();
-    let read = if terminal {
+    let chat = evidence["protocol"] == "chat";
+    let read = if chat {
+        if terminal || evidence["provider_code"] != "mistral" { return None; }
+        inspect_completed_chat_document_task_read(journal, run, page).ok()?
+    } else if terminal {
         if page { return None; }
         inspect_terminal_document_task_read(journal, run).ok()?
     } else {
         inspect_completed_document_task_read(journal, run, page).ok()?
     };
     let RecoveryAction::ReuseReceipt { result } = &read.action else { return None };
-    let [stored] = evidence["first"]["tool_calls"].as_array()?.as_slice() else { return None };
-    let first_body = &evidence["first"]["body"];
-    let tools = first_body["tools"].as_array()?;
-    let declarations = tools.iter()
-        .filter(|tool| tool["type"] == "function" && tool["name"] == "file_read").count();
-    if stored["id"] != read.tool_call_id || stored["type"] != "function" || stored["name"] != read.tool_name
-        || stored["arguments"].as_object() != Some(&read.arguments) || declarations != 1 || first_body["tool_choice"] == "none"
-        || (terminal && tools.len() != 1)
-    {
-        return None;
+    if chat {
+        // The native File Share tool returned this exact serialized string.
+        // Its counterpart in the second SDK POST must match byte for byte.
+        result.as_str()?;
+        super::task_read_chat::verify_exchange(evidence, &read)?;
+    } else {
+        let [stored] = evidence["first"]["tool_calls"].as_array()?.as_slice() else { return None };
+        let first_body = &evidence["first"]["body"];
+        let tools = first_body["tools"].as_array()?;
+        let declarations = tools.iter()
+            .filter(|tool| tool["type"] == "function" && tool["name"] == "file_read").count();
+        if stored["id"] != read.tool_call_id || stored["type"] != "function" || stored["name"] != read.tool_name
+            || stored["arguments"].as_object() != Some(&read.arguments) || declarations != 1 || first_body["tool_choice"] == "none"
+            || (terminal && tools.len() != 1)
+        {
+            return None;
+        }
+        verify_exchange(evidence, &read, result)?;
     }
-    verify_exchange(evidence, &read, result)?;
     let parsed;
     let object = if let Some(text) = result.as_str() {
         parsed = serde_json::from_str::<Value>(text).ok()?;
@@ -279,7 +342,7 @@ pub(super) fn verify_document(evidence: &Value, run: &str, page: bool, terminal:
     if !remaining.is_empty() {
         return None;
     }
-    let mut projection = receipt(evidence, &read, uri.strip_prefix("document://")?, uri);
+    let mut projection = receipt(&evidence["first"], &read, uri.strip_prefix("document://")?, uri);
     projection["tool_name"] = json!("file_read");
     projection["document_revision"] = json!(revision);
     if terminal {

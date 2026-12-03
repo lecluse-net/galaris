@@ -6,20 +6,17 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use galaris_database::{
     Error, Postgres, Row, Settings, Transaction, query, query_scalar, sanitize_jsonb,
 };
-use galaris_runtime_protocol::http_transport;
+use galaris_runtime_protocol::{ai_execution::AIMessage, http_transport};
 use reqwest::{Url, header};
 use serde_json::{Map, Value, json};
 
 use crate::{
     call_admission::reserve_standalone_responses_gateway,
-    call_lifecycle::{Candidate, Trace, settle_standalone_call},
+    call_lifecycle::{Candidate, Trace},
     inference_journal::append_gateway,
-    inference_lifecycle::{
-        Owner, admit_gateway, finish_gateway, gateway_messages, keep_gateway, owned,
-        request_gateway_stop,
-    },
-    inference_result::blank,
+    inference_lifecycle::{Owner, admit_gateway, keep_gateway},
     provider_profile::SignedChatProfile,
+    standalone_gateway_responses::gateway_settlement,
     standalone_responses::account_openai_usage,
     standard_chat_profile::{DeepSeek, Fault},
 };
@@ -611,7 +608,8 @@ impl Call {
             }
             let text = text.replace('\0', "");
             progress.text.push_str(&text);
-            events.push(object(json!({"kind":"message","message":{"type":"text","content":text,"stream_id":"text:0"}})));
+            let message = AIMessage::Text { content: &text, stream_id: Some("text:0") };
+            events.push(object(json!({"kind":"message","message":message})));
         }
         append_gateway(tx, &self.owner, &self.id, events).await
     }
@@ -624,12 +622,6 @@ impl Call {
         request_id: Option<String>,
         settlement: Settlement,
     ) -> Result<(), Error> {
-        owned(tx, self.owner.clone())
-            .await
-            .map_err(|error| match error {
-                crate::inference_lifecycle::Failure::Database(error) => error,
-                _ => protocol("Signed Chat lost its terminal fence."),
-            })?;
         let stopped = matches!(settlement, Settlement::Stopped);
         let (receipt, error) = match settlement {
             Settlement::Complete(receipt) => (Some(receipt), None),
@@ -655,28 +647,22 @@ impl Call {
             error: error.map(str::to_owned),
             effective_model: Some(self.model.model.name.clone()),
         };
-        settle_standalone_call(tx, settings, self.id.clone(), trace, usage, stopped)
-            .await
-            .map_err(Error::Protocol)?;
-        let mut result = blank(&self.input.prompt, &self.input.instructions);
-        result["success"] = json!(error.is_none());
-        result["execution_time"] = json!(progress.seconds);
-        gateway_messages(tx, &self.owner, &mut result).await?;
-        result["metadata"]["llm_call_id"] = json!(self.id);
-        if let Some(error) = error {
-            result["metadata"]["error"] = json!(error);
-        }
-        append_gateway(
+        gateway_settlement::finish(
             tx,
+            settings,
             &self.owner,
             &self.id,
-            vec![object(json!({"kind":"result","result":result}))],
+            "Signed Chat lost its terminal fence.",
+            gateway_settlement::Terminal {
+                prompt: &self.input.prompt,
+                instructions: &self.input.instructions,
+                elapsed: progress.seconds,
+                trace,
+                accounting: usage,
+                stopped,
+            },
         )
-        .await?;
-        if stopped {
-            request_gateway_stop(tx, &self.owner).await?;
-        }
-        finish_gateway(tx, self.owner.clone(), result).await
+        .await
     }
 }
 

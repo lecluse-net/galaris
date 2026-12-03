@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::sse::Decoder;
+use crate::standalone_chat::compatible_receipt;
 
 pub(super) const CATALOG: &str = "gemini";
 pub(super) const HOST: &str = "generativelanguage.googleapis.com";
@@ -25,105 +25,10 @@ pub(super) fn body(model: String, prompt: String, instructions: String) -> Value
     })
 }
 
-enum Phase {
-    Text,
-    Stopped,
-    Metered(Value),
-    Done(Value),
-}
-
 /// A Chat receipt may attach usage to the stop choice or send a usage-only
 /// frame immediately after it. Neither form is complete without [DONE].
 pub(super) fn receipt(stream: &[u8]) -> Result<(String, Value), &'static str> {
-    let mut decoder = Decoder::default();
-    let mut phase = Phase::Text;
-    let mut id = String::new();
-    let mut text = String::new();
-    decoder.push(stream, |data, _| {
-        if matches!(phase, Phase::Done(_)) {
-            return Err("data followed the completed Gemini stream");
-        }
-        let data = std::str::from_utf8(data).map_err(|_| "invalid Gemini stream data")?;
-        if data.trim() == "[DONE]" {
-            let Phase::Metered(usage) = std::mem::replace(&mut phase, Phase::Stopped) else {
-                return Err("Gemini stream ended without a final text choice and usage");
-            };
-            phase = Phase::Done(usage);
-            return Ok(());
-        }
-        let payload: Value =
-            serde_json::from_str(data).map_err(|_| "invalid Gemini stream event")?;
-        if !payload["error"].is_null() {
-            return Err("Gemini reported a stream error");
-        }
-        if payload["model"] != MODEL || payload["object"] != "chat.completion.chunk" {
-            return Err("Gemini stream does not match the admitted model or wire");
-        }
-        let frame_id = payload["id"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or("Gemini stream omitted its request identifier")?;
-        if id.is_empty() {
-            id = frame_id.to_owned();
-        } else if id != frame_id {
-            return Err("Gemini changed its request identifier");
-        }
-        let choices = payload["choices"]
-            .as_array()
-            .ok_or("invalid Gemini choices")?
-            .as_slice();
-        match (&phase, choices) {
-            (Phase::Text, [choice]) => {
-                let delta = &choice["delta"];
-                if choice["index"] != 0
-                    || !delta.is_object()
-                    || !(delta["role"].is_null() || delta["role"] == "assistant")
-                    || ["tool_calls", "function_call", "refusal", "audio"]
-                        .into_iter()
-                        .any(|key| present(&delta[key]))
-                {
-                    return Err("Gemini returned a choice outside the text-only profile");
-                }
-                // Thought summaries/signatures are not response text and are
-                // never projected into the receipt, even if Gemini sends them.
-                match &delta["content"] {
-                    Value::Null => {}
-                    Value::String(fragment) => text.push_str(fragment),
-                    _ => return Err("Gemini returned non-text content"),
-                }
-                match &choice["finish_reason"] {
-                    Value::Null => {}
-                    Value::String(reason) if reason == "stop" => {
-                        phase = if payload["usage"].is_null() {
-                            Phase::Stopped
-                        } else {
-                            Phase::Metered(normalize_usage(&payload["usage"])?)
-                        };
-                    }
-                    _ => return Err("Gemini did not finish with a complete text answer"),
-                }
-            }
-            (Phase::Stopped, []) => phase = Phase::Metered(normalize_usage(&payload["usage"])?),
-            _ => return Err("Gemini returned unsupported choices or frame order"),
-        }
-        Ok(())
-    })?;
-    decoder.finish()?;
-    match phase {
-        Phase::Done(usage) if !text.trim().is_empty() => {
-            Ok((text, json!({"id": id, "usage": usage})))
-        }
-        _ => Err("Gemini omitted a complete text receipt"),
-    }
-}
-
-fn present(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::String(value) => !value.is_empty(),
-        Value::Array(value) => !value.is_empty(),
-        _ => true,
-    }
+    compatible_receipt(stream, MODEL, normalize_usage)
 }
 
 fn normalize_usage(raw: &Value) -> Result<Value, &'static str> {

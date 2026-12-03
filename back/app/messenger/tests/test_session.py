@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -550,6 +551,33 @@ async def test_session_provider_keeps_file_only_message_only_in_native_history(
 
 
 @pytest.mark.asyncio
+async def test_internal_context_retains_precise_order_and_the_current_input_boundary(db: AsyncSession) -> None:
+    connection, agent = await _connection(db)
+    second = datetime.fromtimestamp(100, tz=timezone.utc)
+    for remote_id, text, offset in (
+        ("z-older-input", "Question", 10),
+        ("a-answer", "Réponse", 20),
+        ("c-trigger", "Et demain ?", 30),
+        ("b-future", "Plus tard", 30),
+    ):
+        outbound = remote_id == "a-answer"
+        store = journal.persist_outbound if outbound else journal.persist_inbound
+        assert await store(
+            Message(id=remote_id, platform="internal", service_id=connection.service_id,
+                    sender=User(id=f"agent:{agent.id}" if outbound else "synthetic-caller", connection_id=connection.id),
+                    room=Room(id="precise-chat-history"), text=text, time=100),
+            connection_id=connection.id, platform="internal", local_occurred_at=second + timedelta(milliseconds=offset),
+        )
+
+    result = await build_conversation_session(
+        connection_id=connection.id, agent_id=agent.id, platform="internal",
+        room_id="precise-chat-history", current_message_id="c-trigger",
+    )
+    assert [message["text"] for message in result.messages] == ["Question", "Réponse"]
+    assert [message["time"] for message in result.messages] == [100, 100]
+
+
+@pytest.mark.asyncio
 async def test_voice_context_keeps_answered_history_without_repeating_pending_input(
     db: AsyncSession,
 ) -> None:
@@ -566,32 +594,60 @@ async def test_voice_context_keeps_answered_history_without_repeating_pending_in
         )
     )
     ids: list[str] = []
+    second = datetime.fromtimestamp(100, tz=timezone.utc)
     # Repeating the same words in a later turn is legitimate. Exclusion must
-    # follow message identity, never text equality.
-    for index, text in enumerate(("Bonjour", "Bonjour", "Et demain ?", "Après")):
-        row = await journal.persist_inbound(
+    # follow message identity, never text equality. Remote IDs deliberately
+    # don't sort in causal order, even after truncating time to a whole second.
+    for remote_id, text, offset in (
+        ("z-answered-input", "Bonjour", 10),
+        ("a-answer", "Réponse", 20),
+        ("p-pending", "Bonjour", 40),
+        ("c-trigger", "Et demain ?", 40),
+        ("b-future", "Après", 40),
+    ):
+        store = journal.persist_outbound if remote_id == "a-answer" else journal.persist_inbound
+        row = await store(
             Message(
-                id=f"voice-input-{index}",
+                id=remote_id,
                 platform="voice:test",
                 service_id=connection.service_id,
-                sender=User(id="caller", connection_id=connection.id),
+                sender=User(id="voice-agent" if remote_id == "a-answer" else "caller", connection_id=connection.id),
                 room=Room(id="voice-room"),
                 text=text,
-                time=100 + index,
+                time=100,
             ),
             connection_id=connection.id,
             platform="voice:test",
+            local_occurred_at=second + timedelta(milliseconds=offset),
         )
         assert row
         message_id = await db.scalar(
             select(PersistedMessage.id).where(
                 PersistedMessage.connection_id == connection.id,
-                PersistedMessage.remote_message_id == f"voice-input-{index}",
+                PersistedMessage.remote_message_id == remote_id,
             )
         )
         assert message_id is not None
         ids.append(str(message_id))
         await db.commit()
+    before = (
+        await db.execute(select(PersistedMessage.created_at, PersistedMessage.journal_position).where(
+            PersistedMessage.remote_message_id == "a-answer",
+        ))
+    ).one()
+    assert before.created_at == second + timedelta(milliseconds=20)
+    assert not await journal.persist_outbound(
+        Message(id="a-answer", platform="voice:test", service_id=connection.service_id,
+                sender=User(id="voice-agent", connection_id=connection.id),
+                room=Room(id="voice-room"), text="Réponse clarifiée", time=101),
+        connection_id=connection.id, platform="voice:test", local_occurred_at=second + timedelta(seconds=1),
+    )
+    after = (
+        await db.execute(select(PersistedMessage.created_at, PersistedMessage.journal_position).where(
+            PersistedMessage.remote_message_id == "a-answer",
+        ))
+    ).one()
+    assert after == before
     await db.execute(
         update(PersistedMessage)
         .where(PersistedMessage.connection_id == connection.id)
@@ -613,13 +669,13 @@ async def test_voice_context_keeps_answered_history_without_repeating_pending_in
             contact_memory_item_id=contact_id,
             task_data={
                 "voice_call": True,
-                "message_id": ids[2],
-                "excluded_message_ids": ids[1:3],
+                "message_id": ids[3],
+                "excluded_message_ids": ids[2:4],
             },
         )
     )
     assert [row["text"] for row in contribution.conversation_history or ()] == [
-        "Bonjour",
+        "Bonjour", "Réponse clarifiée",
     ]
 
 

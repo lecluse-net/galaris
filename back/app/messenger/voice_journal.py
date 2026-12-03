@@ -212,6 +212,7 @@ async def record_audio_message(
     messenger = await get_messenger(connection_id)
     sender = remote if role == "input" else agent
     recipient = agent if role == "input" else remote
+    local_occurred_at = occurred_at or datetime.now(timezone.utc)
     observation = ObservedMessengerMessage(
         id=external_identifier[:512],
         platform=messenger.kind,
@@ -231,13 +232,14 @@ async def record_audio_message(
             service_id=messenger.service_id,
         ),
         text=text,
-        time=int((occurred_at or datetime.now(timezone.utc)).timestamp()),
+        time=int(local_occurred_at.timestamp()),
     )
     if role == "input":
         await journal.persist_inbound(
             observation,
             connection_id=connection_id,
             platform=messenger.kind,
+            local_occurred_at=local_occurred_at,
         )
         direction = "inbound"
     else:
@@ -246,6 +248,7 @@ async def record_audio_message(
             connection_id=connection_id,
             platform=messenger.kind,
             status="delivered",
+            local_occurred_at=local_occurred_at,
         )
         direction = "outbound"
     stored = await journal.stored_message(

@@ -68,10 +68,10 @@ async def run_inference(
         raise LookupError("LLM not found.")
     if isinstance(request, TextInferenceRequest):
         if request.rust_text_truncation:
-            from .rust_text import openai_text_truncation
+            from .rust_text import responses_text_truncation
 
-            if openai_text_truncation(request, llm) is None:
-                raise RuntimeError("The admitted OpenAI Responses text route is unavailable.")
+            if responses_text_truncation(request, llm) is None:
+                raise RuntimeError("The admitted Responses text route is unavailable.")
             request = request.model_copy(update={"rust_text_wire": True})
         elif inference_owner.get() is None:
             from .rust_text import text_wire_available
@@ -84,10 +84,10 @@ async def run_inference(
             raise RuntimeError("The admitted structured Responses route is unavailable.")
         request = request.model_copy(update={"rust_generic_output": True})
     if isinstance(request, StructuredInferenceRequest) and request.rust_anthropic_chat_stop:
-        from .rust_structured_provider import anthropic_chat_stop_sequences
+        from .rust_structured_provider import chat_stop_sequences
 
-        if anthropic_chat_stop_sequences(request, llm) is None:
-            raise RuntimeError("The admitted structured Anthropic Chat route is unavailable.")
+        if chat_stop_sequences(request, llm) is None:
+            raise RuntimeError("The admitted structured Chat stop sequence route is unavailable.")
         request = request.model_copy(update={"rust_generic_output": True})
     if isinstance(request, StructuredInferenceRequest) and request.rust_groq_serial_output:
         from .rust_structured_provider import groq_serial_output

@@ -1,0 +1,18 @@
+[package]
+name = "galaris-mcp"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+base64 = "0.22"
+galaris-database = { path = "../../core/database" }
+galaris-params.workspace = true
+ring = "0.17"
+sha2 = "0.10"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros"] }

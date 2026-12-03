@@ -2714,7 +2714,8 @@
       {
         "files": [
           "back/app/harness/conversation.py",
-          "back/app/harness/executor.py"
+          "back/app/harness/executor.py",
+          "back/app/harness/legacy_chat_resume.py"
         ],
         "source": "app.harness",
         "target": "app.messenger"
@@ -2739,6 +2740,7 @@
           "back/app/harness/claude_tool_discovery.py",
           "back/app/harness/conversation.py",
           "back/app/harness/executor.py",
+          "back/app/harness/legacy_chat_resume.py",
           "back/app/harness/legacy_task_completion.py",
           "back/app/harness/mcp_legacy.py",
           "back/app/harness/mcp_toolset.py",
@@ -2838,6 +2840,7 @@
           "back/app/harness/rust_reply.py",
           "back/app/harness/rust_skills.py",
           "back/app/harness/rust_task_admission.py",
+          "back/app/harness/rust_task_creation.py",
           "back/app/harness/rust_task_effects.py",
           "back/app/harness/rust_task_loop.py",
           "back/app/harness/rust_tool_turn.py"
@@ -2865,6 +2868,7 @@
           "back/app/harness/claude_checkpoint.py",
           "back/app/harness/claude_mcp.py",
           "back/app/harness/claude_runtime.py",
+          "back/app/harness/mcp_toolset.py",
           "back/app/harness/native_checkpoint_policy.py",
           "back/app/harness/rust_chat_attachments.py",
           "back/app/harness/rust_conversation.py",
@@ -3322,7 +3326,6 @@
           "back/app/llm/inference_reader.py",
           "back/app/llm/inference_store.py",
           "back/app/llm/legacy_chat_reply.py",
-          "back/app/llm/legacy_protocol_decoder.py",
           "back/app/llm/llm_call_service.py",
           "back/app/llm/llm_service.py",
           "back/app/llm/mcp.py",
@@ -3558,6 +3561,7 @@
           "back/app/llm/inference_journal.py",
           "back/app/llm/inference_lifecycle.py",
           "back/app/llm/inference_reader.py",
+          "back/app/llm/legacy_chat_reply.py",
           "back/app/llm/legacy_inference.py",
           "back/app/llm/native_provider_profile.py",
           "back/app/llm/openai_profile.py",
@@ -4010,6 +4014,7 @@
           "back/app/messenger/contact_memory.py",
           "back/app/messenger/directory.py",
           "back/app/messenger/ingest.py",
+          "back/app/messenger/interactions.py",
           "back/app/messenger/journal.py",
           "back/app/messenger/mcp.py",
           "back/app/messenger/native_facade.py",
@@ -4065,6 +4070,7 @@
           "back/app/messenger/contact_memory.py",
           "back/app/messenger/contracts.py",
           "back/app/messenger/directory.py",
+          "back/app/messenger/interactions.py",
           "back/app/messenger/journal.py",
           "back/app/messenger/mcp.py",
           "back/app/messenger/native_facade.py",
@@ -15941,7 +15947,7 @@
         "declared_path": "/action-authorizations/{identifier}/answer",
         "file": "back/app/services/authorization_router.py",
         "handler": "answer_request",
-        "line": 164,
+        "line": 165,
         "method": "POST",
         "module": "app.services"
       },
@@ -15950,7 +15956,7 @@
         "declared_path": "/action-authorizations/{identifier}/cancel",
         "file": "back/app/services/authorization_router.py",
         "handler": "cancel_request",
-        "line": 176,
+        "line": 177,
         "method": "POST",
         "module": "app.services"
       },

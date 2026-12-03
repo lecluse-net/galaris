@@ -258,7 +258,12 @@ async def test_standalone_round_has_one_physical_submission_and_only_committed_r
                 assert outbound.text == reply_text and outbound.reply_to == anchor
                 assert outbound.metadata_["conversation_round_id"] == str(round_.id)
                 assert "conversation_output_pending" not in outbound.metadata_
-                assert round_.execution_result["result"] == reply_text
+                result = round_.execution_result
+                assert result["schema_version"] == "galaris.execution-result/v1"
+                assert result["success"] is True and result["result"] == reply_text
+                assert result["messages"] == [{"type": "text", "content": reply_text}]
+                assert result["metadata"]["run_id"] == str(round_.id)
+                assert result["prompt"] == request_text and result["tools_used"] == []
                 assert round_.delivery_state == "DELIVERED"
             await db.refresh(ordinary)
             assert ordinary.status == "FROZEN" and ordinary.attempt_count == 0

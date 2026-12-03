@@ -297,6 +297,182 @@ async def test_approval_projects_editorial_fields_to_the_recipient_chat(action, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["graph", "xml", "invalid"])
+async def test_process_creation_approval_shows_the_proposed_diagram_without_executable_source(action, source):
+    from app.connection import facade as connections
+    from app.messenger import read_internal_interaction
+    from app.messenger.models import Interaction
+    from app.process import ProcessDefinition
+    from app.process.bpmn import ExclusiveGateway, Flow, Node, Workflow, to_bpmn
+    from app.services.authorization_notifications import deliver_authorization_notifications
+    from app.services.authorization_presentation import present_authorization
+    from app.services.mcp_authorization import bind_native_action
+    from app.services.mcp_loader import McpToolContext, load_mcp_tools
+    from app.services.models import Service
+
+    graph = Workflow(schema_version="galaris.bpmn/v2", token_semantics="bpmn", nodes=[
+        Node(id="start", kind="start"),
+        Node(id="route", kind="if", exclusive_gateway=ExclusiveGateway(default_flow="skip_review")),
+        Node(id="review", kind="task", title="Review application", config={"prompt": "Synthetic execution instructions"}),
+        Node(id="end", kind="end", title="https://example.test/receipt?token=synthetic-secret"),
+    ], flows=[Flow(id="start_route", source="start", target="route"),
+              Flow(id="needs_review", source="route", target="review", condition="false()"),
+              Flow(id="skip_review", source="route", target="end"), Flow(id="review_end", source="review", target="end")])
+    arguments = {"title": "Synthetic review", "code": "synthetic_process_review"}
+    definition_inputs = {"graph": graph.model_dump(mode="json")} if source == "graph" else {
+        "xml": to_bpmn(graph, "synthetic_process_review") if source == "xml" else "<broken-synthetic-definition>",
+    }
+    arguments.update(definition_inputs)
+    async with get_db_session() as db:
+        chat = await db.scalar(select(Service).where(Service.code == "chat"))
+        process = await db.scalar(select(Service).where(Service.code == "process"))
+        await connections.get_or_create_connection(chat.id, action.agent_id)
+        connection = await connections.get_or_create_connection(process.id, action.agent_id)
+        await connections.set_connection_function_state(connection.id, "process_create", "ask")
+        definition = next(item for item in load_mcp_tools() if item.name == "process_create")
+        request = await bind_native_action(McpToolContext(action.agent_id, "internal"), definition, arguments)
+    identifier = await pending(request)
+    await deliver_authorization_notifications()
+
+    async with get_db_session() as db:
+        row = await db.get(ActionAuthorization, identifier)
+        choice = await db.get(Interaction, row.interaction_id)
+        view = await read_internal_interaction(row.approver_user_id, UUID(choice.room_id), choice.id)
+        review = await present_authorization(row, arguments=arguments, language="en")
+        assert view.can_answer and view.is_authorization
+        assert view.process_diagram == review["process_diagram"]
+        assert "Synthetic review" in view.body
+        assert all(fragment not in (view.body + (view.body_html or ""))
+                   for fragment in ("Synthetic execution instructions", "galaris.bpmn", "<broken-synthetic", "extensionElements"))
+        if source == "invalid":
+            assert view.process_diagram is None
+            assert "could not be displayed" in view.body
+        else:
+            diagram = view.process_diagram
+            assert [node["id"] for node in diagram["nodes"]] == ["start", "route", "review", "end"]
+            assert {(flow["source"], flow["target"]) for flow in diagram["flows"]} == {
+                ("start", "route"), ("route", "review"), ("route", "end"), ("review", "end"),
+            }
+            assert diagram["nodes"][1]["exclusive_gateway"]["default_flow"] == "skip_review"
+            assert diagram["nodes"][2]["title"] == "Review application"
+            assert diagram["nodes"][2]["config"] == {}
+            assert diagram["nodes"][3]["title"] == "https://example.test/receipt"
+            assert next(flow for flow in diagram["flows"] if flow["id"] == "needs_review")["condition"] == "…"
+        assert await db.scalar(select(ProcessDefinition.id).where(ProcessDefinition.code == arguments["code"])) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", ["task", "recent", "unverified"])
+async def test_process_approval_routes_to_the_authorized_telegram_conversation(action, monkeypatch, origin):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from app.connection import facade as connections
+    from app.messenger import Message, MessengerUser, Room, RoomUser, create_internal_room, hydrate_messages
+    from app.messenger.interactions import resolve_from_message
+    from app.messenger.models import Interaction
+    from app.process.bpmn import Flow, Node, Workflow
+    from app.services.authorization_notifications import deliver_authorization_notifications
+    from app.services.mcp_authorization import bind_native_action
+    from app.services.mcp_loader import McpToolContext, load_mcp_tools
+    from app.services.models import Service
+    from app.task import Task
+    from bridge.telegram import TelegramMessenger
+    from bridge.telegram.client import TelegramClient
+    from bridge.telegram.schemas import TelegramConnectionConfig
+    from core.params import runtime_settings
+
+    monkeypatch.setattr(runtime_settings, "MESSENGER_ENABLED_CHANNELS", '["internal","telegram"]')
+    graph = Workflow(nodes=[Node(id="start", kind="start"),
+        Node(id="review", kind="task", title="Review application", config={"prompt": "Synthetic private instruction"}),
+        Node(id="end", kind="end")], flows=[Flow(id="first", source="start", target="review"),
+        Flow(id="next", source="review", target="end")])
+    async with get_db_session() as db:
+        agent = await db.get(Agent, action.agent_id)
+        owner = agent.user_id
+        chat, process = [(await db.scalar(select(Service).where(Service.code == code))) for code in ("chat", "process")]
+        telegram = Service(code=f"synthetic-telegram-{uuid4().hex}", label="Synthetic Telegram",
+                           messenger_config={"service": "telegram"})
+        db.add(telegram)
+        await db.flush()
+        internal = await connections.get_or_create_connection(chat.id, action.agent_id)
+        external = await connections.get_or_create_connection(telegram.id, action.agent_id)
+        process_connection = await connections.get_or_create_connection(process.id, action.agent_id)
+        await connections.set_connection_function_state(process_connection.id, "process_create", "ask")
+        peer = MessengerUser(service_id=telegram.id, galaris_user_id=owner, external_id="4242", is_ai=False)
+        private = Room(connection_id=external.id, external_id="4242", label="Synthetic direct", kind="direct", conversation_type="text")
+        group = Room(connection_id=external.id, external_id="-4242", label="Synthetic group", kind="group", conversation_type="text")
+        db.add_all([peer, private, group])
+        await db.flush()
+        db.add_all([RoomUser(room_id=room.id, user_id=peer.id) for room in (private, group)])
+        incoming = Message(connection_id=external.id, service_id=telegram.id, platform="telegram", remote_message_id="4242:7",
+            direction="inbound", status="admitted", messenger_room_id=private.id, sender_messenger_user_id=peer.id,
+            requester_user_id=None if origin == "unverified" else owner, text="Create the review process")
+        db.add(incoming)
+        await db.flush()
+        db.add(Message(connection_id=external.id, service_id=telegram.id, platform="telegram", remote_message_id="-4242:8",
+            direction="inbound", status="admitted", messenger_room_id=group.id, sender_messenger_user_id=peer.id,
+            requester_user_id=owner, text="A newer group message"))
+        if origin == "task":
+            internal_room = await create_internal_room(actor_user_id=owner, agent_id=agent.id)
+            internal_user = await db.scalar(select(MessengerUser).where(
+                MessengerUser.service_id == chat.id, MessengerUser.galaris_user_id == owner))
+            db.add(Message(connection_id=internal.id, service_id=chat.id, platform="internal",
+                remote_message_id="newer-private-message", direction="inbound", status="admitted",
+                messenger_room_id=internal_room.id, sender_messenger_user_id=internal_user.id,
+                requester_user_id=owner, text="A newer private message on another channel"))
+        task = Task(label="Synthetic task", agent_id=agent.id, requester_user_id=owner, messenger_message_id=incoming.id)
+        db.add(task)
+        await db.flush()
+        task_id, room_id, peer_id, connection_id, service_id = task.id, private.id, peer.id, external.id, telegram.id
+        definition = next(item for item in load_mcp_tools() if item.name == "process_create")
+        request = await bind_native_action(McpToolContext(action.agent_id, "internal", task_id=task_id if origin == "task" else None),
+            definition, {"title": "Synthetic workflow", "graph": graph.model_dump(mode="json")})
+
+    send = AsyncMock(return_value=SimpleNamespace(message_id=9, date=datetime.now(timezone.utc),
+        chat=SimpleNamespace(type="private")))
+
+    async def connect(cls, identifier):
+        assert identifier == connection_id
+        return cls(TelegramClient("unused", bot=SimpleNamespace(send_message=send)),
+            TelegramConnectionConfig(bot_token="synthetic"), SimpleNamespace(id=9999, full_name="Synthetic agent"),
+            service_id=service_id, connection_id=connection_id, agent_id=action.agent_id)
+
+    monkeypatch.setattr(TelegramMessenger, "from_connection_id", classmethod(connect))
+    identifier = await pending(request)
+    await deliver_authorization_notifications()
+    await deliver_authorization_notifications()
+    async with get_db_session() as db:
+        row = await db.get(ActionAuthorization, identifier)
+        assert row.interaction_id is not None
+        choice = await db.get(Interaction, row.interaction_id)
+        if origin == "unverified":
+            assert choice.user_id == f"user:{owner}"
+            send.assert_not_awaited()
+            return
+        send.assert_awaited_once()
+        assert send.await_args.kwargs["chat_id"] == "4242"
+        assert send.await_args.kwargs["reply_parameters"].message_id == 7
+        text = send.await_args.kwargs["text"]
+        assert "Start → Review application" in text and "Review application → End" in text
+        assert "Synthetic private instruction" not in text and "galaris.bpmn" not in text
+        assert choice.room_id == str(room_id) and choice.user_id == "4242"
+
+        for reply, authenticated in [(None, owner), ("4242:9", None), ("4242:9", owner)]:
+            answer = Message(connection_id=connection_id, service_id=service_id, platform="telegram",
+                remote_message_id=f"4242:{uuid4()}", direction="inbound", status="admitted", reply_to=reply,
+                messenger_room_id=room_id, room_id="4242", user_id="4242", sender_messenger_user_id=peer_id,
+                requester_user_id=authenticated, text="1")
+            db.add(answer)
+            await db.flush()
+            await hydrate_messages([answer])
+            result = await resolve_from_message(answer, agent_id=action.agent_id)
+            assert (result is not None) == (reply is not None and authenticated is not None)
+        await db.refresh(row)
+        assert row.status == "approved"
+
+
+@pytest.mark.asyncio
 async def test_authorization_policy_lock_does_not_wait_for_unrelated_agent_foreign_keys(action):
     from sqlalchemy import text
     from app.agent import authorization_policy

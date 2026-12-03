@@ -15,8 +15,9 @@ from anyio.lowlevel import RunVar
 from fastmcp import Client, FastMCP
 from fastmcp.client.client import CallToolResult
 from mcp.shared.exceptions import MCPError
-from mcp.types import Tool as McpTool
+from mcp.types import CallToolResult as WireToolResult
 from mcp.types import CONNECTION_CLOSED, TextContent
+from mcp.types import Tool as McpTool
 from pydantic import JsonValue, TypeAdapter
 from core import settings
 
@@ -105,8 +106,15 @@ class ExecutionEvidenceClient(Client[Any]):
         server = self._mounted_server
         return isinstance(server, MountedAgentMcp) and server.declared_local_conversation_catalogue is True
 
+    def has_declared_production_chat_ask(self) -> bool:
+        from app.services.facade import MountedAgentMcp
+
+        server = self._mounted_server
+        return isinstance(server, MountedAgentMcp) and server.declared_chat_http_read is not None
+
     async def conversation_catalog(
         self, *, allow_external_reads: bool, allow_enabled_stdio: bool = False,
+        production_chat_ask: bool = False, restoring: bool = False,
     ) -> "MountedMcpTools | None":
         from app.services.facade import MountedAgentMcp
 
@@ -117,13 +125,46 @@ class ExecutionEvidenceClient(Client[Any]):
         async with self:
             mounted = {item.name: item for item in await self.list_tools()}
         external = {name: tool for name, tool in mounted.items() if name not in policies}
-        bindings = await server.external_read_bindings(
-            external, allow_enabled_stdio=allow_enabled_stdio, allow_stdio_approval=self._allow_stdio_approval,
-        ) if allow_external_reads else {}
+        if production_chat_ask:
+            bindings = await server.production_chat_ask_bindings(external, restoring=restoring)
+            if bindings is None:
+                return None
+        else:
+            bindings = await server.external_read_bindings(
+                external, allow_enabled_stdio=allow_enabled_stdio, allow_stdio_approval=self._allow_stdio_approval,
+            ) if allow_external_reads else {}
         if external.keys() != bindings.keys():
             return None
         return MountedMcpTools(self, mounted, {name: policies.get(name, "read") for name in mounted},
                                frozenset(mounted.keys() & policies.keys()), bindings)
+
+    async def current_chat_ask_binding(self, name: str, schema: dict[str, Any], binding: str) -> bool:
+        from app.services.facade import MountedAgentMcp
+
+        server = self._mounted_server
+        return isinstance(server, MountedAgentMcp) and await server.current_chat_ask_binding(name, schema, binding)
+
+    async def production_chat_ask_receipt(self, name: str, arguments: dict[str, JsonValue], schema: dict[str, Any],
+                                          binding: str, round_id: UUID, operation: UUID, request: UUID) -> CallToolResult | None:
+        from app.services.facade import MountedAgentMcp
+        from core.util import get_encryption_service
+
+        server = self._mounted_server
+        if not isinstance(server, MountedAgentMcp):
+            return None
+        encrypted = await server.production_chat_ask_receipt(name, arguments, schema, binding, round_id, operation, request)
+        if encrypted is None:
+            return None
+        try:
+            document = _JSON.validate_json(get_encryption_service().decrypt(encrypted))
+            if not isinstance(document, dict) or document.get("is_error") is not False:
+                return None
+            wire = WireToolResult.model_validate({"content":document["content"],
+                                                  "structuredContent":document.get("structured_content"), "isError":False})
+            return CallToolResult(content=wire.content, structured_content=wire.structured_content,
+                                  meta=None, is_error=False)
+        except (ValueError, KeyError, TypeError):
+            return None
 
     async def replay_arguments(
         self, name: str, arguments: dict[str, Any], *, schema: dict[str, Any],

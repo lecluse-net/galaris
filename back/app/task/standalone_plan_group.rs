@@ -110,7 +110,7 @@ pub(super) async fn proof(
     let stage = match kind {
         Kind::Leaf => "leaf",
         Kind::Summary => "summary",
-        Kind::Planner => return Ok(None),
+        Kind::Planner | Kind::Recovery => return Ok(None),
     };
     query_scalar("SELECT proof.id FROM public.tasks r
         JOIN public.tasks g ON g.parent_id=r.id

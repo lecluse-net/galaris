@@ -1,0 +1,68 @@
+services:
+  db:
+    image: ${NATIVE_RELEASE_DATABASE_IMAGE:?immutable PostgreSQL image ID required}
+    environment:
+      POSTGRES_USER: synthetic
+      POSTGRES_PASSWORD: disposable-native-release-database
+      POSTGRES_DB: native_release_e2e
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, synthetic, -d, native_release_e2e]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  frontend:
+    image: ${NATIVE_RELEASE_FRONTEND_IMAGE:?immutable frontend image ID required}
+    environment:
+      APP_NAME: galaris
+    extra_hosts:
+      galaris-back: 127.0.0.1
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://127.0.0.1:8484/]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  backend:
+    image: ${NATIVE_RELEASE_BACKEND_IMAGE:?immutable native backend image ID required}
+    command: [--bootstrap-compiled]
+    # Real proxy on a secure localhost origin with the packaged Rust loopback bind.
+    network_mode: service:frontend
+    depends_on:
+      db:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    environment:
+      APP_ENV: prod
+      APP_HOST: http://localhost:8484
+      POSTGRES_HOST: db
+      POSTGRES_USER: synthetic
+      POSTGRES_PASSWORD: disposable-native-release-database
+      POSTGRES_DB: native_release_e2e
+      ENCRYPTION_MASTER_KEY: disposable-native-release-compiled-data-key
+    volumes:
+      - native-data:/data
+    healthcheck:
+      test: [CMD, /usr/local/bin/galaris-runtime, healthcheck]
+      interval: 2s
+      timeout: 6s
+      retries: 80
+  runner:
+    image: ${NATIVE_RELEASE_RUNNER_IMAGE:?immutable Playwright image ID required}
+    init: true
+    network_mode: service:frontend
+    shm_size: 1gb
+    volumes:
+      - .:/tests/native-release:ro
+      - ../playwright.config.mjs:/tests/playwright.config.mjs:ro
+      - ${NATIVE_RELEASE_ARTIFACTS:?artifact directory required}:/artifacts
+
+networks:
+  default:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${NATIVE_RELEASE_SUBNET:-10.232.169.16/29}
+volumes:
+  native-data:

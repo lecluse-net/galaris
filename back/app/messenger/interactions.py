@@ -7,17 +7,17 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Optional, cast
 from uuid import UUID, uuid4
 
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import String, cast as sql_cast, delete, or_, select, update
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from sqlalchemy import String, cast as sql_cast, delete, exists, or_, select, update
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.messenger.facade import MessengerFacade
 from app.messenger.interface import ChoiceRejected
-from app.messenger.models import Interaction, Message, MessengerUser, RoomUser
+from app.messenger.models import Interaction, Message, MessengerUser, Room, RoomUser
 from app.messenger.events import interaction_changed
 from core.database import get_db
 from core.i18n import default_language, is_supported, render_prompt, t
@@ -44,9 +44,11 @@ class ChoiceRequest(BaseModel):
     title: str
     body: str = ""
     body_html: str | None = None
+    process_diagram: dict[str, JsonValue] | None = None
     options: list[ChoiceOption] = Field(default_factory=lambda: [])
     free_text: bool = False
     interpretation_required: bool = False
+    direct_reply_required: bool = False
     metadata: dict[str, Any] = Field(default_factory=lambda: {})
     timeout_seconds: int | None = 300
     reminder_delays: tuple[Annotated[int, Field(gt=0)], ...] = ()
@@ -94,6 +96,9 @@ _reminder_guards: dict[str, ReminderGuard] = {}
 _PROCESSING_TIMEOUT_SECONDS = 30
 _REFERENCE_RE = re.compile(r"#([A-F0-9]{8,12})\b", re.IGNORECASE)
 _BODY_HTML_KEY = "_body_html"
+_PROCESS_DIAGRAM_KEY = "_authorization_process_diagram"
+_ROUTED_RECIPIENT_KEY = "_routed_recipient_user_id"
+_DIRECT_REPLY_KEY = "_authorization_reply_required"
 _REMINDER_DELAYS_KEY = "_reminder_delays"
 _REMINDER_DUE_KEY = "_reminder_due"
 _REMINDER_PROMPT_KEY = "interaction_reminder_prompt"
@@ -130,10 +135,28 @@ async def choice_authorized(kind: str, user_id: int | None, *, assigned: bool = 
 
 
 async def _recipient_authorized(record: Interaction) -> bool:
-    identity = record.user_id or ""
-    user_id = int(identity[5:]) if identity.startswith("user:") and identity[5:].isdigit() else None
+    user_id = await _choice_recipient_user(record)
     from core.user import get_current_user_id
     return await choice_authorized(record.kind, user_id, assigned=get_current_user_id() != user_id)
+
+
+async def _choice_recipient_user(record: Interaction) -> int | None:
+    identity = record.user_id or ""
+    pinned = (record.metadata_ or {}).get(_ROUTED_RECIPIENT_KEY)
+    if type(pinned) is not int:
+        return int(identity[5:]) if identity.startswith("user:") and identity[5:].isdigit() else None
+    return await get_db().scalar(select(MessengerUser.galaris_user_id)
+        .join(RoomUser, RoomUser.user_id == MessengerUser.id)
+        .join(Room, Room.id == RoomUser.room_id)
+        .where(MessengerUser.service_id == record.service_id, MessengerUser.external_id == identity,
+            MessengerUser.galaris_user_id == pinned, MessengerUser.is_ai.is_(False), MessengerUser.deleted_at.is_(None),
+            sql_cast(Room.id, String) == record.room_id, Room.connection_id == record.connection_id,
+            Room.kind == "direct", Room.conversation_type == "text", Room.deleted_at.is_(None), RoomUser.archived.is_(False)))
+
+
+async def choice_addressed_to(choice_id: UUID, user_id: int) -> bool:
+    record = await get_db().get(Interaction, choice_id)
+    return record is not None and await _choice_recipient_user(record) == user_id
 
 
 def _normalize_answer(text: str) -> str:
@@ -161,7 +184,7 @@ def _render_choice_text(request: ChoiceRequest, reference: str | None = None) ->
     if request.options:
         instruction = _message(
             language,
-            "choose_or_text" if request.free_text else "choose",
+            "choose_in_reply" if request.direct_reply_required else ("choose_or_text" if request.free_text else "choose"),
         )
         lines.extend(["", instruction])
         for index, option in enumerate(request.options, start=1):
@@ -233,6 +256,7 @@ async def create_choice(
     request: ChoiceRequest,
     reply_to: Optional[str] = None,
     idempotency_key: str | None = None,
+    routed_recipient: int | None = None,
 ) -> PendingChoice:
     """Persist a pending interaction and send its rendered prompt to a room."""
     if not request.options and not request.free_text:
@@ -263,11 +287,20 @@ async def create_choice(
 
     reference = uuid4().hex[:8].upper()
     metadata = dict(request.metadata)
+    metadata.pop(_ROUTED_RECIPIENT_KEY, None)
+    metadata.pop(_DIRECT_REPLY_KEY, None)
+    if routed_recipient is not None:
+        metadata[_ROUTED_RECIPIENT_KEY] = routed_recipient
+        if request.direct_reply_required:
+            metadata[_DIRECT_REPLY_KEY] = True
     metadata.pop(_BODY_HTML_KEY, None)
+    metadata.pop(_PROCESS_DIAGRAM_KEY, None)
     metadata.pop(_REMINDER_DUE_KEY, None)
     metadata.pop(_REMINDER_DELAYS_KEY, None)
     if request.body_html:
         metadata[_BODY_HTML_KEY] = request.body_html
+    if request.kind == "tool_action_authorization" and request.process_diagram:
+        metadata[_PROCESS_DIAGRAM_KEY] = request.process_diagram
     metadata["interpretation_required"] = request.interpretation_required
     metadata["language"] = _language(request.language)
     if request.reminder_delays:
@@ -303,9 +336,17 @@ def choice_body_html(record: Interaction) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def choice_process_diagram(record: Interaction) -> dict[str, JsonValue] | None:
+    value = (record.metadata_ or {}).get(_PROCESS_DIAGRAM_KEY)
+    return cast(dict[str, JsonValue], value) if record.kind == "tool_action_authorization" and isinstance(value, dict) else None
+
+
 def _choice_metadata(record: Interaction) -> dict[str, Any]:
     metadata = dict(record.metadata_ or {})
     metadata.pop(_BODY_HTML_KEY, None)
+    metadata.pop(_PROCESS_DIAGRAM_KEY, None)
+    metadata.pop(_ROUTED_RECIPIENT_KEY, None)
+    metadata.pop(_DIRECT_REPLY_KEY, None)
     metadata.pop(_REMINDER_DUE_KEY, None)
     metadata.pop(_REMINDER_DELAYS_KEY, None)
     return metadata
@@ -409,6 +450,11 @@ async def resolve_from_message(
         # Text and files need interpretation: proximity alone is never an answer.
         if record.metadata_.get("interpretation_required"):
             continue
+        if (recipient := record.metadata_.get(_ROUTED_RECIPIENT_KEY)) is not None and (
+            (record.metadata_.get(_DIRECT_REPLY_KEY) and not targeted) or message.direction != "inbound"
+            or message.requester_user_id != recipient or message.is_ai
+        ):
+            continue
         choice = _pending_from_record(record)
         option = _option_from_answer(choice.options, answer_text)
         if option is None and not (choice.free_text and answer_text):
@@ -431,7 +477,7 @@ async def resolve_from_message(
         interaction_id=choice.id,
         kind=choice.kind,
         option_id=option.id if option is not None else None,
-        metadata=dict(choice.metadata or {}),
+        metadata=_choice_metadata(record),
         text=answer_text or None,
     )
     processing_token = uuid4()
@@ -595,6 +641,8 @@ async def resolve_pending_choice(
     )
     if record is None:
         raise ChoiceRejected("Pending choice not found in this conversation scope.")
+    if (record.metadata_ or {}).get(_DIRECT_REPLY_KEY) and capture_response is None:
+        raise ChoiceRejected("Reply directly to the approval prompt with its numbered option or include its reference.")
 
     option = next(
         (
@@ -826,36 +874,93 @@ async def deliver_choice_reminders(*, now: datetime | None = None) -> None:
             logger.exception("Could not send reminder for Messenger interaction {}", choice.id)
 
 
+async def _recent_choice_room(
+    agent_id: int, user_id: int, origin_message: UUID | None,
+) -> tuple[MessengerFacade, UUID, str, str] | None:
+    from app.connection import Connection
+    from app.services import ServiceModel
+    from sqlalchemy.orm import aliased
+    from .configuration import messenger_connection_active
+    from .facade import get_spec
+    from .service import messenger_for_agent_connection
+
+    other_member = aliased(RoomUser)
+    other_identity = aliased(MessengerUser)
+    other_humans = (select(other_member.user_id).join(other_identity, other_identity.id == other_member.user_id)
+        .where(other_member.room_id == Room.id, other_identity.id != MessengerUser.id,
+            other_identity.is_ai.is_(False), other_identity.deleted_at.is_(None))
+        .correlate(Room, MessengerUser))
+    origin = (Message.id == origin_message).label("origin")
+    per_room = (select(Room.id.label("room"), Room.connection_id.label("connection"),
+            MessengerUser.external_id.label("peer"), Message.remote_message_id.label("reply_to"),
+            Message.created_at.label("sent_at"), Message.journal_position.label("position"), origin)
+        .select_from(Message).join(Room, Room.id == Message.messenger_room_id)
+        .join(Connection, Connection.id == Room.connection_id)
+        .join(ServiceModel, ServiceModel.id == Connection.service_id)
+        .join(MessengerUser, MessengerUser.id == Message.sender_messenger_user_id)
+        .join(RoomUser, (RoomUser.room_id == Room.id) & (RoomUser.user_id == MessengerUser.id))
+        .where(Connection.agent_id == agent_id, messenger_connection_active(), Room.kind == "direct",
+            Room.conversation_type == "text", Room.deleted_at.is_(None), RoomUser.archived.is_(False),
+            Message.connection_id == Connection.id,
+            Message.service_id == Connection.service_id, MessengerUser.service_id == Connection.service_id,
+            Message.direction == "inbound", Message.status == "admitted", Message.deleted_at.is_(None),
+            Message.metadata_["inbound_admission"]["disposition"].as_string().is_distinct_from("dream_only"),
+            Message.requester_user_id == user_id, MessengerUser.galaris_user_id == user_id,
+            MessengerUser.is_ai.is_(False), MessengerUser.deleted_at.is_(None), ~exists(other_humans))
+        .distinct(Room.id).order_by(Room.id, origin.desc(), Message.created_at.desc(), Message.journal_position.desc()).subquery())
+    candidates = (await get_db().execute(select(per_room)
+        .order_by(per_room.c.origin.desc(), per_room.c.sent_at.desc(), per_room.c.position.desc()).limit(20))).all()
+    for candidate in candidates:
+        try:
+            messenger = await messenger_for_agent_connection(agent_id, candidate.connection)
+        except (ValueError, LookupError, PermissionError):
+            continue
+        spec = get_spec(messenger.kind)
+        if spec is not None and spec.inbound_admission != "conversation":
+            continue
+        return messenger, candidate.room, candidate.peer, candidate.reply_to
+    return None
+
+
 async def request_user_choice(
     *, agent_id: int, user_id: int, request: ChoiceRequest, idempotency_key: str,
+    prefer_conversation: bool = False, origin_message: UUID | None = None,
 ) -> PendingChoice:
-    """Deliver a choice only to this human's private internal conversation.
+    """Deliver privately, optionally preferring a proven conversation on any bridge.
 
     The domain owns authorization and concurrent notification claims. Reusing the key
     recovers a previously delivered choice without sending another prompt.
     """
     from .native_facade import create_internal_room, internal_direct_room_observation
-    from .service import messenger_for_agent_kind
+    from .service import messenger_for_agent_connection, messenger_for_agent_kind
 
     db = get_db()
-    messenger = await messenger_for_agent_kind(agent_id, "internal")
     external_user = f"user:{user_id}"
     existing = await db.scalar(select(Interaction).where(
         Interaction.agent_id == agent_id, Interaction.kind == request.kind,
         Interaction.metadata_["idempotency_key"].as_string() == idempotency_key,
     ).order_by(Interaction.created_at.desc()).limit(1))
     if existing is not None:
-        if (existing.user_id != external_user or existing.connection_id != messenger.connection_id):
+        if await _choice_recipient_user(existing) != user_id:
             raise PermissionError("The existing choice belongs to another conversation scope")
         if (existing.prompt_message_id is None and existing.status == "PENDING"
                 and not existing.has_expired(datetime.now(timezone.utc))):
+            messenger = (await messenger_for_agent_connection(agent_id, existing.connection_id)
+                if existing.connection_id is not None else await messenger_for_agent_kind(agent_id, "internal"))
             return await _send_choice_prompt(messenger, existing, ChoiceRequest(
                 kind=existing.kind, title=existing.title, body=existing.body,
                 options=[ChoiceOption.model_validate(option) for option in existing.options],
                 free_text=existing.free_text, language=request.language,
                 interpretation_required=bool(existing.metadata_.get("interpretation_required")),
+                direct_reply_required=bool(existing.metadata_.get(_DIRECT_REPLY_KEY)),
             ))
         return _pending_from_record(existing)
+    if prefer_conversation and (route := await _recent_choice_room(agent_id, user_id, origin_message)):
+        messenger, room_id, peer, reply_to = route
+        return await create_choice(messenger, agent_id=agent_id, room_id=str(room_id), user_id=peer,
+            request=request.model_copy(update={"direct_reply_required": messenger.kind != "internal"}),
+            idempotency_key=idempotency_key, reply_to=reply_to, routed_recipient=user_id)
+    messenger = await messenger_for_agent_kind(agent_id, "internal")
     room = await internal_direct_room_observation(messenger.connection_id, external_user)
     room_id = room.local_id if room is not None else None
     if room_id is not None:

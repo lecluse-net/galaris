@@ -299,12 +299,133 @@ pub fn inspect_completed_chat_task_read(
     inspect_legacy_task_read(envelope, expected_runtime_run_id, false, None, false)
 }
 
+/// Match two completed local reads in their original provider call order.
+/// A sequential pair has one exact read and return per provider response.
+pub fn inspect_completed_chat_task_read_pair(
+    mut envelope: Value,
+    expected_runtime_run_id: &str,
+    sequential: bool,
+) -> Result<[RecoveredEffect; 2], CheckpointError> {
+    validate_task_identity(&envelope, expected_runtime_run_id)?;
+    if !matches!(envelope["status"].as_str(), Some("running" | "interrupted")) {
+        return Err(CheckpointError::UnsafeCheckpoint);
+    }
+    let mut data = take_data(&mut envelope, 5..=5)?;
+    if data["execution_strategy"] != "direct" || data["resume_safe"] != true
+        || data["waiting_for_children"] == true || data["amendment_resume"] == true
+    {
+        return Err(CheckpointError::UnsafeCheckpoint);
+    }
+    let history = take_history(&mut data)?;
+    fn parts<'a>(message: &'a Value, kind: &str) -> Result<&'a [Value], CheckpointError> {
+        if message["kind"] != kind {
+            return Err(CheckpointError::InvalidHistory);
+        }
+        message["parts"].as_array().map(Vec::as_slice).ok_or(CheckpointError::InvalidHistory)
+    }
+    fn single<'a>(message: &'a Value, kind: &str) -> Result<&'a Value, CheckpointError> {
+        match parts(message, kind)? {
+            [part] => Ok(part),
+            _ => Err(CheckpointError::InvalidHistory),
+        }
+    }
+    let (prompts, calls, returns) = match (sequential, history.as_slice()) {
+        (false, [prompts @ .., response, returned]) => {
+            let [left, right] = parts(response, "response")? else { return Err(CheckpointError::InvalidHistory) };
+            let [left_result, right_result] = parts(returned, "request")? else { return Err(CheckpointError::InvalidHistory) };
+            (prompts, [left, right], [left_result, right_result])
+        }
+        (true, [prompts @ .., left, left_result, right, right_result]) => (
+            prompts, [single(left, "response")?, single(right, "response")?],
+            [single(left_result, "request")?, single(right_result, "request")?],
+        ),
+        _ => return Err(CheckpointError::InvalidHistory),
+    };
+    if !plain_legacy_read_prompts(prompts) { return Err(CheckpointError::InvalidHistory); }
+    let Some([first_effect, second_effect]) = data["effects"].as_array().map(Vec::as_slice) else {
+        return Err(CheckpointError::InvalidHistory);
+    };
+    let effects = [first_effect, second_effect];
+    let recover = |index: usize| -> Result<RecoveredEffect, CheckpointError> {
+        let (call, returned, effect) = (calls[index], returns[index], effects[index]);
+        let target = effect["arguments"].as_object().filter(|args| args.len() == 1)
+            .and_then(|args| args.get("task_id")).and_then(Value::as_str)
+            .and_then(|uri| uri.strip_prefix("galaris://task/"))
+            .filter(|id| policy::canonical_uuid(id))
+            .ok_or(CheckpointError::UnsafeCheckpoint)?;
+        let call_id = call["tool_call_id"].as_str().filter(|id| !id.is_empty())
+            .ok_or(CheckpointError::UnmatchedToolCall)?;
+        if call["part_kind"] != "tool-call" || call["tool_name"] != "task_get"
+            || !call["id"].is_null() || !call["provider_name"].is_null() || !call["provider_details"].is_null()
+            || returned["part_kind"] != "tool-return" || returned["tool_name"] != "task_get"
+            || returned["tool_call_id"] != call_id || returned["outcome"] != "success"
+            || !returned["metadata"].is_null() || !returned["retry"].is_null()
+            || effect["tool_name"] != "task_get" || effect["tool_call_id"] != call_id || effect["policy_version"] != 5
+            || effect["concurrency_policy"] != "safe" || effect["id"] != effect["operation_id"]
+            || effect["id"].as_str().is_none_or(|id| !policy::canonical_uuid(id))
+            || ["mcp_receipt", "mcp_dispatch_attempt", "native_document_creation", "authorization_continuation"]
+                .iter().any(|key| !effect[*key].is_null())
+        {
+            return Err(CheckpointError::UnsafeCheckpoint);
+        }
+        let stored: StoredEffect = serde_json::from_value(effect.clone()).map_err(|_| CheckpointError::UnsafeCheckpoint)?;
+        let read = stored.recover(&history, "read")?;
+        let RecoveryAction::ReuseReceipt { result } = &read.action else {
+            return Err(CheckpointError::UnmatchedReceipt);
+        };
+        let uri = &effect["arguments"]["task_id"];
+        if !result.is_object() || result["id"] != target || &result["resource_uri"] != uri
+            || read.provider_response_id.as_deref().is_none_or(str::is_empty) || read.provider_item_id.is_some()
+        {
+            return Err(CheckpointError::UnmatchedReceipt);
+        }
+        Ok(read)
+    };
+    let (first, second) = (recover(0)?, recover(1)?);
+    if first.operation_id == second.operation_id || first.tool_call_id == second.tool_call_id
+        || (first.provider_response_id != second.provider_response_id) != sequential || first.arguments == second.arguments
+    {
+        return Err(CheckpointError::UnmatchedReceipt);
+    }
+    Ok([first, second])
+}
+
+/// Match the original SDK's Chat thinking part preceding one Task read.
+/// The caller must bind its bytes to both provider requests and the receipt.
+pub fn inspect_completed_reasoning_chat_task_read(
+    envelope: Value,
+    expected_runtime_run_id: &str,
+) -> Result<(RecoveredEffect, String), CheckpointError> {
+    let (effect, reasoning) =
+        inspect_legacy_task_read_evidence(envelope, expected_runtime_run_id, false, None, false, true, 5)?;
+    Ok((effect, reasoning.ok_or(CheckpointError::InvalidHistory)?))
+}
+
+/// Bind the v4 direct, single Task read to the original adjacent SDK return.
+/// The caller must separately prove both physical OpenAI Responses exchanges.
+pub fn inspect_completed_v4_task_read(
+    envelope: Value, expected_runtime_run_id: &str,
+) -> Result<RecoveredEffect, CheckpointError> {
+    inspect_legacy_task_read_evidence(envelope, expected_runtime_run_id, true, None, false, false, 4)
+        .map(|(effect, _)| effect)
+}
+
 /// Bind a canonical whole-Document `file_read` to its original adjacent return.
 /// The caller still proves both provider exchanges and live revision access.
 pub fn inspect_completed_document_task_read(
     envelope: Value, expected_runtime_run_id: &str, page: bool,
 ) -> Result<RecoveredEffect, CheckpointError> {
     inspect_legacy_task_read(envelope, expected_runtime_run_id, true, Some(page), false)
+}
+
+/// Match a whole Document or explicit page read in old Chat history, where
+/// the SDK stores the provider call ID but has no Responses item ID.
+pub fn inspect_completed_chat_document_task_read(
+    envelope: Value,
+    expected_runtime_run_id: &str,
+    page: bool,
+) -> Result<RecoveredEffect, CheckpointError> {
+    inspect_legacy_task_read(envelope, expected_runtime_run_id, false, Some(page), false)
 }
 
 /// Inspect only a complete text file_read in an already terminal SDK run.
@@ -316,9 +437,26 @@ pub fn inspect_terminal_document_task_read(
 }
 
 fn inspect_legacy_task_read(
-    mut envelope: Value, expected_runtime_run_id: &str,
+    envelope: Value, expected_runtime_run_id: &str,
     responses: bool, document_page: Option<bool>, terminal: bool,
 ) -> Result<RecoveredEffect, CheckpointError> {
+    inspect_legacy_task_read_evidence(envelope, expected_runtime_run_id, responses, document_page, terminal, false, 5)
+        .map(|(effect, _)| effect)
+}
+
+fn plain_legacy_read_prompts(prompts: &[Value]) -> bool {
+    !prompts.is_empty() && prompts.iter().all(|message| {
+        message["kind"] == "request" && message["parts"].as_array().is_some_and(|parts| {
+            parts.iter().all(|part| matches!(part["part_kind"].as_str(), Some("system-prompt" | "user-prompt"))
+                && part["content"].is_string())
+        })
+    })
+}
+
+fn inspect_legacy_task_read_evidence(
+    mut envelope: Value, expected_runtime_run_id: &str,
+    responses: bool, document_page: Option<bool>, terminal: bool, with_reasoning: bool, version: u64,
+) -> Result<(RecoveredEffect, Option<String>), CheckpointError> {
     validate_task_identity(&envelope, expected_runtime_run_id)?;
     if !(if terminal {
         envelope["status"] == "completed"
@@ -327,36 +465,55 @@ fn inspect_legacy_task_read(
     }) {
         return Err(CheckpointError::UnsafeCheckpoint);
     }
-    let mut data = take_data(&mut envelope, 5..=5)?;
+    let mut data = take_data(&mut envelope, version..=version)?;
     if data["resume_safe"] != true || data["waiting_for_children"] == true || data["amendment_resume"] == true {
+        return Err(CheckpointError::UnsafeCheckpoint);
+    }
+    if version == 4 && (data["execution_strategy"] != "direct" || data["resume_reconcilable"] != false
+        || !data["waiting_for_children"].is_null())
+    {
         return Err(CheckpointError::UnsafeCheckpoint);
     }
     let history = take_history(&mut data)?;
     let (tail, leading) = history.split_last().ok_or(CheckpointError::InvalidHistory)?;
     let (call_response, prompts) = leading.split_last().ok_or(CheckpointError::InvalidHistory)?;
+    let parts = call_response["parts"].as_array().ok_or(CheckpointError::InvalidHistory)?;
+    let (call_part, reasoning) = match (parts.as_slice(), with_reasoning) {
+        ([call], false) => (call, None),
+        ([thinking, call], true) => {
+            let content = thinking["content"].as_str().filter(|text| !text.trim().is_empty() && text.len() <= 65536)
+                .ok_or(CheckpointError::InvalidHistory)?;
+            if thinking["part_kind"] != "thinking" || thinking["id"] != "reasoning_content"
+                || thinking["provider_name"] != "galaris"
+                || !thinking["signature"].is_null() || !thinking["provider_details"].is_null()
+                || thinking.as_object().is_none_or(|fields| fields.keys().any(|key| !matches!(
+                    key.as_str(), "part_kind" | "id" | "content" | "provider_name" | "signature" | "provider_details"
+                )))
+            {
+                return Err(CheckpointError::InvalidHistory);
+            }
+            (call, Some(content.to_owned()))
+        }
+        _ => return Err(CheckpointError::InvalidHistory),
+    };
     let only = |item: &Value, message_kind: &str, part_kind: &str| {
         item["kind"] == message_kind && item["parts"].as_array().is_some_and(|parts| {
             parts.len() == 1 && parts[0]["part_kind"] == part_kind
         })
     };
-    if prompts.is_empty() || prompts.iter().any(|message| {
-        message["kind"] != "request" || message["parts"].as_array().is_none_or(|parts| {
-            parts.iter().any(|part| {
-                !matches!(part["part_kind"].as_str(), Some("system-prompt" | "user-prompt"))
-                    || !part["content"].is_string()
-            })
-        })
-    }) || !only(call_response, "response", "tool-call") || !only(tail, "request", "tool-return") {
+    if !plain_legacy_read_prompts(prompts) || call_response["kind"] != "response" || call_part["part_kind"] != "tool-call"
+        || !only(tail, "request", "tool-return")
+    {
         return Err(CheckpointError::InvalidHistory);
     }
-    if !responses && !call_response["parts"][0]["id"].is_null() {
+    if !responses && !call_part["id"].is_null() {
         return Err(CheckpointError::UnmatchedToolCall);
     }
     let [effect] = data["effects"].as_array().map(Vec::as_slice)
         .ok_or(CheckpointError::UnsafeCheckpoint)? else {
         return Err(CheckpointError::UnsafeCheckpoint);
     };
-    if effect["tool_name"] != (if document_page.is_some() { "file_read" } else { "task_get" }) || effect["policy_version"] != 5
+    if effect["tool_name"] != (if document_page.is_some() { "file_read" } else { "task_get" }) || effect["policy_version"] != version
         || effect["concurrency_policy"] != "safe"
         || effect["id"] != effect["operation_id"] || effect["id"].as_str().is_none_or(str::is_empty)
         || !effect["mcp_receipt"].is_null() || !effect["mcp_dispatch_attempt"].is_null()
@@ -377,6 +534,10 @@ fn inspect_legacy_task_read(
             }
         })
         || tail["parts"][0]["outcome"].as_str().is_some_and(|outcome| outcome != "success")
+        || (version == 4 && (effect["operation_id"].as_str().is_none_or(|id| !policy::canonical_uuid(id))
+            || effect["arguments"]["task_id"].as_str().and_then(|uri| uri.strip_prefix("galaris://task/"))
+                .is_none_or(|id| !policy::canonical_uuid(id))
+            || !effect["recovery_scope"].is_null() || tail["parts"][0]["outcome"] != "success"))
     {
         return Err(CheckpointError::UnsafeCheckpoint);
     }
@@ -403,7 +564,7 @@ fn inspect_legacy_task_read(
     {
         return Err(CheckpointError::UnmatchedReceipt);
     }
-    Ok(read)
+    Ok((read, reasoning))
 }
 
 #[cfg(test)]

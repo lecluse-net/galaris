@@ -198,6 +198,10 @@ backend, frontend, exécuteurs Browser, SSH et Code, dans `artifacts/releases/<c
 Les changements non commités ne font pas partie de cet
 artefact. Les bases sont figées par digest ; les paquets système sont résolus à la construction.
 L’objectif est de promouvoir les mêmes images, sans promettre une reconstruction bit à bit.
+Le bundle garde le hash complet pour la révision Git et les étiquettes d'images. La version
+d'hôte des plugins est le tag numérique `MAJOR.MINOR.PATCH` exact ou, sans ce tag, la plus
+haute version publiée dans l'ascendance du commit. Sans tag utilisable, elle vaut `0.0.0`.
+Ce choix n'annonce pas une nouvelle version publiée et ne lève pas les bornes du plugin.
 
 Exécuter `make tests-release RELEASE_DIR=<dossier>` : les parcours navigateur utilisent les
 images exactes, sans montage du code applicatif, puis les exécuteurs sont testés et toutes

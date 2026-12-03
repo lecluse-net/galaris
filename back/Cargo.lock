@@ -1230,6 +1230,7 @@ dependencies = [
  "galaris-database",
  "galaris-dbadmin",
  "galaris-editorial",
+ "galaris-i18n",
  "galaris-llm",
  "galaris-runtime-protocol",
  "serde",
@@ -1318,18 +1319,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "galaris-contact"
+version = "0.0.0"
+dependencies = [
+ "galaris-database",
+ "galaris-editorial",
+ "galaris-memory",
+ "galaris-params",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
 name = "galaris-conversation"
 version = "0.0.0"
 dependencies = [
  "fernet",
+ "galaris-agent",
  "galaris-authorize",
  "galaris-checkpoint",
+ "galaris-contact",
  "galaris-database",
+ "galaris-dream",
+ "galaris-harness",
  "galaris-llm",
+ "galaris-memory",
  "galaris-messenger",
  "galaris-params",
  "galaris-runtime-protocol",
  "galaris-services",
+ "galaris-skill",
+ "galaris-task",
  "serde",
  "serde_json",
  "sha2",
@@ -1383,6 +1406,7 @@ dependencies = [
  "gif",
  "image",
  "png",
+ "regex",
  "serde",
  "serde_json",
  "sha1 0.11.0",
@@ -1413,6 +1437,7 @@ dependencies = [
  "galaris-database",
  "galaris-dbadmin",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1474,9 +1499,13 @@ dependencies = [
  "galaris-database",
  "galaris-dbadmin",
  "galaris-params",
+ "galaris-user",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -1561,6 +1590,18 @@ dependencies = [
  "galaris-services",
  "serde",
  "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "galaris-mcp"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "galaris-database",
+ "galaris-params",
+ "ring",
+ "sha2",
  "tokio",
 ]
 
@@ -1704,9 +1745,11 @@ dependencies = [
  "galaris-harnesses",
  "galaris-hermes",
  "galaris-http",
+ "galaris-i18n",
  "galaris-incident",
  "galaris-llm",
  "galaris-mail",
+ "galaris-mcp",
  "galaris-memory",
  "galaris-messenger",
  "galaris-params",
@@ -1772,6 +1815,7 @@ version = "0.0.0"
 dependencies = [
  "galaris-database",
  "galaris-dbadmin",
+ "serde",
  "serde_json",
  "sha1 0.11.0",
  "sha2",

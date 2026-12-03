@@ -4,14 +4,17 @@
 use galaris_database::{PgPool, Row, Settings, query, query_scalar};
 use galaris_llm::standalone_conversation::{Slot, tool as provider};
 use galaris_params::ParameterEncryption;
-use galaris_services::mcp_read::{self, AdmittedRead, Binding, ReadScope};
+use galaris_services::mcp_read::{self, AdmittedRead, Binding, ReadScope, ReadTransport};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Claim, Context, ConversationAuthorization, Error, LEASE_SECONDS, LOST_SCOPE, MAX_TRANSCRIPT_BYTES,
     Receipt, Tx, UNUSABLE, apply_requested_control, context_for, decorate_bounded, deliver_with_read, finish_error,
     normal, owned, scheduler, target, wire};
-use crate::turn_admission::{bind_read_round, debit_read_round};
+use crate::turn_admission::{bind_read_round, bind_serial_read_round, debit_read_round};
+
+#[path = "standalone_round_mcp_serial.rs"]
+mod serial;
 
 const VERSION: &str = "standalone-chat-read/v1";
 const MAX_CHECKPOINT: usize = 180 * 1024;
@@ -36,7 +39,19 @@ enum Effect { Absent, Started { request: provider::Requested }, Completed { requ
 
 enum Stored { Absent, Known(Box<Checkpoint>), Invalid }
 
-async fn load(tx: &mut Tx<'_>, encryption: &ParameterEncryption, round: &str, scope: &normal::ReadBinding) -> Result<Stored, Error> {
+fn sonnet(expected: &normal::Binding, scope: &normal::ReadBinding) -> Option<provider::SonnetReadTransport> {
+    (expected.closed_chat() == Some(wire::ClosedChat::Anthropic)).then(|| match scope.tool.transport {
+        ReadTransport::Sse => provider::SonnetReadTransport::Sse,
+        ReadTransport::Streamable => provider::SonnetReadTransport::Streamable,
+    })
+}
+
+fn version(sonnet: Option<provider::SonnetReadTransport>) -> &'static str {
+    sonnet.map_or(VERSION, provider::SonnetReadTransport::checkpoint_version)
+}
+
+async fn load(tx: &mut Tx<'_>, encryption: &ParameterEncryption, round: &str, scope: &normal::ReadBinding,
+              sonnet: Option<provider::SonnetReadTransport>) -> Result<Stored, Error> {
     let row = query(
         "SELECT encrypted_checkpoint,effect_started FROM public.conversation_rounds WHERE id=$1::text::uuid",
     ).bind(round).fetch_one(&mut **tx).await?;
@@ -45,7 +60,7 @@ async fn load(tx: &mut Tx<'_>, encryption: &ParameterEncryption, round: &str, sc
     let Some(ciphertext) = ciphertext else { return Ok(if effect { Stored::Invalid } else { Stored::Absent }); };
     let checkpoint = (ciphertext.len() <= MAX_CHECKPOINT).then(|| encryption.fernet().decrypt(&ciphertext).ok()).flatten()
         .and_then(|bytes| serde_json::from_slice::<Checkpoint>(&bytes).ok());
-    let Some(checkpoint) = checkpoint.filter(|value| value.version == VERSION && value.round == round && &value.scope == scope
+    let Some(checkpoint) = checkpoint.filter(|value| value.version == version(sonnet) && value.round == round && &value.scope == scope
         && value.definition["name"] == scope.tool.public_name && value.history.is_array()
         && effect == !matches!(value.effect, Effect::Absent)) else { return Ok(Stored::Invalid); };
     Ok(Stored::Known(Box::new(checkpoint)))
@@ -77,7 +92,7 @@ async fn current(
         finish_error(tx, &claim.id, LOST_SCOPE).await?;
         return Ok(None);
     };
-    if !matches!(normal::prove(tx, &context, None, Some(scope.role_id)).await?, normal::Proof::Qualified(current) if &current == expected)
+    if !matches!(normal::prove(tx, &context, None, Some(scope.role_id)).await?, normal::Proof::Qualified(current) if expected.matches_reproof(&current))
         || !decorate_bounded(tx, &mut context).await?
     {
         finish_error(tx, &claim.id, LOST_SCOPE).await?;
@@ -96,7 +111,7 @@ async fn current(
     }
 }
 
-async fn superseded(tx: &mut Tx<'_>, round: &str, room: &str) -> Result<bool, Error> {
+pub(super) async fn superseded(tx: &mut Tx<'_>, round: &str, room: &str) -> Result<bool, Error> {
     let Some(successor) = scheduler::pending_successor(tx, round, room).await? else { return Ok(false); };
     let effect: bool = query_scalar("SELECT effect_started FROM public.conversation_rounds WHERE id=$1::text::uuid")
         .bind(round).fetch_one(&mut **tx).await?;
@@ -109,20 +124,26 @@ async fn superseded(tx: &mut Tx<'_>, round: &str, room: &str) -> Result<bool, Er
     Ok(true)
 }
 
-async fn activate(
-    tx: &mut Tx<'_>, claim: &Claim, expected: &normal::Binding, received: bool,
+pub(super) async fn activate(
+    tx: &mut Tx<'_>, claim: &Claim, expected: &normal::Binding, received: u64,
 ) -> Result<Option<String>, Error> {
     let transitioned = query_scalar::<_, bool>("UPDATE public.conversation_rounds SET status='RUNNING'
         WHERE id=$1::text::uuid AND lease_token=$2::text::uuid AND status='CLAIMED'
         AND lease_expires_at>clock_timestamp() RETURNING true")
         .bind(&claim.id).bind(&claim.lease).fetch_optional(&mut **tx).await?.is_some();
     if transitioned {
-        bind_read_round(tx, &claim.id, &claim.lease, expected.model_id, &expected.model_code, received).await
+        if expected.serial_tool_budget() {
+            bind_serial_read_round(tx, &claim.id, &claim.lease, expected.model_id, &expected.model_code, received).await
+        } else {
+            bind_read_round(tx, &claim.id, &claim.lease, expected.model_id, &expected.model_code, received == 1).await
+        }
     } else {
+        let (requests, tools) = if expected.serial_tool_budget() { (3_i64, 2_i64) } else { (2_i64, 1_i64) };
         query_scalar("SELECT id::text FROM public.conversation_round_attempts WHERE round_id=$1::text::uuid
             AND lease_token=$2::text::uuid AND status='CLAIMED' AND finished_at IS NULL
-            AND inference_admission->'request_limit'='2'::jsonb AND inference_admission->'tool_call_limit'='1'::jsonb")
-            .bind(&claim.id).bind(&claim.lease).fetch_optional(&mut **tx).await
+            AND inference_admission->'request_limit'=to_jsonb($3::bigint)
+            AND inference_admission->'tool_call_limit'=to_jsonb($4::bigint)")
+            .bind(&claim.id).bind(&claim.lease).bind(requests).bind(tools).fetch_optional(&mut **tx).await
     }
 }
 
@@ -132,10 +153,24 @@ async fn receipt(
     provider::receipt(tx, &claim.id, claim.agent, claim.requester, expected.model_id, stage, &scope.tool.public_name).await
 }
 
-fn accounting(first: Option<provider::Accounting>, last: provider::Accounting) -> (f64, Value) {
+async fn model(
+    tx: &mut Tx<'_>, profile: Option<i32>, lock: bool, expected: &normal::Binding,
+) -> Result<Option<wire::Model>, Error> {
+    let model = if expected.closed_chat() == Some(wire::ClosedChat::Anthropic) {
+        let Some(profile) = profile else { return Ok(None); };
+        wire::normal_text_model(tx, profile, lock).await?
+    } else {
+        wire::model(tx, profile, lock).await?
+    };
+    Ok(model.filter(|model| expected.matches(model)))
+}
+
+pub(super) fn accounting(first: Option<provider::Accounting>, last: provider::Accounting) -> (f64, Value) {
     let Some(first) = first else { return (last.cost, last.usage); };
     let cost = first.cost + last.cost;
-    let mut usage = json!({"requests":2,"cost":cost});
+    let requests = first.usage["requests"].as_u64().unwrap_or(1)
+        .saturating_add(last.usage["requests"].as_u64().unwrap_or(1));
+    let mut usage = json!({"requests":requests,"cost":cost});
     for key in ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens"] {
         usage[key] = json!(first.usage[key].as_u64().unwrap_or_default().saturating_add(last.usage[key].as_u64().unwrap_or_default()));
     }
@@ -148,7 +183,7 @@ fn accounting(first: Option<provider::Accounting>, last: provider::Accounting) -
     (cost, usage)
 }
 
-async fn publish(
+pub(super) async fn publish(
     tx: &mut Tx<'_>, claim: &Claim, context: Context, last: provider::Receipt,
     first: Option<provider::Accounting>, tool: Option<&str>,
 ) -> Result<(), Error> {
@@ -159,12 +194,26 @@ async fn publish(
     deliver_with_read(tx, claim, context, Receipt::Complete { text, prompt, instructions, cost, usage, image:None }, tool).await
 }
 
+pub(super) async fn publish_with_advice(
+    tx: &mut Tx<'_>, claim: &Claim, context: Context, last: provider::Receipt,
+    first: Option<provider::Accounting>, tool: Option<&str>, advice: Option<super::dispatch::Advice>,
+) -> Result<(), Error> {
+    let provider::Receipt::Text { text, prompt, instructions, accounting: last } = last else {
+        return finish_error(tx, &claim.id, UNUSABLE).await;
+    };
+    if instructions != context.instructions {
+        return finish_error(tx, &claim.id, UNUSABLE).await;
+    }
+    let (cost, usage) = accounting(first, last);
+    super::deliver_result(tx, claim, context, Receipt::Complete { text, prompt, instructions, cost, usage, image: None }, tool.as_slice(), advice).await
+}
+
 fn matches_checkpoint(checkpoint: &Checkpoint, binding: &Binding, provider: [u8;32], context: &Context) -> bool {
     checkpoint.configuration == binding.configuration_witness() && checkpoint.provider == provider
         && checkpoint.history == context.history
 }
 
-async fn fail_owned(pool: &PgPool, settings: &Settings, claim: &Claim, failure: &str) -> Result<(), String> {
+pub(super) async fn fail_owned(pool: &PgPool, settings: &Settings, claim: &Claim, failure: &str) -> Result<(), String> {
     let db = |error| settings.diagnostic(&error);
     let mut tx = pool.begin().await.map_err(db)?;
     let _ = target(&mut tx, claim.requester, &claim.room).await.map_err(db)?;
@@ -177,7 +226,10 @@ async fn fail_owned(pool: &PgPool, settings: &Settings, claim: &Claim, failure: 
 pub(super) async fn run(pool: &PgPool, settings: &Settings, encryption: &ParameterEncryption, claim: &Claim) -> Result<(), String> {
     let db = |error| settings.diagnostic(&error);
     let expected = claim.normal.as_ref().ok_or("Missing Conversation read admission")?;
+    if expected.serial_read() { return serial::run(pool, settings, encryption, claim, expected).await; }
     let scope = expected.read.as_ref().ok_or("Missing Conversation read scope")?;
+    let sonnet = sonnet(expected, scope);
+    let (ask_stage, answer_stage) = provider::Stage::read(sonnet);
     let mut described: Option<(Binding, Value)> = None;
     let mut admitted: Option<AdmittedRead> = None;
     let mut until = tokio::time::Instant::now() + super::CAPACITY_WAIT;
@@ -193,16 +245,16 @@ pub(super) async fn run(pool: &PgPool, settings: &Settings, encryption: &Paramet
             if let Some(admitted) = admitted { admitted.close().await; }
             return Ok(());
         }
-        let Some(model) = wire::model(&mut tx, context.profile, false).await.map_err(db)?.filter(|model| expected.matches(model)) else {
+        let Some(selected) = model(&mut tx, context.profile, false, expected).await.map_err(db)? else {
             finish_error(&mut tx, &claim.id, LOST_SCOPE).await.map_err(db)?;
             tx.commit().await.map_err(db)?;
             if let Some(admitted) = admitted { admitted.close().await; }
             return Ok(());
         };
-        let provider_witness = provider::model_witness(&model);
-        let stored = load(&mut tx, encryption, &claim.id, scope).await.map_err(db)?;
-        let ask = receipt(&mut tx, claim, expected, scope, provider::Stage::Ask).await.map_err(db)?;
-        let answer = receipt(&mut tx, claim, expected, scope, provider::Stage::Answer).await.map_err(db)?;
+        let provider_witness = provider::model_witness(&selected);
+        let stored = load(&mut tx, encryption, &claim.id, scope, sonnet).await.map_err(db)?;
+        let ask = receipt(&mut tx, claim, expected, scope, ask_stage).await.map_err(db)?;
+        let answer = receipt(&mut tx, claim, expected, scope, answer_stage).await.map_err(db)?;
         let mut checkpoint = match stored {
             Stored::Known(checkpoint) if matches_checkpoint(&checkpoint, &binding, provider_witness, &context) => checkpoint,
             Stored::Absent if matches!((&ask, &answer), (provider::Receipt::Absent, provider::Receipt::Absent)) => {
@@ -217,7 +269,7 @@ pub(super) async fn run(pool: &PgPool, settings: &Settings, encryption: &Paramet
                     finish_error(&mut tx, &claim.id, LOST_SCOPE).await.map_err(db)?;
                     return tx.commit().await.map_err(db);
                 }
-                Box::new(Checkpoint {version:VERSION.into(),round:claim.id.clone(),scope:scope.clone(),
+                Box::new(Checkpoint {version:version(sonnet).into(),round:claim.id.clone(),scope:scope.clone(),
                     configuration:binding.configuration_witness(),provider:provider_witness,definition,
                     history:context.history.clone(),effect:Effect::Absent})
             }
@@ -228,12 +280,13 @@ pub(super) async fn run(pool: &PgPool, settings: &Settings, encryption: &Paramet
                 return Ok(());
             }
         };
-        let Some(attempt) = activate(&mut tx, claim, expected, matches!(checkpoint.effect, Effect::Completed { .. })).await.map_err(db)? else {
+        let received = u64::from(matches!(checkpoint.effect, Effect::Completed { .. }));
+        let Some(attempt) = activate(&mut tx, claim, expected, received).await.map_err(db)? else {
             return Err("The Conversation read attempt could not be bound".into());
         };
         let (stage, history, definition) = match (&checkpoint.effect, ask, answer) {
             (Effect::Absent, provider::Receipt::Absent, provider::Receipt::Absent) =>
-                (provider::Stage::Ask, context.history.clone(), Some(&checkpoint.definition)),
+                (ask_stage, context.history.clone(), Some(&checkpoint.definition)),
             (Effect::Absent, answer @ provider::Receipt::Text { .. }, provider::Receipt::Absent) => {
                 publish(&mut tx, claim, context, answer, None, None).await.map_err(db)?;
                 return tx.commit().await.map_err(db);
@@ -281,8 +334,8 @@ pub(super) async fn run(pool: &PgPool, settings: &Settings, encryption: &Paramet
             }
             (Effect::Completed { request, output }, provider::Receipt::Read(original, _), provider::Receipt::Absent) if request == &original => {
                 let mut history = context.history.as_array().cloned().ok_or("Invalid Conversation history")?;
-                history.extend(request.provider_items(output));
-                (provider::Stage::Answer, Value::Array(history), None)
+                history.extend(request.provider_items(output, answer_stage));
+                (answer_stage, Value::Array(history), None)
             }
             (Effect::Completed { request, .. }, provider::Receipt::Read(original, first), last @ provider::Receipt::Text { .. }) if request == &original => {
                 publish(&mut tx, claim, context, last, Some(first), Some(&scope.tool.public_name)).await.map_err(db)?;
@@ -295,8 +348,8 @@ pub(super) async fn run(pool: &PgPool, settings: &Settings, encryption: &Paramet
                 return Ok(());
             }
         };
-        let Some(model) = wire::model(&mut tx, context.profile, true).await.map_err(db)?
-            .filter(|model| expected.matches(model) && provider::model_witness(model) == provider_witness) else {
+        let Some(model) = model(&mut tx, context.profile, true, expected).await.map_err(db)?
+            .filter(|model| provider::model_witness(model) == provider_witness) else {
             finish_error(&mut tx, &claim.id, LOST_SCOPE).await.map_err(db)?;
             return tx.commit().await.map_err(db);
         };
@@ -315,7 +368,7 @@ pub(super) async fn run(pool: &PgPool, settings: &Settings, encryption: &Paramet
             Ok(submission) => submission,
             Err(reason) if reason == "saturated" && tokio::time::Instant::now() < until => {
                 tx.rollback().await.map_err(db)?;
-                if matches!(stage, provider::Stage::Ask) { described = Some((binding, checkpoint.definition)); }
+                if stage.asks_for_read() { described = Some((binding, checkpoint.definition)); }
                 tokio::time::sleep(super::POLL).await;
                 continue;
             }
@@ -338,10 +391,13 @@ pub(super) async fn recover(
     tx: &mut Tx<'_>, settings: &Settings, encryption: &ParameterEncryption, id: &str, room: &str,
     agent: i32, requester: Option<i32>, expected: &normal::Binding,
 ) -> Result<(), String> {
+    if expected.serial_read() { return serial::recover(tx, settings, encryption, id, room, agent, requester, expected).await; }
     let db = |error| settings.diagnostic(&error);
     let scope = expected.read.as_ref().ok_or("Missing interrupted Conversation read scope")?;
     let Some(requester) = requester else { return finish_error(tx, id, LOST_SCOPE).await.map_err(db); };
-    for stage in [provider::Stage::Ask, provider::Stage::Answer] {
+    let sonnet = sonnet(expected, scope);
+    let (ask_stage, answer_stage) = provider::Stage::read(sonnet);
+    for stage in [ask_stage, answer_stage] {
         match provider::receipt(tx, id, agent, requester, expected.model_id, stage, &scope.tool.public_name).await.map_err(db)? {
             provider::Receipt::Running => {
                 provider::record(tx, settings, id, stage, galaris_llm::standalone_responses::Completed::ambiguous()).await?;
@@ -351,7 +407,7 @@ pub(super) async fn recover(
             _ => {}
         }
     }
-    if match load(tx, encryption, id, scope).await.map_err(db)? {
+    if match load(tx, encryption, id, scope, sonnet).await.map_err(db)? {
         Stored::Invalid => true,
         Stored::Known(checkpoint) => matches!(checkpoint.effect, Effect::Started { .. }),
         Stored::Absent => false,
@@ -366,4 +422,9 @@ pub(super) async fn recover(
         lease_token=NULL,lease_owner=NULL,lease_expires_at=NULL WHERE id=$1::text::uuid")
         .bind(id).execute(&mut **tx).await.map_err(db)?;
     Ok(())
+}
+
+pub(super) async fn has_foreign_calls(tx: &mut Tx<'_>, round: &str, serial: bool) -> Result<bool, Error> {
+    if serial { provider::has_foreign_serial_read_calls(tx, round).await }
+    else { provider::has_foreign_calls(tx, round).await }
 }

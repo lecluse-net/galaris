@@ -6,6 +6,7 @@ use std::fmt::Write;
 use galaris_database::{PgConnection, Row, Settings, query, query_scalar};
 use galaris_dbadmin::native_action::sql_diagnostic;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::dbadmin::{CURRENT_PARAM, parse_profile_id};
 
@@ -20,7 +21,7 @@ fn endpoint<'a>(base: &'a str, catalog: Option<&str>, kind: &str) -> std::borrow
     base.trim_matches(python_space).into()
 }
 
-fn python_space(ch: char) -> bool {
+pub(super) fn python_space(ch: char) -> bool {
     ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch)
 }
 
@@ -42,6 +43,17 @@ fn payload(id: i32, kind: &str, base: &str, code: &str, model: &str) -> String {
     ascii
 }
 
+pub(super) fn identity<'a>(
+    id: i32, kind: &str, base: &'a str, catalog: Option<&str>, code: &str, model: &str,
+) -> Option<(std::borrow::Cow<'a, str>, String)> {
+    let base = endpoint(base, catalog, kind);
+    if base.is_empty() {
+        return None;
+    }
+    let key = format!("{:x}", Sha256::digest(payload(id, kind, &base, code, model)));
+    Some((base, key))
+}
+
 pub async fn current_key(connection: &mut PgConnection, database: &Settings) -> Result<Option<String>, String> {
     let error = |stage, error| sql_diagnostic(database, stage, &error);
     let raw: Option<Option<String>> = query_scalar("SELECT value FROM public.params WHERE name=$1")
@@ -59,13 +71,8 @@ pub async fn current_key(connection: &mut PgConnection, database: &Settings) -> 
     ).bind(profile).fetch_optional(&mut *connection).await
         .map_err(|cause| error("read the configured embedding model identity", cause))?;
     let Some(config) = config else { return Ok(None) };
-    let kind: &str = config.get("provider_type");
-    let base = endpoint(config.get("base_url"), config.get("catalog_code"), kind);
-    if base.is_empty() { return Ok(None) }
-    let identity = payload(config.get("provider_id"), kind, &base, config.get("code"), config.get("llm_name"));
-    query_scalar("SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to($1,'UTF8')), 'hex')")
-        .bind(identity).fetch_one(connection).await.map(Some)
-        .map_err(|cause| error("hash the configured embedding model identity", cause))
+    Ok(identity(config.get("provider_id"), config.get("provider_type"), config.get("base_url"),
+        config.get("catalog_code"), config.get("code"), config.get("llm_name")).map(|(_, key)| key))
 }
 
 #[cfg(test)]

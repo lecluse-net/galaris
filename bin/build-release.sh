@@ -2,7 +2,7 @@
 # Build an immutable committed source once; export the exact images for promotion.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-release_ref=$(git rev-parse --verify "${RELEASE_REF:-HEAD}^{commit}")
+release_ref=$(git rev-parse --verify --end-of-options "${RELEASE_REF:-HEAD}^{commit}")
 release_output=$(realpath -m "${RELEASE_DIR:-artifacts/releases/$release_ref}")
 if [[ -e "$release_output" ]]; then
   echo "Release destination already exists: $release_output" >&2
@@ -10,15 +10,30 @@ if [[ -e "$release_output" ]]; then
 fi
 # Source policy blocks unfixed application advisories before expensive image builds.
 bash bin/security-check.sh source "$release_ref"
-release_source=$(mktemp -d "${TMPDIR:-/tmp}/galaris-release.XXXXXX")
+release_version=$(bash bin/release-build-version.sh "$release_ref")
+scratch=${TMPDIR:-${HOME:?}/.codex/tmp/assistant}
+mkdir -p -- "$scratch"
+release_source=$(mktemp -d "$scratch/galaris-release.XXXXXX")
 trap 'rm -rf "$release_source"' EXIT
 git archive "$release_ref" | tar -x -C "$release_source"
 mkdir -p "$release_output"
 printf '%s\n' "$release_ref" > "$release_output/SOURCE_COMMIT"
 printf 'services:\n' > "$release_output/compose.release.yaml"
 images=()
-RELEASE_BUILD_REF="$release_ref" RELEASE_BUILD_SOURCE="$release_source" \
-  docker compose -f "$release_source/compose.release-build.yaml" build
+# The same override also supplies the numeric version to archived templates
+# which still use RELEASE_BUILD_REF for both build arguments.
+RELEASE_BUILD_REF="$release_ref" RELEASE_BUILD_SOURCE="$release_source" RELEASE_BUILD_VERSION="$release_version" \
+  docker compose -f "$release_source/compose.release-build.yaml" -f - build <<'YAML'
+services:
+  backend:
+    build:
+      args:
+        GALARIS_BUILD_VERSION: ${RELEASE_BUILD_VERSION:?required}
+  frontend:
+    build:
+      args:
+        GALARIS_BUILD_VERSION: ${RELEASE_BUILD_VERSION:?required}
+YAML
 for component in back front browser-executor ssh-executor code-executor; do
   tag="galaris-release-$component:$release_ref"
   case "$component" in
@@ -51,7 +66,7 @@ else
 fi
 # Never regenerate after freezing sources: reject stale maps or incomplete packaged docs.
 backend_image=$(awk -v tag="galaris-release-back:$release_ref" '$2 == tag { print $1 }' "$release_output/IMAGE_IDS")
-bash bin/release-backend-smoke.sh "$backend_image" "$release_ref"
+bash bin/release-backend-smoke.sh "$backend_image" "$release_ref" "$release_version"
 bash "$release_source/bin/documentation.sh" check
 docker save "${images[@]}" | gzip > "$release_output/images.tar.gz"
 (

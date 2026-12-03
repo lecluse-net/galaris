@@ -343,6 +343,16 @@ Un effet dont le résultat reste incertain doit d'abord être réconcilié.
 <a id="action-approval"></a>
 ## Examiner une demande d’autorisation
 
+Galaris envoie l’autorisation dans la conversation privée vérifiée qui a déclenché l’action,
+si la personne habilitée à décider en est l’interlocutrice. Sinon, Galaris choisit sa dernière
+conversation privée vérifiée avec cet agent. Le Chat privé Galaris sert de repli quand aucun
+canal correspondant n’est disponible. Les détails d’une autorisation ne sont pas publiés dans
+les groupes.
+
+Sur Telegram, répondez au message d’autorisation avec le numéro de votre choix ou indiquez
+la référence de la demande dans votre réponse. Une création de processus montre les étapes
+proposées sous forme de texte sur Telegram et de diagramme interactif dans le Chat Galaris.
+
 Dans **Superviser → Permissions**, sélectionnez l’agent et ouvrez sa demande en attente. Vérifiez l’action demandée et la ressource concernée. Pour décider uniquement de cette exécution, autorisez ou refusez l’action. Les options « Toujours » s’appliquent aussi aux demandes futures dans le périmètre indiqué.
 
 Pour créer puis compléter un document, l’agent peut demander un accord de création et
@@ -420,7 +430,7 @@ La consultation humaine des dossiers IMAP depuis [Fichiers](files.md) reste ind�
 elle permet de lire les autres dossiers sans donner d’autorisation à l’agent.
 
 Si une connexion Mail exige une validation humaine, son responsable désigné reçoit une demande
-privée dans le Chat pour chaque mail préparé. Vérifiez les destinataires, l’objet, l’aperçu du
+privée pour chaque mail préparé. Vérifiez les destinataires, l’objet, l’aperçu du
 contenu et la liste des pièces jointes, puis autorisez ou refusez l'action.
 Le **Journal des mails** présente le contenu complet et le résultat de l’envoi ; il permet aussi
 de répondre à la même autorisation. La décision prise à un endroit s'applique aux deux.

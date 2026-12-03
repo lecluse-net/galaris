@@ -25,6 +25,12 @@ pub struct Target {
     pub active: bool,
 }
 
+/// Recheck the live dialogue of an owner action that outlives its HTTP
+/// request. The caller supplies only the selected role's live global grant.
+pub async fn lock_owner_dialogue(db: &mut Tx<'_>, target: &Target, role_all: bool) -> Result<bool, Error> {
+    galaris_agent::dialogue::lock_human_dialogue_for_choice(db, target.agent, target.requester, role_all).await
+}
+
 /// Lock the authoritative room and identities before testing or submitting a
 /// message. Scope always comes from these rows, never from the client payload.
 pub async fn lock_target(db: &mut Tx<'_>, human: i32, room: &str) -> Result<Option<Target>, Error> {
@@ -83,6 +89,31 @@ pub async fn has_pending_interaction(db: &mut Tx<'_>, target: &Target) -> Result
     .bind(target.connection).bind(target.service).bind(target.agent)
     .bind(&target.room).bind(&target.room_locator).bind(&target.human_external)
     .fetch_one(&mut **db).await
+}
+
+/// A pending Topic created by this exact input may coexist with that input's
+/// reply. A new input still uses `has_pending_interaction` and must resolve it.
+/// The returned choice needs a separate proof from the Dream receipt owner.
+pub async fn sole_pending_topic_for_input(
+    db: &mut Tx<'_>, target: &Target, input: &str,
+) -> Result<Option<String>, Error> {
+    let rows = query(
+        "SELECT id::text, kind, metadata->>'subject_id' AS source
+         FROM public.messenger_interactions
+         WHERE connection_id=$1 AND service_id=$2 AND agent_id=$3 AND room_id IN ($4, $5)
+           AND (user_id IS NULL OR user_id=$6) AND status='PENDING'
+           AND (expires_at IS NULL OR expires_at>now())
+         ORDER BY id LIMIT 2 FOR SHARE",
+    ).bind(target.connection).bind(target.service).bind(target.agent)
+        .bind(&target.room).bind(&target.room_locator).bind(&target.human_external)
+        .fetch_all(&mut **db).await?;
+    let [choice] = rows.as_slice() else { return Ok(None); };
+    if choice.try_get::<&str, _>("kind")? == "topic_creation_approval"
+        && choice.try_get::<Option<&str>, _>("source")? == Some(input)
+    {
+        return Ok(Some(choice.try_get("id")?));
+    }
+    Ok(None)
 }
 
 pub enum Existing {
@@ -234,8 +265,8 @@ pub async fn receipt(db: &mut Tx<'_>, target: &Target, id: String) -> Result<Mes
 }
 
 /// Stage the local answer in the caller's Conversation completion transaction.
-/// The caller must link and unhide it before committing. Without the round's
-/// durable provider receipt, no caller has authority to publish this message.
+/// The caller must prove a durable provider result or an exact native action
+/// settlement, then link and unhide the reply before committing.
 pub async fn stage_round_reply(
     db: &mut Tx<'_>, target: &Target, round: &str, anchor: &str, text: &str,
 ) -> Result<(), Error> {

@@ -15,7 +15,8 @@
         <q-btn flat color="primary" icon="visibility" :aria-label="t('permissions.inspect')" @click="open(props.row.id)"><q-tooltip>{{ t('permissions.inspect') }}</q-tooltip></q-btn>
       </q-td></template>
       <template #item="props"><div class="col-12 q-pa-xs"><q-card flat bordered>
-        <q-card-section>{{ displayPreview(props.row) }}
+        <q-card-section>
+          <div>{{ displayPreview(props.row) }}</div>
           <div>{{ t('permissions.agent') }}: {{ agentLabel(props.row.agent_id) }}</div>
           <PermissionStateBadge state="pending" :label="t(`permissions.actionStatus.${props.row.status}`)" />
         </q-card-section>
@@ -40,6 +41,8 @@
               <dd v-else class="action-field-text">{{ field.value }}</dd>
             </template>
           </dl>
+          <ApprovalProcessDiagram v-if="selected.presentation?.process_diagram" :graph="selected.presentation.process_diagram" class="q-mb-md" />
+          <p v-else-if="selected.presentation?.process_diagram === null">{{ t('permissions.processDiagramUnavailable') }}</p>
           <div>{{ t(`permissions.actionStatus.${selected.status}`) }}</div>
           <div v-if="selected.expires_at">{{ t('permissions.expiresAt') }}: {{ selected.expires_at }}</div>
           <p v-if="selected.notification_failed" role="status">{{ t('permissions.notificationFailed') }}</p>
@@ -70,7 +73,7 @@
 </template>
 
 <script setup lang="ts">
-import { DialogHeader, ResourceDetailDialog, RichText, richLinkTarget, type ResourceDetailTarget } from '@/core/util'
+import { ApprovalProcessDiagram, DialogHeader, ResourceDetailDialog, RichText, richLinkTarget, type ResourceDetailTarget } from '@/core/util'
 import { computed, nextTick, onActivated, onDeactivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'

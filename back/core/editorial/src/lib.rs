@@ -8,7 +8,11 @@ mod tree;
 mod uri;
 mod historical;
 mod historical_links;
+mod casefold;
+mod lexical_key;
 
+pub use casefold::casefold;
+pub use lexical_key::latin_mark_folded_words;
 pub use historical::{HistoricalLinkPolicy, convert_historical_fragment, convert_historical_markdown, convert_historical_markdown_once};
 
 use std::{collections::{HashMap, HashSet}, fmt, sync::LazyLock};
@@ -200,12 +204,24 @@ pub fn materialize_file_html(source: &str, max_block_chars: usize) -> Result<Str
 }
 
 pub fn visible_text(html: &str, include_link_targets: bool) -> Result<String, Error> {
+    project_document_text(html, include_link_targets, |source| parse(source, Profile::Document, true))
+}
+
+/// Extract plain text from a stored Document without interpreting presentation
+/// metadata. This is not a validator and must not be used to admit or render HTML.
+pub fn visible_stored_document_text(html: &str, include_link_targets: bool) -> Result<String, Error> {
+    project_document_text(html, include_link_targets, tree::parse_stored_document_text)
+}
+
+fn project_document_text(
+    html: &str, include_link_targets: bool, read: impl FnOnce(&str) -> Result<Node, Error>,
+) -> Result<String, Error> {
     const ARCHIVED: &str = r#"<pre data-html-page="true"><code class="language-html">"#;
     if let Some(tail) = html.strip_prefix(ARCHIVED) {
         let literal = format!(r#"<pre><code class="language-html">{tail}"#);
-        return Ok(parse(&literal, Profile::Document, true)?.visible(include_link_targets));
+        return Ok(read(&literal)?.visible(include_link_targets));
     }
-    Ok(parse(html, Profile::Document, true)?.visible(include_link_targets))
+    Ok(read(html)?.visible(include_link_targets))
 }
 
 fn markdown_parser() -> markdown_it::MarkdownIt {

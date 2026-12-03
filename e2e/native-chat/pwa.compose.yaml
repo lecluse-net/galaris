@@ -1,0 +1,12 @@
+# Test-only writable copy of the exact production bundle. The candidate itself
+# receives neither a fixture script nor access to the staged deploy files.
+services:
+  frontend:
+    volumes:
+      - pwa-site:/usr/share/nginx/html
+  runner:
+    volumes:
+      - pwa-site:/pwa-site
+      - ../specs/pwa.spec.mjs:/tests/specs/pwa.spec.mjs:ro
+volumes:
+  pwa-site:

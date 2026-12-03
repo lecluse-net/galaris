@@ -1,4 +1,4 @@
-//! Qualification-only continuation of an already authorized Data discovery.
+//! Continue from an authorized Data inventory, or request approval for one explicit list.
 
 use super::*;
 use galaris_document::plan_inventory::{ProducedInventory, read_produced};
@@ -11,15 +11,31 @@ mod closure;
 pub(super) use closure::seal_summary;
 #[path = "standalone_plan_collection_discovery.rs"]
 mod discovery;
+#[path = "standalone_plan_collection_orphan.rs"]
+mod orphan;
 pub(super) use discovery::{
-    commit_discovery, discovery_plan, discovery_prompt, discovery_proof, inventory_account,
-    park_discovery_root, parse_discovery_outline,
+    commit_discovery, discovery_admitted, discovery_plan, discovery_prompt, discovery_proof,
+    inventory_account, park_discovery_root, parse_discovery_outline,
 };
+#[path = "standalone_plan_collection_inline.rs"]
+mod inline;
 
 const FLAG: &str = "GALARIS_QUALIFY_STANDALONE_COLLECTION_PLAN";
 
-pub(super) fn enabled() -> bool {
+pub(super) fn discovery_enabled() -> bool {
     std::env::var(FLAG).is_ok_and(|value| value == "1")
+}
+
+pub(super) fn has_explicit_ask_items(objective: &str) -> bool {
+    inline::explicit_ask_items(objective).is_some()
+}
+
+pub(super) fn explicit_ask(trace: &Value) -> bool {
+    trace["standalone_plan_explicit_inventory_ask"] == true
+}
+
+pub(super) fn supports_model<W: Wire>(model: &Model, frozen: &Value) -> bool {
+    W::supports(model) || (explicit_ask(frozen) && W::supports_explicit_inventory(model))
 }
 
 pub(super) const SCAN: &str = "t.forced_route='PLAN' AND t.parent_id IS NULL AND t.ai
@@ -45,10 +61,25 @@ pub(super) const SCAN: &str = "t.forced_route='PLAN' AND t.parent_id IS NULL AND
                     AND g.lease_expires_at<=clock_timestamp())))))
           ELSE false END))))";
 
+/// Discovery of candidates only. `advance` still proves the original graph,
+/// exact inventory receipt and each release under the owner's locks.
+pub(super) const PRODUCED_SCAN: &str = "EXISTS (SELECT FROM public.tasks holder
+      JOIN public.tasks source ON source.parent_id=holder.id
+      WHERE holder.parent_id=t.id AND holder.data->'plan_step'='0'::jsonb AND holder.deleted_at IS NULL
+        AND source.data->'plan_step'='0'::jsonb AND source.status='SUCCESS' AND source.deleted_at IS NULL
+        AND source.lease_token IS NULL AND NOT source.cancel_requested
+        AND (holder.plan ? 'inventory' OR jsonb_typeof(t.data #> '{working_set,resources}')='array'))";
+
 pub(super) fn is_collection(plan: &Value) -> bool {
     plan["steps"]
         .as_array()
-        .is_some_and(|steps| steps.len() == 1 && steps[0]["collection"].is_object())
+        .and_then(|steps| steps.split_first())
+        .is_some_and(|(first, rest)| {
+            first["collection"].is_object()
+                && (rest.is_empty()
+                    || (plan["_native_collection_successor"] == true
+                        && matches!(rest, [tail] if plan_finalization::collection_successor(tail))))
+        })
 }
 
 #[derive(Deserialize)]
@@ -67,7 +98,7 @@ struct Inventory {
     items: Vec<Item>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Item {
     key: String,
@@ -76,12 +107,18 @@ struct Item {
 }
 
 fn inventory(content: &str, holder: &str) -> Option<Inventory> {
+    // A model returning an empty list in this inline lane has not proved
+    // that there is no remaining work. Only a historical terminal discovery
+    // can supply an empty inventory to the standalone collection.
+    parse_inventory(content, holder).filter(|value| !value.items.is_empty())
+}
+
+fn parse_inventory(content: &str, holder: &str) -> Option<Inventory> {
     let value: Inventory = serde_json::from_str(content).ok()?;
     let mut keys = BTreeSet::new();
     if value.schema_version != "galaris.collection/v1"
         || !value.complete
         || value.collection_task != format!("galaris://task/{holder}")
-        || value.items.is_empty()
         || value.items.len() != value.item_count
         || value.item_count > crate::plan_collection::MAX_INVENTORY_ITEMS
         || !value.items.iter().all(|item| {
@@ -158,6 +195,8 @@ async fn historical_root(tx: &mut Tx<'_>, root: &str) -> Result<bool, Error> {
           AND (a.worker_id<>$2 OR (a.data #>> '{agent_run,standalone_plan_stage}'='planner'
             AND a.data #>> '{agent_run,standalone_plan_root}'=$1
             AND jsonb_typeof(a.data #> '{agent_run,standalone_plan_inventory_account}')='array'))
+          AND (t.plan->'_native_collection_successor' IS DISTINCT FROM 'true'::jsonb
+            OR (a.worker_id=$2 AND a.data #> '{agent_run,standalone_plan_collection_successor}'='true'::jsonb))
           AND a.data->>'native_plan_graph'=encode(sha256(convert_to(jsonb_build_array(t.objective,t.plan-'cursor')::text,'UTF8')),'hex'))")
         .bind(root).bind(WORKER).fetch_one(&mut **tx).await
 }
@@ -176,19 +215,44 @@ pub(super) async fn advance<W: Wire>(
     // The historical ORM stores an absent messages value as JSON null. It
     // is only admissible for the proven existing holder and discovery, both
     // slot zero. New items still require the regular native shape.
-    let direct = read_children(tx, root_id, 1, true).await?;
-    let [holder] = direct.as_slice() else {
+    let expected = plan["steps"]
+        .as_array()
+        .expect("checked collection graph")
+        .len();
+    let direct = read_children(tx, root_id, expected, true).await?;
+    let Some((holder, rest)) = direct.split_first().filter(|_| direct.len() == expected) else {
         return Ok(Action::Idle);
     };
     let group: &str = holder.try_get("id")?;
     let group_phase: &str = holder.try_get("phase")?;
+    if let [tail] = rest {
+        let tail_data: Value = tail.try_get("data")?;
+        if !owns(root, tail)?
+            || !tail.try_get::<bool, _>("no_children")?
+            || tail
+                .try_get::<Option<Value>, _>("plan")?
+                .is_some_and(|value| !value.is_null() && value != json!({}))
+            || tail.try_get::<Option<Value>, _>("slot")? != Some(json!(1))
+            || tail.try_get::<Option<&str>, _>("objective")?
+                != plan["steps"][1]["objective"].as_str()
+            || tail_data["plan_tools"] != json!([])
+            || (cursor(plan) == 0
+                && (tail.try_get::<&str, _>("phase")? != "DISPATCH"
+                    || !tail.try_get::<bool, _>("paused")?
+                    || tail.try_get::<i32, _>("attempt_count")? != 0
+                    || tail.try_get::<Option<&str>, _>("lease")?.is_some()
+                    || tail_data["pause_reasons"] != json!(["plan"])))
+        {
+            return Ok(Action::Idle);
+        }
+    }
     let group_lease: Option<&str> = holder.try_get("lease")?;
     let raw: Value = holder.try_get("data")?;
     let Some(group_plan) = holder.try_get::<Option<Value>, _>("plan")? else {
         return Ok(Action::Idle);
     };
     if !owns(root, holder)?
-        || !matches!(group_phase, "PLAN" | "SUCCESS")
+        || !matches!(group_phase, "PLAN" | "SUCCESS" | "ERROR")
         || holder.try_get::<Option<&str>, _>("objective")? != plan["steps"][0]["objective"].as_str()
         || holder.try_get::<Option<Value>, _>("slot")? != Some(json!(0))
         || group_plan["collection"] != plan["steps"][0]["collection"]
@@ -197,7 +261,7 @@ pub(super) async fn advance<W: Wire>(
         || group_plan
             .get("item_effort")
             .is_some_and(|effort| effort != "standard")
-        || group_plan.get("failure_task_id").is_some()
+        || (group_phase != "ERROR" && group_plan.get("failure_task_id").is_some())
     {
         return Ok(Action::Idle);
     }
@@ -209,9 +273,20 @@ pub(super) async fn advance<W: Wire>(
         && root.try_get::<bool, _>("paused")?
         && root.try_get::<Option<&str>, _>("lease")?.is_none()
         && root_data["pause_reasons"] == json!(["plan"]);
-    if !root_held
-        && (group_phase != "SUCCESS" || cursor(plan) != 1 || root.try_get::<bool, _>("paused")?)
-    {
+    if group_phase == "ERROR" {
+        return if root_held && !paused && group_lease.is_none() {
+            orphan::settle(tx, root, holder, &group_plan, &direct).await
+        } else {
+            Ok(Action::Idle)
+        };
+    }
+    let finalizing = cursor(plan) == expected && !root.try_get::<bool, _>("paused")?;
+    let following = expected == 2
+        && cursor(plan) == 1
+        && root.try_get::<bool, _>("paused")?
+        && root.try_get::<Option<&str>, _>("lease")?.is_none()
+        && root_data["pause_reasons"] == json!(["plan"]);
+    if !root_held && (group_phase != "SUCCESS" || (!finalizing && !following)) {
         return Ok(Action::Idle);
     }
     if group_plan.get("inventory").is_none() {
@@ -222,25 +297,28 @@ pub(super) async fn advance<W: Wire>(
         if !root_held || group_phase != "PLAN" || group_lease.is_some() || (!plan_hold && !ready) {
             return Ok(Action::Idle);
         }
-        if let Some(trace) = original_trace(tx, root_id)
+        let planner = original_trace(tx, root_id)
             .await?
-            .filter(|trace| inventory_account(trace).is_some())
-        {
-            if !belongs(&trace, root)? {
+            .filter(|trace| inventory_account(trace).is_some());
+        if let Some(trace) = &planner {
+            if !belongs(trace, root)? {
                 return Ok(Action::Idle);
             }
             if let Some(action) =
-                discovery::advance::<W>(tx, encryption, root, holder, &group_plan, &trace, last)
+                discovery::advance::<W>(tx, encryption, root, holder, &group_plan, trace, last)
                     .await?
             {
                 return Ok(action);
             }
         }
-        return allocate::<W>(tx, root, holder, &group_plan).await;
+        return allocate::<W>(tx, root, holder, &group_plan, planner.as_ref()).await;
     }
     let count = group_plan["steps"].as_array().map_or(0, Vec::len);
     let position = cursor(&group_plan);
-    if count < 2
+    let empty = count == 1
+        && group_plan["_native_empty_collection"] == true
+        && plan_finalization::exhausted_collection(&group_plan);
+    if (count < 2 && !empty)
         || position == 0
         || position > count
         || (position < count
@@ -296,6 +374,7 @@ pub(super) async fn advance<W: Wire>(
                     plan: &group_plan,
                     frozen: &frozen,
                     leaves: &nodes,
+                    root_children: &direct,
                     discovery,
                     last,
                     root_held,
@@ -310,7 +389,13 @@ pub(super) async fn advance<W: Wire>(
         }
         return Ok(Action::Idle);
     }
-    advance_node::<W>(
+    // At this cursor an already failed item can only progress by closing
+    // its Group. Publish that failure to the root in the same transaction:
+    // once the Group is terminal the collection scan no longer owns it.
+    let failed_item = (nodes[position].try_get::<&str, _>("phase")? == "ERROR")
+        .then(|| nodes[position].try_get::<&str, _>("id"))
+        .transpose()?;
+    let action = advance_node::<W>(
         tx,
         encryption,
         root,
@@ -323,7 +408,29 @@ pub(super) async fn advance<W: Wire>(
         &frozen,
         last,
     )
-    .await
+    .await?;
+    if let Some(failed) = failed_item.filter(|_| matches!(action, Action::Progress)) {
+        let updated = read_children(tx, root_id, expected, true).await?;
+        let Some(failed_group) = updated.first().filter(|_| updated.len() == expected) else {
+            return Err(protocol(
+                "failed collection no longer has its exact root children",
+            ));
+        };
+        let failed_plan: Value = failed_group.try_get("plan")?;
+        if failed_group.try_get::<&str, _>("id")? != group
+            || failed_group.try_get::<&str, _>("phase")? != "ERROR"
+            || failed_plan["failure_task_id"].as_str() != Some(failed)
+            || !matches!(
+                abort_node(tx, root, root, &updated, 0, Placement::Flat).await?,
+                Action::Progress
+            )
+        {
+            return Err(protocol(
+                "failed collection could not settle its exact root",
+            ));
+        }
+    }
+    Ok(action)
 }
 
 struct VerifiedInventory {
@@ -373,13 +480,32 @@ async fn verified_inventory(
     else {
         return Ok(None);
     };
-    Ok(
-        inventory(&document.content, group).map(|manifest| VerifiedInventory {
-            uri: receipt.inventory_uri,
-            document,
-            manifest,
-        }),
-    )
+    let Some(manifest) = parse_inventory(&document.content, group) else {
+        return Ok(None);
+    };
+    if manifest.items.is_empty() {
+        let historical = query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM public.tasks d JOIN public.task_attempts a ON a.task_id=d.id
+              WHERE d.id=$1::text::uuid AND d.parent_id=$2::text::uuid AND d.status='SUCCESS'
+                AND d.data->'plan_step'='0'::jsonb AND d.lease_token IS NULL
+                AND NOT d.cancel_requested AND d.deleted_at IS NULL
+                AND a.attempt_number=d.attempt_count AND a.phase='EXEC' AND a.status='SUCCESS'
+                AND a.worker_id<>$3 AND a.finished_at IS NOT NULL)",
+        )
+        .bind(discovery)
+        .bind(group)
+        .bind(WORKER)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !historical {
+            return Ok(None);
+        }
+    }
+    Ok(Some(VerifiedInventory {
+        uri: receipt.inventory_uri,
+        document,
+        manifest,
+    }))
 }
 
 async fn allocate<W: Wire>(
@@ -387,6 +513,7 @@ async fn allocate<W: Wire>(
     root: &PgRow,
     holder: &PgRow,
     plan: &Value,
+    planner: Option<&Value>,
 ) -> Result<Action, Error> {
     let root_id: &str = root.try_get("id")?;
     let group: &str = holder.try_get("id")?;
@@ -422,10 +549,14 @@ async fn allocate<W: Wire>(
     let Some(steps) = items(&plan["collection"], &manifest, 0, wave_size) else {
         return Ok(Action::Idle);
     };
+    let binding = planner.unwrap_or(&Value::Null);
     let Some(model) =
         galaris_llm::standalone_responses::model(tx, root.try_get("profile_id")?, false)
             .await?
-            .filter(W::supports)
+            .filter(|model| {
+                supports_model::<W>(model, binding)
+                    && (!explicit_ask(binding) || model_matches(model, binding))
+            })
     else {
         return Ok(Action::Idle);
     };
@@ -446,10 +577,27 @@ async fn allocate<W: Wire>(
        "lease":lease,"revision":revision,"discovery":discovery,"discovery_revision":source.try_get::<i32,_>("revision")?,
        "original_plan":plan,"inventory":manifest,"inventory_uri":uri,
        "inventory_revision":document.revision,"wave_size":wave_size,"items":steps,"actor":owner}),"installed").await?;
-    let frozen = json!({"standalone_plan_root":root_id,"task_admission":WORKER,"binding":root.try_get::<&str,_>("binding")?,
+    let mut frozen = json!({"standalone_plan_root":root_id,"task_admission":WORKER,"binding":root.try_get::<&str,_>("binding")?,
         "model_id":model.id,"model_name":model.name,"model_code":model.code,"executor_profile_id":model.profile_id,
         "discovery":discovery,"inventory_uri":uri,"inventory_revision":document.revision,
-        "inventory_sha256":document.sha256,"file_operation":document.operation});
+        "inventory_sha256":document.sha256,"file_operation":document.operation,
+        "successor":root.try_get::<Value,_>("plan")?["_native_collection_successor"]==true});
+    if explicit_ask(binding) {
+        frozen["standalone_plan_explicit_inventory_ask"] = json!(true);
+    }
+    if steps.is_empty() {
+        return park_empty_collection(
+            tx,
+            group,
+            &lease,
+            revision + 1,
+            root_id,
+            discovery,
+            frozen,
+            owner,
+        )
+        .await;
+    }
     activate_wave(
         tx,
         WaveActivation {
@@ -464,6 +612,56 @@ async fn allocate<W: Wire>(
         },
     )
     .await
+}
+
+/// An exhausted zero-item inventory has no activation to seal. Persist the
+/// already-completed discovery and both ends of this empty wave in the same
+/// owning attempt. Group and root then reuse their usual synthesis protocol.
+async fn park_empty_collection(
+    tx: &mut Tx<'_>,
+    group: &str,
+    lease: &str,
+    revision: i32,
+    root: &str,
+    discovery: &str,
+    frozen: Value,
+    owner: i32,
+) -> Result<Action, Error> {
+    let changed = query(
+        "WITH exact AS (
+           SELECT t.id FROM public.tasks t
+           WHERE t.id=$1::text::uuid AND t.parent_id=$5::text::uuid AND t.lease_token=$2::text::uuid
+             AND t.lease_owner=$3 AND t.lease_expires_at>clock_timestamp() AND t.revision=$4
+             AND t.status='PLAN' AND NOT t.paused AND NOT t.cancel_requested AND t.deleted_at IS NULL
+             AND t.plan->'cursor'='1'::jsonb AND t.plan #> '{inventory,item_count}'='0'::jsonb
+             AND t.plan #> '{inventory,items}'='[]'::jsonb
+             AND CASE WHEN jsonb_typeof(t.plan->'steps')='array'
+                 THEN jsonb_array_length(t.plan->'steps')=1 ELSE false END
+             AND NOT EXISTS(SELECT FROM public.tasks c WHERE c.parent_id=t.id AND c.deleted_at IS NULL
+                            AND c.id<>$6::text::uuid)
+           FOR UPDATE
+         ), parked AS (
+           UPDATE public.tasks t SET paused=true,
+               plan=t.plan || jsonb_build_object('_native_empty_collection',true),
+               data=t.data || jsonb_build_object('pause_reasons','[\"plan\"]'::jsonb)
+           FROM exact e WHERE e.id=t.id RETURNING t.id,t.plan
+         )
+         UPDATE public.task_attempts a SET data=a.data || jsonb_build_object('native_collection_wave_finished',true,
+             'native_plan_collection',$7::text::jsonb || jsonb_build_object('group_graph',
+               encode(sha256(convert_to((p.plan-'cursor')::text,'UTF8')),'hex')))
+         FROM parked p WHERE a.task_id=p.id AND a.lease_token=$2::text::uuid AND a.worker_id=$3
+           AND a.phase='PLAN' AND a.status='CLAIMED' AND a.finished_at IS NULL",
+    ).bind(group).bind(lease).bind(WORKER).bind(revision).bind(root).bind(discovery).bind(frozen.to_string())
+        .execute(&mut **tx).await?;
+    if changed.rows_affected() != 1
+        || !scheduler_outcome::finish_standalone_plan(tx, group, lease, owner, Settlement::Parked)
+            .await?
+    {
+        return Err(protocol(
+            "empty collection lost its verified discovery boundary",
+        ));
+    }
+    Ok(Action::Progress)
 }
 
 async fn resume_wave<W: Wire>(
@@ -517,7 +715,7 @@ async fn resume_wave<W: Wire>(
     let Some(_model) =
         galaris_llm::standalone_responses::model(tx, root.try_get("profile_id")?, false)
             .await?
-            .filter(|model| W::supports(model) && model_matches(model, frozen))
+            .filter(|model| supports_model::<W>(model, frozen) && model_matches(model, frozen))
     else {
         return Ok(Action::Idle);
     };
@@ -569,7 +767,11 @@ async fn resume_wave<W: Wire>(
 
 async fn wave_boundary(tx: &mut Tx<'_>, root: &str, group: &str) -> Result<Option<String>, Error> {
     query_scalar("SELECT ending.id::text FROM public.tasks g JOIN public.task_attempts initial ON initial.task_id=g.id
-        JOIN public.task_attempts ending ON ending.task_id=g.id AND ending.attempt_number>initial.attempt_number
+        JOIN public.task_attempts ending ON ending.task_id=g.id AND
+          (ending.attempt_number>initial.attempt_number OR
+            (ending.id=initial.id AND g.plan->'_native_empty_collection'='true'::jsonb
+              AND g.plan #> '{inventory,item_count}'='0'::jsonb AND g.plan #> '{inventory,items}'='[]'::jsonb
+              AND g.plan->'cursor'='1'::jsonb))
         WHERE g.id=$2::text::uuid AND g.parent_id=$1::text::uuid AND g.status='PLAN' AND NOT g.cancel_requested AND g.deleted_at IS NULL
           AND jsonb_typeof(g.plan->'steps')='array' AND g.plan->'cursor'=to_jsonb(jsonb_array_length(g.plan->'steps'))
           AND initial.worker_id=$3 AND initial.phase='PLAN' AND initial.status='WAITING_CHILDREN' AND initial.finished_at IS NOT NULL
@@ -687,16 +889,16 @@ pub(super) async fn release_proof(
     kind: Kind,
     expected: Option<&str>,
 ) -> Result<Option<String>, Error> {
-    if !enabled() {
-        return Ok(None);
-    }
     if kind == Kind::Summary {
         return closure::summary_proof(tx, root, group, task, lease, expected).await;
     }
-    if kind != Kind::Leaf || wave_receipt(tx, root, group).await?.is_none() {
+    if kind != Kind::Leaf {
         return Ok(None);
     }
-    query_scalar("SELECT a.id::text FROM public.tasks r JOIN public.tasks g ON g.parent_id=r.id
+    let Some(frozen) = wave_receipt(tx, root, group).await? else {
+        return Ok(None);
+    };
+    let item = query_scalar("SELECT a.id::text FROM public.tasks r JOIN public.tasks g ON g.parent_id=r.id
         JOIN public.tasks t ON t.parent_id=g.id JOIN public.task_attempts a ON a.task_id=g.id
         WHERE r.id=$1::text::uuid AND g.id=$2::text::uuid AND t.id=$3::text::uuid
           AND r.status='PLAN' AND r.plan->'cursor'='0'::jsonb AND r.lease_token IS NULL AND r.paused
@@ -715,7 +917,74 @@ pub(super) async fn release_proof(
           AND a.data->'native_plan_group_activation'=g.data->'_plan_leaf_activation'
           AND ($6::text IS NULL OR a.id::text=$6) LIMIT 1")
         .bind(root).bind(group).bind(task).bind(lease).bind(WORKER).bind(expected)
-        .fetch_optional(&mut **tx).await
+        .fetch_optional(&mut **tx).await?;
+    if item.is_some() || frozen["successor"] != true {
+        return Ok(item);
+    }
+    successor_release(tx, root, group, task, lease, expected, &frozen).await
+}
+
+/// A successor is not another inventory item. It must own the outer
+/// root's ordinary adjacent release and the referenced Group publication.
+async fn successor_release(
+    tx: &mut Tx<'_>,
+    root: &str,
+    group: &str,
+    task: &str,
+    lease: &str,
+    expected: Option<&str>,
+    frozen: &Value,
+) -> Result<Option<String>, Error> {
+    let Some(agent): Option<i32> = query_scalar(
+        "SELECT t.agent_id FROM public.tasks r
+           JOIN public.tasks g ON g.parent_id=r.id AND g.id=$2::text::uuid
+           JOIN public.tasks t ON t.parent_id=r.id AND t.id=$3::text::uuid
+          WHERE r.id=$1::text::uuid AND r.parent_id IS NULL AND r.forced_route='PLAN'
+            AND r.status='PLAN' AND r.paused AND r.lease_token IS NULL
+            AND r.data->'pause_reasons'='[\"plan\"]'::jsonb AND r.plan->'cursor'='1'::jsonb
+            AND r.plan->'_native_collection_successor'='true'::jsonb
+            AND NOT r.cancel_requested AND r.deleted_at IS NULL
+            AND (CASE WHEN jsonb_typeof(r.plan->'steps')='array'
+                        THEN jsonb_array_length(r.plan->'steps')=2 ELSE false END)
+            AND r.data #> '{execution_scope,grants}'='[]'::jsonb
+            AND g.data->'plan_step'='0'::jsonb AND g.plan->'collection'=r.plan #> '{steps,0,collection}'
+            AND g.objective=r.plan #>> '{steps,0,objective}' AND g.status='SUCCESS'
+            AND g.agent_id=r.agent_id AND g.requester_user_id=r.requester_user_id
+            AND g.data->'execution_scope'=r.data->'execution_scope'
+            AND t.id<>g.id AND t.data->'plan_step'='1'::jsonb AND t.status='EXEC'
+            AND t.lease_token=$4::text::uuid AND t.lease_owner=$5
+            AND t.lease_expires_at>clock_timestamp() AND NOT t.paused AND NOT t.cancel_requested
+            AND t.deleted_at IS NULL AND t.ai AND t.effort='standard'
+            AND t.agent_id=r.agent_id AND t.requester_user_id=r.requester_user_id
+            AND t.data->'execution_scope'=r.data->'execution_scope' AND t.data->'plan_tools'='[]'::jsonb
+            AND t.objective=r.plan #>> '{steps,1,objective}'
+            AND NOT EXISTS(SELECT FROM public.tasks child WHERE child.parent_id=t.id AND child.deleted_at IS NULL)
+          FOR SHARE OF g",
+    ).bind(root).bind(group).bind(task).bind(lease).bind(WORKER).fetch_optional(&mut **tx).await?
+        else { return Ok(None) };
+    let Some(release) =
+        plan_leaf_execution::current_release_matching(tx, task, lease, expected, Some(&json!([])))
+            .await?
+    else {
+        return Ok(None);
+    };
+    if closure::completed_group(tx, root, group).await?.is_none() {
+        return Ok(None);
+    }
+    let (Some(discovery), Some(uri)) = (
+        frozen["discovery"].as_str(),
+        frozen["inventory_uri"].as_str(),
+    ) else {
+        return Ok(None);
+    };
+    let verified = read_produced(tx, agent, discovery, uri, 1)
+        .await?
+        .is_some_and(|document| {
+            frozen["inventory_revision"] == document.revision
+                && frozen["inventory_sha256"] == document.sha256
+                && frozen["file_operation"] == document.operation
+        });
+    Ok(verified.then_some(release))
 }
 
 pub(super) async fn finish_wave(

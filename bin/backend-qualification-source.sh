@@ -7,6 +7,9 @@ backend_qualification_paths() (
     LC_ALL=C sort -zu |
     while IFS= read -r -d '' path; do
       case "$path" in
+        .galaris-qualification-host-version|.galaris-qualification-host-version/*)
+          printf 'Cannot freeze a reserved qualification path: %s\n' "$path" >&2
+          exit 1 ;;
         .env.example|*/.env.example) ;;
         .env|.env.*|*/.env|*/.env.*|.git/*|artifacts/*|data/*|.codex/*|.aws/*|refs/*|\
           compose.override.yaml|compose.override.yml|docker-compose.override.yaml|docker-compose.override.yml) continue ;;
@@ -31,10 +34,12 @@ backend_qualification_paths() (
 )
 
 backend_qualification_archive() {
-  backend_qualification_paths "$1" |
-    tar -C "$1" --null --verbatim-files-from --no-recursion --hard-dereference \
+  local root=$1 output=$2 metadata=$3
+  backend_qualification_paths "$root" |
+    tar -C "$metadata" .galaris-qualification-host-version \
+      -C "$root" --null --verbatim-files-from --no-recursion --hard-dereference \
       --format=gnu --mtime='@0' --owner=0 --group=0 --numeric-owner --mode='a=rX,u+w' \
-      --files-from=- -cf "$2"
+      --files-from=- -cf "$output"
 }
 
 backend_qualification_digest() {

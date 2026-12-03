@@ -241,6 +241,7 @@ class ConversationOutcome:
     execution_result: AIResult | None = None
     mcp_presentations: tuple[McpPresentation, ...] = ()
     legacy_chat_reply_source: LegacyChatReplySource | None = None
+    reauthorize_legacy_chat_reply: Callable[[], Awaitable[None]] | None = None
 
 
 class ConversationExecutionError(RuntimeError):

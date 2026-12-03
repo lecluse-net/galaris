@@ -1,12 +1,12 @@
 """Full SDK model profiles for the legacy request serializer and older binaries."""
 
 from collections.abc import Iterable, Mapping
-from typing import cast
+from typing import Literal, cast
 
 from pydantic_ai.profiles import ModelProfile, merge_profile
 from pydantic_ai.profiles.openai import OpenAIModelProfile
 
-from .provider_wire_profile import EndpointModelProfile, EndpointProvider
+from .provider_wire_profile import EndpointModelProfile
 from .wire_profile import WireModelProfile
 
 
@@ -81,23 +81,10 @@ def project_wire_profile(profile: Mapping[str, object] | None) -> WireModelProfi
     )
 
 
-def sdk_endpoint_projection(provider: EndpointProvider, model: str) -> EndpointModelProfile:
+def sdk_endpoint_projection(provider: Literal["groq", "xai", "fireworks"], model: str) -> EndpointModelProfile:
     efforts: tuple[str, ...] = ()
     use_default = False
-    rejects_sampling = False
     match provider:
-        case "anthropic":
-            from pydantic_ai.profiles.anthropic import anthropic_model_profile
-
-            rejects_sampling = bool((anthropic_model_profile(model) or {}).get("anthropic_disallows_sampling_settings"))
-        case "gemini":
-            from pydantic_ai.profiles.google import google_model_profile
-
-            profile = google_model_profile(model) or {}
-            if profile.get("supports_thinking", False):
-                efforts = ("low", "medium", "high") if profile.get("thinking_always_enabled", False) else (
-                    "none", "low", "medium", "high",
-                )
         case "groq":
             from pydantic_ai.profiles.groq import groq_model_profile
 
@@ -112,23 +99,9 @@ def sdk_endpoint_projection(provider: EndpointProvider, model: str) -> EndpointM
 
             native = (grok_model_profile(model) or {}).get("grok_reasoning_efforts", frozenset[str]())
             efforts = tuple(effort for effort in ("none", "low", "medium", "high", "xhigh") if effort in native)
-        case "cerebras":
-            from pydantic_ai.providers.cerebras import CerebrasProvider
-
-            profile = CerebrasProvider.model_profile(model) or {}
-            efforts = ("low", "medium", "high") if profile.get("thinking_always_enabled", False) else (
-                ("none",) if profile.get("supports_thinking", False) else ()
-            )
-        case "cohere":
-            from pydantic_ai.profiles.cohere import cohere_model_profile
-
-            if (cohere_model_profile(model) or {}).get("supports_thinking", False):
-                efforts = ("none", "high")
         case "fireworks":
             pass
-    wire = WireModelProfile()
-    if provider in {"groq", "xai", "fireworks"}:
-        wire = project_wire_profile(dict(sdk_model_profile(provider, model) or {}))
     return EndpointModelProfile(
-        wire=wire, efforts=efforts, high_effort_uses_default=use_default, rejects_sampling=rejects_sampling,
+        wire=project_wire_profile(dict(sdk_model_profile(provider, model) or {})),
+        efforts=efforts, high_effort_uses_default=use_default, rejects_sampling=False,
     )

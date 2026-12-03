@@ -1,6 +1,7 @@
 //! Durable result/accounting projection from already normalized message events.
 
 use galaris_database::{Error, PgRow, Row};
+use galaris_runtime_protocol::ai_execution::AIResult;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -64,7 +65,7 @@ impl Usage {
         })
     }
 
-    fn from_message(value: &Value) -> Self {
+    pub(crate) fn from_message(value: &Value) -> Self {
         fn quality(value: &Value) -> Quality {
             match value.as_str() {
                 Some("exact") => Quality::Exact,
@@ -123,11 +124,11 @@ impl Usage {
 }
 
 pub(crate) fn blank(prompt: &str, system_prompt: &str) -> Value {
-    json!({
-        "prompt": prompt, "system_prompt": system_prompt, "messages": [], "execution_time": 0.0,
-        "result": "", "structured_output": null, "cost": 0.0, "usage": Usage::default().value(),
-        "tools_used": [], "metadata": {}, "success": false,
-    })
+    json!(inference_result(prompt, system_prompt))
+}
+
+pub(crate) fn inference_result<'a>(prompt: &'a str, system_prompt: &'a str) -> AIResult<'a, Value> {
+    AIResult::inference(prompt, system_prompt, Usage::default().value())
 }
 
 fn text(value: &Value) -> &str {
@@ -285,6 +286,12 @@ impl Messages {
             target["cost"] = json!(self.cost);
             target["usage"] = self.usage.value();
         }
+    }
+
+    pub(crate) fn apply_to_inference(self, target: &mut AIResult<'_, Value>) {
+        target.messages = self.messages;
+        target.result = self.answer.into();
+        target.tools_used = self.tools.into_iter().map(Into::into).collect();
     }
 }
 

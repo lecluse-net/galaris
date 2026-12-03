@@ -238,6 +238,28 @@ pub async fn set_membership(
     membership(tx, database, actor, &team, user, present, project).await
 }
 
+/// Provision a newly created human under the caller's sharing lock. A
+/// failure leaves every earlier membership, audit and projection uncommitted.
+pub async fn initial_user_access(
+    tx: &mut Transaction<'_, Postgres>,
+    database: &Settings,
+    actor: i32,
+    user: i32,
+    teams: &[i64],
+    managed: &[i64],
+    project: ProjectAccess,
+) -> Result<(), Rejection> {
+    let mut seen = std::collections::BTreeSet::new();
+    for &team in teams.iter().filter(|team| seen.insert(**team)) {
+        set_membership(tx, database, actor, team, i64::from(user), true, project).await?;
+    }
+    seen.clear();
+    for &team in managed.iter().filter(|team| seen.insert(**team)) {
+        assign_manager(tx, actor, team, i64::from(user)).await?;
+    }
+    Ok(())
+}
+
 async fn membership(
     tx: &mut Transaction<'_, Postgres>,
     database: &Settings,

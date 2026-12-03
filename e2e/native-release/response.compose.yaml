@@ -1,0 +1,20 @@
+services:
+  backend:
+    command: [--bootstrap-compiled, --conversation-scheduler]
+  provider:
+    image: ${NATIVE_RELEASE_RUNNER_IMAGE:?immutable Playwright image ID required}
+    init: true
+    network_mode: service:frontend
+    command: [/bin/sh, -ec, 'if [ "$${NATIVE_RELEASE_WITH_STANDARD_CHAT}" = 1 ]; then exec node /tests/native-release/standard-openrouter.mjs; fi; exec node /tests/native-release/openrouter.mjs']
+    environment:
+      NATIVE_RELEASE_WITH_STANDARD_CHAT: ${NATIVE_RELEASE_WITH_STANDARD_CHAT:-0}
+    depends_on:
+      frontend:
+        condition: service_healthy
+    volumes:
+      - .:/tests/native-release:ro
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:19091/fixture/state').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 15

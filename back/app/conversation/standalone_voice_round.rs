@@ -1,6 +1,7 @@
 //! A live Browser Voice round, using the existing Conversation lease and
 //! physical inference ledger. No text Chat submission or worker fallback.
 
+use galaris_agent::execution::AIResult;
 use galaris_database::{Acquire, Error, Postgres, Row, Settings, Transaction, query, query_scalar};
 use galaris_llm::{
     conversation_admission::{
@@ -41,6 +42,10 @@ pub enum Start {
 impl VoiceRound {
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    fn provider_owner(&self) -> wire::voice_failover::Owner<'_> {
+        wire::voice_failover::Owner { round:&self.id, session:&self.session, agent:self.agent, requester:self.requester }
     }
 
     fn room(&self) -> journal::Room<'_> {
@@ -162,7 +167,7 @@ pub async fn start(
            VALUES ($1::text::uuid,$2::text::uuid,'input',1)",
     )
     .bind(&id)
-    .bind(message)
+    .bind(&message)
     .execute(&mut *work)
     .await?;
     query("UPDATE public.voice_sessions SET next_sequence=next_sequence+1,revision=revision+1,updated_at=clock_timestamp()
@@ -171,6 +176,8 @@ pub async fn start(
         query("UPDATE public.conversation_rounds SET resolved_by_round_id=$2::text::uuid WHERE id=$1::text::uuid")
             .bind(previous_id).bind(&id).execute(&mut *work).await?;
     }
+    // The Chat timeline follows the committed input, not a transient STT chunk.
+    crate::standalone_events::notify_message(&mut work, room.id, &id, &message, false).await?;
     work.commit().await?;
     Ok(Start::Started(VoiceRound {
         session: session.into(),
@@ -200,6 +207,7 @@ async fn owns(tx: &mut Tx<'_>, round: &VoiceRound, live: bool) -> Result<bool, E
 }
 
 struct AudioAuthority;
+struct AudioSecondaryAuthority;
 
 impl ConversationAuthorizer for AudioAuthority {
     type CheckpointReader = CheckpointReader;
@@ -266,10 +274,81 @@ impl ConversationAuthorizer for AudioAuthority {
     }
 }
 
+impl ConversationAuthorizer for AudioSecondaryAuthority {
+    type CheckpointReader = CheckpointReader;
+    fn checkpoint_reader(key: &str) -> Option<CheckpointReader> { AudioAuthority::checkpoint_reader(key) }
+    fn waits_for_authorization(reader: &CheckpointReader, record: &str) -> Result<bool, &'static str> {
+        AudioAuthority::waits_for_authorization(reader, record)
+    }
+    async fn native_access(tx: &mut Tx<'_>, call: ConversationCall<'_>, proof: &ConversationProof,
+        catalog: &Value, checkpoints: Option<&CheckpointReader>) -> Result<Option<bool>, Error> {
+        AudioAuthority::native_access(tx, call, proof, catalog, checkpoints).await
+    }
+    async fn inspect(tx: &mut Tx<'_>, call: ConversationCall<'_>, lock: bool)
+        -> Result<Result<ConversationProof, &'static str>, Error> {
+        let ConversationSource::Round { id, audio:true, driver_code:"internal" } = call.source
+            else { return Ok(Err("round_mode")); };
+        if call.request_limit != Some(2) || !call.model_loop { return Ok(Err("voice_secondary_budget")); }
+        let row = query("SELECT voice_session_id::text AS session,requester_user_id AS requester
+            FROM public.conversation_rounds WHERE id=$1::text::uuid AND voice_session_id IS NOT NULL AND requester_user_id IS NOT NULL")
+            .bind(id).fetch_optional(&mut **tx).await?;
+        let Some(row) = row else { return Ok(Err("voice_secondary_scope")); };
+        let owner = wire::voice_failover::Owner { round:id, session:row.try_get("session")?, agent:call.agent_id,
+            requester:row.try_get("requester")? };
+        let Some(rejected) = wire::voice_failover::rejection(tx, owner).await?
+            else { return Ok(Err("voice_primary_refusal_missing")); };
+        if rejected.attempt != call.attempt_id || rejected.route.secondary_id != call.model_id
+            || rejected.route.secondary_code != call.model_code {
+            return Ok(Err("voice_secondary_model"));
+        }
+        // The attempt keeps its original primary binding. Admit the secondary
+        // only through that same exact session, lease and contact authority.
+        let primary = ConversationCall { model_id:rejected.route.primary_id, model_code:&rejected.route.primary_code, ..call };
+        AudioAuthority::inspect(tx, primary, lock).await
+    }
+}
+
+pub enum ProviderNext {
+    Submit { request: Submission, secondary: bool },
+    Receipt,
+    NoReply,
+}
+
+/// A durable slot is never submitted again. Only the exact prior HTTP refusal
+/// can make the not-yet-reserved secondary available on the owning lease.
+pub async fn next_provider(
+    tx: &mut Tx<'_>, round: &VoiceRound, encryption: &ParameterEncryption,
+) -> Result<Result<ProviderNext, String>, Error> {
+    if !owns(tx, round, true).await? { return Ok(Ok(ProviderNext::NoReply)); }
+    match wire::voice_receipt(tx, &round.id, &round.session, round.agent, round.requester).await? {
+        wire::Receipt::Absent => Ok(reserve(tx, round, encryption).await?.map(|request| {
+            ProviderNext::Submit { request, secondary:false }
+        })),
+        wire::Receipt::Complete { .. } => Ok(Ok(ProviderNext::Receipt)),
+        wire::Receipt::Running => Ok(Ok(ProviderNext::NoReply)),
+        wire::Receipt::Unusable => {
+            let owner = round.provider_owner();
+            let Some(rejected) = wire::voice_failover::rejection(tx, owner).await?
+                else { return Ok(Ok(ProviderNext::NoReply)); };
+            if !wire::voice_failover::secondary_absent(tx, owner, &rejected).await? {
+                return Ok(Ok(ProviderNext::NoReply));
+            }
+            let Some(selection) = wire::voice_profile::select(tx, round.agent, true, |secret| {
+                encryption.decrypt_credential(secret).ok()
+            }).await? else { return Ok(Ok(ProviderNext::NoReply)); };
+            let slot = wire::Slot { round:&round.id, attempt:&rejected.attempt, agent:round.agent };
+            let next = wire::reserve_voice_secondary::<AudioSecondaryAuthority>(tx, slot, selection, &rejected).await?;
+            // A changed route, expired budget, quota or revoked authority is
+            // local refusal. It must not disturb another round on the call.
+            Ok(Ok(next.map_or(ProviderNext::NoReply, |request| ProviderNext::Submit { request, secondary:true })))
+        }
+    }
+}
+
 /// Reserve a single response using the real paid round permit. The effective
 /// Conversation usage is the low text profile even for a Voice standard
 /// effort. Do not select a personal model or a model of one's own.
-pub async fn reserve(
+async fn reserve(
     tx: &mut Tx<'_>,
     round: &VoiceRound,
     encryption: &ParameterEncryption,
@@ -364,10 +443,18 @@ pub async fn reserve(
     history.push(json!({"role":"user","content":objective}));
     query("UPDATE public.conversation_rounds SET status='RUNNING' WHERE id=$1::text::uuid AND status='CLAIMED'")
         .bind(&round.id).execute(&mut **tx).await?;
-    let Some(attempt) =
-        crate::turn_admission::bind_plain_round(
-            tx, &round.id, &round.lease, selection.model_id(), selection.model_code(),
-        ).await?
+    let (attempt, limit) = if selection.supports_http_failover() {
+        let limit = query_scalar::<_, String>("SELECT btrim(value) FROM public.params
+                     WHERE name='TASK_AGENT_MAX_REQUESTS' AND value IS NOT NULL FOR SHARE")
+            .fetch_optional(&mut **tx).await?.and_then(|value| value.parse::<u64>().ok())
+            .filter(|value| (1..=500).contains(value)).unwrap_or(1).min(2);
+        (crate::turn_admission::bind_voice_failover_round(tx, &round.id, &round.lease,
+            selection.model_id(), selection.model_code(), limit).await?, limit as i64)
+    } else {
+        (crate::turn_admission::bind_plain_round(tx, &round.id, &round.lease,
+            selection.model_id(), selection.model_code()).await?, 1)
+    };
+    let Some(attempt) = attempt
     else {
         return Ok(Err("The Voice attempt has already been bound.".into()));
     };
@@ -383,6 +470,7 @@ pub async fn reserve(
         Value::Array(history),
         &objective,
         &instructions,
+        limit,
     )
     .await?;
     Ok(submission)
@@ -410,7 +498,11 @@ pub async fn record_call(
     settings: &Settings,
     round: &VoiceRound,
     receipt: Completed,
+    secondary: bool,
 ) -> Result<(), String> {
+    if secondary {
+        return wire::voice_failover::record_secondary(tx, settings, round.provider_owner(), receipt).await;
+    }
     let existing = wire::voice_receipt(tx, &round.id, &round.session, round.agent, round.requester)
         .await
         .map_err(|error| settings.diagnostic(&error))?;
@@ -467,13 +559,14 @@ pub async fn deliver(tx: &mut Tx<'_>, round: &VoiceRound) -> Result<Option<Strin
     query("INSERT INTO public.conversation_round_messages (round_id,message_id,role,response_sequence,sequence)
            VALUES ($1::text::uuid,$2::text::uuid,'output',1,1)")
         .bind(&round.id).bind(&message).execute(&mut **tx).await?;
+    let result = AIResult::confirmed_text(
+        &text, &prompt, &instructions, cost, usage, &[],
+        json!({"run_id":round.id,"conversation_round_id":round.id,"driver_code":"internal","agent_id":round.agent}),
+    );
+    let result = serde_json::to_value(result).map_err(|error| Error::Encode(Box::new(error)))?;
     query("UPDATE public.conversation_rounds SET execution_result=$2,first_text_at=clock_timestamp()
            WHERE id=$1::text::uuid")
-        .bind(&round.id).bind(json!({
-            "schema_version":"galaris.execution-result/v1","success":true,"result":text,"cost":cost,"usage":usage,
-            "prompt":prompt,"system_prompt":instructions,"messages":[{"type":"text","content":text}],"tools_used":[],
-            "metadata":{"run_id":round.id,"conversation_round_id":round.id,"driver_code":"internal","agent_id":round.agent},
-        })).execute(&mut **tx).await?;
+        .bind(&round.id).bind(result).execute(&mut **tx).await?;
     scheduler::close_attempt(tx, &round.id, "SUCCESS", None).await?;
     scheduler::finish_round(
         tx,
@@ -486,6 +579,8 @@ pub async fn deliver(tx: &mut Tx<'_>, round: &VoiceRound) -> Result<Option<Strin
     )
     .await?;
     scheduler::consume_inputs(tx, &round.id).await?;
+    // Only the acknowledged media generation reaches this committed output.
+    crate::standalone_events::notify_message(tx, &round.room, &round.id, &message, true).await?;
     Ok(Some(text))
 }
 

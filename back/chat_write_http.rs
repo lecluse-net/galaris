@@ -358,7 +358,7 @@ async fn respond(State(ctx): State<Context>, Path((room, round)): Path<(String, 
             invalid("action", "Unknown conversation action.")
         };
     }
-    match control::respond(&mut tx, &room, &round, caller.identity.user_id, command.expected_attempt).await {
+    match control::respond(&mut tx, &room, &round, caller.identity.user_id, caller.identity.role_id, command.expected_attempt).await {
         Ok(Control::Accepted(state)) => match tx.commit().await {
             Ok(()) => Json(state).into_response(),
             Err(_) => internal(),

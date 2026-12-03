@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# Explicit, scoped evidence for the native package. Never redirect the default
+# invocation (including test-release.sh) to a subset of the full browser gate.
+if [[ "${1:-}" == --native-release-first-chat ]]; then
+  shift
+  exec bash e2e/native-release/run.sh "$@"
+fi
+
 # Keep mutable provider settings, PWA volumes and database rows separate across
 # browsers. Tests remain sequential inside each browser's own Compose project.
 single_project=false
@@ -56,6 +64,11 @@ if [[ -n "${RELEASE_DIR:-}" ]]; then
       galaris-release-front:*) export GALARIS_RELEASE_FRONTEND_IMAGE="$expected_id" ;;
     esac
   done < "$release_directory/IMAGE_IDS"
+  release_entrypoint=$(docker image inspect --format '{{json .Config.Entrypoint}}' "$GALARIS_RELEASE_BACKEND_IMAGE")
+  if [[ "$release_entrypoint" == '["/usr/local/bin/galaris-runtime","serve-native-http"]' ]]; then
+    printf 'The full release E2E gate still requires the Python test application and /api/__test. The native first-Chat check is separate and does not qualify this release.\n' >&2
+    exit 2
+  fi
   compose+=(-f compose.release-e2e.yaml)
   release_mode=true
 fi

@@ -1,5 +1,6 @@
 import asyncio
 import builtins
+import httpx
 import json
 import threading
 from datetime import datetime, timedelta, timezone
@@ -126,6 +127,84 @@ async def test_durable_wire_codec_does_not_invoke_the_legacy_sdk(runtime, monkey
     assert result.metadata["stream_decoder" if stream else "response_decoder"] == "rust"
     assert len(requests) == 1
     assert not sdk_imports
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("protocol", "stream"), [
+    ("chat", False), ("chat", True), ("responses", False), ("responses", True),
+])
+async def test_missing_durable_codec_fails_before_provider_or_cost(runtime, monkeypatch, protocol, stream):
+    from app.llm import protocol_inference
+    from app.llm.contracts import ProtocolInferenceRequest
+
+    db, model, requests, _ = runtime
+    select_binary = protocol_inference.runtime_binary
+    monkeypatch.setattr(protocol_inference, "runtime_binary", lambda feature: (
+        None if feature is RuntimeFeature.DURABLE_PROTOCOL_CODEC else select_binary(feature)
+    ))
+    request = ProtocolInferenceRequest(
+        llm_id=model.id, protocol=protocol, sdk_request=True, prompt="Synthetic wire request",
+        purpose="lab.mechanism_run",
+        body={"model": model.code, "stream": stream,
+              "messages" if protocol == "chat" else "input": [{"role": "user", "content": "Synthetic wire request"}]},
+    )
+    key = uuid4()
+    with pytest.raises(RuntimeError, match="Install or rebuild the matching backend runtime"):
+        await protocol_inference.protocol_response(request, inference_id=key)
+    snapshot = await state(key, "failed")
+    assert len(snapshot.attempts) == 1 and snapshot.attempts[0].call_ids == []
+    assert snapshot.attempts[0].result.metadata.get("provider_unavailable") is not True
+    assert requests == []
+    assert (await db.scalars(select(LLMCall).where(LLMCall.llm_id == model.id))).all() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 400])
+async def test_responses_compaction_keeps_opaque_result_without_a_codec(runtime, monkeypatch, status):
+    from uuid import UUID
+
+    from app.llm import protocol_inference
+
+    db, llm, _, _ = runtime
+    select_binary = protocol_inference.runtime_binary
+    monkeypatch.setattr(protocol_inference, "runtime_binary", lambda feature: (
+        None if feature is RuntimeFeature.DURABLE_PROTOCOL_CODEC else select_binary(feature)
+    ))
+    response_body = (
+        {"id": "synthetic-compaction", "object": "response.compaction", "output": [
+            {"type": "compaction", "id": "synthetic-item", "encrypted_content": "opaque-synthetic-contents"},
+        ]}
+        if status == 200 else {"error": {"message": "Synthetic compaction rejected", "code": "unsupported_input"}}
+    )
+    sent = []
+
+    def upstream(request):
+        assert request.url.path.endswith("/responses/compact")
+        sent.append(json.loads(request.content))
+        return httpx.Response(status, json=response_body)
+
+    # Override the synthetic provider specifically for the compaction wire shape.
+    class CompactionClient(AsyncClient):
+        def __init__(self, **kwargs):
+            super().__init__(**{**kwargs, "transport": httpx.MockTransport(upstream)})
+
+    monkeypatch.setattr(protocol_inference.proxy_service.httpx, "AsyncClient", CompactionClient)
+    payload = {"model": llm.code, "input": "Synthetic context to compact"}
+    response = await protocol_inference.proxy_responses(payload, operation="compact", task_id=None)
+    assert response.status_code == status and json.loads(response.body) == response_body
+    assert len(sent) == 1 and sent[0]["input"] == payload["input"]
+
+    key = UUID(response.headers["x-galaris-inference-id"])
+    events = [event async for event in stream_inference(key)]
+    [terminal] = [event.result for event in events if event.kind == "result"]
+    assert terminal.success is (status == 200)
+    if status == 200:
+        assert json.loads(terminal.result) == response_body
+    else:
+        assert terminal.result == "" and not terminal.messages
+    [call] = (await db.scalars(select(LLMCall).where(LLMCall.llm_id == llm.id))).all()
+    assert call.status == ("completed" if status == 200 else "error")
+    assert json.loads(call.raw_response) == response_body
 
 
 @pytest.mark.asyncio

@@ -1622,6 +1622,13 @@ async def _authorization_dispatch_available(agent_id: int, context_key: str) -> 
     return task is not None and task.agent_id == agent_id and not task_service.is_paused_for(task, task_service.PAUSE_USER)
 
 
+async def _authorization_notification_origin(agent_id: int, task_id: UUID, recipient: int) -> UUID | None:
+    from core.database import get_db
+    return await get_db().scalar(select(Task.messenger_message_id).where(
+        Task.id == task_id, Task.agent_id == agent_id, Task.requester_user_id == recipient,
+    ))
+
+
 async def _runtime_dispatch_ready(agent_id: int, context_key: str, attempt_id: UUID | None,
                                  decided_at: datetime | None) -> bool:
     if attempt_id is None:
@@ -1739,13 +1746,14 @@ async def _deferred_authorization_snapshot(agent_id: int, context_key: str) -> d
     return {"task_id": str(task.id), "objective": task.objective, "effort": task.effort}
 
 
-from app.services.facade import register_authorization_waker, register_authorization_context_guard, register_authorization_dispatch_guard, register_deferred_authorization_guard
+from app.services.facade import register_authorization_waker, register_authorization_context_guard, register_authorization_dispatch_guard, register_deferred_authorization_guard, register_authorization_notification_origin
 from app.services.facade import register_runtime_dispatch_guard
 register_runtime_dispatch_guard("task", _runtime_dispatch_ready)
 register_deferred_authorization_guard("task", _deferred_authorization_snapshot)
 register_authorization_dispatch_guard("task", _authorization_dispatch_available)
 register_authorization_waker("task", _wake_authorization_context)
 register_authorization_context_guard("task", _authorization_context_snapshot)
+register_authorization_notification_origin("task", _authorization_notification_origin)
 
 
 def as_agent_task(task: Task) -> AgentTask:

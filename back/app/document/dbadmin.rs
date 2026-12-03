@@ -32,6 +32,23 @@ pub(crate) async fn new_data_summary_pending(
     dataset_summaries::new_summary_pending(tx, content).await
 }
 
+pub(super) fn editorial_space(character: char) -> bool {
+    dataset_summaries::python_space(character)
+}
+
+pub(super) async fn text_summary_pending(
+    tx: &mut Transaction<'_, Postgres>,
+    text: &str,
+    present: bool,
+    generated: bool,
+    baseline: Option<&str>,
+) -> Result<bool, galaris_database::Error> {
+    let collapsed = text.split(editorial_space).filter(|word| !word.is_empty())
+        .collect::<Vec<_>>().join(" ");
+    let thresholds = dataset_summaries::live_thresholds(tx).await?;
+    Ok(dataset_summaries::needs_summary(&collapsed, present, generated, baseline, &thresholds))
+}
+
 const CAPABILITY_REVISION: &str = "preserve-equivalent-document-role-capabilities-v1";
 const CAPABILITY_ARCHIVE: &str = "galaris_migration.document_role_capabilities";
 const LEGACY_FORMAT: &str =

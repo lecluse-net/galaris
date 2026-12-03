@@ -665,7 +665,50 @@ pub(crate) fn complete_serial_tool_sse(stream: &[u8], tool: &str) -> Result<(Str
     Ok((decoder.response.text, terminal))
 }
 
-fn decode_complete_tool_free_sse(stream: &[u8]) -> Result<(String, Value), &'static str> {
+/// Collect a private structured result, not a public tool invocation. Return
+/// the usage receipt even if its closed output contract cannot be consumed.
+pub(super) fn complete_closed_output_sse(
+    stream: &[u8], tool: &str, model: &str,
+) -> Result<(Value, Option<Value>), &'static str> {
+    let mut decoder = Decoder::default();
+    let mut response = Response::default();
+    let mut terminal = None;
+    decoder.push(stream, |data, name| {
+        if data == b"[DONE]" {
+            return if response.completed { Ok(()) } else { Err("stream ended before its receipt") };
+        }
+        let value: Value = serde_json::from_slice(data).map_err(|_| "invalid Responses evidence")?;
+        let kind = value["type"].as_str().ok_or("missing Responses event type")?;
+        if !name.is_empty() && kind.as_bytes() != name {
+            return Err("Responses event name disagrees with its evidence");
+        }
+        if kind == "response.function_call_arguments.done" {
+            let item = value["output_index"].as_u64().and_then(|index| response.pending.get(&index))
+                .ok_or("unexpected closed output arguments")?;
+            if value["item_id"] != item["id"] || value["arguments"] != item["arguments"] {
+                return Err("closed output arguments disagree");
+            }
+        }
+        response.event(&value, Collection { tool_limit: 1, text: false, reasoning_events: false })?;
+        if kind == "response.completed" {
+            terminal = Some(value["response"].clone());
+        }
+        Ok(())
+    })?;
+    decoder.finish()?;
+    let terminal = terminal.ok_or("provider omitted the closed output receipt")?;
+    if terminal["model"] != model || GatewayFunction::identifier(&terminal["id"]).is_none() {
+        return Err("invalid closed output receipt identity");
+    }
+    let mut calls = response.items.iter().filter(|item| item["type"] == "function_call");
+    let arguments = calls.next().and_then(|item| GatewayFunction::completed(item, tool))
+        .and_then(|call| calls.next().is_none().then_some(call.arguments));
+    // Nothing resembling a public message, reasoning or another tool reaches
+    // the output journal, even if received alongside the closed choice.
+    Ok((json!({"id":terminal["id"],"usage":terminal["usage"]}), arguments))
+}
+
+pub(super) fn decode_complete_tool_free_sse(stream: &[u8]) -> Result<(String, Value), &'static str> {
     let mut decoder = Decoder::default();
     let mut response = Response::default();
     let mut terminal = None;
@@ -703,6 +746,18 @@ pub(crate) fn complete_standalone_reasoning_sse(
     if !terminal["reasoning"]["effort"].is_null() && terminal["reasoning"]["effort"] != effort {
         return Err("provider reported a different reasoning effort");
     }
+    standalone_final_answer(&terminal)
+}
+
+pub(crate) fn complete_huggingface_voice_sse(stream: &[u8], model: &str) -> Result<(String, Value), &'static str> {
+    let (_, terminal) = decode_complete_tool_free_sse(stream)?;
+    if terminal["model"] != model {
+        return Err("provider reported a different Voice model");
+    }
+    standalone_final_answer(&terminal)
+}
+
+pub(super) fn standalone_final_answer(terminal: &Value) -> Result<(String, Value), &'static str> {
     let items = terminal["output"].as_array().ok_or("missing final response output")?;
     let mut explicit = None;
     let mut unphased = None;
@@ -1133,6 +1188,34 @@ mod tests {
         assert_eq!(portable_cross_provider_history(history).unwrap(), vec![
             json!({"role":"assistant","content":"visible answer"}),
         ]);
+    }
+
+    #[test]
+    fn huggingface_voice_accepts_only_the_terminal_answer_from_its_model() {
+        let model = "openai/gpt-oss-120b";
+        let partial = json!({"type":"response.output_text.delta","delta":"private preview"});
+        let terminal = json!({"type":"response.completed","response":{
+            "id":"ack-1","status":"completed","model":model,
+            "usage":{"input_tokens":9,"output_tokens":6,"cost":0.002},
+            "output":[
+                {"type":"reasoning","summary":[{"text":"private summary"}]},
+                {"type":"message","phase":"commentary","content":[{"type":"output_text","text":"private"}]},
+                {"type":"message","role":"assistant","status":"completed",
+                 "content":[{"type":"output_text","text":"Final answer"}]},
+            ],
+        }});
+        let frames = |last: &Value| format!("data: {partial}\n\ndata: {last}\n\n");
+        // A terminal stream with phase-less visible output is safe when that
+        // output is the only message, aside from private reasoning items.
+        let mut single = terminal.clone();
+        single["response"]["output"].as_array_mut().unwrap().remove(1);
+        let (text, receipt) = complete_huggingface_voice_sse(frames(&single).as_bytes(), model).unwrap();
+        assert_eq!(text, "Final answer");
+        assert_eq!(receipt, json!({"id":"ack-1","usage":{"input_tokens":9,"output_tokens":6,"cost":0.002}}));
+        let mut other = terminal;
+        other["response"]["model"] = json!("other/model");
+        assert!(complete_huggingface_voice_sse(frames(&other).as_bytes(), model).is_err());
+        assert!(complete_huggingface_voice_sse(format!("data: {partial}\n\n").as_bytes(), model).is_err());
     }
 
     #[test]

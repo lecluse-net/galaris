@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
@@ -11,12 +12,12 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 from app.agent import HarnessCheckpointError
 from app.agent.contracts import AIResult
 from app.llm import LLM, LLMCallPurpose, ReasoningEffort, llm_service
-from app.llm.contracts import NativeTurnOpeningError, ProfileFallbackRoute, ProtocolInferenceRequest
+from app.llm.contracts import NativeTurnOpeningError, ProfileFallbackRoute, ProtocolInferenceRequest, ProviderHTTPError
 from app.llm.facade import (
     ChatLoopProfile, EmbeddedRoundInference, EmbeddedTaskInference, PortableResponsesProfile, chat_loop_profile,
     native_fallback_protocol_available, native_turn_fallback_reason, portable_responses_profile, read_inference,
     rust_openai_stateless, rust_task_protocol_fallback_statuses, rust_task_turn_protocol,
-    rust_task_uses_chat_gateway, rust_text_chat_uses_gateway, task_execution_fallback,
+    rust_task_uses_chat_gateway, rust_text_chat_uses_gateway, rust_turn_protocol, task_execution_fallback,
     voice_bound_profile_fallback_available, voice_cross_protocol_fallback_available,
 )
 from core.native_runtime import NativeProcess, RuntimeFeature, runtime_supports
@@ -26,6 +27,42 @@ _BODY = TypeAdapter(dict[str, JsonValue])
 VOICE_PRIMARY_INACTIVE = "primary_provider_inactive_before_submission"
 type Opened = Callable[[], Awaitable[None]]
 type Relay = Callable[[ProtocolInferenceRequest, UUID, bool, Opened | None], Awaitable[AIResult]]
+
+
+def direct_provider_endpoint(base_url: str, host: str, path: str) -> bool:
+    try:
+        url = urlsplit(base_url)
+        port = url.port
+    except ValueError:
+        return False
+    return (url.username is None and url.password is None and not url.query and not url.fragment
+            and url.path.rstrip("/") == path
+            and ((url.scheme == "https" and url.hostname == host and port in {None, 443})
+                 or (url.scheme == "http" and url.hostname in {"127.0.0.1", "::1"})))
+
+
+def qualified_direct_text_chat(llm: LLM, binary: Path, effort: ReasoningEffort | None) -> bool:
+    """Share the direct Chat wire profiles qualified for hosted text turns."""
+    provider = llm.provider
+    if not (runtime_supports(binary, RuntimeFeature.PROFILED_CHAT_LOOP)
+            and runtime_supports(binary, RuntimeFeature.PROVIDER_WIRE_PROFILE)):
+        return False
+    if provider.catalog_code == "mistral" and llm.llm_name == "mistral-small-latest" and effort is None:
+        return direct_provider_endpoint(provider.base_url, "api.mistral.ai", "/v1")
+    if provider.catalog_code == "anthropic-api" and llm.llm_name == "claude-sonnet-4-6" and effort == "none":
+        return direct_provider_endpoint(provider.base_url, "api.anthropic.com", "/v1")
+    if provider.catalog_code == "gemini" and llm.llm_name == "gemini-2.5-flash" and effort == "low":
+        return direct_provider_endpoint(provider.base_url, "generativelanguage.googleapis.com", "/v1beta/openai")
+    if provider.catalog_code == "deepseek" and llm.llm_name == "deepseek-v4-pro" and effort in {"none", "high"}:
+        return direct_provider_endpoint(provider.base_url, "api.deepseek.com", "/v1")
+    return False
+
+
+def qualified_direct_text_responses(llm: LLM, binary: Path) -> bool:
+    provider = llm.provider
+    return (provider.catalog_code == "openai-api" and provider.is_active
+            and direct_provider_endpoint(provider.base_url, "api.openai.com", "/v1")
+            and rust_openai_stateless(llm) and rust_turn_protocol(llm, binary) == "responses")
 
 
 class ProfiledSlot(BaseModel):
@@ -77,6 +114,7 @@ class FallbackTarget(BaseModel):
     rust_transport: bool = True
     protocol_fallback: ProtocolFallback | None = None
     voice_cross_protocol: bool = Field(default=False, exclude_if=lambda value: not value)
+    reply_cross_protocol: bool = Field(default=False, exclude_if=lambda value: not value)
 
     def route(self, primary_model_id: int, reason: str) -> ProfileFallbackRoute:
         return ProfileFallbackRoute(profile_id=self.profile_id, from_llm_id=primary_model_id, reason=reason)
@@ -103,6 +141,7 @@ async def _target(
     agent_id: int, model_id: int, purpose: str, binary: Path, protocol: Literal["chat", "responses"],
     *, profiled: bool, task: EmbeddedTaskInference | None = None, bind_protocol: bool = False,
     allow_configured_gateway: bool = False, allow_voice_cross_protocol: bool = False,
+    allow_reply_cross_protocol: bool = False,
 ) -> tuple[FallbackTarget, LLM] | None:
     route = (await task_execution_fallback(task) if task is not None else
              await llm_service.get_agent_fallback_model(agent_id, model_id, model_field=None, purpose=purpose))
@@ -116,6 +155,15 @@ async def _target(
         voice_cross = primary is not None and voice_cross_protocol_fallback_available(primary, llm, binary)
         if voice_cross:
             target_protocol = "responses"
+    reply_cross = False
+    if task is None and allow_reply_cross_protocol and purpose == LLMCallPurpose.CONVERSATION_TEXT:
+        if (protocol == "chat" and runtime_supports(binary, RuntimeFeature.REPLY_SECONDARY_PROTOCOL_FALLBACK)
+                and qualified_direct_text_responses(llm, binary)):
+            target_protocol, reply_cross = "responses", True
+        elif (protocol == "responses" and runtime_supports(binary, RuntimeFeature.REPLY_RESPONSES_TO_CHAT_FALLBACK)
+              and llm.provider.is_active and rust_turn_protocol(llm, binary) == "chat"
+              and qualified_direct_text_chat(llm, binary, effort)):
+            target_protocol, reply_cross = "chat", True
     protocol_fallback = task_protocol_fallback(llm, binary, effort) if task is not None else None
     uses_gateway = (rust_task_uses_chat_gateway(llm, binary) if task is not None else
                     allow_configured_gateway and target_protocol == "chat" and rust_text_chat_uses_gateway(llm, binary))
@@ -127,7 +175,8 @@ async def _target(
                                              if task is not None and target_protocol == "responses" else None),
                           rust_transport=not uses_gateway,
                           protocol=target_protocol if (bind_protocol or protocol_fallback or target_protocol != protocol)
-                          else None, protocol_fallback=protocol_fallback, voice_cross_protocol=voice_cross), llm
+                          else None, protocol_fallback=protocol_fallback, voice_cross_protocol=voice_cross,
+                          reply_cross_protocol=reply_cross), llm
 
 
 def _route_available(
@@ -150,6 +199,7 @@ async def select_fallback(
     purpose: str = LLMCallPurpose.CONVERSATION_TEXT,
     task: EmbeddedTaskInference | None = None, bind_protocol: bool = False,
     allow_configured_gateway: bool = False, allow_voice_cross_protocol: bool = False,
+    allow_reply_cross_protocol: bool = False,
     voice_bound_primary: LLM | None = None,
 ) -> tuple[bool, FallbackTarget | None]:
     if restoring and saved is None:
@@ -159,15 +209,18 @@ async def select_fallback(
         profiled=not restoring or (saved is not None and saved.chat_profile is not None),
         task=task, bind_protocol=bind_protocol, allow_configured_gateway=allow_configured_gateway,
         allow_voice_cross_protocol=allow_voice_cross_protocol,
+        allow_reply_cross_protocol=allow_reply_cross_protocol,
     )
     fallback = target[0] if target is not None else None
     if (restoring and saved != fallback) or (
             target is not None and voice_bound_primary is not None
             and not voice_bound_profile_fallback_available(voice_bound_primary, target[1], binary, protocol)
     ) or (
-            target is not None and (not runtime_supports(binary, feature) or not (target[0].voice_cross_protocol or _route_available(
-                target[1], binary, protocol, task=task is not None, allow_configured_gateway=allow_configured_gateway,
-            )))):
+            target is not None and (not runtime_supports(binary, feature) or not (
+                target[0].voice_cross_protocol or target[0].reply_cross_protocol or _route_available(
+                    target[1], binary, protocol, task=task is not None, allow_configured_gateway=allow_configured_gateway,
+                )
+            ))):
         if restoring:
             raise HarnessCheckpointError("The saved conversation fallback route is unavailable.")
         return False, None
@@ -204,6 +257,7 @@ async def relay_profiled_turn(
     secondary_chat: bool = False,
     task_pre_submit_refusal: Callable[[], Awaitable[str | None]] | None = None,
     voice_pre_submit_refusal: Callable[[], Awaitable[str | None]] | None = None,
+    allow_reply_cross_protocol: bool = False,
 ) -> AIResult:
     if fallback is None:
         return await relay(request, slot.id, restored, None)
@@ -213,6 +267,13 @@ async def relay_profiled_turn(
                         or (request.protocol == "responses" and request.rust_transport and fallback.openai_responses)))
     if (fallback.voice_cross_protocol or voice_bound) != (voice_pre_submit_refusal is not None):
         raise HarnessCheckpointError("The admitted Voice fallback has no local submission fence.")
+    if fallback.reply_cross_protocol and not (
+            allow_reply_cross_protocol and isinstance(origin, EmbeddedRoundInference) and not origin.audio
+            and request.round_attachments is None and request.rust_transport and fallback.rust_transport
+            and ((request.protocol == "chat" and fallback.protocol == "responses" and fallback.openai_responses)
+                 or (request.protocol == "responses" and fallback.protocol == "chat" and fallback.chat_profile is not None
+                     and not fallback.openai_responses))):
+        raise HarnessCheckpointError("The admitted reply cannot switch its provider protocol.")
     pre_submit_refusal = voice_pre_submit_refusal or task_pre_submit_refusal
 
     async def ready() -> None:
@@ -235,8 +296,9 @@ async def relay_profiled_turn(
             task=task, bind_protocol=fallback.protocol is not None,
             allow_configured_gateway=allow_configured_gateway,
             allow_voice_cross_protocol=fallback.voice_cross_protocol,
+            allow_reply_cross_protocol=fallback.reply_cross_protocol,
         )
-        if (live is None or live[0] != fallback or not (live[0].voice_cross_protocol or _route_available(
+        if (live is None or live[0] != fallback or not (live[0].voice_cross_protocol or live[0].reply_cross_protocol or _route_available(
             live[1], process.binary, request.protocol, task=task is not None,
             allow_configured_gateway=allow_configured_gateway,
         ))):
@@ -305,6 +367,10 @@ async def relay_profiled_turn(
         }), slot.id, restored, ready)
     except NativeTurnOpeningError as exc:
         if restored or pre_submit_refusal is not None:
+            raise
+        # A lost connection before headers is not a recorded refusal. The
+        # newly admitted protocol switch must not hide an uncertain primary.
+        if fallback.reply_cross_protocol and not isinstance(exc.failure, ProviderHTTPError):
             raise
         reason = native_turn_fallback_reason(exc, await live_target())
         if reason is None:

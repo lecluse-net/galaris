@@ -7,24 +7,52 @@ image=$(docker image inspect --format '{{.Id}}' "${EMBEDDED_HARNESS_IMAGE:?Set E
 revision=${EMBEDDED_HARNESS_REVISION:?Set EMBEDDED_HARNESS_REVISION to the revision expected in that image}
 mode=${EMBEDDED_HARNESS_MODE:-full}
 case "$mode" in
-  smoke|task|full) ;;
-  *) printf 'EMBEDDED_HARNESS_MODE must be full, task, or smoke\n' >&2; exit 2 ;;
+  smoke|task|full|native-managed-status) ;;
+  *) printf 'EMBEDDED_HARNESS_MODE must be full, task, smoke, or native-managed-status\n' >&2; exit 2 ;;
 esac
 project="galaris-embedded-image-$$"
 report=${EMBEDDED_HARNESS_REPORT_DIR:-"$PWD/artifacts/embedded-harness-image/$project"}
 mkdir -p "$report"
+entrypoint=$(docker image inspect --format '{{json (index .Config "Entrypoint")}}' "$image")
+native_entrypoint='["/usr/local/bin/galaris-runtime","serve-native-http"]'
+if [[ "$mode" == native-managed-status ]]; then
+  if [[ "$entrypoint" != "$native_entrypoint" ]]; then
+    printf 'native-managed-status requires the standalone native backend image.\n' >&2
+    exit 2
+  fi
+  probe_image=$(docker image inspect --format '{{.Id}}' "${EMBEDDED_HARNESS_PROBE_IMAGE:?Set EMBEDDED_HARNESS_PROBE_IMAGE to a local Python probe image}")
+  if [[ "$probe_image" == "$image" ]]; then
+    printf 'The native status probe must run in a separate image.\n' >&2
+    exit 2
+  fi
+elif [[ "$entrypoint" == "$native_entrypoint" ]]; then
+  {
+    printf 'The legacy embedded-harness fixture (%s) cannot qualify this native backend.\n' "$mode"
+    echo 'It starts the Python application and uses the image-local Claude SDK and CLI.'
+    case "$mode" in
+      full) echo 'Still required on the exact candidate: Task and Deep execution, managed and internal comparisons, load limits, crash recovery at the journal boundaries, and workspace cleanup.' ;;
+      task) echo 'Still required on the exact candidate: embedded Claude Task execution, cancellation, crash recovery, and workspace cleanup.' ;;
+      smoke) echo 'This fixture verifies embedded Claude execution and receipts, not the standalone backend package smoke.' ;;
+    esac
+    echo 'No substitute test or passing receipt was produced.'
+  } | tee "$report/qualification.log" >&2
+  exit 2
+fi
 owns_network=false
 owns_database=false
 managed_environment=()
 cleanup() {
   local status=$?
   if "$owns_network"; then
+    if ((status != 0)) && [[ "$mode" == native-managed-status ]]; then
+      docker logs "$project-backend" > "$report/backend.log" 2>&1 || printf 'Could not retain isolated backend logs\n' >&2
+    fi
     if ((status != 0)) && ((${#managed_environment[@]})); then
       for provider in codex deepseek_harness; do
         docker logs "$project-$provider" > "$report/$provider.log" 2>&1 || true
       done
     fi
-    docker rm -f "$project-backend" "$project-codex" "$project-deepseek_harness" >/dev/null 2>&1 || true
+    docker rm -f "$project-backend" "$project-probe" "$project-codex" "$project-deepseek_harness" >/dev/null 2>&1 || true
   fi
   if "$owns_database"; then
     if ((status != 0)); then
@@ -38,7 +66,9 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-docker network create --internal "$project" >/dev/null
+network_options=()
+if [[ -n ${EMBEDDED_HARNESS_SUBNET:-} ]]; then network_options+=(--subnet "$EMBEDDED_HARNESS_SUBNET"); fi
+docker network create --internal "${network_options[@]}" "$project" >/dev/null
 owns_network=true
 docker run -d --name "$project-db" --network "$project" --network-alias embedded-harness-db \
   --tmpfs /var/lib/postgresql/data -e POSTGRES_USER=testuser -e POSTGRES_DB=test_db \
@@ -55,6 +85,52 @@ done
 if ! "$ready"; then
   docker logs "$project-db" >&2
   exit 1
+fi
+
+if [[ "$mode" == native-managed-status ]]; then
+  runtime=/usr/local/bin/galaris-runtime
+  native_environment=(
+    -e APP_ENV=test -e POSTGRES_HOST=embedded-harness-db -e POSTGRES_USER=testuser -e POSTGRES_DB=test_db
+    -e POSTGRES_PASSWORD=synthetic-test-password -e APP_HOST=http://embedded-harness-backend:8000
+    -e BACK_ALLOWED_HOSTS=embedded-harness-backend -e LOGFIRE_SEND_TO_LOGFIRE=false
+    -e AUTH_SECRET_KEY=embedded-harness-qualification-auth-key
+    -e ENCRYPTION_MASTER_KEY=embedded-harness-qualification-encryption-key
+  )
+  isolated=(--pull never --network "$project" --cap-drop ALL --security-opt no-new-privileges --read-only)
+  backend_options=(--tmpfs /data:mode=1777 -e HOME=/data -e TMPDIR=/data "${native_environment[@]}")
+  if ! docker run --rm "${isolated[@]}" "${backend_options[@]}" --entrypoint "$runtime" "$image" dbadmin-synchronize \
+    > "$report/dbadmin.json" 2> "$report/dbadmin.log" || ! jq -e '.verdict == "converged"' "$report/dbadmin.json" >/dev/null; then
+    printf 'Isolated native DbAdmin did not converge. See %s/dbadmin.{json,log}\n' "$report" >&2
+    exit 1
+  fi
+  docker run --detach --name "$project-backend" --network-alias embedded-harness-backend \
+    "${isolated[@]}" "${backend_options[@]}" --entrypoint "$runtime" "$image" serve-native-http --container-network >/dev/null
+  for ((attempt=0; attempt<45; attempt++)); do
+    if docker exec "$project-backend" "$runtime" healthcheck >/dev/null 2>&1; then break; fi
+    [[ $(docker inspect --format '{{.State.Running}}' "$project-backend") == true ]]
+    sleep 1
+  done
+  docker exec "$project-backend" "$runtime" healthcheck
+  [[ $(docker inspect --format '{{.Image}}' "$project-backend") == "$image" ]]
+  if ! docker exec "$project-backend" /bin/sh -ec '
+    test "$(readlink /proc/1/exe)" = /usr/local/bin/galaris-runtime
+    test "$(cat /opt/galaris-revision)" = "$1"
+    test ! -e /app/.venv
+    for executable in python python3 python3.14; do
+      if command -v "$executable" >/dev/null; then exit 1; fi
+    done
+  ' verify-native "$revision"; then
+    printf 'Expected the inspected revision to run as native PID 1 with no Python runtime.\n' >&2
+    exit 1
+  fi
+  printf 'Native backend image: %s\nRevision: %s\nExternal probe image: %s\n' "$image" "$revision" "$probe_image" \
+    | tee "$report/qualification.log"
+  docker run --rm --name "$project-probe" --network-alias embedded-harness-probe "${isolated[@]}" \
+    "${native_environment[@]}" -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONOPTIMIZE=0 \
+    --mount "type=bind,src=$PWD/back/scripts/qualify_native_managed_harness.py,dst=/probe.py,readonly" \
+    --entrypoint python "$probe_image" /probe.py 2>&1 | tee -a "$report/qualification.log"
+  printf 'Native managed status evidence only (not full qualification): %s\n' "$report/qualification.log"
+  exit 0
 fi
 
 if [[ -n ${EMBEDDED_HARNESS_CODEX_IMAGE:-} || -n ${EMBEDDED_HARNESS_DSH_IMAGE:-} ]]; then

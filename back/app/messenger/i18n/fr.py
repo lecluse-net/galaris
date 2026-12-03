@@ -141,6 +141,7 @@ default: dict[str, object] = {
         "reminder": "Rappel — ${title}",
         "answer": "Réponse à « ${title} » (#${reference}) : ${answer}",
         "choose": "Réponds avec le numéro correspondant :",
+        "choose_in_reply": "Réponds à ce message avec le numéro correspondant, ou indique la référence dans ta réponse :",
         "choose_or_text": "Réponds avec le numéro correspondant, ou en texte libre :",
         "reference": "Référence : #${reference}",
         "requires_option": "Une interaction doit proposer au moins une option.",

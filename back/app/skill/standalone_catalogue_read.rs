@@ -13,6 +13,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_saphyr::{DuplicateKeyPolicy, MergeKeyPolicy, budget, from_str_with_options, options};
 
+#[path = "standalone_authorization.rs"]
+pub mod authorization;
+#[path = "bootstrap_chat.rs"]
+pub mod bootstrap_chat;
+#[path = "bootstrap_chat_catalogue.rs"]
+pub mod bootstrap_chat_catalogue;
 #[path = "standalone_personal_read.rs"]
 pub mod personal;
 

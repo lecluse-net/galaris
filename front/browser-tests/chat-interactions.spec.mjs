@@ -1,5 +1,5 @@
 import { test, expect, mount, jsonRoute } from './fixtures.mjs'
-import { document as documentFixture } from './data.mjs'
+import { document as documentFixture, proposedProcessDiagram } from './data.mjs'
 
 const component = 'app/chat/components/InteractionChoice.vue'
 const choice = {
@@ -15,6 +15,20 @@ const resolved = { ...choice, status: 'RESOLVED', selected_option_id: 'create', 
 const endpoint = '**/api/chat/rooms/room-1/interactions/choice-1'
 const options = { locale: 'fr', props: { roomId: 'room-1', interaction: choice } }
 const recordedAnswerStatus = page => page.getByRole('status').filter({ hasText: /^Réponse enregistrée/ })
+
+test('a process creation request shows a read-only diagram before the decision', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const pending = { ...choice, title: 'Demande d’autorisation', is_authorization: true,
+    options: [{ id: 'allow', label: 'Autoriser la création' }, { id: 'deny', label: 'Refuser' }],
+    body_html: '<h3>Créer un processus</h3><p>Workflow de relecture</p>', process_diagram: proposedProcessDiagram }
+  await mount(page, component, { ...options, dark: true, props: { ...options.props, interaction: pending } })
+  const diagram = page.getByRole('region', { name: 'Diagramme BPMN du processus' })
+  await expect(diagram.getByRole('button', { name: 'Review application · review' })).toBeVisible()
+  await diagram.getByRole('button', { name: 'Agrandir', exact: true }).click({ trial: true })
+  await expect(diagram.getByRole('button', { name: /organiser|arrange/i })).toHaveCount(0)
+  for (const option of pending.options) await expect(page.getByRole('button', { name: option.label })).toBeEnabled()
+  await page.screenshot({ path: testInfo.outputPath('process-approval-mobile-dark.png'), animations: 'disabled' })
+})
 
 test('the Chat menu updates the question and unread totals independently', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 })

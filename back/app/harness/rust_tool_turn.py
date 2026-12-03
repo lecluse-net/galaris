@@ -72,6 +72,8 @@ _PROCESS_EDITOR_UPDATE = {"process_history", "process_validate", "process_update
 _PROCESS_EDITOR_RESTORE = {"process_history", "process_restore"}
 _PROCESS_EDITOR_REVISION_WRITES = {"process_update", "process_restore"}
 _PROCESS_EDITOR_UNQUALIFIED = {*_EDITOR_WRITES, "process_create", "process_archive", "process_share"}
+_PRODUCTION_SONNET = ("anthropic-api", "claude-sonnet-4-6")
+_PRODUCTION_READ_CHAT_MODELS = {("mistral", "mistral-small-latest"), _PRODUCTION_SONNET}
 
 
 class _DocumentEditorScope(BaseModel):
@@ -136,6 +138,11 @@ def has_rust_tool_checkpoint(turn: ConversationTurn) -> bool:
     return turn.resume_checkpoint is not None and _KEY in turn.resume_checkpoint.data
 
 
+def has_production_local_chat_checkpoint(turn: ConversationTurn) -> bool:
+    raw = turn.resume_checkpoint.data.get(_KEY) if turn.resume_checkpoint is not None else None
+    return as_dict(raw).get("production_local") is True
+
+
 def _ordinary_internal_text(turn: ConversationTurn) -> bool:
     return (turn.origin == "text" and turn.messaging_context.get("platform") == "internal"
             and turn.driver_code == "internal" and not turn.force_response and not turn.sender_is_ai
@@ -143,12 +150,38 @@ def _ordinary_internal_text(turn: ConversationTurn) -> bool:
             and turn.editor_tool_surface is None and turn.desktop_screen_session is None)
 
 
+def _groq_waiting_process_followup(turn: ConversationTurn, llm: LLM) -> bool:
+    requester = turn.messaging_context.get("requester_user_id")
+    if (llm.provider.catalog_code != "groq" or not llm.provider.is_active or llm.llm_name != "openai/gpt-oss-20b"
+            or not isinstance(requester, int) or requester <= 0 or not turn.messaging_context.get("participant_id")
+            or len(turn.pending_interactions) != 1 or len(turn.messages) != 1
+            or any(turn.messages[0].get(key) for key in ("files", "file_ids", "attachments"))):
+        return False
+    [item] = turn.pending_interactions
+    workflow = item.get("reference")
+    raw = item.get("process_data")
+    if (item.get("kind") != "process_input_preparation" or not isinstance(workflow, str) or not workflow
+            or not isinstance(raw, str) or len(raw) > 16_000):
+        return False
+    # This view is produced by pending_process_preparations after checking the
+    # room, participant, launcher and live run. It is context, not permission to
+    # launch: the mounted Process tools still verify the current contribution.
+    try:
+        dossier = as_dict(json.loads(raw))
+        identity = dossier.get("run_id")
+        return (dossier.get("workflow_id") == workflow and dossier.get("run_status") == "waiting"
+                and "start_event_id" not in dossier and isinstance(identity, str) and str(UUID(identity)) == identity)
+    except ValueError:
+        return False
+
+
 def legacy_local_chat_candidate(turn: ConversationTurn, llm: LLM) -> bool:
     """Only enlarge the qualified, fresh production text path, never a legacy attempt."""
     return (not settings.is_dev and turn.attempt == 1 and turn.resume_checkpoint is None
-            and not turn.pending_interactions and _ordinary_internal_text(turn)
+            and _ordinary_internal_text(turn)
+            and (not turn.pending_interactions or _groq_waiting_process_followup(turn, llm))
             and (binary := runtime_binary(RuntimeFeature.PRODUCTION_EMBEDDED_HARNESS)) is not None
-            and _production_local_responses_model(llm, binary))
+            and _production_local_protocol(llm, binary) is not None)
 
 
 def _production_local_responses_model(llm: LLM, binary: Path) -> bool:
@@ -157,6 +190,24 @@ def _production_local_responses_model(llm: LLM, binary: Path) -> bool:
         code == "groq" and rust_text_chat_turn_protocol(llm, binary) == "responses"
         and portable_responses_profile(llm, None) is not None
     )
+
+
+def _production_local_protocol(llm: LLM, binary: Path) -> Literal["chat", "responses"] | None:
+    if _production_local_responses_model(llm, binary):
+        return "responses"
+    provider = llm.provider
+    if ((provider.catalog_code, llm.llm_name) not in _PRODUCTION_READ_CHAT_MODELS
+            or llm.resource_type != "model" or llm.is_subscription or not provider.is_active
+            or provider.user_id is not None or provider.oauth_credentials is not None
+            or rust_text_chat_turn_protocol(llm, binary) != "chat" or rust_text_chat_uses_gateway(llm, binary)):
+        return None
+    # Never revive the old tool settlement or prose projection on a partially
+    # capable binary. Every accepted read must have a recoverable native slot.
+    if not all(runtime_supports(binary, feature) for feature in (
+            RuntimeFeature.PROFILED_CHAT_LOOP, RuntimeFeature.HARNESS_LOOP_REPLAY, RuntimeFeature.INFERENCE_RECOVERY,
+            RuntimeFeature.CONVERSATION_EFFECT_CONTROL, RuntimeFeature.CONVERSATION_REPLY_PROJECTION)):
+        return None
+    return "chat"
 
 
 def interrupted_chat_effects(turn: ConversationTurn) -> list[dict[str, JsonValue]]:
@@ -236,6 +287,7 @@ class _Journal(BaseModel):
     tools: list[dict[str, JsonValue]]
     policies: dict[str, ToolEffectPolicy]
     external_reads: dict[str, str] = Field(default_factory=dict[str, str])
+    production_chat_ask: bool = False
     skills: list[NativeSkill] | None = None
     process_evidence: bool = False
     fallback: FallbackTarget | None = None
@@ -266,6 +318,24 @@ class _Journal(BaseModel):
         return (self.fallback is not None and isinstance(self.origin, EmbeddedRoundInference)
                 and self.origin.audio and self.responses_profile is not None)
 
+    def production_profile_is_consistent(self) -> bool:
+        if self.protocol == "chat":
+            names = {name for tool in self.tools if isinstance((name := tool.get("name")), str)}
+            connected_read = (self.production_chat_ask and self.model_name == _PRODUCTION_SONNET[1]
+                              and self.origin.reasoning_effort == "none" and len(self.external_reads) == 1
+                              and names == self.external_reads.keys())
+            return (any(self.model_name == name for _, name in _PRODUCTION_READ_CHAT_MODELS)
+                    and self.origin.reasoning_effort in {None, "none"}
+                    and self.chat_profile is not None and not self.openai_responses and self.responses_profile is None
+                    and self.round_attachments is None
+                    and ((not self.external_reads and not self.production_chat_ask) or connected_read)
+                    and not self.skills and not self.process_evidence and bool(self.policies)
+                    and names == self.policies.keys() and len(self.tools) == len(names)
+                    and all(policy == "read" for policy in self.policies.values()))
+        return (self.openai_responses and self.responses_profile is None and (
+            self.round_attachments is None or immutable_document_attachment_manifest(self.round_attachments)
+        )) or (not self.openai_responses and self.responses_profile is not None and self.round_attachments is None)
+
     def is_consistent(self) -> bool:
         receipts = self.receipts()
         pending = [receipt for receipt in receipts if receipt.status == "waiting_for_authorization"]
@@ -286,17 +356,14 @@ class _Journal(BaseModel):
             self.origin.request_limit is not None
             and (not self.production_local or (
                 isinstance(self.origin, EmbeddedRoundInference) and not self.origin.audio
-                and self.origin.driver_code == "internal" and self.protocol == "responses"
-                and self.rust_transport and self.fallback is None and not self.external_reads
-                and (
-                    (self.openai_responses and self.responses_profile is None and (
-                        self.round_attachments is None or immutable_document_attachment_manifest(self.round_attachments)
-                    )) or (
-                        not self.openai_responses and self.responses_profile is not None and self.round_attachments is None
-                    )
-                )
+                and self.origin.driver_code == "internal"
+                and self.rust_transport and self.fallback is None
+                and (not self.external_reads or self.production_chat_ask)
+                and self.production_profile_is_consistent()
                 and self.desktop_screen_session is None and self.document_editor is None and self.process_editor is None
             ))
+            and (not self.production_chat_ask or (self.production_local and (self.openai_responses or self.protocol == "chat")
+                 and len(self.external_reads) == 1 and self.round_attachments is None))
             and (not voice_cross or (
                 isinstance(self.origin, EmbeddedRoundInference) and self.origin.audio and self.protocol == "chat"
                 and self.fallback is not None and self.fallback.protocol == "responses" and self.fallback.openai_responses
@@ -725,7 +792,7 @@ async def _settle_legacy(
 async def _settle_native(
     control: _RunControl, catalog: MountedMcpTools, receipt: _Receipt, process: NativeProcess, *,
     permit: bool | None, skills: list[NativeSkill] | None, persist: Callable[..., Awaitable[None]],
-    editor_read: _EditorReadReplay | None = None,
+    editor_read: _EditorReadReplay | None = None, production_chat_ask: bool = False,
 ) -> None:
     await control.current()
     origin, call = control.origin, receipt.call
@@ -783,6 +850,19 @@ async def _settle_native(
         if frame["completion"] != "receipt":
             raise HarnessCheckpointError("Invalid Rust conversation tool completion.")
         if action == "verify_read" and settled:
+            if production_chat_ask:
+                # The remote call consumed a one-use agreement. Revalidate its
+                # local receipt and exact live binding, never probe tools/call.
+                if receipt.authorization_id is None or not isinstance(origin, EmbeddedRoundInference):
+                    raise PermissionError("The saved Chat read has no completed human approval.")
+                async with get_db_session():
+                    saved = await catalog.client.production_chat_ask_receipt(
+                        call.name, call.arguments, catalog.definitions[call.name].input_schema,
+                        catalog.external_reads[call.name], origin.round_id, receipt.operation_id, receipt.authorization_id,
+                    )
+                if saved is None or json.dumps(textual_mcp_result(saved), ensure_ascii=False, sort_keys=True) != receipt.content:
+                    raise PermissionError("The saved Chat read no longer matches its completed authorization.")
+                return
             if isinstance(editor_read, _ProcessHistoryReplay):
                 await _verify_process_editor_history(control, catalog, receipt, editor_read)
                 return
@@ -985,10 +1065,27 @@ async def try_rust_tool_turn(
         return None
     saved = _Journal.model_validate(raw) if raw is not None else None
     production_local = saved.production_local if saved is not None else fresh_legacy_local
+    production_chat_ask = production_local and (
+        saved.production_chat_ask if saved is not None else client.has_declared_production_chat_ask()
+    )
+    production_direct_read = production_local and protocol == "chat"
+    production_sonnet_ask = (production_direct_read and production_chat_ask
+                             and (llm.provider.catalog_code, llm.llm_name) == _PRODUCTION_SONNET)
     if production_local and (
-        not _ordinary_internal_text(turn) or protocol != "responses" or not _production_local_responses_model(llm, binary)
+        not _ordinary_internal_text(turn) or protocol != _production_local_protocol(llm, binary)
         or not runtime_supports(binary, RuntimeFeature.PRODUCTION_EMBEDDED_HARNESS)
-        or not client.has_declared_local_conversation_catalogue()
+        or (not production_chat_ask and not client.has_declared_local_conversation_catalogue())
+        or (production_chat_ask and (
+            not client.has_declared_production_chat_ask()
+            or not (production_sonnet_ask or (protocol == "responses" and rust_openai_stateless(llm)))
+            or runtime_binary(RuntimeFeature.MCP_TOOL_INVOCATION) is None
+            or not runtime_supports(binary, RuntimeFeature.HARNESS_EXTERNAL_READS)
+            or not runtime_supports(binary, RuntimeFeature.CONVERSATION_EFFECT_CONTROL)
+        ))
+        or (production_direct_read and (
+            turn.pending_interactions or reasoning_effort not in {None, "none"}
+            or (llm.provider.catalog_code == "anthropic-api" and reasoning_effort != "none")
+        ))
     ):
         if saved is not None:
             raise HarnessCheckpointError("The saved local Chat no longer has its admitted scope or catalogue.")
@@ -1018,6 +1115,16 @@ async def try_rust_tool_turn(
     if production_local and (not rust_transport or (media is not None and not immutable_document_attachment_manifest(media))):
         if saved is not None:
             raise HarnessCheckpointError("The saved local Chat cannot change its media or transport.")
+        return None
+    if production_direct_read and (media is not None or any(
+        message.get(key) for message in turn.messages for key in ("files", "file_ids", "attachments", "resource_uris")
+    )):
+        if saved is not None:
+            raise HarnessCheckpointError("The saved local Chat cannot change its text-only scope.")
+        return None
+    if production_chat_ask and media is not None:
+        if saved is not None:
+            raise HarnessCheckpointError("The saved Chat read cannot change its media scope.")
         return None
     openai_responses = rust_openai_stateless(llm)
     responses_profile = (portable_responses_profile(llm, reasoning_effort)
@@ -1060,12 +1167,27 @@ async def try_rust_tool_turn(
                 allow_enabled_stdio=audio or (
                     turn.origin == "text" and turn.messaging_context.get("platform") == "internal"
                 ),
+                production_chat_ask=production_chat_ask, restoring=saved is not None,
             )
 
     catalog = await run_preparation(turn, load_catalog)
     if catalog is None:
         if raw is not None:
             raise RuntimeError("The saved Rust tool catalogue is unavailable.")
+        return None
+    proven_direct_catalog = (
+        len(catalog.external_reads) == 1 and not catalog.native_names and catalog.definitions.keys() == catalog.external_reads.keys()
+        if production_sonnet_ask else
+        bool(catalog.native_names) and not catalog.external_reads and catalog.definitions.keys() == catalog.native_names
+    )
+    if production_direct_read and (not proven_direct_catalog or any(policy != "read" for policy in catalog.effects.values())):
+        if saved is not None:
+            raise HarnessCheckpointError("The saved direct Chat no longer has its exact read catalogue.")
+        return None
+    if production_local and saved is None and turn.pending_interactions and (
+        not _groq_waiting_process_followup(turn, llm) or reasoning_effort != "low" or catalog.external_reads
+        or not {"process_prepare", _PROCESS_LAUNCH} <= catalog.native_names
+    ):
         return None
     if process_editor is not None:
         from app.process.facade import process_editor_can_update
@@ -1096,6 +1218,12 @@ async def try_rust_tool_turn(
         return None
     if not supports_skills:
         skills = None
+    if production_direct_read and skills:
+        if saved is not None:
+            raise HarnessCheckpointError("The saved direct Chat cannot acquire a Skill catalogue.")
+        return None
+    chat_profile = (saved.chat_profile if saved is not None and not production_direct_read else
+                    chat_loop_profile(llm, binary, protocol, reasoning_effort))
     if saved is not None and (
         not isinstance(saved.origin, EmbeddedRoundInference) or saved.origin.round_id != turn.round_id
         or saved.origin.agent_id != turn.agent_id or saved.origin.audio != audio
@@ -1106,6 +1234,7 @@ async def try_rust_tool_turn(
         or saved.rust_transport != rust_transport
         or saved.openai_responses != openai_responses
         or saved.responses_profile != responses_profile
+        or (production_direct_read and saved.chat_profile != chat_profile)
         or saved.desktop_screen_session != turn.desktop_screen_session
         or saved.document_editor != editor
         or saved.process_editor != process_editor
@@ -1134,11 +1263,11 @@ async def try_rust_tool_turn(
         history=[body for _, body in slots],
         tools=tools, policies=_policies(catalog, skills), skills=skills, external_reads=catalog.external_reads,
         process_evidence=process_evidence,
-        production_local=production_local,
+        production_local=production_local, production_chat_ask=production_chat_ask,
         fallback=fallback,
         openai_responses=openai_responses,
         responses_profile=responses_profile,
-        chat_profile=chat_loop_profile(llm, binary, protocol, origin.reasoning_effort),
+        chat_profile=chat_profile,
         round_attachments=media,
         desktop_screen_session=turn.desktop_screen_session,
         document_editor=editor,
@@ -1190,6 +1319,11 @@ async def _run(
         async def authorize_external_read() -> None:
             async with get_db_session():
                 await control.current()
+            if journal.production_chat_ask:
+                [(name, binding)] = journal.external_reads.items()
+                async with get_db_session():
+                    if not await catalog.client.current_chat_ask_binding(name, catalog.definitions[name].input_schema, binding):
+                        raise PermissionError("The admitted Chat read no longer has the same Service and Connection.")
 
         catalog.client.bind_external_read_guard(authorize_external_read)
 
@@ -1376,10 +1510,13 @@ async def _run(
                     if policy is None:
                         raise PermissionError("The tool is outside the mounted conversation catalogue.")
                     reused = receipt_index < len(entry.receipts)
+                    one_use_read = journal.production_chat_ask and external
                     if reused:
                         receipt = entry.receipts[receipt_index]
                         if not history.native and (receipt.call != call or receipt.policy != policy):
                             raise PermissionError("The Rust tool no longer matches its saved arguments.")
+                        if one_use_read and receipt.status == "started":
+                            raise HarnessCheckpointError("The started Chat read has no usable receipt. It was not replayed.")
                     else:
                         if not await control.reserve(ordinal):
                             raise PermissionError("Galaris did not reserve this conversation tool.")
@@ -1395,7 +1532,8 @@ async def _run(
                         async with (lock if lock is not None else nullcontext()):
                             if govern_effects:
                                 await _settle_native(control, catalog, receipt, process, permit=None if project_reply else tool_allowed,
-                                    skills=journal.skills, persist=persist, editor_read=editor_reads.get(receipt.operation_id))
+                                    skills=journal.skills, persist=persist, editor_read=editor_reads.get(receipt.operation_id),
+                                    production_chat_ask=one_use_read)
                             else:
                                 await _settle_legacy(control, catalog, receipt, permit=tool_allowed,
                                                      skills=journal.skills, persist=persist)

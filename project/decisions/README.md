@@ -1,5 +1,6 @@
 # Décisions d'architecture
 
+- [0333 — One application boundary for AI execution](0333-unified-ai-execution.md)
 - [0332 — Modular Rust backend](0332-modular-rust-backend.md)
 - [0331 — Shared actors in native Processes](0331-process-actor-assignments.md)
 - [0330 — Process runs in Goal cycles](0330-goal-process-cycles.md)

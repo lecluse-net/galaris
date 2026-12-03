@@ -1,4 +1,7 @@
-//! Compose Chat's real button endpoints with the owner of the Process receipt.
+//! Compose Chat's real button endpoints with the owners of the proposed work.
+
+#[path = "app/topic/approve_choice.rs"]
+mod topic_acceptance;
 
 use axum::{
     Router,
@@ -14,6 +17,7 @@ use galaris_chat::{
     standalone_room_read::{Caller, READ_PRIVILEGES},
 };
 use galaris_database::{PgConnection, PgPool, Settings};
+use galaris_dream::topic_choice::{lock_message_proposal, proves_message_proposal};
 use galaris_http::{ApplicationReads, AuthorizedRead, reject_method, secure_routes};
 use galaris_process::execution_human::{self, ApplyChoice, BinaryChoice, BinaryChoiceScope};
 use galaris_storage::legacy_read::native_resource_id;
@@ -118,22 +122,24 @@ async fn read(
                     Ok(choice) => choice,
                     Err(fault) => return Ok(rejection(db, &actor, fault).await),
                 };
-                let allowed = match &choice.binary {
-                    None => false,
-                    Some(binary) => {
-                        execution_human::can_answer_binary_choice(
-                            db,
-                            BinaryChoiceScope {
-                                run_id: &binary.run,
-                                attempt_id: &binary.attempt,
-                                room_id: &binary.room,
-                                agent_id: binary.agent,
-                                assigned_user_id: binary.user,
-                                question_id: None,
-                            },
-                        )
+                let allowed = if let Some(binary) = &choice.binary {
+                    execution_human::can_answer_binary_choice(
+                        db,
+                        BinaryChoiceScope {
+                            run_id: &binary.run,
+                            attempt_id: &binary.attempt,
+                            room_id: &binary.room,
+                            agent_id: binary.agent,
+                            assigned_user_id: binary.user,
+                            question_id: None,
+                        },
+                    )
+                    .await?
+                } else if let Some(topic) = &choice.topic {
+                    proves_message_proposal(db, &topic.room, &topic.choice, topic.agent, topic.user)
                         .await?
-                    }
+                } else {
+                    false
                 };
                 Ok(Json(choice.projection(allowed)).into_response())
             })
@@ -213,6 +219,41 @@ async fn apply(
     };
     let snapshot = match prepared {
         Preparation::Replay(snapshot) => snapshot,
+        Preparation::AnswerTopic(answer) => {
+            let topic = &answer.scope;
+            if answer.needs_creation() {
+                let Some(proposal) = lock_message_proposal(
+                    &mut tx,
+                    &topic.room,
+                    &topic.choice,
+                    topic.agent,
+                    topic.user,
+                )
+                .await
+                .map_err(|_| internal())?
+                else {
+                    return Err(rejection(&mut tx, &actor, Fault::Unsupported).await);
+                };
+                topic_acceptance::apply(&mut tx, &ctx.settings, &proposal)
+                    .await
+                    .map_err(|_| internal())?;
+            } else if !proves_message_proposal(
+                &mut tx,
+                &topic.room,
+                &topic.choice,
+                topic.agent,
+                topic.user,
+            )
+            .await
+            .map_err(|_| internal())?
+            {
+                return Err(rejection(&mut tx, &actor, Fault::Unsupported).await);
+            }
+            answer
+                .publish_after_owner_proven(&mut tx, &ctx.settings)
+                .await
+                .map_err(|_| internal())?
+        }
         Preparation::Pending(answer) => {
             let binary = &answer.binary;
             match execution_human::accept_binary_choice(

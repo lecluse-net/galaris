@@ -1740,8 +1740,14 @@ make qualify-backend MODE=prepare-native SNAPSHOT="$digest"
 
 To qualify the standalone HTTP server package, run
 `make qualify-backend MODE=prepare-native-http SNAPSHOT="$digest"`.
-The report verifies the Rust entry point, revision, UID, and absence of Python
-in the image without network access, and records the binary checksum.
+The snapshot also records the host version derived from Git tags using the
+same rule as `make build-release`. The builder and HTTP package retain that
+version even if tags change later, so signed plugins can be tested without
+overriding the container's version. Older snapshots without this metadata
+retain their original behavior.
+The report verifies the Rust entry point, revision, frozen version when
+available, UID, and absence of Python in the image without network access,
+and records the binary checksum.
 This check does not start the server or PostgreSQL.
 
 To iterate on Python compatible with the prepared image, provide an explicit

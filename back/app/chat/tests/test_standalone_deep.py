@@ -34,22 +34,34 @@ CONFLICT = "Exercise the synthetic contradictory item receipt."
 PASSWORD = "Synthetic dialogue receipt fixture 97"
 DEEP = "chat.deep"
 GROQ_MODEL = "openai/gpt-oss-20b"
+OPENROUTER_MODEL = "deepseek/deepseek-v4.1-flash-1017"
 PRIVATE_REASONING = "Synthetic private reasoning about orange petals."
 
 
 @asynccontextmanager
-async def _provider(port, encode, groq):
+async def _provider(port, encode, catalog, base_path):
     sent, disconnected = asyncio.Event(), asyncio.Event()
     calls = []
+    groq = catalog == "groq"
+    openrouter = catalog == "openrouter"
 
     async def responses(request):
         body = await request.json()
         calls.append(body)
         idx = len(calls)
+        assert request.headers["Authorization"] == "Bearer synthetic-deep-key"
         assert body["stream"] is True and "tools" not in body
         if groq:
             assert set(body) == {"model", "input", "stream", "reasoning"}
             assert body["model"] == GROQ_MODEL and body["reasoning"] == {"effort":"low"}
+        elif openrouter:
+            assert {key: value for key, value in body.items() if key not in {"input", "instructions"}} == {
+                "model": OPENROUTER_MODEL, "stream": True, "store": False,
+                "temperature": 0.0, "reasoning": {"effort": "low"},
+            }
+            assert body["instructions"].strip()
+            assert all(set(message) == {"role", "content"} and message["role"] in {"user", "assistant"}
+                       for message in body["input"])
         else:
             assert body["store"] is False and body["model"] == MODEL
         if body["input"][-1]["content"] == STOP_SENTENCE:
@@ -67,20 +79,30 @@ async def _provider(port, encode, groq):
                        "status":"completed", "content":[{"type":"output_text", "text":ANSWER}]}],
             "usage":{"input_tokens":11, "output_tokens":7, "total_tokens":18},
         }
-        if groq:
+        if groq or openrouter:
             terminal["reasoning"] = {"effort":"low"}
             terminal["usage"]["output_tokens_details"] = {"reasoning_tokens":3}
-            terminal["output"].insert(0, {
+            thought: dict[str, object] = {
                 "id":f"private-synthetic-{idx}", "type":"reasoning", "status":"completed", "summary":[],
-                "content":[{"type":"reasoning_text", "text":PRIVATE_REASONING}],
-            })
+            }
+            if groq:
+                thought["content"] = [{"type": "reasoning_text", "text": PRIVATE_REASONING}]
+            else:
+                thought["summary"] = [{"type": "summary_text", "text": PRIVATE_REASONING}]
+                thought["encrypted_content"] = PRIVATE_REASONING
+            terminal["output"].insert(0, thought)
+        if openrouter:
+            terminal["usage"]["cost"] = .000023
+            terminal["usage"]["cost_details"] = {"upstream_inference_cost": .000019}
+            if body["input"][-1]["content"] == CONFLICT:
+                terminal["model"] = "synthetic/wrong-openrouter-model"
         stream = encode(terminal, empty_terminal=groq)
-        if body["input"][-1]["content"] == CONFLICT:
+        if groq and body["input"][-1]["content"] == CONFLICT:
             stream = stream.replace(f'"item_id": "msg-synthetic-deep-{idx}"', '"item_id": "wrong-item"', 1)
         return web.Response(content_type="text/event-stream", text=stream)
 
     app = web.Application()
-    app.router.add_post("/openai/v1/responses" if groq else "/v1/responses", responses)
+    app.router.add_post(f"{base_path}/responses", responses)
     runner = web.AppRunner(app, shutdown_timeout=.5)
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", port).start()
@@ -130,11 +152,17 @@ async def _message_and_deep_wakeups(client, room, message):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("groq", [False, True], ids=("openai", "groq"))
+@pytest.mark.parametrize("catalog,base_path,model_name", [
+    pytest.param("openai-api", "/v1", MODEL, id="openai"),
+    pytest.param("groq", "/openai/v1", GROQ_MODEL, id="groq"),
+    pytest.param("openrouter", "/api/v1", OPENROUTER_MODEL, id="openrouter"),
+])
 async def test_standalone_deep_owns_provider_receipt_and_stop_without_legacy_claim(
-    committed_database, unused_tcp_port_factory, responses_sse, groq,
+    committed_database, unused_tcp_port_factory, responses_sse, catalog, base_path, model_name,
 ):
-    catalog, base_path = ("groq", "/openai/v1") if groq else ("openai-api", "/v1")
+    groq = catalog == "groq"
+    openrouter = catalog == "openrouter"
+    effort = "low" if groq or openrouter else None
     port = unused_tcp_port_factory()
     async with get_db_session() as writer:
         agent, owner, outsider = await _scope(writer)
@@ -151,12 +179,16 @@ async def test_standalone_deep_owns_provider_receipt_and_stop_without_legacy_cla
         provider.base_url = f"http://127.0.0.1:{port}{base_path}"
         provider.api_key = get_encryption_service().encrypt("synthetic-deep-key")
         provider.is_active = True
-        model = LLM(provider=provider, code=f"deep-native-{uuid4().hex[:8]}", llm_name=GROQ_MODEL if groq else MODEL,
-                    label="Synthetic Deep reply", cost_per_input_token=1, cost_per_output_token=2)
-        writer.add(model)
+        if openrouter:
+            model = (await writer.scalars(select(LLM).where(LLM.llm_provider_id == provider.id,
+                                                          LLM.llm_name == model_name))).one()
+        else:
+            model = LLM(provider=provider, code=f"deep-native-{uuid4().hex[:8]}", llm_name=model_name,
+                        label="Synthetic Deep reply", cost_per_input_token=1, cost_per_output_token=2)
+            writer.add(model)
         await writer.flush()
         profile = LlmProfile(label="Synthetic embedded Deep profile", text_standard_llm_id=model.id,
-                             text_standard_reasoning_effort="low" if groq else None)
+                             text_standard_reasoning_effort=effort)
         writer.add(profile)
         await writer.flush()
         agent.profile_id = profile.id
@@ -185,7 +217,7 @@ async def test_standalone_deep_owns_provider_receipt_and_stop_without_legacy_cla
 
     crashed = invalid_item = None
     async with (
-        _provider(port, responses_sse, groq) as (calls, started, disconnected),
+        _provider(port, responses_sse, catalog, base_path) as (calls, started, disconnected),
         mounted_socket("--conversation-scheduler") as (process, endpoint),
         httpx.AsyncClient(base_url=endpoint, timeout=7, trust_env=False) as native,
         AsyncExitStack() as sockets,
@@ -213,7 +245,7 @@ async def test_standalone_deep_owns_provider_receipt_and_stop_without_legacy_cla
         attached = {**turn("@deep Should not accept attachments.", False),
                     "resource_uris":[f"document://{uuid4()}"]}
         assert (await submit(room_id, attached)).status_code == 501
-        if groq:
+        if groq or openrouter:
             async with committed_database.begin() as writer:
                 (await writer.get(LlmProfile, profile_id)).text_standard_reasoning_effort = "high"
             refused = await submit(room_id, turn("@deep", False))
@@ -275,7 +307,7 @@ async def test_standalone_deep_owns_provider_receipt_and_stop_without_legacy_cla
         assert visible.status_code == 200
         assert visible.json() == [{"sequence":1, "kind":"text", "payload":{"content":ANSWER}}]
         assert [item["content"] for item in calls[0]["input"] if item["role"] != "system"] == [SENTENCE]
-        instructions = calls[0]["input"][0]["content"]
+        instructions = calls[0]["instructions"] if openrouter else calls[0]["input"][0]["content"]
         assert "Native Agent" in instructions and "conversation language (en)" in instructions
         # Agent profile editors persist sanitized HTML. Deep forwards its
         # approved prompt as stored, without stripping the formatting.
@@ -337,7 +369,7 @@ async def test_standalone_deep_owns_provider_receipt_and_stop_without_legacy_cla
         assert len(calls) == 3
         await asyncio.gather(mine.expect_no_event(), stranger.expect_no_event())
 
-        if groq:
+        if groq or openrouter:
             conflicted = await submit(other_id, turn(CONFLICT, True))
             assert conflicted.status_code == 201, conflicted.text
             invalid_item = await _state(native, other_id, owner, conflicted.json()["id"], {"failed"})
@@ -396,14 +428,16 @@ async def test_standalone_deep_owns_provider_receipt_and_stop_without_legacy_cla
         assert traces[str(first_id)].status == "completed"
         assert traces[str(first_id)].requester_user_id == owner_id
         assert traces[str(first_id)].input_tokens == 11 and traces[str(first_id)].output_tokens == 7
-        assert traces[str(first_id)].reasoning_tokens == (3 if groq else 0)
-        assert all(trace.provider_code == catalog and trace.reasoning_effort == ("low" if groq else None)
+        assert traces[str(first_id)].reasoning_tokens == (3 if effort else 0)
+        if openrouter:
+            assert traces[str(first_id)].inference_cost == pytest.approx(.000023)
+        assert all(trace.provider_code == catalog and trace.reasoning_effort == effort
                    for trace in traces.values())
         assert all(PRIVATE_REASONING not in trace.response_text and PRIVATE_REASONING not in trace.reasoning
                    and PRIVATE_REASONING not in str(trace.request_messages) for trace in traces.values())
         snapshot = (await writer.get(DeepSession, saved.session_id)).target["metadata"]
-        if groq:
-            assert snapshot["provider"] == "groq" and snapshot["reasoning_effort"] == "low"
+        if effort:
+            assert snapshot["provider"] == catalog and snapshot["reasoning_effort"] == effort
         else:
             assert set(snapshot) == {"role", "profile", "model"}
         assert traces[running["id"]].status == "cancelled"

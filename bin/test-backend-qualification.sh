@@ -11,6 +11,10 @@ root="$work/source"
 mkdir -p "$root/back/core/schema" "$root/bin" "$root/docs" "$work/stubs" "$work/state"
 git init --quiet "$root"
 cp "$repo/bin/"{qualify-backend,backend-qualification-source}.sh "$root/bin/"
+# Only Docker and the already separately tested version resolution are fixtures.
+cat > "$root/bin/release-build-version.sh" <<'VERSION'
+printf '%s\n' "${TEST_QUALIFICATION_RESOLVED_VERSION:-0.3.1}"
+VERSION
 cp "$repo/"compose.{test,backend-qualification}.yaml "$root/"
 printf '/artifacts/\n' > "$root/.gitignore"
 printf 'original\n' > "$root/back/retained.py"
@@ -49,7 +53,7 @@ case "$1" in
     chmod 755 "$tree"
     tar --same-permissions -xf - -C "$tree"
     shift
-    variant= tag= source= transport= revision= product_docs= project_docs= cargo_mode= cargo_graph=
+    variant= tag= source= transport= revision= product_docs= project_docs= cargo_mode= cargo_graph= host_version=
     while [[ $# -gt 1 ]]; do
       case "$1" in
         --target) variant=$2 ;;
@@ -71,6 +75,7 @@ case "$1" in
         --build-arg)
           case "$2" in
             GALARIS_BUILD_REVISION=*) revision=${2#*=} ;;
+            GALARIS_BUILD_VERSION=*) host_version=${2#*=} ;;
             GALARIS_QUALIFICATION_CARGO_MODE=*) cargo_mode=${2#*=} ;;
             GALARIS_QUALIFICATION_CARGO_GRAPH=*) cargo_graph=${2#*=} ;;
           esac ;;
@@ -85,6 +90,10 @@ case "$1" in
     test "$(stat -c %a "$tree/core/schema")" = 755
     test ! -e "$tree/deleted.py" && test ! -e "$tree/../.env" && test ! -e "$tree/.env.local"
     test "$transport" = tar-v1
+    case "$variant" in
+      native-runtime) test -z "$host_version" ;;
+      *) test "$host_version" = "${TEST_QUALIFICATION_EXPECTED_HOST_VERSION-0.3.1}" ;;
+    esac
     test "$cargo_mode" = "${TEST_QUALIFICATION_CARGO_MODE:-}"
     if [[ "${TEST_QUALIFICATION_CARGO_GRAPH:-}" == scoped ]]; then
       [[ "$cargo_graph" =~ ^[0-9a-f]{64}$ ]]
@@ -95,6 +104,7 @@ case "$1" in
     if [[ "$variant" == native-http-stage ]]; then
       test "$revision" = "$source"
       test "$project_docs" = "${product_docs%/docs}/project"
+      printf '%s\n' "$host_version" > "$state/$tag.host-version"
     fi
     printf '%s\n' "$tag" >> "$state/builds"
     sleep .1
@@ -106,6 +116,7 @@ case "$1" in
       test "$6" = /bin/sh && [[ "$7" =~ ^sha256:[0-9a-f]{64}$ ]]
       test "$8" = -ec && test "${10}" = check-native-http
       test -e "$state/galaris-qualification-native-http-stage:${11}"
+      test "${12}" = "$(<"$state/galaris-qualification-native-http-stage:${11}.host-version")"
       printf '%s\n' "$7" >> "$state/http-checks"
       printf '%064d  /usr/local/bin/galaris-runtime\n' 0
     else
@@ -398,4 +409,38 @@ if TEST_QUALIFICATION_CONTENT=MODIFIED BACKEND_QUALIFICATION_CARGO_CACHE=1 run p
 fi
 grep -qF 'Could not fingerprint the frozen Cargo graph' "$work/scoped-incomplete"
 test "$(wc -l < "$work/state/builds")" -eq 15
-printf 'PASS: byte-accurate frozen contexts, Python overlays, graph-scoped opt-in Cargo cache, reuse, concurrency, secret exclusion, and provenance checks\n'
+
+# Host compatibility is an input to packaging, even when no source byte changed.
+# Reusing an archive must ignore a later version selection in the checkout.
+TEST_QUALIFICATION_CONTENT=MODIFIED run prepare-native-http > "$work/version-previous"
+previous_version_snapshot=$(awk '/^Source SHA256:/ {print $3}' "$work/version-previous")
+TEST_QUALIFICATION_RESOLVED_VERSION=0.3.2 TEST_QUALIFICATION_EXPECTED_HOST_VERSION=0.3.2 \
+  TEST_QUALIFICATION_CONTENT=MODIFIED run prepare-native-http > "$work/version-new"
+new_version_snapshot=$(awk '/^Source SHA256:/ {print $3}' "$work/version-new")
+test "$previous_version_snapshot" != "$new_version_snapshot"
+grep -qFx 'Host build version: 0.3.2' "$work/version-new"
+version_archive="$root/artifacts/backend-qualification/sources/$new_version_snapshot.tar"
+test "$(tar -xOf "$version_archive" .galaris-qualification-host-version)" = '0.3.2'
+TEST_QUALIFICATION_RESOLVED_VERSION=0.3.3 BACKEND_QUALIFICATION_SNAPSHOT="$new_version_snapshot" \
+  run prepare-native-http > "$work/version-reused"
+grep -qFx 'Host build version: 0.3.2' "$work/version-reused"
+grep -qF 'Reused image:' "$work/version-reused"
+
+# Previously archived source had no version metadata. Opening it does not
+# silently give it the running checkout's version.
+cp -- "$version_archive" "$work/legacy-source.tar"
+chmod u+w "$work/legacy-source.tar"
+tar --delete -f "$work/legacy-source.tar" .galaris-qualification-host-version
+legacy_source=$(sha256sum "$work/legacy-source.tar" | cut -d ' ' -f1)
+mv -- "$work/legacy-source.tar" "$root/artifacts/backend-qualification/sources/$legacy_source.tar"
+TEST_QUALIFICATION_EXPECTED_HOST_VERSION= TEST_QUALIFICATION_CONTENT=MODIFIED \
+  BACKEND_QUALIFICATION_SNAPSHOT="$legacy_source" run prepare-native-http > "$work/version-legacy"
+! grep -qF 'Host build version:' "$work/version-legacy"
+
+printf '9.9.9\n' > "$root/.galaris-qualification-host-version"
+if run prepare-native-http > "$work/version-shadowed" 2>&1; then
+  printf 'The checkout replaced reserved frozen version metadata.\n' >&2
+  exit 1
+fi
+grep -qF 'Cannot freeze a reserved qualification path' "$work/version-shadowed"
+printf 'PASS: byte-accurate frozen contexts, host version provenance, Python overlays, graph-scoped opt-in Cargo cache, reuse, concurrency, and secret exclusion\n'

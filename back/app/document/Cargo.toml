@@ -19,6 +19,7 @@ galaris-storage = { path = "../../core/storage" }
 gif = "0.14.2"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "webp"] }
 png = "0.18.1"
+regex = "1"
 serde.workspace = true
 serde_json = { workspace = true, features = ["arbitrary_precision"] }
 sha1 = "0.11"

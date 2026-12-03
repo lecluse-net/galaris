@@ -52,6 +52,11 @@ chat_completions_sse = inference_fixtures.chat_completions_sse
     "automatic_skill_local_reads", "automatic_skill_local_reads_service_revoked",
     "automatic_skill_local_reads_skill_revoked", "automatic_skill_unknown_read",
     "groq_complete", "groq_recover", "groq_drift", "groq_backup",
+    "deepseek_complete", "deepseek_recover", "deepseek_drift", "deepseek_partial",
+    "gemini_complete", "gemini_recover", "gemini_read_recover", "gemini_read_revoked",
+    "mistral_complete", "mistral_recover", "mistral_partial",
+    "anthropic_complete", "anthropic_recover", "anthropic_partial",
+    "mistral_openai_recover", "anthropic_openai_recover", "anthropic_openai_partial",
 ])
 async def test_fresh_text_task_freezes_native_execution_without_remapping_legacy_runs(
     inference_db, monkeypatch, unused_tcp_port, responses_sse, chat_completions_sse, scenario,
@@ -60,16 +65,28 @@ async def test_fresh_text_task_freezes_native_execution_without_remapping_legacy
     automatic = scenario.startswith("automatic")
     combined = scenario.startswith("automatic_skill_local_reads")
     unqualified_skill = scenario == "automatic_skill_unknown_read"
-    reads = scenario.startswith("read_") or combined
+    reads = scenario.startswith(("read_", "gemini_read_")) or combined
     retained_reads = (
         {"task_get", "document_revision_list"} if reads
         else {"file_info", "task_get"} if scenario == "unknown_read" or unqualified_skill else set()
     )
-    profiled = scenario.startswith("profile_") or scenario == "groq_backup"
-    standby_used = scenario in {"profile_recover", "profile_drift"}
-    submitted_failure = scenario in {"profile_http_refusal", "profile_partial_stream"}
+    direct_backup = "_openai_" in scenario
+    profiled = scenario.startswith("profile_") or scenario == "groq_backup" or direct_backup
+    standby_used = scenario in {"profile_recover", "profile_drift", "mistral_openai_recover", "anthropic_openai_recover"}
+    submitted_failure = scenario in {
+        "profile_http_refusal", "profile_partial_stream", "deepseek_partial", "mistral_partial",
+        "anthropic_partial", "anthropic_openai_partial",
+    }
     groq = scenario.startswith("groq_")
-    recovery = reads or scenario in {"recover", "automatic_recover", "groq_recover", "groq_drift"} or standby_used
+    deepseek = scenario.startswith("deepseek_")
+    gemini = scenario.startswith("gemini_")
+    mistral = scenario.startswith("mistral_")
+    anthropic = scenario.startswith("anthropic_")
+    deepseek_thinking = scenario in {"deepseek_recover", "deepseek_drift"}
+    recovery = reads or scenario in {
+        "recover", "automatic_recover", "groq_recover", "groq_drift",
+        "deepseek_recover", "deepseek_drift", "gemini_recover", "mistral_recover", "anthropic_recover",
+    } or standby_used
     import_module = builtins.__import__
     sdk_imports = []
 
@@ -80,8 +97,15 @@ async def test_fresh_text_task_freezes_native_execution_without_remapping_legacy
         return import_module(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", require_no_sdk)
-    catalog_code = "groq" if groq else "openai-api"
-    base_path = "/openai/v1" if groq else "/v1"
+    catalog_code = (
+        "gemini" if gemini else "deepseek" if deepseek else "groq" if groq
+        else "mistral" if mistral else "anthropic-api" if anthropic else "openai-api"
+    )
+    base_path = "/v1beta/openai" if gemini else "/openai/v1" if groq else "/v1"
+    model_name = {
+        "gemini": "gemini-2.5-flash", "deepseek": "deepseek-v4-pro", "groq": "openai/gpt-oss-20b",
+        "mistral": "mistral-small-latest", "anthropic-api": "claude-sonnet-4-6",
+    }.get(catalog_code, "gpt-5.4")
     provider = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == catalog_code))
     if provider is None:
         provider = LLMProvider(name="Synthetic Responses provider", catalog_code=catalog_code)
@@ -90,28 +114,32 @@ async def test_fresh_text_task_freezes_native_execution_without_remapping_legacy
     provider.api_key = get_encryption_service().encrypt("synthetic-key")
     provider.is_active = not standby_used
     llm = LLM(
-        provider=provider, code=f"cutover-model-{uuid4().hex}", llm_name="openai/gpt-oss-20b" if groq else "gpt-5.4",
-        label="Synthetic text model",
+        provider=provider, code=f"cutover-model-{uuid4().hex}",
+        llm_name=model_name, label="Synthetic text model",
         cost_per_input_token=1, cost_per_output_token=2,
     )
     owner = UserModel(email=f"cutover-{uuid4().hex}@example.test", hashed_password="unused")
     db.add_all([owner, llm])
     await db.flush()
+    effort = (
+        "high" if deepseek_thinking else None if mistral else "none" if deepseek or anthropic else "low"
+    )
     profile = LlmProfile(label="Synthetic executor profile", text_standard_llm_id=llm.id,
-                         text_standard_reasoning_effort="low")
+                         text_standard_reasoning_effort=effort)
     if automatic:
         profile.text_low_llm_id = llm.id
     db.add(profile)
     if profiled:
-        standby_provider = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == "gemini"))
+        standby_catalog = "openai-api" if direct_backup else "gemini"
+        standby_provider = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == standby_catalog))
         if standby_provider is None:
-            standby_provider = LLMProvider(name="Synthetic Chat standby", catalog_code="gemini")
+            standby_provider = LLMProvider(name="Synthetic Task standby", catalog_code=standby_catalog)
             db.add(standby_provider)
         standby_provider.base_url = provider.base_url
         standby_provider.api_key = get_encryption_service().encrypt("synthetic-standby-key")
         standby_provider.is_active = True
         standby = LLM(provider=standby_provider, code=f"cutover-backup-{uuid4().hex}",
-                      llm_name="gemini-2.5-flash", label="Synthetic text standby")
+                      llm_name="gpt-5.4" if direct_backup else "gemini-2.5-flash", label="Synthetic text standby")
         db.add(standby)
         await db.flush()
         backup_profile = LlmProfile(label="Synthetic executor standby", text_standard_llm_id=standby.id,
@@ -196,8 +224,11 @@ async def test_fresh_text_task_freezes_native_execution_without_remapping_legacy
         body = await incoming.json()
         index = len(calls)
         calls.append(body)
-        assert incoming.headers.get("Authorization") == "Bearer synthetic-key"
-        assert body["stream"] is True and body["model"] == llm.llm_name
+        standby_responses = direct_backup and standby_used
+        assert incoming.headers.get("Authorization") == (
+            "Bearer synthetic-standby-key" if standby_responses else "Bearer synthetic-key"
+        )
+        assert body["stream"] is True and body["model"] == (standby.llm_name if standby_responses else llm.llm_name)
         if automatic and index == 0:
             [output_tool] = body["tools"]
             assert output_tool["name"] == "final_result"
@@ -277,7 +308,33 @@ async def test_fresh_text_task_freezes_native_execution_without_remapping_legacy
 
     async def chat(incoming):
         body = await incoming.json()
+        index = len(calls)
         calls.append(body)
+        if deepseek or gemini or mistral or anthropic:
+            assert incoming.headers.get("Authorization") == "Bearer synthetic-key"
+            assert body["model"] == model_name and body["stream"] is True
+            assert {tool["function"]["name"] for tool in body.get("tools", [])} == retained_reads
+            assert "previous_response_id" not in body
+            assert task.objective in str(body["messages"])
+            if gemini:
+                assert body["reasoning_effort"] == "low" and "thinking" not in body
+            elif deepseek:
+                assert body["thinking"] == {"type": "enabled" if deepseek_thinking else "disabled"}
+                if deepseek_thinking:
+                    assert body["reasoning_effort"] == "high"
+            else:
+                assert "thinking" not in body and "reasoning_effort" not in body
+            if gemini and reads and index == 0:
+                tool = ("task_get", "read-closed-task", json.dumps({"task_id": observed_uri}))
+                return web.Response(text=chat_completions_sse(body["model"], tool=tool),
+                                    content_type="text/event-stream")
+            if gemini and reads:
+                assert index == 1 and body["tools"] == calls[0]["tools"]
+                [receipt] = [message for message in body["messages"] if message.get("role") == "tool"]
+                assert receipt["tool_call_id"] == "read-closed-task" and observed_label in receipt["content"]
+            reasoning = "Check the synthetic evidence privately." if deepseek_thinking else ""
+            return web.Response(text=chat_completions_sse(body["model"], text=answer, reasoning=reasoning,
+                                terminal=not submitted_failure), content_type="text/event-stream")
         assert standby_used and body["model"] == standby.llm_name and body["stream"] is True
         assert not body.get("tools") and body["reasoning_effort"] == "low"
         assert incoming.headers.get("Authorization") == "Bearer synthetic-standby-key"
@@ -290,7 +347,7 @@ async def test_fresh_text_task_freezes_native_execution_without_remapping_legacy
 
     server = web.Application()
     server.router.add_post(f"{base_path}/responses", responses)
-    server.router.add_post("/v1/chat/completions", chat)
+    server.router.add_post(f"{base_path if gemini else '/v1'}/chat/completions", chat)
     runner = web.AppRunner(server, handler_cancellation=True)
     await runner.setup()
     try:
@@ -333,7 +390,7 @@ async def test_fresh_text_task_freezes_native_execution_without_remapping_legacy
                 async def lose_acknowledgement(*args, **kwargs):
                     result = await relay(*args, **kwargs)
                     if not kwargs["replay"] and len(calls) == total_calls:
-                        raise TimeoutError("Synthetic interruption after physical Responses commit")
+                        raise TimeoutError("Synthetic interruption after physical provider commit")
                     return result
 
                 if scenario == "read_missing_receipt":
@@ -371,13 +428,13 @@ async def test_fresh_text_task_freezes_native_execution_without_remapping_legacy
                 # Changed live permissions cannot expand a checkpoint that froze
                 # its original tool schemas. An enabled-to-ask change keeps the
                 # read visible, but revokes permission to reuse a saved result.
-                if scenario in {"read_revoked", "automatic_skill_local_reads_service_revoked"}:
+                if scenario in {"read_revoked", "gemini_read_revoked", "automatic_skill_local_reads_service_revoked"}:
                     await set_connection_function_state(retained["task_get"], "task_get", "ask", commit=False)
                 elif scenario == "automatic_skill_local_reads_skill_revoked":
                     await skill_service.set_agent_authorization(skill.id, agent_id, "disabled")
                 elif scenario == "profile_drift":
                     backup_profile.text_standard_reasoning_effort = "medium"
-                elif scenario == "groq_drift":
+                elif scenario in {"groq_drift", "deepseek_drift"}:
                     provider.base_url += "/changed-after-release"
                 elif not combined:
                     enabled_name = "document_chart" if reads else "task_get"
@@ -386,7 +443,7 @@ async def test_fresh_text_task_freezes_native_execution_without_remapping_legacy
                             await set_connection_function_state(connection_id, name, "default", commit=False)
                     live = await list_enabled_native_mcp_definitions(agent_id, task_id=task_id, runtime="internal")
                     assert {definition.name for definition in live} == retained_reads | {enabled_name}
-                if scenario not in {"profile_drift", "groq_drift"}:
+                if scenario not in {"profile_drift", "groq_drift", "deepseek_drift"}:
                     assert not await task_tool_catalog_is_empty(agent_id, task_id)
                 async def no_fresh_context(*args, **kwargs):
                     raise AssertionError("Recovery must use the journaled prompt without recalling new context.")
@@ -403,7 +460,7 @@ async def test_fresh_text_task_freezes_native_execution_without_remapping_legacy
     await db.refresh(agent)
     assert agent.agent_driver == "internal"
     succeeds = not submitted_failure and not scenario.endswith("_revoked") and scenario not in {
-        "read_missing_receipt", "profile_drift", "groq_drift",
+        "read_missing_receipt", "profile_drift", "groq_drift", "deepseek_drift",
     }
     if submitted_failure:
         assert task.status != TaskStatus.SUCCESS and task.last_error
@@ -461,6 +518,10 @@ async def test_fresh_text_task_freezes_native_execution_without_remapping_legacy
             assert task.cost == pytest.approx(sum(item.cost for item in all_calls))
     physical = [item for item in all_calls if item.purpose == "agent.exec"]
     assert len(physical) == expected_calls
+    if (deepseek or gemini or mistral or anthropic) and not (direct_backup and standby_used):
+        assert all(call.provider_code == catalog_code and call.effective_model == model_name for call in physical)
+        if not submitted_failure:
+            assert all(call.input_tokens == 12 and call.output_tokens == 3 for call in physical)
     assert all(str(item.agent_run_id) == run_id and item.task_attempt_id == attempts[0].id
                and item.purpose == "agent.exec" for item in physical)
     if profiled:

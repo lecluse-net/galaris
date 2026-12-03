@@ -25,6 +25,7 @@ from .schemas import (
     ProcessFileInput,
 )
 from .sanitizer import sanitize as sanitize_process_payload
+from .approval_preview import project_creation_diagram as project_creation_diagram
 from .agent_capabilities import build_agent_process_advertisement, agent_process_dispatch_candidates
 from .resource_facade import list_process_resources, list_process_run_resources, read_process_resource, read_process_run_resource
 from .resource_previews import process_reference, process_resource_preview

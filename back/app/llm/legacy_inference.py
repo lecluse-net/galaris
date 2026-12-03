@@ -1,21 +1,15 @@
 """Compatibility adapter for inference paths that still use Pydantic AI."""
 
-import json
-import time
-from collections.abc import AsyncIterable, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Literal, TypeVar, cast
 from uuid import UUID
 
 from pydantic import BaseModel
-from pydantic_ai import messages as pydantic_messages
 from pydantic_ai import (
     Agent as PydanticAgent,
-    AgentStreamEvent,
     ModelRetry,
     PromptedOutput,
-    RunContext,
-    Tool as SDKTool,
     UsageLimits,
 )
 from pydantic_ai.messages import (
@@ -33,14 +27,13 @@ from .accounting_scope import llm_call_accounting
 from .call_capture import TextCallCapture, inference_owner
 from .contracts import (
     StructuredInferenceRequest, StructuredInferenceResult, StructuredOutputMode,
-    TextInferenceRequest, ToolInferenceResult,
+    TextInferenceRequest,
 )
 from .output_registry import OutputContract, StructuredOutputRetry
 from .provider_facade import ReasoningEffort
 from .provider_models import LLM
 from .purposes import LLMCallPurpose
 from .pydantic_ai_utils import build_model_for_llm, estimate_cost_from_usage
-from .recording_tool import RecordingTool, RecordingToolInput
 from .text_inference import RecordedTextModel
 
 
@@ -194,103 +187,6 @@ async def run_text(
         output=str(result.output),
         cost=accounting.cost if accounting.costs else estimate_cost_from_usage(result, llm),
         messages=list(result.all_messages()),
-    )
-
-
-async def run_recording_tools(
-    *,
-    llm: LLM,
-    prompt: str,
-    system_prompt: str,
-    tools: list[RecordingToolInput],
-    temperature: float,
-    request_limit: int,
-    tool_calls_limit: int,
-    purpose: LLMCallPurpose | str | None,
-    effort: ReasoningEffort | None,
-    measure_latency: bool,
-) -> ToolInferenceResult:
-    model = await build_model_for_llm(
-        llm,
-        task_id=None,
-        agent_id=None,
-        purpose=purpose,
-        reasoning_effort=effort,
-    )
-    agent: Any = PydanticAgent(
-        model,
-        output_type=str,
-        instructions=system_prompt,
-        tools=[SDKTool.from_schema(tool.function, name=tool.name, description=tool.description,
-                                   json_schema=tool.parameters, sequential=True)
-               if isinstance(tool, RecordingTool) else tool for tool in tools],
-        model_settings={"temperature": temperature, "parallel_tool_calls": False},
-        retries={"tools": 1, "output": 1},
-    )
-    first_output_seconds: float | None = None
-    first_text_seconds: float | None = None
-    started = time.monotonic()
-
-    async def observe(_ctx: RunContext[None], events: AsyncIterable[AgentStreamEvent]) -> None:
-        nonlocal first_output_seconds, first_text_seconds
-        async for event in events:
-            if first_output_seconds is not None and first_text_seconds is not None:
-                continue
-            content = ""
-            text = False
-            if isinstance(event, pydantic_messages.PartStartEvent):
-                if isinstance(event.part, pydantic_messages.TextPart):
-                    content = event.part.content
-                    text = True
-                elif isinstance(event.part, pydantic_messages.ToolCallPart):
-                    content = event.part.tool_name
-            elif isinstance(event, pydantic_messages.PartDeltaEvent):
-                if isinstance(event.delta, pydantic_messages.TextPartDelta):
-                    content = event.delta.content_delta
-                    text = True
-                elif isinstance(event.delta, pydantic_messages.ToolCallPartDelta):
-                    content = event.delta.tool_name_delta or ""
-            if content.strip():
-                elapsed = time.monotonic() - started
-                if first_output_seconds is None:
-                    first_output_seconds = elapsed
-                if text and first_text_seconds is None:
-                    first_text_seconds = elapsed
-
-    with llm_call_accounting() as accounting:
-        result = await agent.run(
-            prompt,
-            event_stream_handler=observe if measure_latency else None,
-            usage_limits=UsageLimits(
-                request_limit=request_limit,
-                tool_calls_limit=tool_calls_limit,
-                count_tokens_before_request=True,
-            ),
-        )
-    messages = list(result.all_messages())
-    calls: list[dict[str, Any]] = []
-    for message in messages:
-        if not isinstance(message, pydantic_messages.ModelResponse):
-            continue
-        for part in message.parts:
-            if not isinstance(part, pydantic_messages.ToolCallPart):
-                continue
-            raw_args = part.args
-            if isinstance(raw_args, str):
-                try:
-                    arguments: Any = json.loads(raw_args)
-                except ValueError:
-                    arguments = {"raw": raw_args}
-            else:
-                arguments = raw_args
-            calls.append({"name": part.tool_name, "arguments": arguments})
-    return ToolInferenceResult(
-        output=str(result.output),
-        cost=accounting.cost if accounting.costs else estimate_cost_from_usage(result, llm),
-        messages=messages,
-        tool_calls=calls,
-        first_output_seconds=first_output_seconds,
-        first_text_seconds=first_text_seconds,
     )
 
 

@@ -80,6 +80,10 @@ async fn browser_voice_journal_proves_the_speaker_and_never_rewrites_a_transcrip
         .unwrap()
         .is_none()
     );
+    let before: String = query_scalar("SELECT clock_timestamp()::text")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
     let input = append(
         &mut tx,
         &room,
@@ -87,6 +91,14 @@ async fn browser_voice_journal_proves_the_speaker_and_never_rewrites_a_transcrip
     )
     .await
     .unwrap()
+    .unwrap();
+    let receipt: serde_json::Value = query_scalar(
+        "SELECT jsonb_build_array(created_at,journal_position)
+         FROM public.messenger_messages WHERE id=$1::text::uuid",
+    )
+    .bind(&input)
+    .fetch_one(&mut *tx)
+    .await
     .unwrap();
     assert_eq!(
         append(
@@ -130,12 +142,25 @@ async fn browser_voice_journal_proves_the_speaker_and_never_rewrites_a_transcrip
     .unwrap()
     .unwrap();
     assert_ne!(input, output);
+    let replayed: serde_json::Value = query_scalar(
+        "SELECT jsonb_build_array(created_at,journal_position)
+         FROM public.messenger_messages WHERE id=$1::text::uuid",
+    )
+    .bind(&input)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        receipt, replayed,
+        "a duplicate must not retime the original transcript"
+    );
     let journal: Vec<serde_json::Value> = query_scalar(
         "SELECT jsonb_build_array(remote_message_id,direction,status,text,requester_user_id,
                 counts_as_unread,metadata->'sender_display_name',metadata->'recipient_display_name',
-                created_at=date_trunc('second',created_at))
+                created_at>=($2::text)::timestamptz AND created_at<=clock_timestamp()
+                   AND created_at<>date_trunc('second',created_at))
          FROM public.messenger_messages WHERE messenger_room_id=$1::text::uuid ORDER BY journal_position",
-    ).bind(&room_id).fetch_all(&mut *tx).await.unwrap();
+    ).bind(&room_id).bind(&before).fetch_all(&mut *tx).await.unwrap();
     assert_eq!(
         journal,
         [

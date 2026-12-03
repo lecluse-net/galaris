@@ -7,6 +7,11 @@ use galaris_runtime_protocol::{receive, send};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+#[path = "bootstrap_chat_skill.rs"]
+pub mod bootstrap_chat_skill;
+#[path = "bootstrap_chat_catalogue.rs"]
+pub mod bootstrap_chat_catalogue;
+
 pub(crate) const LOAD: &str = "load_capability";
 pub(crate) const READ: &str = "read_skill_file";
 pub(crate) const LEGACY_READ: &str = "skill_galaris_read_file";
@@ -57,6 +62,10 @@ fn project_guide(guide: &GuideProjection) -> String {
     } else {
         (READ, format!("`id=\"{}\"` and ", guide.id))
     };
+    project_guide_with_reader(&guide.code, &guide.instructions, reader, &selector)
+}
+
+fn project_guide_with_reader(code: &str, body: &str, reader: &str, selector: &str) -> String {
     let resource_guide = format!(
         "## Internal harness resources\n\n\
          The primary guide is `SKILL.md`. Use `{reader}` with {selector}`path=\"SKILL.md\"` \
@@ -68,15 +77,14 @@ fn project_guide(guide: &GuideProjection) -> String {
          heading and its subsections; leading `#` markers are optional. \
          Binary resources can be listed but are not inserted into the model context."
     );
-    let length = guide.instructions.chars().count();
+    let length = body.chars().count();
     if length <= MAX_INLINE_GUIDE_CHARS {
         return format!(
             "{}\n\n{resource_guide}",
-            guide.instructions.trim_end_matches(guide_whitespace)
+            body.trim_end_matches(guide_whitespace)
         );
     }
-    let headings = guide
-        .instructions
+    let headings = body
         .split(guide_line_separator)
         .filter_map(guide_heading)
         .filter(|(level, _)| *level <= 2)
@@ -89,13 +97,12 @@ fn project_guide(guide: &GuideProjection) -> String {
         &headings
     };
     format!(
-        "# {} capability\n\n\
+        "# {code} capability\n\n\
          The complete guide is intentionally kept out of the recurring model context because \
          it is large ({length} characters). Read only the section needed for the \
          current task; do not request the complete SKILL.md unless no targeted section can \
          answer the question. The capability's tools remain available after loading.\n\n\
-         ## Guide sections\n\n{index}\n\n{resource_guide}",
-        guide.code
+         ## Guide sections\n\n{index}\n\n{resource_guide}"
     )
 }
 

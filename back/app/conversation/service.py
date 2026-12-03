@@ -1382,9 +1382,11 @@ async def complete_round(
     round_ = await _locked_owned_round(round_id, lease_token)
     room, connection = await _room_scope(round_.room_id, lock=True)
     successor = await _pending_successor(round_)
-    if (outcome.legacy_chat_reply_source is not None
-            and await _legacy_chat_reply_source(round_, room, connection) != outcome.legacy_chat_reply_source):
-        raise PermissionError("The saved Chat reply changed before delivery.")
+    if outcome.legacy_chat_reply_source is not None:
+        if await _legacy_chat_reply_source(round_, room, connection) != outcome.legacy_chat_reply_source:
+            raise PermissionError("The saved Chat reply changed before delivery.")
+        if outcome.reauthorize_legacy_chat_reply is not None:
+            await outcome.reauthorize_legacy_chat_reply()
     round_.execution_result = (
         outcome.execution_result.model_dump(mode="json")
         if outcome.execution_result is not None
@@ -2420,9 +2422,22 @@ async def _authorization_context_snapshot(agent_id: int, context_key: str) -> di
     return {"round_id": str(round_.id), "room_id": str(round_.room_id)}
 
 
-from app.services.facade import register_authorization_waker, register_authorization_context_guard
+async def _authorization_notification_origin(agent_id: int, round_id: UUID, recipient: int) -> UUID | None:
+    return await get_db().scalar(select(ConversationRoundMessage.message_id)
+        .join(ConversationRound, ConversationRound.id == ConversationRoundMessage.round_id)
+        .join(Room, Room.id == ConversationRound.room_id)
+        .join(Connection, Connection.id == Room.connection_id)
+        .join(Message, Message.id == ConversationRoundMessage.message_id)
+        .where(ConversationRound.id == round_id, Connection.agent_id == agent_id,
+            ConversationRoundMessage.role == "input", Message.requester_user_id == recipient,
+            Message.messenger_room_id == ConversationRound.room_id)
+        .order_by(ConversationRoundMessage.sequence.desc()).limit(1))
+
+
+from app.services.facade import register_authorization_waker, register_authorization_context_guard, register_authorization_notification_origin
 register_authorization_waker("conversation", _wake_authorization_context)
 register_authorization_context_guard("round", _authorization_context_snapshot)
+register_authorization_notification_origin("round", _authorization_notification_origin)
 
 
 __all__ = [

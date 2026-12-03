@@ -24,7 +24,8 @@ from app.connection import Connection
 from app.connection.facade import set_connection_function_state
 from app.harness import rust_driver, rust_task_effects, rust_task_loop
 from app.harness.skills import LEGACY_GALARIS_READ, read_skill_resource, skill_guide_instructions
-from app.llm import LlmProfile, model_usages, profile_service
+from app.llm import LlmProfile, inference_lifecycle, model_usages, profile_service
+from app.llm.contracts import StructuredInferenceRequest
 from app.llm.facade import read_inference
 from app.llm.models import LLMCall, LLMInferenceAttempt
 from app.llm.provider_models import LLM, LLMProvider
@@ -38,7 +39,7 @@ from app.task.models import Task, TaskAttempt, TaskStatus
 from core.database import get_db_session
 from core.util import get_encryption_service
 from core.user import UserModel
-from tests.conftest import responses_sse
+from tests.conftest import chat_completions_sse, responses_sse
 
 
 async def _run_scheduled_phase(task_id: UUID) -> None:
@@ -350,10 +351,14 @@ async def test_initial_group_bootstrap_revalidates_exact_branch_under_lease(infe
     ("prod", "internal-ordinary-leaves"), ("prod", "internal-release-replay"), ("prod", "internal-provider-replay"),
     ("prod", "internal-high-leaf"),
     ("prod", "internal-groq-leaves"), ("prod", "internal-groq-provider-replay"), ("prod", "internal-groq-whole-plan"),
+    ("prod", "internal-deepseek-plan-replay"),
+    ("prod", "internal-gemini-skill-plan-replay"),
+    ("prod", "internal-gemini-skill-read-replay"), ("prod", "internal-gemini-skill-read-service-revoked"),
     ("prod", "internal-skill-provider-replay"), ("prod", "internal-skill-revoked"),
     ("prod", "internal-skill-read-replay"), ("prod", "internal-skill-read-service-revoked"),
     ("prod", "internal-skill-read-task-revoked"), ("prod", "internal-skill-read-extra-catalogue"),
     ("prod", "internal-skill-read-full-catalogue"), ("prod", "internal-skill-read-full-catalogue-revoked"),
+    ("prod", "historical-hosted-plan"), ("prod", "historical-hosted-recovery"),
 ], ids=["dev", "prod", "resume-decomposition", "resume-synthesis",
         "retry-rejected-decomposition", "changed-planner-model", "lost-plan-install-ack",
         "lost-leaf-ack", "leaf-non-plan-hold", "lost-child-batch-ack", "child-batch-abort", "lost-initial-group-ack",
@@ -362,26 +367,31 @@ async def test_initial_group_bootstrap_revalidates_exact_branch_under_lease(infe
         "lost-blocked-recovery-ack", "internal-ordinary-leaves", "internal-release-replay", "internal-provider-replay",
         "internal-high-leaf",
         "internal-groq-leaves", "internal-groq-provider-replay", "internal-groq-whole-plan",
+        "internal-deepseek-plan-replay",
+        "internal-gemini-skill-plan-replay",
+        "internal-gemini-skill-read-replay", "internal-gemini-skill-read-service-revoked",
         "internal-skill-provider-replay", "internal-skill-revoked",
         "internal-skill-read-replay", "internal-skill-read-service-revoked", "internal-skill-read-task-revoked",
         "internal-skill-read-extra-catalogue", "internal-skill-read-full-catalogue",
-        "internal-skill-read-full-catalogue-revoked"])
+        "internal-skill-read-full-catalogue-revoked", "historical-hosted-plan", "historical-hosted-recovery"])
 async def test_rust_plan_runs_children_and_synthesizes_without_sdk(
-    inference_db, monkeypatch, unused_tcp_port, responses_sse, environment, scenario,
+    inference_db, monkeypatch, unused_tcp_port, responses_sse, chat_completions_sse, environment, scenario,
 ):
     db = inference_db
-    read_leaves = scenario is not None and scenario.startswith("internal-skill-read-")
+    read_leaves = scenario is not None and scenario.startswith(("internal-skill-read-", "internal-gemini-skill-read-"))
     revoked = scenario is not None and scenario.endswith("-revoked")
     full_reads = scenario in {"internal-skill-read-full-catalogue", "internal-skill-read-full-catalogue-revoked"}
     plan_read_names = sorted({
         "agent_get", "agent_list", "dataset_query", "document_chart", "document_revision_compare",
         "document_revision_list", "document_sharing", "task_get", "team_list", "team_members",
     }) if full_reads else ["task_get"]
-    skill_leaves = read_leaves or scenario in {"internal-skill-provider-replay", "internal-skill-revoked"}
+    gemini_skill_plan = scenario is not None and scenario.startswith("internal-gemini-skill-")
+    skill_leaves = read_leaves or gemini_skill_plan or scenario in {"internal-skill-provider-replay", "internal-skill-revoked"}
     groq_planner = scenario == "internal-groq-whole-plan"
     groq_leaves = groq_planner or scenario in {"internal-groq-leaves", "internal-groq-provider-replay"}
+    deepseek_plan = scenario == "internal-deepseek-plan-replay"
     internal_high_leaf = scenario == "internal-high-leaf"
-    replay_leaf = scenario in {"internal-provider-replay", "internal-groq-provider-replay"} or skill_leaves
+    replay_leaf = deepseek_plan or scenario in {"internal-provider-replay", "internal-groq-provider-replay"} or skill_leaves
     internal_leaves = (replay_leaf or groq_leaves or internal_high_leaf
                        or scenario in {"internal-ordinary-leaves", "internal-release-replay"})
     loses_release_ack = scenario in {"lost-leaf-ack", "internal-release-replay"}
@@ -404,15 +414,16 @@ async def test_rust_plan_runs_children_and_synthesizes_without_sdk(
     if scenario in {"lost-plan-install-ack", "child-batch-abort", "descendant-batch-abort"}:
         monkeypatch.setattr(planner_service.runtime_settings, "TASK_ACTION_RETRY_BASE_SECONDS", 0.1)
 
-    provider = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == "openai-api"))
+    planner_code = "deepseek" if deepseek_plan else "openai-api"
+    provider = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == planner_code))
     if provider is None:
-        provider = LLMProvider(name="Synthetic PLAN provider", catalog_code="openai-api")
+        provider = LLMProvider(name="Synthetic PLAN provider", catalog_code=planner_code)
         db.add(provider)
     provider.base_url = f"http://127.0.0.1:{unused_tcp_port}/v1"
     provider.api_key = get_encryption_service().encrypt("synthetic-plan-key")
     provider.is_active = True
     model = LLM(provider=provider, code=f"synthetic-plan-{uuid4().hex}",
-                llm_name="gpt-4.1" if skill_leaves else "gpt-4o-mini",
+                llm_name="deepseek-v4-pro" if deepseek_plan else "gpt-4.1" if skill_leaves else "gpt-4o-mini",
                 label="Synthetic PLAN model", context_length=32_768,
                 cost_per_input_token=1.0, cost_per_output_token=1.0)
     owner = UserModel(email="rust-plan-owner@example.test", hashed_password="unused")
@@ -427,23 +438,27 @@ async def test_rust_plan_runs_children_and_synthesizes_without_sdk(
                             context_length=32_768, cost_per_input_token=1.0, cost_per_output_token=1.0)
         db.add(planner_model)
         await db.flush()
-    if groq_leaves:
-        groq = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == "groq"))
-        if groq is None:
-            groq = LLMProvider(name="Synthetic Groq PLAN executor", catalog_code="groq")
-            db.add(groq)
-        groq.base_url = f"http://127.0.0.1:{unused_tcp_port}/openai/v1"
-        groq.api_key = get_encryption_service().encrypt("synthetic-plan-groq-key")
-        groq.is_active = True
-        executor_model = LLM(provider=groq, code=f"synthetic-plan-groq-{uuid4().hex}",
-                             llm_name="openai/gpt-oss-20b", label="Synthetic PLAN executor",
+    if groq_leaves or gemini_skill_plan:
+        executor_code = "gemini" if gemini_skill_plan else "groq"
+        base_path = "/v1beta/openai" if gemini_skill_plan else "/openai/v1"
+        executor = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == executor_code))
+        if executor is None:
+            executor = LLMProvider(name=f"Synthetic {executor_code} PLAN executor", catalog_code=executor_code)
+            db.add(executor)
+        executor.base_url = f"http://127.0.0.1:{unused_tcp_port}{base_path}"
+        executor.api_key = get_encryption_service().encrypt(f"synthetic-plan-{executor_code}-key")
+        executor.is_active = True
+        executor_model = LLM(provider=executor, code=f"synthetic-plan-{executor_code}-{uuid4().hex}",
+                             llm_name="gemini-2.5-flash" if gemini_skill_plan else "openai/gpt-oss-20b",
+                             label="Synthetic PLAN executor",
                              context_length=32_768, cost_per_input_token=1.0, cost_per_output_token=1.0)
         db.add(executor_model)
         await db.flush()
     profile = LlmProfile(label="Synthetic PLAN profile", text_standard_llm_id=executor_model.id,
-                         text_standard_reasoning_effort="low" if groq_leaves else None,
+                         text_standard_reasoning_effort=("none" if deepseek_plan else "low"
+                                                        if groq_leaves or gemini_skill_plan else None),
                          text_high_llm_id=executor_model.id if groq_planner else planner_model.id,
-                         text_high_reasoning_effort="low" if groq_planner else None)
+                         text_high_reasoning_effort="none" if deepseek_plan else "low" if groq_planner else None)
     db.add(profile)
     await db.flush()
     agent = Agent(code=f"rust-plan-{uuid4().hex}", first_name="Synthetic", last_name="Planner",
@@ -498,7 +513,8 @@ async def test_rust_plan_runs_children_and_synthesizes_without_sdk(
         root.data = {**root.data, "synthetic_numeric_checkpoint": 0.000001}
     recursive = scenario == "lost-recursive-branch-ack"
     descendant_batch = scenario in {"lost-descendant-batch-ack", "descendant-batch-abort"}
-    blocked_recovery = scenario == "lost-blocked-recovery-ack"
+    historical_planner = scenario in {"historical-hosted-plan", "historical-hosted-recovery"}
+    blocked_recovery = scenario in {"lost-blocked-recovery-ack", "historical-hosted-recovery"}
     nested = scenario == "lost-initial-group-ack" or recursive or descendant_batch
     inherited_scope = None
     if scenario == "lost-child-batch-ack" or nested or blocked_recovery:
@@ -510,6 +526,24 @@ async def test_rust_plan_runs_children_and_synthesizes_without_sdk(
     await db.commit()
     task_id = root.id
     target_uri = f"galaris://task/{read_target.id}" if read_target is not None else None
+    old_admissions: dict[UUID, StructuredInferenceRequest] = {}
+    if historical_planner:
+        create = inference_lifecycle.create
+
+        async def create_legacy(request, **kwargs):
+            if (isinstance(request, StructuredInferenceRequest) and request.task_id == task_id
+                    and request.purpose in {
+                        LLMCallPurpose.AGENT_PLANNING, LLMCallPurpose.AGENT_PLANNING_RECOVERY,
+                        LLMCallPurpose.AGENT_SYNTHESIS,
+                    }):
+                assert request.rust_planner and (request.rust_generic_output or request.rust_structured_wire)
+                request = request.model_copy(update={"rust_generic_output": False, "rust_structured_wire": False})
+                identity = await create(request, **kwargs)
+                old_admissions[identity] = request
+                return identity
+            return await create(request, **kwargs)
+
+        monkeypatch.setattr(inference_lifecycle, "create", create_legacy)
 
     planner_output = {
         "brief": {"objective": root.objective},
@@ -584,6 +618,9 @@ async def test_rust_plan_runs_children_and_synthesizes_without_sdk(
         else:
             assert request.path == "/v1/responses"
             assert request.headers.get("Authorization") == "Bearer synthetic-plan-key"
+            if deepseek_plan:
+                assert index in {0, 3} and body["model"] == "deepseek-v4-pro"
+                assert body["reasoning"] == {"effort": "none"} and "thinking" not in body
             if internal_high_leaf:
                 assert body["model"] == ("gpt-4o-mini" if index == 1 else "gpt-4.1-mini")
         assert body["stream"] is True
@@ -653,6 +690,48 @@ async def test_rust_plan_runs_children_and_synthesizes_without_sdk(
             "usage": {"input_tokens": 15, "output_tokens": 5, "total_tokens": 20},
         })
         return web.Response(text=wire, content_type="text/event-stream")
+
+    async def leaf_chat(request):
+        nonlocal text_requests
+        body = await request.json()
+        index = len(sent)
+        sent.append(body)
+        if gemini_skill_plan:
+            second_leaf = read_leaf_end + 1 if read_leaves else 4
+            assert index in range(1, second_leaf + 1)
+            assert request.path == "/v1beta/openai/chat/completions"
+            assert request.headers.get("Authorization") == "Bearer synthetic-plan-gemini-key"
+            assert body["model"] == "gemini-2.5-flash" and body["reasoning_effort"] == "low" and body["stream"] is True
+            names = [entry["function"]["name"] for entry in body["tools"]]
+            assert names == ["load_capability", *(plan_read_names if read_leaves else []),
+                             *([LEGACY_GALARIS_READ] if index not in {1, second_leaf} else [])]
+            receipts = [item for item in body["messages"] if item.get("role") == "tool"]
+            assert len(receipts) == (0 if index == second_leaf else index - 1)
+            if receipts:
+                assert receipts[0]["tool_call_id"] == "plan-galaris-load"
+                assert json.loads(receipts[0]["content"]) == {"instructions": skill_guide}
+            if 3 <= index < second_leaf:
+                assert receipts[1]["tool_call_id"] == "plan-galaris-read" and receipts[1]["content"] == skill_chapter
+            if read_leaves and index == read_leaf_end:
+                assert receipts[2]["tool_call_id"] == "plan-task-get"
+                saved_read = json.loads(receipts[2]["content"])
+                assert saved_read["resource_uri"] == target_uri and saved_read["label"] == "Synthetic Alpha source"
+            if index < (read_leaf_end if read_leaves else 3):
+                name, call_id, arguments = {
+                    1: ("load_capability", "plan-galaris-load", {"id": "galaris"}),
+                    2: (LEGACY_GALARIS_READ, "plan-galaris-read", {"section": skill_section}),
+                    3: ("task_get", "plan-task-get", {"task_id": target_uri}),
+                }[index]
+                return web.Response(text=chat_completions_sse(body["model"], tool=(name, call_id, json.dumps(arguments))),
+                                    content_type="text/event-stream")
+        else:
+            assert deepseek_plan and index in {1, 2}
+            assert request.headers.get("Authorization") == "Bearer synthetic-plan-key"
+            assert body["model"] == "deepseek-v4-pro" and body["thinking"] == {"type": "disabled"}
+            assert body["stream"] is True and not body.get("tools")
+        answer = text_outputs[text_requests]
+        text_requests += 1
+        return web.Response(text=chat_completions_sse(body["model"], text=answer), content_type="text/event-stream")
 
     sdk_imports: list[str] = []
     import_module = builtins.__import__
@@ -1020,6 +1099,8 @@ async def test_rust_plan_runs_children_and_synthesizes_without_sdk(
     server = web.Application()
     server.router.add_post("/v1/responses", responses)
     server.router.add_post("/openai/v1/responses", responses)
+    server.router.add_post("/v1/chat/completions", leaf_chat)
+    server.router.add_post("/v1beta/openai/chat/completions", leaf_chat)
     runner = web.AppRunner(server, handler_cancellation=True)
     await runner.setup()
     try:
@@ -1227,7 +1308,7 @@ async def test_rust_plan_runs_children_and_synthesizes_without_sdk(
                 await db.commit()
                 if scenario == "internal-skill-revoked":
                     await skill_service.set_agent_authorization(skill.id, agent.id, "disabled")
-                if scenario == "internal-skill-read-service-revoked":
+                if scenario in {"internal-skill-read-service-revoked", "internal-gemini-skill-read-service-revoked"}:
                     await set_connection_function_state(task_connection, "task_get", "ask")
                 if scenario == "internal-skill-read-full-catalogue-revoked":
                     assert chart_connection is not None
@@ -1366,7 +1447,7 @@ async def test_rust_plan_runs_children_and_synthesizes_without_sdk(
         read_leaf_end + 3 if read_leaves else 6 if recursive or descendant_batch or blocked_recovery or skill_leaves
         else 5 if extra_plan or nested else 4
     )
-    assert results[0] in json.dumps(sent[-2]["input"])
+    assert results[0] in json.dumps(sent[-2].get("input", sent[-2].get("messages")))
     assert all(result in json.dumps(sent[-1]["input"]) for result in results)
     assert await scheduler._claim_specific(task_id, priority=0) is None
     physical_calls = (await db.scalars(select(LLMCall).where(
@@ -1379,6 +1460,12 @@ async def test_rust_plan_runs_children_and_synthesizes_without_sdk(
             assert call.provider_code == "groq" and call.effective_model == "openai/gpt-oss-20b"
         planner_provider = "groq" if groq_planner else "openai-api"
         assert all(call.provider_code == planner_provider for call in physical_calls if call.task_id == task_id)
+    if deepseek_plan:
+        assert all(call.provider_code == "deepseek" and call.effective_model == "deepseek-v4-pro"
+                   for call in physical_calls)
+    if gemini_skill_plan:
+        assert all(call.provider_code == "gemini" and call.effective_model == "gemini-2.5-flash"
+                   for call in physical_calls if call.task_id != task_id)
     if internal_high_leaf:
         assert {call.task_id: call.llm_id for call in physical_calls if call.task_id != task_id} == {
             children[0].id: executor_model.id, children[1].id: planner_model.id,
@@ -1418,6 +1505,9 @@ async def test_rust_plan_runs_children_and_synthesizes_without_sdk(
     if blocked_recovery:
         expected_purposes.add(LLMCallPurpose.AGENT_PLANNING_RECOVERY)
     assert set(snapshots) == expected_purposes
+    if historical_planner:
+        assert len(old_admissions) == len(expected_purposes)
+        assert {snapshot.id: snapshot.request for snapshot in snapshots.values()} == old_admissions
     for snapshot in snapshots.values():
         [attempt] = snapshot.attempts
         assert attempt.result is not None

@@ -30,6 +30,7 @@ from app.messenger.models import (
     File as FileModel,
     Message as MessageModel,
     MessengerUser,
+    Room as RoomModel,
 )
 from app.messenger._observations import ObservedMessengerFile
 from app.task import task_service
@@ -67,6 +68,17 @@ async def _connection(db: AsyncSession, *, owner_id: int | None = None) -> Conne
     db.add(connection)
     await db.flush()
     return connection
+
+
+@pytest.mark.asyncio
+async def test_outbound_receipt_cannot_reclassify_an_observed_private_room(db):
+    connection = await _connection(db)
+    await journal.record(Message(id="in", service_id=connection.service_id, room=Room(id="peer", kind="direct"),
+        text="Synthetic origin"), connection_id=connection.id, platform="telegram", direction="inbound", status="admitted")
+    await journal.record(Message(id="out", service_id=connection.service_id, room=Room(id="peer"), text="Synthetic receipt"),
+        connection_id=connection.id, platform="telegram", direction="outbound", status="sent")
+    stored = await db.scalar(select(RoomModel).where(RoomModel.connection_id == connection.id, RoomModel.external_id == "peer"))
+    assert stored.kind == "direct" and stored.conversation_type == "text"
 
 
 @pytest.mark.asyncio
@@ -188,6 +200,31 @@ async def test_journal_deduplicates_and_returns_chronological_history(
         )
     )
     assert count == 1
+
+
+@pytest.mark.asyncio
+async def test_internal_reply_preserves_journal_order_and_first_delivery_time(db: AsyncSession) -> None:
+    connection = await _connection(db)
+    incoming_time = datetime(2001, 1, 1, microsecond=250_000, tzinfo=timezone.utc)
+    adapter_seconds = int(incoming_time.timestamp())
+    request = Message(id="internal-input", platform="internal", service_id=connection.service_id,
+                      room=Room(id="same-second-chat"), text="Synthetic question", time=adapter_seconds)
+    reply = request.model_copy(update={"id": "internal-answer", "text": "Synthetic answer"})
+    assert await journal.persist_inbound(request, connection_id=connection.id, platform="internal",
+                                         local_occurred_at=incoming_time)
+    assert await journal.persist_outbound(reply, connection_id=connection.id, platform="internal")
+    # A seconds-only local adapter receipt cannot place the answer before the
+    # microsecond-precision input, including in the provider's next history.
+    history = await journal.history(connection.id, "same-second-chat")
+    assert [message.remote_message_id for message in history] == [request.id, reply.id]
+    stored = await db.scalar(select(MessageModel).where(MessageModel.connection_id == connection.id,
+                                                        MessageModel.remote_message_id == reply.id))
+    assert stored is not None and stored.created_at > incoming_time
+    first_delivery = stored.created_at
+    duplicate = reply.model_copy(update={"time": adapter_seconds + 60})
+    assert not await journal.persist_outbound(duplicate, connection_id=connection.id, platform="internal")
+    await db.refresh(stored)
+    assert stored.created_at == first_delivery
 
 
 @pytest.mark.asyncio

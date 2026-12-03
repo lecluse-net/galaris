@@ -1,6 +1,7 @@
 """Agent policy inventory for existing connections, including inactive and blocked access."""
 
 import asyncio
+import json
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -63,6 +64,20 @@ class AgentPermissionCatalog(BaseModel):
     connections: list[ConnectionPermission] = Field(default_factory=list[ConnectionPermission])
     capabilities: list[CapabilityPermission] = Field(default_factory=list[CapabilityPermission])
     unavailable_catalogs: list[str] = Field(default_factory=list[str])
+
+
+def render_native_permission_catalog() -> str:
+    """Freeze public native metadata from the same registered definitions as the API."""
+    from app.agent import driver_capabilities, list_driver_specs
+
+    families = {
+        code: {definition.name: {"description": definition.description,
+            "default": definition.default_state, "requires": sorted(definition.required_capabilities)}
+            for definition in definitions}
+        for code, definitions in mcp_tools_by_service_code().items()
+    }
+    drivers = {spec.code: sorted(driver_capabilities(spec)) for spec in list_driver_specs()}
+    return json.dumps({"families": families, "drivers": drivers}, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 
 
 async def agent_permission_catalog(agent_id: int, *, connection_id: int | None = None) -> AgentPermissionCatalog:

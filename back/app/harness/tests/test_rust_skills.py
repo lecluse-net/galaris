@@ -21,7 +21,7 @@ from app.conversation import scheduler as chat_scheduler
 from app.conversation.models import ConversationRound, DeepSubmission
 from app.conversation.service import claim_next_round
 from app.harness import conversation, rust_driver, rust_tool_turn
-from app.llm import LlmProfile, legacy_protocol_decoder
+from app.llm import LlmProfile
 from app.llm.models import LLMCall
 from app.llm.provider_models import LLM, LLMProvider
 from app.messenger import Message, create_internal_room, inbound, native_facade
@@ -113,7 +113,6 @@ async def test_rust_skills_load_with_current_authorization(
     monkeypatch.setattr(conversation, "build_internal_skill_capabilities", sdk)
     monkeypatch.setattr(conversation, "create_agent", sdk)
     monkeypatch.setattr(rust_driver, "run_rust_task_text", sdk)
-    monkeypatch.setattr(legacy_protocol_decoder, "decode_protocol", sdk)
 
     async def python_http(_transport, request):
         if request.method == "POST" and request.url.path.endswith("/embeddings"):

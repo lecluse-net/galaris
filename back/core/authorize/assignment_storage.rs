@@ -80,6 +80,49 @@ pub enum CreateOutcome {
     RoleMissing,
 }
 
+/// Create the initial assignments for a new user in the caller's transaction.
+/// The new user and the actor's MANAGE_ASSIGNMENT authority are already
+/// held. The selected roles are resolved and held before persisting grants.
+pub async fn create_initial_roles(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: i32,
+    user: i32,
+    roles: &[i64],
+    default_role: Option<i64>,
+) -> Result<bool, Error> {
+    use std::collections::BTreeSet;
+
+    let available = query_scalar(
+        "SELECT id::bigint FROM public.roles WHERE id = ANY($1::bigint[])
+         ORDER BY id FOR KEY SHARE",
+    )
+    .bind(roles)
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .collect::<BTreeSet<i64>>();
+    if !roles.iter().all(|role| available.contains(role))
+        || default_role.is_some_and(|role| !available.contains(&role))
+    {
+        return Ok(false);
+    }
+    query(
+        "INSERT INTO public.assignments (user_id, role_id, is_default, created_by, updated_by)
+         SELECT $1, requested.role_id::integer, coalesce(requested.role_id = $3, false), $4, $4
+         FROM (SELECT role_id, min(ordinal) AS ordinal
+               FROM unnest($2::bigint[]) WITH ORDINALITY AS role(role_id, ordinal)
+               GROUP BY role_id) requested
+         ORDER BY requested.ordinal",
+    )
+    .bind(user)
+    .bind(roles)
+    .bind(default_role)
+    .bind(actor)
+    .execute(&mut **tx)
+    .await?;
+    Ok(true)
+}
+
 /// The transport has already locked both accounts, the actor's current
 /// credential and their exact MANAGE_ASSIGNMENT grant in this transaction.
 /// A retired assignment is not resurrected by a request for a new grant.

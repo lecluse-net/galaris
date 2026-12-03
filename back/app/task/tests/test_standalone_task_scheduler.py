@@ -4,6 +4,7 @@ import asyncio
 import os
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -14,11 +15,23 @@ from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.llm.models import LLMCall
-from app.llm.provider_models import LLMProvider
+from app.agent import Agent
+from app.llm.profile_models import LlmProfile
+from app.llm.provider_models import LLM, LLMProvider
 from app.task.models import Task, TaskAttempt, TaskStatus
-from app.task.tests.test_standalone_task_worker import SyntheticAgent, completed_response, configure_agent
+from app.task.tests.test_standalone_task_worker import (
+    SyntheticAgent, completed_response, configure_agent, event, expect, launch,
+)
 from core.http.tests.test_native_http import _LISTENING, _RUNTIME, _standalone
 from core.settings import settings
+from core.util import get_encryption_service
+
+
+_ROUTER_MODEL = "deepseek/deepseek-v4.1-flash-1017"
+_ROUTER_COST = 0.000023
+_TASK_INSTRUCTIONS = (
+    "Answer the task with text only. No tools or access to external resources are available."
+)
 
 
 @asynccontextmanager
@@ -51,7 +64,8 @@ async def scheduler() -> AsyncIterator[tuple[asyncio.subprocess.Process, httpx.A
 
 
 class SyntheticProvider:
-    def __init__(self) -> None:
+    def __init__(self, *, openrouter: bool = False) -> None:
+        self.openrouter = openrouter
         self.received: list[str] = []
         self.arrived = asyncio.Event()
         self.release = asyncio.Event()
@@ -60,17 +74,34 @@ class SyntheticProvider:
         assert request.headers.get("Authorization") == "Bearer synthetic-standalone-key"
         body = await request.json()
         assert body["stream"] is True and "tools" not in body
+        if self.openrouter:
+            assert body == {
+                "model": _ROUTER_MODEL, "stream": True, "store": False, "temperature": 0.0,
+                "reasoning": {"effort": "low"},
+                "instructions": _TASK_INSTRUCTIONS,
+                "input": [{"role": "user", "content": "One provider submission."}],
+            }
         self.received.append(body["input"][-1]["content"])
         self.arrived.set()
         await self.release.wait()
+        if self.openrouter:
+            terminal = {
+                "id": "resp_synthetic_standalone", "status": "completed", "model": _ROUTER_MODEL,
+                "output": [{"type": "message", "role": "assistant", "status": "completed",
+                            "id": "msg-synthetic", "content": [{"type": "output_text", "text": "A synthetic answer"}]}],
+                "usage": {"input_tokens": 8, "output_tokens": 4, "total_tokens": 12, "cost": str(_ROUTER_COST),
+                          "input_tokens_details": {"cached_tokens": 3, "cache_write_tokens": 1}},
+            }
+            return web.Response(body=event({"type": "response.completed", "response": terminal}),
+                                content_type="text/event-stream")
         return completed_response()
 
 
 @asynccontextmanager
-async def provider(port: int) -> AsyncIterator[SyntheticProvider]:
-    wire = SyntheticProvider()
+async def provider(port: int, *, openrouter: bool = False) -> AsyncIterator[SyntheticProvider]:
+    wire = SyntheticProvider(openrouter=openrouter)
     app = web.Application()
-    app.router.add_post("/v1/responses", wire.responses)
+    app.router.add_post("/api/v1/responses" if openrouter else "/v1/responses", wire.responses)
     runner = web.AppRunner(app)
     await runner.setup()
     try:
@@ -109,6 +140,33 @@ async def outcome(
 async def arrived(wire: SyntheticProvider) -> None:
     async with asyncio.timeout(8):
         await wire.arrived.wait()
+
+
+async def configure_openrouter_task(
+    factory: async_sessionmaker[AsyncSession], port: int, *, incompatible: str | None = None,
+) -> SyntheticAgent:
+    agent = await configure_agent(factory, port)
+    async with factory.begin() as db:
+        router = (await db.scalars(select(LLMProvider).where(LLMProvider.catalog_code == "openrouter"))).one()
+        model = (await db.scalars(select(LLM).where(
+            LLM.llm_provider_id == router.id, LLM.llm_name == _ROUTER_MODEL,
+        ))).one()
+        owner = await db.get(Agent, agent.agent)
+        assert owner is not None
+        profile = await db.get(LlmProfile, owner.profile_id)
+        assert profile is not None and model.primary_capability == "vision"
+        assert "chat" in model.service_capabilities
+        profile.text_standard_llm_id = model.id
+        profile.text_standard_reasoning_effort = "high" if incompatible == "effort" else "low"
+        if incompatible == "no_chat":
+            model.service_capabilities = ["vision"]
+        router.base_url = f"http://127.0.0.1:{port}/api/v1"
+        router.api_key = get_encryption_service().encrypt("synthetic-standalone-key")
+        router.is_active = True
+        await db.execute(update(LlmProfile).where(LlmProfile.is_default_fallback).values(is_default_fallback=False))
+        if incompatible == "fallback":
+            db.add(LlmProfile(label="Synthetic Task fallback", is_default_fallback=True, text_standard_llm_id=agent.model))
+        return replace(agent, model=model.id, provider=router.id)
 
 
 @pytest.mark.asyncio
@@ -152,11 +210,13 @@ async def test_native_task_scheduler_walks_past_ineligible_pages_and_a_locked_ta
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("receipt_committed", [True, False], ids=["lost_ack", "lost_receipt"])
+@pytest.mark.parametrize("openrouter", [False, True], ids=["openai", "openrouter"])
 async def test_native_scheduler_restart_does_not_repeat_a_possibly_submitted_call(
-    committed_database: async_sessionmaker[AsyncSession], unused_tcp_port: int, receipt_committed: bool,
+    committed_database: async_sessionmaker[AsyncSession], unused_tcp_port: int, receipt_committed: bool, openrouter: bool,
 ) -> None:
-    agent = await configure_agent(committed_database, unused_tcp_port)
-    async with provider(unused_tcp_port) as wire:
+    configure = configure_openrouter_task if openrouter else configure_agent
+    agent = await configure(committed_database, unused_tcp_port)
+    async with provider(unused_tcp_port, openrouter=openrouter) as wire:
         async with scheduler() as (process, http):
             task = await submit(http, agent, "One provider submission.")
             await arrived(wire)
@@ -190,10 +250,30 @@ async def test_native_scheduler_restart_does_not_repeat_a_possibly_submitted_cal
             assert result.execution_result["success"] is receipt_committed
             assert call.id == prior.id and call.task_attempt_id == prior.task_attempt_id
             assert call.status == ("completed" if receipt_committed else "error")
+            assert call.llm_id == agent.model and call.provider_code == ("openrouter" if openrouter else "openai-api")
+            assert call.reasoning_effort == ("low" if openrouter else None)
             if receipt_committed:
                 assert result.execution_result["result"] == "A synthetic answer"
-                assert result.cost == call.cost == pytest.approx(29 / 1_000_000)
+                assert result.cost == call.cost == pytest.approx(_ROUTER_COST if openrouter else 29 / 1_000_000)
+                if openrouter:
+                    assert call.requested_model == _ROUTER_MODEL and call.cache_write_tokens == 1
         assert wire.received == ["One provider submission."]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("incompatible", ["effort", "no_chat", "fallback"])
+async def test_standalone_openrouter_keeps_unqualified_tasks_unclaimed(
+    committed_database: async_sessionmaker[AsyncSession], unused_tcp_port: int, incompatible: str,
+) -> None:
+    agent = await configure_openrouter_task(committed_database, unused_tcp_port, incompatible=incompatible)
+    async with provider(unused_tcp_port, openrouter=True) as wire, _standalone(settings.POSTGRES_DB) as http:
+        task = await submit(http, agent, "One provider submission.")
+        await expect(await launch(task), "model_unavailable", 3)
+        async with committed_database() as db:
+            row = await db.get(Task, task)
+            assert row and row.status == TaskStatus.CREATE and row.attempt_count == 0
+            assert await db.scalar(select(LLMCall.id).where(LLMCall.task_id == task)) is None
+        assert not wire.received
 
 
 @pytest.mark.asyncio

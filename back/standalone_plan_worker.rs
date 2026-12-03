@@ -1,4 +1,4 @@
-//! Connect the durable PLAN state machine to tool-free Responses transport.
+//! Connect the durable PLAN state machine to qualified tool-free provider transports.
 
 use std::time::Duration;
 
@@ -16,6 +16,28 @@ impl Wire for Responses {
 
     fn supports(model: &Model) -> bool {
         provider::supports_plain_plan(model)
+    }
+
+    fn supports_flat(model: &Model) -> bool {
+        provider::supports_flat_plan(model)
+    }
+
+    fn supports_recovery(model: &Model) -> bool {
+        provider::supports_flat_plan(model)
+    }
+
+    fn supports_explicit_inventory(model: &Model) -> bool {
+        provider::supports_flat_plan(model)
+    }
+
+    async fn task_get_account(
+        tx: &mut Transaction<'_, Postgres>, agent: i32, requester: i32,
+    ) -> Result<Option<(i32, i32)>, Error> {
+        if !galaris_authorize::role_privileges::lock_effective_privilege(tx, requester, None, "TASK_ACCESS").await? {
+            return Ok(None);
+        }
+        Ok(galaris_services::function_policy::lock_native_task_get(tx, agent).await?
+            .map(|account| (account.service, account.connection)))
     }
 
     async fn inventory_connection(
@@ -81,6 +103,9 @@ impl Wire for Responses {
             Kind::Planner => provider::reserve_plan_stage::<Authority<1>, ConversationAuthorization>(
                 tx, &flight.slot(), model, key, prompt, instructions, deadline, PlanStage::Planner,
             ).await,
+            Kind::Recovery => provider::reserve_plan_stage::<Authority<4>, ConversationAuthorization>(
+                tx, &flight.slot(), model, key, prompt, instructions, deadline, PlanStage::Recovery,
+            ).await,
             Kind::Leaf => provider::reserve_plan_stage::<Authority<2>, ConversationAuthorization>(
                 tx, &flight.slot(), model, key, prompt, instructions, deadline, PlanStage::Leaf,
             ).await,
@@ -93,6 +118,7 @@ impl Wire for Responses {
     async fn receipt(tx: &mut Transaction<'_, Postgres>, flight: &Flight) -> Result<State, Error> {
         let stage = match flight.kind() {
             Kind::Planner => PlanStage::Planner,
+            Kind::Recovery => PlanStage::Recovery,
             Kind::Leaf => PlanStage::Leaf,
             Kind::Summary => PlanStage::Summary,
         };

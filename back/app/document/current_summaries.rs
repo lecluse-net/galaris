@@ -7,7 +7,7 @@ use galaris_dbadmin::{
     native_action::sql_diagnostic,
     native_data::{Catalogue, ReconcileContext, ReconcileEvent},
 };
-use galaris_editorial::visible_text;
+use galaris_editorial::visible_stored_document_text;
 use galaris_storage::{
     legacy_read::{native_resource_id, read_native_text},
     managed_read,
@@ -156,7 +156,7 @@ async fn normalized(
         let extracted = if code == "mindmap" {
             mindmap_summary::extract(&text)?
         } else {
-            visible_text(&text, false)
+            visible_stored_document_text(&text, false)
                 .map_err(|_| "Cannot extract visible text from the Document summary source")?
         };
         return Ok(Some(collapse(&extracted)));
@@ -237,7 +237,7 @@ async fn apply(
                 Some(content) if row.get::<&str, _>("summary_media_type") == "text/plain" => {
                     !content.trim_matches(python_space).is_empty()
                 }
-                Some(content) => !visible_text(content, false)
+                Some(content) => !visible_stored_document_text(content, false)
                     .map_err(|_| "Cannot extract visible text from the retained Document summary")?
                     .trim_matches(python_space)
                     .is_empty(),

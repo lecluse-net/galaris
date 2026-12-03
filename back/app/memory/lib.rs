@@ -19,9 +19,17 @@ pub mod contact_display;
 pub mod contact_email;
 pub mod messenger_contact_projection;
 pub mod topic_catalogue_projection;
+pub mod topic_source_projection;
 mod metadata_reconciliation;
 mod source_projection_retention;
+pub mod standalone_conversation_context;
 mod semantic_reconciliation;
 pub use semantic_reconciliation::enqueue_embedding_reconciliation;
 mod url_migration;
 mod file_attributes_migration;
+
+/// Redact model-derived labels before projecting them into user messages.
+/// A private-key block cannot be rendered safely as part of the original text.
+pub fn redact_generated_text(value: &str) -> Option<String> {
+    agent_source_projection::redact(value)
+}

@@ -611,23 +611,29 @@ fn admits(schema: &Value, value: Option<&Value>, depth: usize) -> bool {
     let Some(fields) = schema.as_object() else {
         return false;
     };
+    if depth > 8 {
+        return false;
+    }
+    if let Some(alternatives) = fields.get("anyOf") {
+        return fields.keys().all(|key| {
+            matches!(key.as_str(), "anyOf" | "title" | "description" | "default" | "examples")
+        }) && admits_nullable_text(alternatives, value, depth + 1);
+    }
     let kind = schema["type"].as_str().unwrap_or_default();
-    if depth > 8
-        || !fields.keys().all(|key| {
-            matches!(
+    if !fields.keys().all(|key| {
+        matches!(
+            key.as_str(),
+            "type" | "title" | "description" | "default" | "examples"
+        ) || match kind {
+            "object" => matches!(
                 key.as_str(),
-                "type" | "title" | "description" | "default" | "examples"
-            ) || match kind {
-                "object" => matches!(
-                    key.as_str(),
-                    "properties" | "required" | "additionalProperties"
-                ),
-                "array" => matches!(key.as_str(), "items" | "minItems" | "maxItems"),
-                "string" => matches!(key.as_str(), "minLength" | "maxLength"),
-                _ => false,
-            }
-        })
-    {
+                "properties" | "required" | "additionalProperties"
+            ),
+            "array" => matches!(key.as_str(), "items" | "minItems" | "maxItems"),
+            "string" => matches!(key.as_str(), "minLength" | "maxLength" | "enum"),
+            _ => false,
+        }
+    }) {
         return false;
     }
     let within = |size: Option<usize>, min: &str, max: &str| {
@@ -699,6 +705,7 @@ fn admits(schema: &Value, value: Option<&Value>, depth: usize) -> bool {
                     "minLength",
                     "maxLength",
                 )
+                && admits_string_enum(schema.get("enum"), value)
         }
         "boolean" => value.is_none_or(Value::is_boolean),
         "number" => value.is_none_or(Value::is_number),
@@ -710,6 +717,37 @@ fn admits(schema: &Value, value: Option<&Value>, depth: usize) -> bool {
     }
 }
 
+// Optional text from MCP generators is frequently represented as string | null.
+// Prove both branches even for a missing or null value. The enclosing object
+// alone determines whether omission is allowed; defaults are never injected.
+fn admits_nullable_text(alternatives: &Value, value: Option<&Value>, depth: usize) -> bool {
+    let Some([first, second]) = alternatives.as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    let (text, null) = match (first["type"].as_str(), second["type"].as_str()) {
+        (Some("string"), Some("null")) => (first, second),
+        (Some("null"), Some("string")) => (second, first),
+        _ => return false,
+    };
+    admits(null, None, depth)
+        && admits(text, None, depth)
+        && value.is_none_or(|value| value.is_null() || admits(text, Some(value), depth))
+}
+
+// The only admitted enumeration is a nonempty set of exact string values.
+// Validate the full set in discovery, even when no argument exists yet.
+fn admits_string_enum(options: Option<&Value>, value: Option<&Value>) -> bool {
+    let Some(options) = options else {
+        return true;
+    };
+    let Some(entries) = options.as_array().filter(|entries| !entries.is_empty()) else {
+        return false;
+    };
+    let choices: BTreeSet<_> = entries.iter().filter_map(Value::as_str).collect();
+    choices.len() == entries.len()
+        && value.is_none_or(|value| value.as_str().is_some_and(|text| choices.contains(text)))
+}
+
 fn tool<'a>(tools: &'a [Value], raw: &str, config: &Configuration) -> Option<&'a Value> {
     let mut matches = tools.iter().filter(|tool| tool["name"] == raw);
     let tool = matches.next()?;
@@ -719,10 +757,10 @@ fn tool<'a>(tools: &'a [Value], raw: &str, config: &Configuration) -> Option<&'a
         || annotations["destructiveHint"] == true
         || (annotations.get("destructiveHint").is_some() && annotations["destructiveHint"] != false)
         || tool["inputSchema"]["type"] != "object"
+        || serde_json::to_vec(tool).ok()?.len() > MAX_DEFINITION
         || !admits(&tool["inputSchema"], None, 0)
         || config.has_secret(&tool["inputSchema"])
         || config.secrets.iter().any(|secret| raw.contains(secret))
-        || serde_json::to_vec(tool).ok()?.len() > MAX_DEFINITION
     {
         return None;
     }

@@ -31,6 +31,7 @@ default: dict[str, object] = {
         "reminder": "提醒：${title}",
         "answer": "对“${title}”的回复 (#${reference})：${answer}",
         "choose": "请回复相应的编号：",
+        "choose_in_reply": "请直接回复本消息并填写相应编号，或在回复中注明参考编号：",
         "choose_or_text": "请回复相应的编号，或输入文本：",
         "reference": "参考编号：#${reference}",
         "requires_option": "交互必须提供至少一个选项。",

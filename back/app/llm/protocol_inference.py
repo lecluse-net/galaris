@@ -386,7 +386,6 @@ async def run_protocol(
     capture.embedded_origin = origin
     token = text_call_capture.set(capture)
     result = AIResult(prompt=request.prompt, system_prompt=request.system_prompt)
-    sdk_response: object = None
     protocol = request.protocol
     codec = runtime_binary(RuntimeFeature.DURABLE_PROTOCOL_CODEC) if protocol != "compact" else None
     admitted_response_codec = (
@@ -400,7 +399,6 @@ async def run_protocol(
         request, llm, capture, native_responses=admitted_response_codec is not None,
         native_chat=request.rust_chat_stream or request.rust_structured_turn,
     )
-    classify_failure: Callable[[Exception], bool] = provider_failure_allows_fallback
     try:
         await release_db_transaction()
         if request.rust_chat_stream:
@@ -449,13 +447,10 @@ async def run_protocol(
                 chat_thinking_tags=request.native_chat_thinking_tags if request.rust_chat_stream else None,
             )
         else:
-            from .legacy_protocol_decoder import decode_protocol
-            from .profile_fallback import provider_failure_allows_fallback as classify_legacy_failure
-
-            classify_failure = classify_legacy_failure
-            sdk_response = await decode_protocol(transport, protocol, model_name=llm.llm_name,
-                                                 stream=bool(request.body.get("stream")), capture=capture,
-                                                 result=result, publish=publish)
+            raise RuntimeError(
+                f"The local Galaris runtime does not support durable {protocol} decoding. "
+                "Install or rebuild the matching backend runtime."
+            )
     except BaseException as exc:
         if not isinstance(exc, NativeTurnStreamError):
             exc = transport.failure or exc
@@ -463,9 +458,7 @@ async def run_protocol(
         result.metadata.update(error=str(exc) or type(exc).__name__, error_type=type(exc).__name__)
         if isinstance(exc, BudgetUnavailable):
             result.metadata["inference_budget"] = exc.detail()
-        if isinstance(exc, Exception) and classify_failure(exc):
-            # SDK wrappers retain typed causes only in-process. Preserve the
-            # availability classification before the durable JSON boundary.
+        if isinstance(exc, Exception) and provider_failure_allows_fallback(exc):
             result.metadata["provider_unavailable"] = True
         if isinstance(exc, ProviderAuthenticationError):
             result.metadata["error_status"] = exc.status_code
@@ -487,8 +480,6 @@ async def run_protocol(
                 await publish(events[0])
         finally:
             text_call_capture.reset(token)
-    if sdk_response is not None:
-        result.metadata["sdk_response"] = sdk_response
     return result
 
 

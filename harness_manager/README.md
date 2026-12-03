@@ -84,3 +84,46 @@ and prevents identity reuse. Instance-root symlinks are refused. File operations
 descriptors without following symlinks; streamed downloads retain the inode opened before headers.
 Raw uploads default to 512 MiB (`MAX_RAW_FILE_SIZE_MB=512`) and preserve the old file when a transfer
 fails. Command deadlines terminate the whole process group and bound captured output to 1 MiB.
+
+### Recovering a directory creation receipt
+
+The authenticated `GET /` advertises `creation-receipt/v1`. A caller that needs an attributable
+creation must check for this capability first. Older managers accept the legacy request and do
+not recognize the receipt fields.
+
+For an empty instance, send both `operation_id` (a UUID) and `request_digest` to `POST /instances`.
+The digest is the lowercase hexadecimal SHA-256 of the UTF-8 compact JSON object with sorted
+keys, for example `{"name":"example-instance","template":null}`. The manager validates it before
+publishing the directory and its receipt together. Requests without these fields retain their
+legacy response and may still name a template. An occupied name always returns HTTP 409,
+including on a repeated POST.
+
+After an interrupted response, use the same manager authentication to read
+`GET /instances/{name}/creation-receipt?operation_id=…&request_digest=…`. HTTP 200 confirms
+the exact operation, digest and current directory, with no runtime start implied. HTTP 404 means
+no receipt is available. HTTP 409 means the instance is busy or the evidence does not match.
+Neither result authorizes resubmitting an uncertain mutation. Receipt files are not accessible
+through the text or raw file APIs and are excluded from template copies.
+
+### Preparing files for an exact creation
+
+Check for `creation-bound-files/v1` on the authenticated `GET /` before sending a bound file
+request. Older managers ignore the query parameters and must not be used for this operation.
+On `GET` and `PUT /instances/{name}/files/{filepath}`, pass the same `operation_id` and
+`request_digest` together. Omitting both preserves the existing text-file API. The request
+still uses Fernet-encrypted text, the existing size limits, the same accepted `mode` values,
+and the same manager authentication. The raw file and lifecycle routes do not implement this
+option.
+
+The manager checks the receipt and uses that open directory throughout the locked operation.
+The bound `PUT` creates a regular file without replacing an existing entry and returns
+`status: written`. If the file already has the exact bytes and mode, it returns
+`status: unchanged` without rewriting. A different file, contention, or missing or mismatched
+creation evidence returns 409. This mode requires Linux anonymous file support on the target
+filesystem and `/proc/self/fd`. If unavailable, it fails rather than falling back to replacement
+or leaving a named plaintext staging file.
+
+After interruption, the bound `GET` returns the encrypted file with `Cache-Control: no-store`
+and `X-Harness-File-Mode` (four octal digits), or 404 only if the file is absent from the
+verified creation. Compare both bytes and mode. This proves file preparation for that creation,
+not runtime startup or readiness.

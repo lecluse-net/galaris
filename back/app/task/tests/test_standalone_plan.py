@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.llm.models import LLMCall, LLMProviderPermit
 from app.task.models import Task, TaskAttempt, TaskStatus
+from app.task.tests.test_standalone_deepseek_chat import chat_data, configure_deepseek
 from app.task.tests.test_standalone_task_scheduler import scheduler as launch_scheduler
 from app.task.tests.test_standalone_task_worker import SyntheticAgent, configure_agent, event
 from core.authorize import Assignment
@@ -120,27 +121,49 @@ async def set_leaf_limit(db: AsyncSession, value: int) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "journey", [
-        "normal", "lost_plan_ack", "lost_summary_ack", "ambiguous", "missing_ledger", "unsafe",
-        "single_leaf", "lost_middle_leaf_ack", "ambiguous_middle_leaf", "beyond_leaf_limit", "nested_rejected",
+    ("provider_code", "journey"),
+    [
+        pytest.param("openai-api", journey, id=journey)
+        for journey in (
+            "normal", "lost_plan_ack", "lost_summary_ack", "ambiguous", "missing_ledger", "unsafe",
+            "single_leaf", "lost_middle_leaf_ack", "ambiguous_middle_leaf", "beyond_leaf_limit", "nested_rejected",
+        )
+    ] + [
+        pytest.param("deepseek", journey, id=f"deepseek-{journey}")
+        for journey in (
+            "normal", "lost_plan_ack", "lost_middle_leaf_ack", "lost_summary_ack", "ambiguous",
+            "nested_rejected", "collection_rejected", "unsafe", "thinking", "unspecified_effort", "revoked",
+        )
     ],
 )
 async def test_standalone_text_plan_commits_one_receipt_per_stage(
-    committed_database: async_sessionmaker[AsyncSession], unused_tcp_port: int, journey: str,
+    committed_database: async_sessionmaker[AsyncSession], unused_tcp_port: int, provider_code: str, journey: str,
 ) -> None:
-    agent = await configure_agent(committed_database, unused_tcp_port)
+    deepseek = provider_code == "deepseek"
+    if deepseek:
+        effort = {"thinking": "high", "unspecified_effort": None}.get(journey, "none")
+        agent = await configure_deepseek(committed_database, unused_tcp_port, reasoning=effort)
+    else:
+        agent = await configure_agent(committed_database, unused_tcp_port)
     outsider_headers = await other_actor(committed_database)
     seen: list[dict[str, object]] = []
     reached = asyncio.Event()
     release = asyncio.Event()
+    closed = asyncio.Event()
     middle = journey in {"lost_middle_leaf_ack", "ambiguous_middle_leaf"}
     uncertain = journey in {"ambiguous", "missing_ledger", "ambiguous_middle_leaf"}
-    rejected = journey in {"beyond_leaf_limit", "nested_rejected"}
+    rejected = journey in {"beyond_leaf_limit", "nested_rejected", "collection_rejected"}
     limit = {"single_leaf": 1, "beyond_leaf_limit": 2, "lost_plan_ack": 2,
              "lost_middle_leaf_ack": 3, "ambiguous_middle_leaf": 3}.get(journey)
-    if limit is not None:
+    if limit is not None or deepseek:
         async with committed_database.begin() as db:
-            await set_leaf_limit(db, limit)
+            if limit is not None:
+                await set_leaf_limit(db, limit)
+            if deepseek:
+                update = await db.execute(text(
+                    "UPDATE params SET value='2' WHERE name='TASK_PLAN_MAX_DEPTH' RETURNING name",
+                ))
+                assert update.scalar_one() == "TASK_PLAN_MAX_DEPTH"
     objectives, answers = LEAF_OBJECTIVES, LEAF_RESPONSES
     requested = OBJECTIVE
     replies = REPLIES
@@ -156,16 +179,66 @@ async def test_standalone_text_plan_commits_one_receipt_per_stage(
     elif journey == "nested_rejected":
         replies = (json.dumps({"steps": [{"label": "Group", "objective": objectives[0],
                                        "steps": [{"label": "Nested leaf", "objective": objectives[1]}]}]}),)
+    elif journey == "collection_rejected":
+        replies = (json.dumps({"collection": {
+            "source": "inline_request", "label": "Group", "inventory_objective": "Identify only the listed items.",
+            "item_objective": "Draft one short idea.",
+        }}),)
     count = len(objectives)
     reject_at = {"lost_plan_ack": 0, "lost_summary_ack": count + 1, "ambiguous": 0, "missing_ledger": 0,
                  "lost_middle_leaf_ack": 2, "ambiguous_middle_leaf": 2}.get(journey)
 
-    async def responses(request: web.Request) -> web.Response:
-        assert request.headers.get("Authorization") == "Bearer synthetic-standalone-key"
+    async def responses(request: web.Request) -> web.StreamResponse:
+        token = "synthetic-deepseek-key" if deepseek else "synthetic-standalone-key"
+        assert request.headers.get("Authorization") == f"Bearer {token}"
         body = await request.json()
-        assert body["stream"] is True and "tools" not in body and body["store"] is False
         index = len(seen)
         seen.append(body)
+        if deepseek:
+            assert body == {
+                "model": "deepseek-v4-pro",
+                "messages": body["messages"],
+                "thinking": {"type": "disabled"},
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            }
+            assert [message["role"] for message in body["messages"]] == ["system", "user"]
+            if index == 0:
+                assert "Do not use groups." in body["messages"][0]["content"]
+                assert '"collection"' not in body["messages"][0]["content"]
+            call = {"id": f"chatcmpl_synthetic_plan_{index}", "object": "chat.completion.chunk",
+                    "model": "deepseek-v4-pro"}
+            payload = chat_data({
+                **call, "choices": [{"index": 0, "delta": {"role": "assistant", "content": replies[index]},
+                                     "finish_reason": None}], "usage": None,
+            })
+            if journey == "revoked":
+                response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+                await response.prepare(request)
+                await response.write(payload)
+                transport = request.transport
+                assert transport is not None
+                reached.set()
+                while not release.is_set():
+                    if transport.is_closing():
+                        closed.set()
+                        return response
+                    try:
+                        await asyncio.wait_for(release.wait(), .02)
+                    except TimeoutError:
+                        continue
+                return response
+            if index == reject_at:
+                reached.set()
+                await release.wait()
+            payload += chat_data({
+                **call, "choices": [{"index": 0, "delta": {"content": None}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12,
+                          "prompt_cache_hit_tokens": 3, "prompt_cache_miss_tokens": 5,
+                          "prompt_tokens_details": {"cached_tokens": 3}},
+            })
+            return web.Response(body=payload + b"data: [DONE]\n\n", content_type="text/event-stream")
+        assert body["stream"] is True and "tools" not in body and body["store"] is False
         if index == reject_at:
             reached.set()
             await release.wait()
@@ -181,7 +254,7 @@ async def test_standalone_text_plan_commits_one_receipt_per_stage(
         return web.Response(body=payload, content_type="text/event-stream")
 
     app = web.Application()
-    app.router.add_post("/v1/responses", responses)
+    app.router.add_post("/v1/chat/completions" if deepseek else "/v1/responses", responses)
     runner = web.AppRunner(app)
     await runner.setup()
     try:
@@ -191,7 +264,7 @@ async def test_standalone_text_plan_commits_one_receipt_per_stage(
             task = await submit(
                 http, agent, "Create a <strong>DOCUMENT</strong> and attach it." if journey == "unsafe" else requested,
             )
-            if journey == "unsafe":
+            if journey in {"unsafe", "thinking", "unspecified_effort"}:
                 await asyncio.sleep(.8)
                 async with committed_database() as db:
                     current = await db.get(Task, task)
@@ -200,7 +273,28 @@ async def test_standalone_text_plan_commits_one_receipt_per_stage(
                 assert seen == []
                 return
 
-            if reject_at is not None:
+            if journey == "revoked":
+                await asyncio.wait_for(reached.wait(), 6)
+                saved = await ledger(committed_database, task, False, "agent.plan")
+                async with committed_database() as db:
+                    current = await db.get(Task, task)
+                    assert current and current.status == TaskStatus.PLAN
+                response = await http.post(
+                    f"/api/tasks/{task}/force-terminate", headers=agent.headers,
+                    json={"expected_revision": current.revision},
+                )
+                assert response.status_code == 200 and response.json()["status"] == "ERROR", response.text
+                await asyncio.wait_for(closed.wait(), 4)
+                assert not release.is_set()
+                async with asyncio.timeout(4):
+                    while True:
+                        async with committed_database() as db:
+                            call = await db.get(LLMCall, saved.id)
+                            if call and call.status != "running":
+                                assert call.status == "cancelled" and call.finish_reason == "task_plan_lease_ended"
+                                break
+                        await asyncio.sleep(.02)
+            elif reject_at is not None:
                 try:
                     async with asyncio.timeout(10):
                         while not reached.is_set():
@@ -261,7 +355,7 @@ async def test_standalone_text_plan_commits_one_receipt_per_stage(
             else:
                 await settled(committed_database, task, TaskStatus.ERROR if rejected else TaskStatus.SUCCESS)
 
-        terminal = TaskStatus.ERROR if uncertain or rejected else TaskStatus.SUCCESS
+        terminal = TaskStatus.ERROR if uncertain or rejected or journey == "revoked" else TaskStatus.SUCCESS
         async with scheduler() as (_worker, http):
             current = await settled(committed_database, task, terminal)
             detail = await http.get(f"/api/tasks/{task}", headers=agent.headers)
@@ -277,8 +371,18 @@ async def test_standalone_text_plan_commits_one_receipt_per_stage(
                             .where(TaskAttempt.task_id.in_(keys)).order_by(TaskAttempt.attempt_number))}
                 calls = list(await db.scalars(select(LLMCall).where(LLMCall.task_id.in_(keys))
                                               .order_by(LLMCall.started_at)))
-                assert current.execution_result and current.execution_result["success"] is (terminal == TaskStatus.SUCCESS)
                 assert current.lease_token is None
+                if journey == "revoked":
+                    assert saved and len(seen) == len(calls) == len(attempts) == 1
+                    assert current.next_attempt_at is None and current.plan is None and not children
+                    assert not current.execution_result and current.cost == 0
+                    call = calls[0]
+                    assert call.id == saved.id and call.task_attempt_id == saved.task_attempt_id
+                    assert call.task_attempt_id in attempts and attempts[call.task_attempt_id].status == "CANCELLED"
+                    assert not call.response_text and call.upstream_request_id is None and call.cost == 0
+                    assert await db.get(LLMProviderPermit, call.id) is None
+                    return
+                assert current.execution_result and current.execution_result["success"] is (terminal == TaskStatus.SUCCESS)
                 for call in calls:
                     assert call.id == call.agent_run_id and call.task_attempt_id is not None
                     assert call.task_attempt_id in attempts
@@ -286,7 +390,12 @@ async def test_standalone_text_plan_commits_one_receipt_per_stage(
                     assert attempt.data and attempt.data["agent_run"]["request_run_id"] == str(call.id)
                     if call.purpose == "agent.plan" and limit is not None:
                         assert attempt.data["agent_run"]["standalone_plan_leaf_limit"] == limit
+                    if call.purpose == "agent.plan" and deepseek:
+                        assert attempt.data["agent_run"]["standalone_plan_depth_limit"] == 1
+                        assert attempt.data["agent_run"]["standalone_plan_recovery_enabled"] is True
+                        assert "standalone_plan_inventory_account" not in attempt.data["agent_run"]
                     assert call.task_id == attempt.task_id and call.llm_id == agent.model
+                    assert call.provider_code == provider_code
                     assert call.agent_id == agent.agent and call.requester_user_id == agent.owner
                     assert attempt.finished_at is not None and not attempt.retryable
                     assert await db.scalar(select(LLMProviderPermit.call_id).where(LLMProviderPermit.call_id == call.id)) is None
@@ -336,6 +445,12 @@ async def test_standalone_text_plan_commits_one_receipt_per_stage(
             assert [call.purpose for call in calls] == ["agent.plan", *(["agent.exec"] * count), "agent.plan.synthesis"]
             assert [call.task_id for call in calls] == [task, *(child.id for child in children), task]
             assert all(call.status == "completed" for call in calls)
+            if deepseek:
+                for index, (call, body) in enumerate(zip(calls, seen, strict=True)):
+                    assert call.request_messages == body["messages"]
+                    assert call.finish_reason == "stop" and call.upstream_request_id == f"chatcmpl_synthetic_plan_{index}"
+                    assert (call.input_tokens, call.output_tokens, call.cache_read_tokens, call.total_tokens) == (8, 4, 3, 12)
+                    assert call.usage["prompt_cache_miss_tokens"] == 5
             expected_cost = (5 * 2 + 3 + 4 * 4) / 1_000_000
             assert [call.cost for call in calls] == pytest.approx([expected_cost] * (count + 2))
             assert current.cost == pytest.approx(expected_cost * (count + 2))

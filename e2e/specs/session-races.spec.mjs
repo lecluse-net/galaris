@@ -1,4 +1,5 @@
 import { createDocument } from '../documents.mjs'
+import { leaveLoadingDocument, observeSubscriptions } from '../document-subscription-race.mjs'
 import { test, expect } from '@playwright/test'
 
 async function signIn(page, fixture) {
@@ -8,35 +9,6 @@ async function signIn(page, fixture) {
   await page.locator('button[type=submit]').click()
   await expect(page.locator('.user-menu-wrapper').first()).toBeVisible()
   await expect(page).toHaveURL(/\/(?:welcome)?$/)
-}
-
-function observeSubscriptions(page) {
-  let events = []
-  let upgraded = false
-  const observePacket = frame => {
-    if (!frame.startsWith('42')) return
-    const [name, data] = JSON.parse(frame.slice(2))
-    if (name === 'events.subscribe') events = data.events
-  }
-  // Initial subscriptions can be sent before Engine.IO upgrades to WebSocket.
-  // Observe both transports so an unchanged global subscription is retained.
-  page.on('request', request => {
-    const url = new URL(request.url())
-    if (url.pathname !== '/socket.io/' || url.searchParams.get('transport') !== 'polling'
-      || request.method() !== 'POST') return
-    for (const packet of (request.postData() ?? '').split('\x1e')) observePacket(packet)
-  })
-  page.on('websocket', socket => {
-    if (!socket.url().includes('/socket.io/')) return
-    socket.on('framesent', ({ payload }) => {
-      const frame = String(payload)
-      if (frame === '5') upgraded = true
-      observePacket(frame)
-    })
-  })
-  const current = () => events
-  current.ready = () => upgraded
-  return current
 }
 
 test('page subscriptions stop on navigation while global message notifications remain active', async ({ page, request }) => {
@@ -108,29 +80,7 @@ test('leaving a loading document editor does not restore its subscription after 
   })
   expect(created.ok(), await created.text()).toBeTruthy()
   const document = await created.json()
-  let release
-  const gate = new Promise(resolve => { release = resolve })
-  let intercepted
-  const ready = new Promise(resolve => { intercepted = resolve })
-  const isDocument = url => url.pathname === `/api/documents/${document.id}`
-  await page.route(isDocument, async route => {
-    const response = await route.fetch()
-    intercepted()
-    await gate
-    await route.fulfill({ response })
-  }, { times: 1 })
-  try {
-    await page.goto(`/documents?document_id=${document.id}`)
-    await ready
-    await page.locator('a[href="/params"]').first().click()
-    const response = page.waitForResponse(response => isDocument(new URL(response.url())))
-    release()
-    await (await response).finished()
-    // Let the resolved document load and Vue's next render complete before
-    // inspecting the absence of an unwanted late subscription.
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)))
-    await expect.poll(subscriptions).toEqual(['chat.personal_message', 'chat.scope_changed'])
-  } finally { release() }
+  await leaveLoadingDocument(page, document.id, subscriptions)
 })
 
 test('Dream live monitoring follows page navigation without reconnecting the socket', async ({ page, request }) => {

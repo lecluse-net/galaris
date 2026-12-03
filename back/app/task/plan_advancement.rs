@@ -52,7 +52,7 @@ impl AdvanceLeaf {
             && plan.get("failure_task_id").is_none_or(Value::is_null)
             && placement.supports_steps(steps)
             && (self.original_data.is_object() || self.original_data.is_null())
-            && valid_completed_leaves(&self.completed, step, &self.parent, Some(self.child.as_str()))
+            && valid_completed_leaves(&self.completed, step, &self.parent, Some(self.child.as_str()), placement)
             && valid_context(&self.context)
     }
 

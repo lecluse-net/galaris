@@ -148,9 +148,9 @@ impl Configuration {
             || (!matches!(code, "messenger" | "mail" | "rest") && FUNCTION_FAMILIES.contains(&code))
     }
 
-    fn schema(&self, code: &str, saved: &Value) -> Result<Value, Error> {
+    fn effective_schema(&self, code: &str, saved: &Value) -> Result<Value, Error> {
         let source = catalogue().map_err(|_| invalid(""))?;
-        let effective = effective_schema(
+        effective_schema(
             &ParameterSources {
                 code,
                 schema: saved,
@@ -164,8 +164,12 @@ impl Configuration {
             },
             source,
         )
-        .map_err(invalid)?;
-        rest_catalogue::connection_schema(&Value::Object(effective)).map_err(invalid)
+        .map(Value::Object)
+        .map_err(invalid)
+    }
+
+    fn schema(&self, code: &str, saved: &Value) -> Result<Value, Error> {
+        rest_catalogue::connection_schema(&self.effective_schema(code, saved)?).map_err(invalid)
     }
 }
 
@@ -326,14 +330,7 @@ pub struct ServiceRead {
     pub public: Value,
 }
 
-fn project(row: &PgRow, channels: &[String]) -> Result<ServiceRead, Error> {
-    let id: i32 = row.try_get("id")?;
-    let code: &str = row.try_get("code")?;
-    let can_disable: bool = row.try_get("can_disable")?;
-    let cfg = Configuration::read(row)?;
-    let schema = cfg.schema(code, &field(row, "connection_schema")?)?;
-    let global = global_params(&schema, &field(row, "global_params")?);
-    let mut schema = schema;
+fn redact_parameter_defaults(schema: &mut Value) {
     for param in schema["params"]
         .as_object_mut()
         .into_iter()
@@ -343,6 +340,16 @@ fn project(row: &PgRow, channels: &[String]) -> Result<ServiceRead, Error> {
             param["default"] = json!("");
         }
     }
+}
+
+fn project(row: &PgRow, channels: &[String]) -> Result<ServiceRead, Error> {
+    let id: i32 = row.try_get("id")?;
+    let code: &str = row.try_get("code")?;
+    let can_disable: bool = row.try_get("can_disable")?;
+    let cfg = Configuration::read(row)?;
+    let mut schema = cfg.schema(code, &field(row, "connection_schema")?)?;
+    let global = global_params(&schema, &field(row, "global_params")?);
+    redact_parameter_defaults(&mut schema);
     let icon = field(row, "icon")?;
     if truthy(&icon) {
         crate::catalog_yaml::validation::validate_icon(&icon).map_err(invalid)?;
@@ -393,7 +400,78 @@ fn project(row: &PgRow, channels: &[String]) -> Result<ServiceRead, Error> {
     })
 }
 
-async fn configured_channels(db: &mut PgConnection) -> Result<Vec<String>, Error> {
+/// Service metadata for the Connections picker, including Services with no account.
+/// The caller must enforce Connection read access and authorize globals separately.
+pub async fn connection_options(
+    db: &mut PgConnection,
+    include_globals: bool,
+) -> Result<Vec<Value>, Error> {
+    let channels = configured_channels(db).await?;
+    let globals_column = if include_globals {
+        "global_params,"
+    } else {
+        ""
+    };
+    let statement = format!(
+        r#"SELECT id, code, label, description, icon, capabilities, can_disable,
+                   mcp_config, rest_config, file_share_config, messenger_config, mail_config,
+                   calendar_config, listener_config, connection_schema, {globals_column}
+                   replace(to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '.000000Z', 'Z') AS created_at,
+                   replace(to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '.000000Z', 'Z') AS updated_at
+            FROM public.services ORDER BY code"#,
+    );
+    query(&statement)
+        .fetch_all(db)
+        .await?
+        .iter()
+        .map(|row| project_connection_option(row, &channels, include_globals))
+        .collect()
+}
+
+fn project_connection_option(
+    row: &PgRow,
+    channels: &[String],
+    include_globals: bool,
+) -> Result<Value, Error> {
+    let code: &str = row.try_get("code")?;
+    let can_disable: bool = row.try_get("can_disable")?;
+    let cfg = Configuration::read(row)?;
+    // Unlike the Service administration model, the picker preserves sparse parameter definitions.
+    let mut schema = cfg.effective_schema(code, &field(row, "connection_schema")?)?;
+    let globals = if include_globals {
+        global_params(&schema, &field(row, "global_params")?)
+    } else {
+        json!({})
+    };
+    redact_parameter_defaults(&mut schema);
+    let capabilities = field(row, "capabilities")?;
+    let capabilities = if truthy(&capabilities) {
+        capabilities
+    } else {
+        json!([])
+    };
+    Ok(json!({
+        "id":row.try_get::<i32,_>("id")?, "code":code, "label":row.try_get::<&str,_>("label")?,
+        "description":row.try_get::<&str,_>("description")?, "icon":field(row, "icon")?,
+        "can_disable":can_disable, "can_edit":can_edit_service(code, can_disable),
+        "capabilities":capabilities, "has_mcp":truthy(&cfg.mcp), "has_api":truthy(&cfg.rest),
+        "has_function_permissions":cfg.functions(code, channels), "has_file_share":truthy(&cfg.files),
+        "has_messenger":truthy(&cfg.messenger), "has_mail":!cfg.mail.is_null(),
+        "has_calendar":!cfg.calendar.is_null(), "has_listener":truthy(&cfg.listener),
+        "desktop_mcp_relay":desktop_url(&cfg.mcp),
+        "mcp_config":optional(&cfg.mcp, |mcp| json!({
+            "type":mcp["type"], "auth":{"type":mcp["auth"].get("type").cloned().unwrap_or(json!("none"))},
+        })),
+        "calendar_config":optional(&cfg.calendar, |calendar| json!({"settings":{
+            "source_kind":calendar["settings"].get("source_kind").cloned().unwrap_or(json!("")),
+            "auth_type":calendar["settings"].get("auth_type").cloned().unwrap_or(json!("")),
+        }})),
+        "connection_schema":schema, "global_params":globals,
+        "created_at":row.try_get::<&str,_>("created_at")?, "updated_at":row.try_get::<&str,_>("updated_at")?,
+    }))
+}
+
+pub(super) async fn configured_channels(db: &mut PgConnection) -> Result<Vec<String>, Error> {
     let raw: Option<Option<String>> =
         query_scalar("SELECT value FROM public.params WHERE name='MESSENGER_ENABLED_CHANNELS'")
             .fetch_optional(db)

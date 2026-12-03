@@ -10,7 +10,7 @@ import httpx
 import httpx2
 import pytest
 from aiohttp import web
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.agent import DispatchDecision, DispatchResult
 from app.agent.contracts import AgentRunCheckpoint, ConversationWorkAnalysis
@@ -52,6 +52,8 @@ from core.params import runtime_settings
 from core.util import get_encryption_service
 from tests import conftest as inference_fixtures
 from tests.authorization_fixtures import grant_privileges
+
+from .standalone_site import configure_empty_normal_chat
 
 
 chat_completions_sse = inference_fixtures.chat_completions_sse
@@ -101,6 +103,206 @@ async def test_production_groq_chat_keeps_the_local_catalogue_and_its_receipts(
 ):
     await _exercise(inference_db, monkeypatch, unused_tcp_port, responses_sse, chat_completions_sse,
                     "groq", scenario, chat_context=attachment_context)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider_code", "model_name", "effort", "revoke"), [
+    ("mistral", "mistral-small-latest", None, False),
+    ("anthropic-api", "claude-sonnet-4-6", "none", False),
+    ("anthropic-api", "claude-sonnet-4-6", "none", True),
+])
+async def test_production_direct_chat_keeps_serial_local_read_receipts(
+    attachment_context, inference_db, monkeypatch, unused_tcp_port, chat_completions_sse,
+    provider_code, model_name, effort, revoke,
+):
+    ctx = attachment_context
+    agent_id, room_id = ctx["agent_id"], ctx["room_id"]
+    title = "Synthetic kite inventory"
+    chapter = "The archive has three striped kites."
+    answer = "The synthetic inventory records three striped kites."
+    tool_names = ["file_info", "file_read"]
+    db = inference_db
+    agent = await db.get(Agent, agent_id)
+    assert agent is not None
+    await configure_empty_normal_chat(db, agent_id)
+    account_id = await db.scalar(select(Connection.id).join(ServiceModel, Connection.service_id == ServiceModel.id).where(
+        Connection.agent_id == agent_id, Connection.active.is_(True), ServiceModel.code == "file_sharing",
+    ))
+    assert account_id is not None
+    for name in tool_names:
+        await set_connection_function_state(account_id, name, "enabled", commit=False)
+    document = await document_service.create_document(owner_agent_id=agent_id, title=title,
+                                                      content=f"<p>{chapter}</p>", task_id=None)
+    uri = f"document://{document.id}"
+    await db.execute(update(LlmProfile).where(LlmProfile.is_default_fallback.is_(True)).values(is_default_fallback=False))
+    provider = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == provider_code))
+    if provider is None:
+        provider = LLMProvider(name="Synthetic direct Chat", catalog_code=provider_code)
+        db.add(provider)
+    provider.base_url = f"http://127.0.0.1:{unused_tcp_port}/v1"
+    provider.is_active = True
+    provider.api_key = get_encryption_service().encrypt("synthetic-local-chat-key")
+    model = LLM(code=f"local-chat-direct-{uuid4().hex}", label="Synthetic direct Chat", llm_name=model_name, provider=provider)
+    db.add(model)
+    await db.flush()
+    profile = LlmProfile(label="Direct historical Chat", text_low_llm_id=model.id, text_low_reasoning_effort=effort)
+    db.add(profile)
+    await db.flush()
+    agent.agent_driver = "internal"
+    agent.profile_id = profile.id
+    model_id = model.id
+    await db.commit()
+
+    monkeypatch.setattr(settings, "APP_ENV", "prod")
+    monkeypatch.setattr(scheduler, "_shutdown_requested", False)
+    signal = Signal("synthetic-direct-chat-local-reads")
+    signal.connect(handle_incoming)
+    monkeypatch.setattr(inbound, "message_received", signal)
+    monkeypatch.setattr(controller, "run", harness.HarnessConversationController().run)
+    compatibility = AsyncMock(side_effect=RuntimeError("The historical SDK Chat engine was selected."))
+    monkeypatch.setattr(harness, "build_conversation_toolset", compatibility)
+    monkeypatch.setattr(harness, "create_agent", AsyncMock(side_effect=AssertionError("Chat opened the SDK.")))
+    real_http = httpx.AsyncHTTPTransport.handle_async_request
+    real_http2 = httpx2.AsyncHTTPTransport.handle_async_request
+
+    async def require_native_wire(transport, request):
+        if request.url.port == unused_tcp_port and request.url.path.endswith("/chat/completions"):
+            pytest.fail("The Rust Chat fell back to Python provider HTTP.")
+        return await (real_http2 if isinstance(transport, httpx2.AsyncHTTPTransport) else real_http)(transport, request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", require_native_wire)
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", require_native_wire)
+    calls = []
+    actual_tool = ExecutionEvidenceClient.call_tool
+
+    async def observe_tool(self, name, arguments=None, **options):
+        calls.append((name, arguments))
+        return await actual_tool(self, name, arguments, **options)
+
+    monkeypatch.setattr(ExecutionEvidenceClient, "call_tool", observe_tool)
+    read_receipt_committed = asyncio.Event()
+    checkpoint_save = RoundCheckpointWriter.save
+
+    async def stop_after_first_receipt(self, checkpoint):
+        await checkpoint_save(self, checkpoint)
+        seen = checkpoint.data.get("effects", [])
+        if (not read_receipt_committed.is_set() and "rust_tool_turn" in checkpoint.data
+                and len(seen) == 1 and seen[0]["status"] == "completed"):
+            read_receipt_committed.set()
+            await asyncio.Future()
+
+    monkeypatch.setattr(RoundCheckpointWriter, "save", stop_after_first_receipt)
+    requests = []
+
+    async def respond(request):
+        body = await request.json()
+        assert body["model"] == model_name and request.headers["Authorization"] == "Bearer synthetic-local-chat-key"
+        assert request.path == "/v1/chat/completions" and body["stream"] is True
+        assert {tool["function"]["name"] for tool in body["tools"]} == set(tool_names)
+        index = len(requests)
+        requests.append(body)
+        receipts = [item for item in body["messages"] if item["role"] == "tool"]
+        assert [item["tool_call_id"] for item in receipts] == [f"read-{i}" for i in range(index)]
+        if index:
+            assert title in receipts[0]["content"]
+        if index == 2:
+            assert chapter in receipts[1]["content"]
+            wire = chat_completions_sse(model_name, text=answer)
+        else:
+            assert index < 2
+            wire = chat_completions_sse(model_name, tool=(tool_names[index], f"read-{index}", json.dumps({"uri": uri})))
+        return web.Response(text=wire, content_type="text/event-stream")
+
+    server = web.Application()
+    server.router.add_post("/v1/chat/completions", respond)
+    runner = web.AppRunner(server, handler_cancellation=True)
+    await runner.setup()
+
+    async def start():
+        async with get_db_session():
+            round_ = await claim_next_round("synthetic-direct-chat")
+            assert round_ is not None and round_.lease_token is not None and round_.driver_code == "internal"
+            return round_.id, asyncio.create_task(scheduler._execute(round_.id, round_.lease_token))
+
+    worker = None
+    try:
+        await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
+        response = await ctx["client"].post(f"/api/chat/rooms/{room_id}/messages", headers=ctx["headers"], json={
+            "client_message_id": str(uuid4()), "text": f"Read the inventory metadata and content of {uri}.",
+        })
+        assert response.status_code == 201, response.text
+        async with asyncio.timeout(25):
+            round_id, worker = await start()
+            boundary = asyncio.create_task(read_receipt_committed.wait())
+            try:
+                await asyncio.wait({boundary, worker}, return_when=asyncio.FIRST_COMPLETED)
+                async with get_db_session() as observer:
+                    saved = await observer.get(ConversationRound, round_id)
+                    assert saved is not None
+                    assert read_receipt_committed.is_set(), saved.last_error
+                    assert saved.encrypted_checkpoint is not None and not saved.effect_started
+                    sealed = await asyncio.to_thread(read_checkpoint_payload, saved.encrypted_checkpoint)
+                    assert sealed["data"]["rust_tool_turn"]["production_local"] is True
+                    [effect] = sealed["data"]["effects"]
+                    assert effect["status"] == "completed" and effect["effect_policy"] == "read"
+            finally:
+                boundary.cancel()
+                await asyncio.gather(boundary, return_exceptions=True)
+            assert len(requests) == 1 and [name for name, _ in calls] == ["file_info"]
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            assert worker.cancelled()
+            if revoke:
+                async with get_db_session():
+                    await set_connection_function_state(account_id, "file_read", "disabled")
+            resumed_id, worker = await start()
+            assert resumed_id == round_id
+            await worker
+            if revoke:
+                # The hosted scheduler may reconsider a frozen failure within
+                # its normal retry budget. Even those retries cannot open a
+                # provider request or call the tool from the old catalogue.
+                for _ in range(service.MAX_FAILURES - 1):
+                    async with get_db_session() as observer:
+                        failed = await observer.get(ConversationRound, round_id)
+                        assert failed is not None and failed.status == "FROZEN" and not failed.effect_started
+                        assert "catalogue changed" in (failed.last_error or "")
+                    resumed_id, worker = await start()
+                    assert resumed_id == round_id
+                    await worker
+        compatibility.assert_not_awaited()
+        async with get_db_session() as observer:
+            saved = await observer.get(ConversationRound, round_id)
+            assert saved is not None and saved.driver_code == "internal" and saved.effect_started == (not revoke)
+            journals = list(await observer.scalars(select(LLMCall).where(
+                LLMCall.conversation_round_id == round_id, LLMCall.purpose == LLMCallPurpose.CONVERSATION_TEXT,
+            ).order_by(LLMCall.started_at)))
+            assert len(journals) == len(requests) == (1 if revoke else 3)
+            assert all(call.status == "completed" and call.llm_id == model_id and call.provider_code == provider_code
+                       and call.requester_user_id == ctx["user_id"] and not call.fallback_reason for call in journals)
+            output = list(await observer.scalars(select(Message.text).join(ConversationRoundMessage,
+                ConversationRoundMessage.message_id == Message.id).where(
+                ConversationRoundMessage.round_id == round_id, ConversationRoundMessage.role == "output",
+            )))
+            assert await observer.scalar(select(ActionAuthorization.id).where(
+                ActionAuthorization.context_key == f"round:{round_id}",
+            )) is None
+            if revoke:
+                assert saved.status == "ERROR_RESOLVED" and not output
+                assert [name for name, _ in calls] == ["file_info"]
+            else:
+                assert saved.status == "SUCCEEDED" and output == [answer], saved.last_error
+                assert saved.execution_result["metadata"]["inference_backend"] == "rust_conversation_tools"
+                assert saved.execution_result["usage"]["requests"] == 3
+                assert saved.execution_result["usage"]["tool_calls"] == 2
+                # The tolerated duplicate is a live read revalidation, not a
+                # second inference or an additional tool effect/receipt.
+                assert calls == [("file_info", {"uri": uri}), ("file_info", {"uri": uri}), ("file_read", {"uri": uri})]
+    finally:
+        if worker is not None and not worker.done():
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+        await runner.cleanup()
 
 
 async def _exercise(inference_db, monkeypatch, unused_tcp_port, responses_sse, chat_completions_sse,

@@ -62,6 +62,7 @@ def _action_preview(action: AuthorizationAction, policy_source: str) -> str:
     return f"{action.preview[:500] or action.name}\n{action.source}/{action.kind}: {action.name}\n{policy_source}\n{summary[:2800]}"
 _authorization_wakers: dict[str, Callable[[int, str], Awaitable[bool]]] = {}
 _context_guards: dict[str, Callable[[int, str], Awaitable[dict[str, Any] | None]]] = {}
+_notification_origins: dict[str, Callable[[int, UUID, int], Awaitable[UUID | None]]] = {}
 _dispatch_guards: dict[str, Callable[[int, str], Awaitable[bool]]] = {}
 _deferred_guards: dict[str, Callable[[int, str], Awaitable[dict[str, Any] | None]]] = {}
 _continued_permit: ContextVar[UUID | None] = ContextVar("continued_action_permit", default=None)
@@ -102,6 +103,24 @@ async def _dispatch_available(agent_id: int, context_key: str) -> bool:
 
 def register_authorization_context_guard(prefix: str, callback: Callable[[int, str], Awaitable[dict[str, Any] | None]]) -> None:
     _context_guards[prefix] = callback
+
+
+def register_authorization_notification_origin(
+    prefix: str, locate: Callable[[int, UUID, int], Awaitable[UUID | None]],
+) -> None:
+    _notification_origins[prefix] = locate
+
+
+async def authorization_notification_origin(agent_id: int, context_key: str, recipient: int) -> UUID | None:
+    prefix, _, identifier = context_key.partition(":")
+    locate = _notification_origins.get(prefix)
+    if locate is None:
+        return None
+    try:
+        context_id = UUID(identifier)
+    except ValueError:
+        return None
+    return await locate(agent_id, context_id, recipient)
 
 
 async def authorization_context_snapshot(agent_id: int, context_key: str) -> dict[str, Any]:
@@ -529,7 +548,12 @@ async def _remember_configuration_fingerprint(action: AuthorizationAction) -> st
         "reason": action.configuration.get("reason", definition.approval_reason if definition else None)})
 
 
-async def claim_action(action: AuthorizationAction, *, enabled_only: bool = False,
+def _action_key(action: AuthorizationAction, callback_key: str) -> str:
+    return fingerprint((action.agent_id, action.runtime, action.context_key,
+                        callback_key, action.source, action.kind, action.name, action.connection_id))
+
+
+async def claim_action(action: AuthorizationAction, *, enabled_only: bool = False, require_ask: bool = False,
                        on_dispatch: Callable[[], Awaitable[None]] | None = None) -> UUID | None:
     """Commit a one-use claim. Pending calls raise a control signal without keeping a session."""
     if not action.name or len(action.name.encode("utf-8")) > (2000 if action.kind == "resource" else 255):
@@ -553,9 +577,7 @@ async def claim_action(action: AuthorizationAction, *, enabled_only: bool = Fals
             continuation_request = UUID(payload["request_id"])
         except Exception as exc:
             raise ToolCallRejectedError("Authorization continuation is invalid") from exc
-    operation_key = fingerprint((action.agent_id, action.runtime, action.context_key,
-                                 callback_key, action.source, action.kind, action.name,
-                                 action.connection_id))
+    operation_key = _action_key(action, callback_key)
     arguments_fingerprint = fingerprint(action.arguments)
     configuration_fingerprint = fingerprint(action.configuration)
     now = datetime.now(timezone.utc)
@@ -582,6 +604,14 @@ async def claim_action(action: AuthorizationAction, *, enabled_only: bool = Fals
         ).with_for_update().execution_options(populate_existing=True))
         if continuation_request is not None and (row is None or row.id != continuation_request):
             raise AuthorizationClosed(continuation_request, "invalidated")
+        # A Chat admitted under Ask may not inherit a newly enabled function.
+        # The canonical "remember" decision changes this exact row's mode as
+        # well as the connection policy, preserving its existing continuation.
+        if require_ask and mode != "ask" and not (
+            mode == "enabled" and continuation_request is not None and row is not None
+            and row.status == "approved" and row.mode == "enabled" and row.decision_source == "human"
+        ):
+            raise ToolCallRejectedError("The admitted read still requires its human approval")
         if row is None:
             if mode == "enabled":
                 if on_dispatch is not None:
@@ -684,6 +714,32 @@ async def claim_action(action: AuthorizationAction, *, enabled_only: bool = Fals
     if closed is not None:
         raise AuthorizationClosed(*closed)
     return claimed
+
+
+async def closed_chat_read_receipt(action: AuthorizationAction, request_id: UUID) -> str | None:
+    """Return the exact encrypted receipt, never reopen a closed external read."""
+    if (action.runtime != "internal" or action.source != "mcp" or action.kind != "tool"
+            or not action.context_key.startswith("round:") or action.connection_id is None
+            or action.service_id is None or action.runtime_grant_id is not None):
+        return None
+    async with get_db_session() as db:
+        context = await authorization_context_snapshot(action.agent_id, action.context_key)
+        policy = await authorization_policy(action.agent_id)
+        mode, source = await resolve_action_mode(action, lock=False)
+        if mode not in {"ask", "enabled"}:
+            return None
+        config = {**action.configuration, "context_snapshot":context, "runtime_grant":None}
+        return await db.scalar(select(ActionAuthorization.encrypted_receipt).where(
+            ActionAuthorization.id == request_id, ActionAuthorization.operation_key == _action_key(action, action.callback_key),
+            ActionAuthorization.agent_id == action.agent_id, ActionAuthorization.context_key == action.context_key,
+            ActionAuthorization.service_id == action.service_id, ActionAuthorization.connection_id == action.connection_id,
+            ActionAuthorization.approver_user_id == policy.manager_user_id, ActionAuthorization.policy_version == policy.version,
+            ActionAuthorization.mode == mode, ActionAuthorization.policy_source == source, ActionAuthorization.status == "completed",
+            ActionAuthorization.decision_source == "human", ActionAuthorization.claimed_at.is_not(None),
+            ActionAuthorization.finished_at.is_not(None), ActionAuthorization.dispatch_expected.is_(False),
+            ActionAuthorization.fingerprint == fingerprint(action.arguments),
+            ActionAuthorization.configuration_fingerprint == fingerprint(config),
+        ))
 
 
 def _settlement_receipt(receipt: object) -> str | None:

@@ -5,7 +5,7 @@ use std::io::{BufRead, Write};
 use galaris_llm::structured;
 use galaris_runtime_protocol::receive;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[derive(Deserialize)]
 struct Dispatch {
@@ -30,6 +30,28 @@ fn allowed(schema: &Value, candidate: &Value) -> bool {
         })
 }
 
+/// Human dialogue is always direct EXEC, even when a separate closed-choice
+/// analysis is configured. Acquisition of a reply gate for AI peers belongs
+/// to that profile and must never accidentally be inherited here.
+pub fn human_conversation_trace(language: &str, work_analysis: Value, cost: f64) -> Value {
+    json!({
+        "contact_infos":[], "decision_inference":null, "prompt":"", "system_prompt":"",
+        "messages":[], "execution_time":0.0, "cost":cost, "tools_used":[], "success":true,
+        "decision":{
+            "route":"EXEC", "effort":"standard", "language":language, "organization":"direct",
+            "reasoning":"Human conversation; direct execution without dispatcher inference.",
+            "clarification_questions":[],
+        },
+        "driver_code":"internal", "allowed_routes":["EXEC"],
+        "policy_notes":[
+            "Conversation profile: direct standard execution only; planner disabled",
+            "Human sender: dispatcher inference not needed",
+        ],
+        "pipeline_policy":{"use_planner":false}, "conversation_route_directive":null,
+        "work_analysis":work_analysis,
+    })
+}
+
 pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), &'static str> {
     let dispatch: Dispatch =
         serde_json::from_value(receive(input)?).map_err(|_| "invalid Rust dispatcher request")?;
@@ -51,7 +73,6 @@ pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), &'st
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn a_prompted_reply_cannot_select_a_task_only_route() {

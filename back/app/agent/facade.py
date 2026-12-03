@@ -532,23 +532,24 @@ async def resolve_conversation_model(agent: Any, language: str = "en") -> Resolv
 
 async def _native_voice_route(agent: Agent) -> tuple[AgentDriverSpec, bool] | None:
     """Close provider and driver capability checks before looking at Voice tools."""
-    from .registry import INTERNAL_HARNESS, driver_status
+    from .registry import driver_status
 
     try:
         spec = resolve_driver(agent.agent_driver)
     except AgentDriverError:
         return None
 
-    legacy = spec.code == INTERNAL_HARNESS.code
-    if legacy:
+    # A Task-only harness never executed these taskless turns. These
+    # assignments used the same internal Voice compatibility route as an
+    # internal Task agent, so use the same guarded native replacement.
+    automatic = not spec.native_voice_turns
+    if automatic:
         candidates = tuple(candidate for candidate in all_driver_specs()
                            if candidate.replaces_legacy_voice and candidate.native_voice_turns
                            and driver_status(candidate).available)
         if len(candidates) != 1:
             return None
         (spec,) = candidates
-    if not spec.native_voice_turns:
-        return None
 
     from app.llm import LLMCallPurpose, llm_service, model_usages
     from app.llm.facade import (
@@ -576,7 +577,7 @@ async def _native_voice_route(agent: Agent) -> tuple[AgentDriverSpec, bool] | No
                          or voice_cross_protocol_fallback_available(llm, secondary, binary))
         if not supported:
             return None
-    return spec, legacy
+    return spec, automatic
 
 
 async def prepare_voice_mcp_admission(agent_id: int) -> VoiceMcpCatalog | None:
@@ -603,8 +604,8 @@ async def conversation_driver_for_agent(
         raise LookupError(f"Agent {agent_id} not found.")
     if not voice or (route := await _native_voice_route(agent)) is None:
         return INTERNAL_HARNESS.code
-    spec, legacy = route
-    if legacy:
+    spec, automatic = route
+    if automatic:
         from app.services.facade import voice_mcp_catalog_matches
 
         if not await voice_mcp_catalog_matches(agent_id, voice_mcp_admission):

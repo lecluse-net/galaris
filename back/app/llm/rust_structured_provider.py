@@ -89,11 +89,13 @@ def responses_truncation(request: StructuredInferenceRequest, model: LLM) -> Lit
     return "auto" if setting == "auto" else "disabled"
 
 
-def anthropic_chat_stop_sequences(request: StructuredInferenceRequest, model: LLM) -> list[str] | None:
-    """Retain the SDK setting for standalone Anthropic Chat Completions."""
+def chat_stop_sequences(request: StructuredInferenceRequest, model: LLM) -> list[str] | None:
+    """Retain the SDK setting on qualified direct Chat Completions routes."""
     setting = request.parameters.get("stop_sequences")
+    catalog = model.provider.catalog_code
+    qualified = catalog == "anthropic-api" or (catalog == "mistral" and model.llm_name == "mistral-small-latest")
     if (not isinstance(setting, list) or not 1 <= len(setting) <= 4 or request.llm_id != model.id
-            or model.provider.catalog_code != "anthropic-api"
+            or not qualified
             or request.output.mode not in {"tool", "prompted"} or request.output.json_schema.get("type") != "object"
             or set(request.parameters) - (_PARAMETERS | {"stop_sequences"})
             or not request.profile_fallback_resolved or request.profile_fallback is not None
@@ -277,7 +279,7 @@ class StructuredProvider:
                 raise RuntimeError("The admitted structured Responses option is unavailable.")
             body["truncation"] = truncation
         if request.rust_anthropic_chat_stop:
-            stop = anthropic_chat_stop_sequences(request, llm)
+            stop = chat_stop_sequences(request, llm)
             if protocol != "chat" or stop is None:
                 raise RuntimeError("The admitted structured Chat stop sequences are unavailable.")
             body["stop"] = stop

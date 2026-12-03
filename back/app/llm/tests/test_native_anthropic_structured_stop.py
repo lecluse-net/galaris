@@ -1,4 +1,4 @@
-"""Standalone Anthropic structured inference keeps Chat stop sequences on every call."""
+"""Standalone structured inference keeps qualified Chat stop sequences on every call."""
 
 import asyncio
 import json
@@ -23,6 +23,7 @@ from core.user.user_service import encrypt_password
 from core.util import get_encryption_service
 from main import app
 from tests import conftest as inference_fixtures
+from .stored_inference import remove_admission_flags
 
 
 chat_completions_sse = inference_fixtures.chat_completions_sse
@@ -40,13 +41,20 @@ def validate(value: Count) -> Count:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("mode", "sequences", "partial"), [
-    ("tool", ["<END>"], False),
-    ("prompted", ["<END>", "\n# fin", "ARRÊT", "终止"], False),
-    ("prompted", ["<END>"], True),
+@pytest.mark.parametrize(("catalog", "model", "mode", "sequences", "partial", "historical"), [
+    ("anthropic-api", "claude-sonnet-4-6", "tool", ["<END>"], False, False),
+    ("anthropic-api", "claude-sonnet-4-6", "prompted", ["<END>", "\n# fin", "ARRÊT", "终止"], False, False),
+    ("anthropic-api", "claude-sonnet-4-6", "prompted", ["<END>"], True, False),
+    pytest.param("anthropic-api", "claude-sonnet-4-6", "prompted", ["<END>", "\n# fin", "ARRÊT", "终止"],
+                 False, True, id="anthropic-historical"),
+    pytest.param("mistral", "mistral-small-latest", "tool", ["<END>"], False, False, id="mistral-tool"),
+    pytest.param("mistral", "mistral-small-latest", "prompted", ["<END>", "\n# fin", "ARRÊT", "终止"],
+                 False, True, id="mistral-historical"),
+    pytest.param("mistral", "mistral-small-latest", "prompted", ["<END>"], True, False, id="mistral-truncated"),
 ])
-async def test_anthropic_chat_stop_sequences_keep_durable_structured_receipts(
-    inference_db, committed_database, monkeypatch, unused_tcp_port, chat_completions_sse, mode, sequences, partial,
+async def test_chat_stop_sequences_keep_durable_structured_receipts(
+    inference_db, committed_database, monkeypatch, unused_tcp_port, chat_completions_sse, catalog, model, mode,
+    sequences, partial, historical,
 ):
     monkeypatch.setattr(middleware, "AsyncSessionLocal", committed_database)
     monkeypatch.setattr(settings, "APP_ENV", "prod")
@@ -59,18 +67,18 @@ async def test_anthropic_chat_stop_sequences_keep_durable_structured_receipts(
     db.add_all([role, user])
     await db.flush()
     db.add(Assignment(user_id=user.id, role_id=role.id, is_default=True))
-    provider = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == "anthropic-api"))
+    provider = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == catalog))
     if provider is None:
-        provider = LLMProvider(name="Synthetic Anthropic", catalog_code="anthropic-api")
+        provider = LLMProvider(name=f"Synthetic {catalog}", catalog_code=catalog)
     provider.provider_type = "openai_compatible"
     provider.base_url = f"http://127.0.0.1:{unused_tcp_port}/v1"
     provider.is_active = True
     provider.api_key = get_encryption_service().encrypt("synthetic-key")
-    llm = LLM(provider=provider, code=f"structured-stop-{uuid4().hex}", llm_name="claude-sonnet-4-6",
+    llm = LLM(provider=provider, code=f"structured-stop-{uuid4().hex}", llm_name=model,
               label="Synthetic structured deployment", cost_per_input_token=1, cost_per_output_token=2)
     db.add(llm)
     await db.commit()
-    output_contract = f"tests.anthropic-stop-count.{uuid4()}/v1"
+    output_contract = f"tests.provider-stop-count.{uuid4()}/v1"
     register_inference_output(output_contract, Count, validator=validate)
     request = StructuredInferenceRequest(
         llm_id=llm.id, purpose="lab.mechanism_run", prompt="Count the synthetic entries.",
@@ -114,6 +122,9 @@ async def test_anthropic_chat_stop_sequences_keep_durable_structured_receipts(
             assert prepared.status == "prepared" and prepared.request.parameters == request.parameters
             assert sent == []
             url = f"{_API}/{prepared.id}"
+            if historical:
+                await remove_admission_flags(committed_database, prepared.id, "rust_anthropic_chat_stop")
+                prepared = InferenceRead.model_validate_json((await client.get(url)).content)
             started = await client.post(url + "/commands", json={"action": "start", "expected_revision": prepared.revision})
             assert started.status_code == 200, started.text
             stream = await client.get(url + "/events")
@@ -161,4 +172,4 @@ async def test_anthropic_chat_stop_sequences_keep_durable_structured_receipts(
         assert attempt.result.metadata["llm_call_ids"] == [str(row.id) for row in rows]
         assert attempt.result.metadata.get("inference_backend") == "rust_structured"
     assert isinstance(prepared.request, StructuredInferenceRequest)
-    assert prepared.request.rust_anthropic_chat_stop and not prepared.request.rust_generic_output
+    assert prepared.request.rust_anthropic_chat_stop is not historical and not prepared.request.rust_generic_output

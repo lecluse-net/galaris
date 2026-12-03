@@ -37,6 +37,37 @@ class EndpointModelProfile(BaseModel):
     rejects_sampling: bool
 
 
+# The pre-v84 Anthropic endpoint metadata has only one nondefault field.
+# Keep its prefix semantics (not normalized upstream OpenRouter slugs) aligned
+# with the Rust endpoint rule, exercised together by the provider fixture.
+_ANTHROPIC_REJECTS_SAMPLING = (
+    "claude-fable-5",
+    "claude-mythos-5",
+    "claude-opus-4-7",
+    "claude-opus-4-8",
+    "claude-opus-5",
+    "claude-sonnet-5",
+    "claude-haiku-5-5",
+)
+_GRADED_EFFORTS = ("low", "medium", "high")
+
+
+def _compatibility_efforts(provider: Literal["gemini", "cerebras", "cohere"], model: str) -> tuple[str, ...]:
+    """Keep the original endpoint controls when the Rust catalogue is unavailable."""
+    match provider:
+        case "gemini":
+            pre_25 = "gemini-1" in model or ("gemini-2." in model and "gemini-2.5" not in model) or model == "gemini-pro"
+            if pre_25 or "gemma" in model or "gemini-2.5-flash-image" in model:
+                return ()
+            return _GRADED_EFFORTS if "pro" in model and "flash" not in model else ("none", *_GRADED_EFFORTS)
+        case "cerebras":
+            # Preserve the older case-insensitive SDK endpoint aliases.
+            normalized = model.lower()
+            return _GRADED_EFFORTS if normalized.startswith("gpt-oss") else ("none",) if normalized.startswith("zai") else ()
+        case "cohere":
+            return ("none", "high") if "reasoning" in model else ()
+
+
 @lru_cache(maxsize=256)
 def _deepseek_profile(model: str, *, native: bool) -> DeepSeekModelProfile:
     if native:
@@ -44,15 +75,17 @@ def _deepseek_profile(model: str, *, native: bool) -> DeepSeekModelProfile:
             "provider-wire-profile", {"provider": "deepseek", "model": model},
             feature=RuntimeFeature.PROVIDER_WIRE_PROFILE,
         ))
-    from .legacy_provider_profile import project_wire_profile, sdk_model_profile
-
-    legacy = dict(sdk_model_profile("deepseek", model) or {})
-    always_thinks = bool(legacy.get("thinking_always_enabled"))
+    reasoner = model == "deepseek-reasoner"
+    v4 = model.startswith("deepseek-v4-")
+    r1 = reasoner or model == "r1" or model.startswith("deepseek-r1")
     return DeepSeekModelProfile(
-        wire=project_wire_profile(legacy),
-        adjustable_thinking=bool(legacy.get("supports_thinking")) and not always_thinks,
-        default_thinking=bool(legacy.get("thinking_enabled_by_default")) or always_thinks,
-        forced_tools_when_reasoning=bool(legacy.get("supports_forced_tool_choice_with_thinking", True)),
+        wire=WireModelProfile(
+            reasoning_default=v4 or reasoner, supports_forced_tool_choice=not reasoner,
+            chat_thinking_mode="field", chat_thinking_field="reasoning_content", chat_thinking_requires_field=True,
+        ),
+        adjustable_thinking=v4,
+        default_thinking=v4 or r1,
+        forced_tools_when_reasoning=not v4,
     )
 
 
@@ -83,9 +116,21 @@ def _endpoint_profile(provider: EndpointProvider, model: str, *, native: bool) -
             "provider-wire-profile", {"provider": provider, "model": model},
             feature=RuntimeFeature.PROVIDER_ENDPOINT_PROFILES,
         ))
-    from .legacy_provider_profile import sdk_endpoint_projection
+    match provider:
+        case "anthropic":
+            return EndpointModelProfile(
+                wire=WireModelProfile(), efforts=(), high_effort_uses_default=False,
+                rejects_sampling=model.startswith(_ANTHROPIC_REJECTS_SAMPLING),
+            )
+        case "gemini" | "cerebras" | "cohere":
+            return EndpointModelProfile(
+                wire=WireModelProfile(), efforts=_compatibility_efforts(provider, model),
+                high_effort_uses_default=False, rejects_sampling=False,
+            )
+        case "groq" | "xai" | "fireworks":
+            from .legacy_provider_profile import sdk_endpoint_projection
 
-    return sdk_endpoint_projection(provider, model)
+            return sdk_endpoint_projection(provider, model)
 
 
 def endpoint_model_profile(provider: EndpointProvider, model: str) -> EndpointModelProfile:

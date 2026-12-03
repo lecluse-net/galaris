@@ -174,7 +174,7 @@ pub async fn append(
            topic_id, contact_memory_item_id, text, status, metadata, created_at)
          VALUES (gen_random_uuid(), $1, $2, 'internal', $3, $4, $5::text::uuid, $6::text::uuid,
                  $7::text::uuid, $8, $9, $10, $11::text::uuid, $12::text::uuid, $13, $14, $15,
-                 date_trunc('second', clock_timestamp()))
+                 clock_timestamp())
          ON CONFLICT (connection_id, remote_message_id, direction) DO NOTHING RETURNING id::text",
     )
     .bind(room.connection)

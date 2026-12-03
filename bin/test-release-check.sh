@@ -4,6 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 release_test_source=$PWD
 bash "$release_test_source/bin/test-release-backend-smoke.sh"
+bash "$release_test_source/bin/test-release-build-version.sh"
+export RELEASE_TEST_DOCKER
+RELEASE_TEST_DOCKER=$(command -v docker)
 case_root=$(mktemp -d "${TMPDIR:-/tmp}/galaris-release-check-tests.XXXXXX")
 cleanup() {
   status=$?
@@ -13,8 +16,11 @@ cleanup() {
 }
 trap cleanup EXIT
 git clone --quiet --shared --no-checkout "$PWD" "$case_root/repo"
-mkdir -p "$case_root/repo/bin" "$case_root/commands" "$case_root/responses"
-cp bin/security-check.sh bin/build-release.sh bin/test-upgrade.sh "$case_root/repo/bin/"
+mkdir -p "$case_root/repo/"{bin,back/tests,back/scripts} "$case_root/commands" "$case_root/responses"
+cp bin/security-check.sh bin/build-release.sh bin/release-build-version.sh bin/test-upgrade.sh "$case_root/repo/bin/"
+cp compose.test.yaml "$case_root/repo/"
+cp back/tests/restore_probe.py "$case_root/repo/back/tests/"
+cp back/scripts/release_qualification.py "$case_root/repo/back/scripts/"
 if [[ -f bin/check-release.sh ]]; then cp bin/check-release.sh "$case_root/repo/bin/"; fi
 export RELEASE_REF
 RELEASE_REF=$(git rev-parse HEAD)
@@ -25,7 +31,38 @@ cat > "$case_root/commands/docker" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'docker %s\n' "$*" >> "$CALLS"
+if [[ ${RELEASE_BUILD_CAPTURE:-0} == 1 && "$1" == compose && ${*: -1} == build ]]; then
+  args=("${@:1:$#-1}")
+  "$RELEASE_TEST_DOCKER" compose --env-file /dev/null "${args[@]:1}" config --format json > "$RESPONSES/release-build.json"
+  exit 32 # Stop after checking the merged build configuration; do not build or export images.
+fi
+if [[ ${RELEASE_PROOF_CAPTURE:-0} == 1 ]]; then
+  if [[ "$1 $2 $3" == 'image inspect --format' && "$5" == "$RELEASE_PROOF_BACK" ]]; then
+    case "$4" in
+      '{{.Id}}') printf '%s\n' "$RELEASE_PROOF_BACK" ;;
+      '{{json (index .Config "Entrypoint")}}') printf '%s\n' "$RELEASE_PROOF_ENTRYPOINT" ;;
+      *) exit 88 ;;
+    esac
+    exit 0
+  fi
+  if [[ "$1" == run && "${*: -3}" == '/qualification.py check-upgrade /evidence' ]]; then
+    [[ "${*: -4:1}" == "$RELEASE_PROOF_RUNNER" &&
+       " $* " == *' --pull never --network none --read-only '* &&
+       " $* " == *" -v $RELEASE_DIR:/evidence:ro "* ]]
+    exit "${RELEASE_PROOF_CHECK_EXIT:-0}"
+  fi
+  echo 'Unexpected Docker command during native release proof test' >&2
+  exit 88
+fi
 if [[ ${UPGRADE_CAPTURE:-0} == 1 ]]; then
+  if [[ "${1:-} ${2:-} ${3:-} ${4:-}" == 'image inspect --format {{.Id}}' ]]; then
+    case "$5" in
+      galaris-upgrade-previous:*) printf 'sha256:%064d\n' 2 ;;
+      sha256:*) printf '%s\n' "$5" ;;
+      *) exit 88 ;;
+    esac
+    exit 0
+  fi
   source_config=''
   for argument in "$@"; do
     if [[ $argument == */previous-source.yaml ]]; then source_config=$argument; fi
@@ -243,6 +280,22 @@ test ! -e "$case_root/candidate"
 echo 'PASS: source findings stop bundle creation before image builds'
 
 green
+git tag 999999999.0.0 "$RELEASE_REF" # Only in the disposable repository.
+build_status=0
+RELEASE_BUILD_CAPTURE=1 RELEASE_DIR="$case_root/versioned-candidate" \
+  bash bin/build-release.sh > "$case_root/output" 2>&1 || build_status=$?
+test "$build_status" = 32
+jq -e --arg revision "$RELEASE_REF" --arg version 999999999.0.0 '.services |
+  .backend.image == ("galaris-release-back:" + $revision) and
+  .backend.build.args.GALARIS_BUILD_REVISION == $revision and
+  .backend.build.args.GALARIS_BUILD_VERSION == $version and
+  .frontend.image == ("galaris-release-front:" + $revision) and
+  .frontend.build.args.GALARIS_BUILD_VERSION == $version
+' "$RESPONSES/release-build.json" >/dev/null
+test ! -e "$case_root/versioned-candidate/images.tar.gz"
+echo 'PASS: the archived Compose build receives the numeric version without changing the commit or image tags'
+
+green
 export IMAGE_FINDINGS="$case_root/image-findings.json"
 for severity in HIGH CRITICAL; do
   for fixed in false true; do
@@ -319,3 +372,59 @@ UPGRADE_CAPTURE=1 UPGRADE_PREVIOUS_IMAGE="$immutable_previous" \
 if grep -q 'docker compose .* build backend' "$CALLS"; then exit 1; fi
 if grep -q "docker image rm $immutable_previous" "$CALLS"; then exit 1; fi
 echo 'PASS: supplied immutable previous images are reused and never removed'
+
+# The actual release launcher must run the readonly check in the bundled
+# executor, then stop at unsupported native harness coverage without sealing.
+proof_bundle="$case_root/native-release"
+mkdir -p "$proof_bundle"
+cp "$release_test_source/bin/"{test-release,test-embedded-harness-image}.sh bin/
+cat > bin/load-release.sh <<'SH'
+#!/usr/bin/env bash
+printf 'load-release %s\n' "$1" >> "$CALLS"
+SH
+cat > bin/test-e2e.sh <<'SH'
+#!/usr/bin/env bash
+echo 'unexpected browser invocation' >> "$CALLS"
+exit 91
+SH
+export RELEASE_PROOF_BACK RELEASE_PROOF_RUNNER RELEASE_PROOF_ENTRYPOINT
+printf -v RELEASE_PROOF_BACK 'sha256:%064d' 3
+printf -v RELEASE_PROOF_RUNNER 'sha256:%064d' 4
+RELEASE_PROOF_ENTRYPOINT='["/usr/local/bin/galaris-runtime","serve-native-http"]'
+printf '%040d\n' 0 > "$proof_bundle/SOURCE_COMMIT"
+proof_images() {
+  printf '%s galaris-release-back:synthetic\n' "$RELEASE_PROOF_BACK"
+  if [[ -n "$1" ]]; then printf '%s galaris-release-ssh-executor:synthetic\n' "$1"; fi
+}
+run_proof() {
+  : > "$CALLS"
+  RELEASE_PROOF_CAPTURE=1 RELEASE_DIR="$proof_bundle" \
+    EMBEDDED_HARNESS_REPORT_DIR="$case_root/native-harness" \
+    bash bin/test-release.sh > "$case_root/output" 2>&1
+}
+proof_images "$RELEASE_PROOF_RUNNER" > "$proof_bundle/IMAGE_IDS"
+status=0
+run_proof || status=$?
+test "$status" -eq 2
+grep -Fq "$RELEASE_PROOF_RUNNER /qualification.py check-upgrade /evidence" "$CALLS"
+grep -Fq 'The full browser gate also remains required.' "$case_root/output"
+grep -Fq 'Still required on the exact candidate: Task and Deep execution' "$case_root/native-harness/qualification.log"
+if grep -Eq 'network create|unexpected browser invocation|/qualification.py qualify' "$CALLS"; then exit 1; fi
+test ! -e "$proof_bundle/QUALIFICATION.json"
+test ! -e "$proof_bundle/TESTED_IMAGE_IDS"
+
+rm -rf "$case_root/native-harness"
+status=0
+RELEASE_PROOF_CHECK_EXIT=17 run_proof || status=$?
+test "$status" -eq 17
+test ! -e "$case_root/native-harness"
+test ! -e "$proof_bundle/QUALIFICATION.json"
+
+for invalid_runner in '' "$RELEASE_PROOF_BACK"; do
+  proof_images "$invalid_runner" > "$proof_bundle/IMAGE_IDS"
+  status=0
+  run_proof || status=$?
+  test "$status" -eq 2
+  if grep -Fq '/qualification.py' "$CALLS"; then exit 1; fi
+done
+echo 'PASS: native release checks the receipt with the exact bundled runner and never seals unsupported coverage'

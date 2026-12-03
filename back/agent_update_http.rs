@@ -161,6 +161,11 @@ async fn update(State(context): State<Context>, Path(raw): Path<String>, req: Re
         context.project,
         &context.settings,
         context.project_manager,
+        |db, agent| {
+            Box::pin(galaris_harnesses::selection_write::lock_pending_codex(
+                db, agent,
+            ))
+        },
     )
     .await
     {

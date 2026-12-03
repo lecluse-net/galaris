@@ -1,7 +1,7 @@
 use galaris_editorial::{
     Error, Format, HistoricalLinkPolicy, MAX_RICH_TEXT_HTML_BYTES, Profile,
     convert_historical_markdown, convert_historical_markdown_once, convert_legacy_markdown,
-    convert_to_html, normalize_html, visible_text,
+    convert_to_html, normalize_html, visible_stored_document_text, visible_text,
 };
 use serde_json::{Value, json};
 
@@ -210,6 +210,24 @@ fn plain_text_preserves_historical_pre_and_post_sanitizer_limits() {
 fn unknown_embedded_document_reference_policy_is_not_silently_removed() {
     let source = r#"<p><a href="galaris://agent/7" data-resource-card="not a card">Title</a></p>"#;
     assert!(matches!(normalize_html(source, Profile::Document, true), Err(Error::Unsupported(_))));
+}
+
+#[test]
+fn stored_document_text_projects_links_without_refreshing_or_rendering_cards() {
+    let href = "galaris://agent/7";
+    let source = r##"<p><a href="galaris://agent/7" data-resource-mode="link" data-resource-card="&lt;blockquote class=&quot;galaris-link-card&quot;&gt;&lt;p&gt;Card metadata&lt;/p&gt;&lt;/blockquote&gt;" data-resource-size="640x360">Visible title</a></p>"##;
+    assert_eq!(visible_stored_document_text(source, false).unwrap(), "Visible title");
+    assert_eq!(visible_stored_document_text(source, true).unwrap(), format!("Visible title ({href})"));
+    assert!(matches!(normalize_html(source, Profile::Document, true), Err(Error::Unsupported(_))));
+    assert!(visible_stored_document_text(&source.replace("</a>", "</em>"), false).is_err());
+}
+
+#[test]
+fn stored_document_text_preserves_a_legacy_noncharacter_only_as_text() {
+    let source = "<p>First\u{fffe}second</p>";
+    assert_eq!(visible_stored_document_text(source, false).unwrap(), "First\u{fffe}second");
+    assert!(matches!(normalize_html(source, Profile::Document, true), Err(Error::Unsupported(_))));
+    assert!(visible_stored_document_text("<p title=\"\u{fffe}\">Text</p>", false).is_err());
 }
 
 #[test]

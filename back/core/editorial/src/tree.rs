@@ -186,6 +186,7 @@ struct Tree {
     profile: Profile,
     legacy_links: bool,
     historical_text: bool,
+    stored_text_projection: bool,
 }
 
 struct Sink(RefCell<Tree>);
@@ -225,6 +226,9 @@ impl Tree {
                 self.duplicate = true;
             }
             Token::ParseError(error) if self.historical_text && historical_input_warning(&error) => (),
+            // Python preserved this noncharacter in stored Document text. Keep
+            // those bytes in the plain-text projection, never in the write policy.
+            Token::ParseError(error) if self.stored_text_projection && error == "Bad character \u{fffe}" => (),
             Token::ParseError(_) => return Err(Error::unsupported(
                 "HTML tokenizer recovery requires the historical editorial policy.",
             )),
@@ -250,7 +254,13 @@ impl Tree {
                 let mut node = Node { tag: tag.into(), ..Node::default() };
                 for attribute in token.attrs {
                     let key = attribute.name.local.as_ref();
-                    if self.historical_text && attribute.value.chars().any(legacy_text_control) {
+                    // This projection never renders or returns the attribute value.
+                    if self.stored_text_projection && policy::has(policy::REFERENCE_ATTRIBUTES, key) {
+                        continue;
+                    }
+                    if self.historical_text && attribute.value.chars().any(legacy_text_control)
+                        || self.stored_text_projection && attribute.value.contains('\u{fffe}')
+                    {
                         return Err(Error::unsupported("Editorial control characters in attributes require the original renderer."));
                     }
                     let historical_empty = self.historical_text && tag == "a" && key == "href"
@@ -311,11 +321,15 @@ impl TokenSink for Sink {
 }
 
 pub(crate) fn parse(html: &str, profile: Profile, legacy_links: bool) -> Result<Node, Error> {
-    parse_impl(html, profile, legacy_links, false)
+    parse_impl(html, profile, legacy_links, false, false)
 }
 
 pub(crate) fn parse_historical_markdown(html: &str, profile: Profile, legacy_links: bool) -> Result<Node, Error> {
-    parse_impl(html, profile, legacy_links, true)
+    parse_impl(html, profile, legacy_links, true, false)
+}
+
+pub(crate) fn parse_stored_document_text(html: &str) -> Result<Node, Error> {
+    parse_impl(html, Profile::Document, false, false, true)
 }
 
 fn legacy_text_control(ch: char) -> bool {
@@ -330,13 +344,13 @@ fn historical_input_warning(error: &str) -> bool {
     chars.next().is_some_and(legacy_text_control) && chars.next().is_none()
 }
 
-fn parse_impl(html: &str, profile: Profile, legacy_links: bool, historical_text: bool) -> Result<Node, Error> {
+fn parse_impl(html: &str, profile: Profile, legacy_links: bool, historical_text: bool, stored_text_projection: bool) -> Result<Node, Error> {
     // html5ever normalizes CRs; do not silently change archival source bytes.
     if !historical_text && html.contains('\r') {
         return Err(Error::unsupported("Carriage returns require the historical editorial policy."));
     }
     let sink = Sink(RefCell::new(Tree {
-        stack: vec![Node::default()], count: 0, duplicate: false, failure: None, profile, legacy_links, historical_text,
+        stack: vec![Node::default()], count: 0, duplicate: false, failure: None, profile, legacy_links, historical_text, stored_text_projection,
     }));
     let tokenizer = Tokenizer::new(sink, TokenizerOpts { exact_errors: true, ..TokenizerOpts::default() });
     let input = BufferQueue::default();

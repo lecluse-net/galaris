@@ -2,13 +2,14 @@
 # Qualify the exact locally built backend without starting its service.
 set -euo pipefail
 
-if [[ $# != 2 || ! "$1" =~ ^sha256:[0-9a-f]{64}$ || ! "$2" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
-    echo 'Usage: release-backend-smoke.sh sha256:<image ID> <source revision>' >&2
+if [[ ( $# != 2 && $# != 3 ) || ! "$1" =~ ^sha256:[0-9a-f]{64}$ || ! "$2" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    echo 'Usage: release-backend-smoke.sh sha256:<image ID> <source revision> [<host version>]' >&2
     exit 2
 fi
 
 image=$1
 revision=$2
+version=${3:-}
 runtime=/usr/local/bin/galaris-runtime
 entrypoint=$(docker image inspect --format '{{json (index .Config "Entrypoint")}}' "$image")
 offline=(--pull never --rm --network none)
@@ -26,6 +27,13 @@ legacy_import() {
         'import importlib.util; import main; assert importlib.util.find_spec("pytest") is None'
 }
 
+check_metadata() {
+    docker run "${locked[@]}" --entrypoint /bin/sh "$image" -ec '
+        test "$(cat /opt/galaris-revision)" = "$1" || { echo "Wrong source revision." >&2; exit 1; }
+        test "$(cat /opt/galaris-version)" = "$2" || { echo "Wrong host version." >&2; exit 1; }
+    ' release-metadata "$revision" "$version"
+}
+
 case "$entrypoint" in
     '["/usr/local/bin/galaris-runtime","serve-native-http"]')
         docker run "${locked[@]}" --entrypoint /bin/sh "$image" -ec '
@@ -33,6 +41,7 @@ case "$entrypoint" in
             runtime=/usr/local/bin/galaris-runtime
             test "$(id -u)" = 1000 || fail "Standalone backend does not run as its packaged application user."
             test "$(cat /opt/galaris-revision)" = "$1" || fail "Standalone backend has the wrong source revision."
+            test -z "$2" || test "$(cat /opt/galaris-version)" = "$2" || fail "Standalone backend has the wrong host version."
             test -f "$runtime" && test -x "$runtime" || fail "Standalone backend does not contain its executable."
             elf=$(od -An -N4 -tx1 "$runtime")
             test "$(printf "%s" "$elf" | tr -d "[:space:]")" = 7f454c46 ||
@@ -49,12 +58,13 @@ case "$entrypoint" in
             if printf "%s\n" "$packages" | grep -Eq "^(python[0-9]*([.0-9-]|[ :])|libpython[.0-9]|pypy[0-9]*([.0-9-]|[ :])).* installed$"; then
                 fail "Standalone backend contains a Python runtime package."
             fi
-        ' release-native-smoke "$revision"
+        ' release-native-smoke "$revision" "$version"
         docker run "${docs[@]}" --entrypoint "$runtime" "$image" documentation check
         ;;
     '["/usr/local/bin/galaris-runtime","serve"]'|'["/app/entrypoint.sh"]')
         # Both packaging generations expose the historical Python checker.
         # A Rust supervisor alone does not guarantee a Rust documentation CLI.
+        if [[ -n "$version" ]]; then check_metadata; fi
         legacy_import
         docker run "${docs[@]}" --entrypoint python "$image" -m app.documentation check
         ;;

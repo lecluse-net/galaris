@@ -18,8 +18,8 @@ import pytest
 from sqlalchemy import delete, select, text, update
 
 from app import file_share
-from app.agent import HarnessCheckpointError, executor_service, facade
-from app.agent.contracts import AgentRunCheckpoint, AgentRunContext, ExecutionResult, ResolvedModel
+from app.agent import HarnessCheckpointError, executor_service, facade, message_prompt
+from app.agent.contracts import AIMessage, AgentRunCheckpoint, AgentRunContext, ExecutionResult, ResolvedModel, TaskMessage
 from app.agent.models import Agent, Title
 from app.document import document_service
 from app.document import facade as document_api
@@ -28,14 +28,16 @@ from app.connection import Connection
 from app.connection.facade import set_connection_function_state
 from app.file_share import ResourceContext
 from app.harness.checkpoint import HarnessRunCheckpoint
+from app.harness.legacy_task_completion import complete_legacy_task
 from app.llm.contracts import ProtocolInferenceRequest
 from app.llm.models import LLMCall, LLMCallEvent, LLMInference, LLMInferenceAttempt
 from app.llm.protocol_inference import protocol_response, read_completed_protocol_stream
 from app.llm.provider_models import LLM, LLMProvider
 from app.services import ServiceModel, execute_native_mcp_tool, sync_integrated_service_connections
 from app.services.models import TaskMcpReceipt
-from app.task import mcp as task_mcp
+from app.task import mcp as task_mcp, task_service
 from app.task.models import Task, TaskAttempt, TaskAttemptStatus, TaskStatus
+from app.task.schemas import TaskCreate
 from core.native_runtime import RuntimeFeature, runtime_binary
 from core.user import UserModel
 from core.util import get_encryption_service
@@ -76,18 +78,41 @@ def _historical_chat_wire(model, response, deltas, finish):
         "truncated_first", "truncated_terminal", "different_argument", "wrong_tool", "composite", "wrong_exchange_id",
         "ledger_changed", "unexpected_item",
     )),
+    *(("chat", f"mistral_{case}") for case in (
+        "read", "object_revoked", "service_revoked", "different_return", "opaque",
+        "truncated_first", "truncated_terminal", "wrong_exchange_id", "ledger_changed", "expired",
+        "first_header_changed", "terminal_header_changed", "checkpoint_copy_changed",
+        "document_read", "document_explicit_revision", "document_acl_revoked", "document_service_revoked",
+        "document_wrong_content", "document_return_different", "document_incomplete",
+        "document_page_after_offset", "document_page_limit", "document_page_offset_only", "document_page_end",
+        "document_page_wrong_block", "document_page_wrong_cursor", "document_page_short",
+        "document_page_acl_revoked", "document_page_service_revoked", "document_page_archive_corrupt",
+        "document_page_archive_missing",
+    )),
+    *(("chat", f"deepseek_{case}") for case in (
+        "read", "object_revoked", "service_revoked", "expired", "opaque", "truncated_terminal",
+        "thinking_changed", "thinking_request_changed", "thinking_result_changed", "usage_changed",
+    )),
 ])
 async def test_settles_recorded_v5_task_get_without_the_sdk(
     inference_db, monkeypatch, unused_tcp_port, responses_sse, protocol, scenario,
 ) -> None:
     db = inference_db
-    provider = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == "openai-api"))
+    mistral = scenario.startswith("mistral_")
+    deepseek = scenario.startswith("deepseek_")
+    other_chat = mistral or deepseek
+    scenario = scenario.removeprefix("mistral_").removeprefix("deepseek_")
+    catalog = "mistral" if mistral else "deepseek" if deepseek else "openai-api"
+    provider = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == catalog))
     if provider is None:
-        provider = LLMProvider(name="Synthetic read provider", catalog_code="openai-api")
+        provider = LLMProvider(name="Synthetic read provider", catalog_code=catalog)
     provider.base_url = f"http://127.0.0.1:{unused_tcp_port}/v1"
     provider.api_key = get_encryption_service().encrypt("synthetic-v5-read")
     provider.is_active = True
-    model = LLM(provider=provider, code=f"legacy-task-read-{uuid4().hex}", llm_name="gpt-4.1", label="Synthetic read model")
+    model_name = {"mistral": "mistral-small-2503", "deepseek": "deepseek-v4-pro", "openai-api": "gpt-4.1"}[catalog]
+    model = LLM(provider=provider, code=f"legacy-task-read-{uuid4().hex}", llm_name=model_name,
+                label="Synthetic read model",
+                **({"cost_per_input_token": 1.0, "cost_per_output_token": 2.0} if other_chat else {}))
     requester = UserModel(email=f"legacy-read-{uuid4().hex}@example.test", hashed_password="unused")
     db.add_all([model, requester])
     await db.flush()
@@ -122,6 +147,8 @@ async def test_settles_recorded_v5_task_get_without_the_sdk(
                                                   access="read", task_id=None)
     now = datetime.now(timezone.utc)
     prompt, answer = "Check the fictional harbor report.", "The fictional harbor report is complete."
+    initial_thinking = "Synthetic private reasoning about the fictional read."
+    terminal_thinking = "Synthetic private reasoning before delivery."
     task = Task(label="Historical reader", objective=f"<p>{prompt}</p>", status=TaskStatus.EXEC,
                 agent=agent, requester_user_id=requester.id, data={}, attempt_count=1,
                 lease_token=uuid4(), lease_expires_at=now + timedelta(minutes=5))
@@ -145,6 +172,7 @@ async def test_settles_recorded_v5_task_get_without_the_sdk(
         return
     monkeypatch.setattr(facade, "resolve_execution_model", AsyncMock(return_value=ResolvedModel(
         id=model.id, code=model.code, model_name=model.llm_name, label=model.label, requested_effort="standard",
+        reasoning_effort="high" if deepseek else None,
     )))
     monkeypatch.setattr(facade, "_build_task_run_context", AsyncMock(return_value=AgentRunContext()))
     monkeypatch.setattr(executor_service, "executor_instructions", AsyncMock(return_value=""))
@@ -153,7 +181,7 @@ async def test_settles_recorded_v5_task_get_without_the_sdk(
     await HarnessRunCheckpoint(request, result_factory=lambda: ExecutionResult(prompt=prompt)).begin_run()
     current_time = now.isoformat()
     operation = str(uuid4())
-    wire_call, item = "call_synthetic_read", "fc_synthetic_read"
+    wire_call, item = ("A1b2C3d4E" if mistral else "call_synthetic_read"), "fc_synthetic_read"
     archive_call = f"{wire_call}|{item}" if scenario == "composite" else wire_call
     prefix = "chatcmpl" if protocol == "chat" else "resp"
     first, terminal = f"{prefix}_synthetic_tool", f"{prefix}_synthetic_answer"
@@ -176,7 +204,7 @@ async def test_settles_recorded_v5_task_get_without_the_sdk(
                 arguments["offset"] = len(page_blocks) + 10
             else:
                 arguments.update(offset=page_start, max_chars=len("".join(page_blocks[page_start:page_end])), revision=1)
-    encoded = json.dumps(arguments)
+    encoded = json.dumps(arguments, separators=(",", ":")) if other_chat else json.dumps(arguments)
     call = {"type": "function_call", "call_id": wire_call, "name": tool_name, "arguments": encoded}
     calls = []
 
@@ -189,7 +217,7 @@ async def test_settles_recorded_v5_task_get_without_the_sdk(
         if protocol == "chat":
             if is_read:
                 original_args = json.dumps({"task_id": "galaris://task/other"}) if scenario == "different_argument" else encoded
-                name = "task_other" if scenario == "wrong_tool" else "task_get"
+                name = "task_other" if scenario == "wrong_tool" else tool_name
                 deltas = [
                     {"role": "assistant", "tool_calls": [{"index": 0, "id": wire_call, "type": "function",
                         "function": {"name": name, "arguments": original_args[:12]}}]},
@@ -197,6 +225,11 @@ async def test_settles_recorded_v5_task_get_without_the_sdk(
                 ]
             else:
                 deltas = [{"role": "assistant", "content": answer}]
+            if deepseek:
+                thought = initial_thinking if is_read else terminal_thinking
+                deltas[0].pop("role")
+                deltas[:0] = [{"role": "assistant", "reasoning_content": thought[:17]},
+                              {"reasoning_content": thought[17:]}]
             wire = _historical_chat_wire(model.llm_name, first if is_read else terminal, deltas,
                                          "tool_calls" if is_read else "stop")
             return web.Response(text=wire, content_type="text/event-stream")
@@ -223,11 +256,28 @@ async def test_settles_recorded_v5_task_get_without_the_sdk(
         properties["revision"] = {"type": "integer"}
     if page_case:
         properties.update(offset={"type": "integer"}, max_chars={"type": "integer"})
+    if mistral and document_case:
+        # Optional File Share parameters make the SDK's Mistral declaration
+        # non-strict, unlike the single required task_get argument.
+        properties.update(
+            offset={"type": "integer", "default": 0},
+            max_chars={"type": "integer", "default": 20_000},
+            revision={"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}], "default": None},
+            selector={"anyOf": [{"type": "string", "minLength": 1, "maxLength": 1024}, {"type": "null"}], "default": None},
+        )
     function = {"name": tool_name, "description": "Read the authorized resource.",
                 "parameters": {"type": "object", "properties": properties, "required": [target_parameter]}}
     if protocol == "chat":
         body = {"model": model.code, "stream": True, "stream_options": {"include_usage": True},
                 "messages": input_items, "tools": [{"type": "function", "function": function}]}
+        if other_chat:
+            body["tool_choice"] = "auto"
+            body["tools"] = [{"type": "function", "function": {
+                **function, **({} if document_case else {"strict": True}),
+                "parameters": {**function["parameters"], "additionalProperties": False},
+            }}]
+        if deepseek:
+            body["reasoning_effort"] = "high"
     else:
         body = {"model": model.code, "stream": True, "store": False, "input": input_items,
                 "tools": [{"type": "function", "strict": False, **function}]}
@@ -239,6 +289,7 @@ async def test_settles_recorded_v5_task_get_without_the_sdk(
             llm_id=model.id, agent_id=agent.id, task_id=task.id, task_attempt_id=original.id,
             agent_run_id=request.run_id, purpose="agent.exec", prompt=prompt, protocol=protocol,
             sdk_request=True, allow_profile_fallback=False, profile_fallback_resolved=True, body=payload,
+            reasoning_effort="high" if deepseek else None,
         )
         response = await protocol_response(provider_request, inference_id=key)
         assert isinstance(response, StreamingResponse)
@@ -294,21 +345,36 @@ async def test_settles_recorded_v5_task_get_without_the_sdk(
             saved_call = {"part_kind": "tool-call", "tool_name": tool_name, "tool_call_id": archive_call, "args": encoded}
             if protocol == "responses" and scenario != "composite":
                 saved_call["id"] = item
+            elif other_chat:
+                saved_call["id"] = None
             if scenario == "unexpected_item":
                 saved_call["id"] = 42  # Not a missing ID, nor a valid Responses item ID.
             history = [
                 {"kind": "request", "parts": [{"part_kind": "user-prompt", "content": prompt}]},
                 {"kind": "response", "run_id": "sdk-run", "timestamp": current_time,
-                 "provider_response_id": first, "provider_details": {"retain": ["synthetic", "+/opaque="]},
+                 "provider_response_id": first, "provider_details": (
+                     {"timestamp": "1970-01-01T00:00:01Z", "finish_reason": "tool_calls"} if other_chat
+                     else {"retain": ["synthetic", "+/opaque="]}),
                  "parts": [saved_call]},
                 {"kind": "request", "parts": [{"part_kind": "tool-return", "tool_name": tool_name,
                     "tool_call_id": archive_call, "outcome": "success", "content": value}]},
             ]
             if scenario == "opaque":
                 history[1]["parts"].append({"part_kind": "provider-defined", "retained": "AB+/="})
+            if deepseek:
+                history[1]["parts"].insert(0, {
+                    "part_kind": "thinking", "id": "reasoning_content", "provider_name": "galaris",
+                    "signature": None, "provider_details": None, "content": (
+                        "Changed archival thinking" if scenario == "thinking_changed" else initial_thinking
+                    ),
+                })
+            partial = ExecutionResult(prompt=prompt, tools_used=[tool_name])
+            if deepseek:
+                partial.tools_used.insert(0, "thinking")
+                partial.messages = [AIMessage(type="tool", tool_name="thinking", content=initial_thinking)]
             checkpoint = AgentRunCheckpoint(
                 driver_code="internal", runtime_run_id=str(request.run_id), status="running",
-                result=ExecutionResult(prompt=prompt, tools_used=[tool_name]),
+                result=partial,
                 data={"version": 5, "resume_safe": True, "message_history": history, "effects": [{
                     "id": operation, "operation_id": operation, "tool_name": tool_name, "tool_call_id": archive_call,
                     "started_at": current_time, "response_ref": json.dumps(["sdk-run", current_time, first]),
@@ -321,8 +387,12 @@ async def test_settles_recorded_v5_task_get_without_the_sdk(
             output = "Changed output" if scenario in {"different_return", "document_return_different"} else serialized
             if protocol == "chat":
                 continuation = [*input_items, {"role": "assistant", "content": None, "tool_calls": [{
-                    "id": wire_call, "type": "function", "function": {"name": "task_get", "arguments": encoded},
+                    "id": wire_call, "type": "function", "function": {"name": tool_name, "arguments": encoded},
                 }]}, {"role": "tool", "tool_call_id": wire_call, "content": output}]
+                if deepseek:
+                    continuation[-2]["reasoning_content"] = (
+                        "Changed continuation thinking" if scenario == "thinking_request_changed" else initial_thinking
+                    )
                 await submit({**body, "messages": continuation}, b"[DONE]")
             else:
                 continuation = [*input_items, call, {"type": "function_call_output", "call_id": wire_call, "output": output}]
@@ -344,10 +414,41 @@ async def test_settles_recorded_v5_task_get_without_the_sdk(
             ).where(LLMInferenceAttempt.inference_id == submitted[0][0]))
             assert original_call is not None and original_call.upstream_request_id == first
             assert original_call.finish_reason == "tool_calls" and len(original_call.tool_calls) == 1
+            if deepseek:
+                assert original_call.reasoning == initial_thinking
+                terminal_attempt = await db.scalar(select(LLMInferenceAttempt).where(
+                    LLMInferenceAttempt.inference_id == submitted[1][0],
+                ))
+                assert terminal_attempt is not None and terminal_attempt.result is not None
+                observed = terminal_attempt.result
+                [thought] = [message for message in observed["messages"] if message["tool_name"] == "thinking"]
+                assert thought["content"] == terminal_thinking
+                if scenario == "thinking_result_changed":
+                    terminal_attempt.result = {**observed, "messages": [
+                        {**message, "content": "Changed output thinking"} if message == thought else message
+                        for message in observed["messages"]
+                    ]}
+                if scenario == "usage_changed":
+                    terminal_attempt.result = {**observed, "usage": {
+                        **observed["usage"], "input_tokens": observed["usage"]["input_tokens"] + 1,
+                    }}
             if scenario == "wrong_exchange_id":
                 original_call.upstream_request_id = terminal
             elif scenario == "ledger_changed":
                 original_call.tool_calls = [{**original_call.tool_calls[0], "name": "unrelated_tool"}]
+            elif scenario in {"first_header_changed", "terminal_header_changed"}:
+                headers = await db.scalar(select(LLMCallEvent).where(
+                    LLMCallEvent.inference_id == submitted[int(scenario == "terminal_header_changed")][0],
+                    LLMCallEvent.payload["kind"].astext == "wire",
+                    LLMCallEvent.payload["wire"]["phase"].astext == "headers",
+                ))
+                assert headers is not None
+                wire = headers.payload["wire"]
+                physical_id = wire["headers"]["x-galaris-llm-call-id"]
+                assert (physical_id == str(original_call.id)) == (scenario == "first_header_changed")
+                headers.payload = {**headers.payload, "wire": {**wire, "headers": {
+                    **wire["headers"], "x-galaris-llm-call-id": str(uuid4()),
+                }}}
         read_again = AsyncMock(side_effect=AssertionError("Recovery must not read another Task result"))
         monkeypatch.setattr(task_mcp, "get_task", read_again)
         document_read_again = AsyncMock(side_effect=AssertionError("Recovery must not read Document content"))
@@ -378,8 +479,16 @@ async def test_settles_recorded_v5_task_get_without_the_sdk(
         await db.refresh(original, attribute_names=["data"])
         interrupted = task.data[facade.RUN_CHECKPOINT_DATA_KEY]
         assert original.data["agent_checkpoint"] == interrupted
+        if scenario == "checkpoint_copy_changed":
+            archived = original.data["agent_checkpoint"]
+            original.data = {**original.data, "agent_checkpoint": {
+                **archived, "data": {**archived["data"], "message_history": []},
+            }}
         original.status = TaskAttemptStatus.RETRY.value
         original.finished_at = datetime.now(timezone.utc)
+        if other_chat:
+            # The scheduler commits the obsolete claim before opening the next one.
+            await db.commit()
         task.lease_token, task.attempt_count = uuid4(), 2
         renewed = TaskAttempt(task_id=task.id, attempt_number=2, phase="EXEC", data={},
                               status="CLAIMED", worker_id="synthetic-renewed", lease_token=task.lease_token)
@@ -416,6 +525,12 @@ async def test_settles_recorded_v5_task_get_without_the_sdk(
             assert completed["data"]["effects"] == interrupted["data"]["effects"]
             receipt = completed["data"]["legacy_completed_exchange"]["task_read"]
             assert receipt["operation_id"] == operation and receipt["first_provider_response_id"] == first
+            if other_chat:
+                exchange = completed["data"]["legacy_completed_exchange"]
+                assert exchange["source_attempt_id"] == str(original.id) and exchange["provider_response_id"] == terminal
+            if deepseek:
+                assert initial_thinking not in result.model_dump_json()
+                assert terminal_thinking not in result.model_dump_json()
             if document is not None:
                 assert receipt["tool_name"] == "file_read" and receipt["document_revision"] == 1
                 if page_case:
@@ -457,6 +572,11 @@ async def test_settles_recorded_v5_task_get_without_the_sdk(
         assert len(calls) == len(paid) == 2 and all(
             call.task_attempt_id == original.id and call.status == "completed" for call in paid
         )
+        if other_chat and scenario in {"read", "document_read", "document_explicit_revision",
+                                    "document_page_after_offset", "document_page_limit",
+                                    "document_page_offset_only", "document_page_end"}:
+            assert result.cost == sum(call.cost for call in paid) > 0
+            assert {call.provider_code for call in paid} == {catalog}
         read_again.assert_not_awaited()
         if document is not None:
             assert await db.scalar(select(Document.access_count).where(Document.id == document.id)) == original_read_count
@@ -485,7 +605,18 @@ def _jpeg_data(tag: bytes = b"") -> bytes:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("protocol", "scenario"), [
     ("chat", "text"), ("chat", "opaque"),
+    *(("chat", f"detached_{case}") for case in (
+        "text", "wrong_prompt", "wrong_instructions", "wrong_response", "wrong_model",
+        "archive_changed", "no_final_event", "lease_expired", "other_provider",
+    )),
+    *(("chat", f"detached_history_{case}") for case in (
+        "text", "edited", "wire_reordered", "archive_changed", "opaque", "ack_edited",
+    )),
     ("responses", "text"), ("responses", "empty_terminal"), ("responses", "opaque"),
+    *(("responses", f"detached_{case}") for case in (
+        "text", "wrong_prompt", "wrong_response", "wrong_item", "wrong_model", "archive_changed",
+        "incomplete", "unknown_effect", "no_final_event", "lease_expired",
+    )),
     ("responses", "png"), ("responses", "png_different"), ("responses", "png_no_registry"),
     ("responses", "png_late_registry"), ("responses", "png_preview"), ("responses", "png_revoked"),
     ("responses", "png_group"), ("responses", "png_group_four"), ("responses", "png_group_five"),
@@ -502,6 +633,9 @@ async def test_settles_nonterminal_legacy_task_from_the_original_wire(
     inference_db, monkeypatch, unused_tcp_port, chat_completions_sse, responses_sse, protocol, scenario,
 ) -> None:
     assert runtime_binary(RuntimeFeature.LEGACY_TASK_COMPLETION) is not None
+    detached = scenario.startswith("detached_")
+    detached_chat = detached and protocol == "chat"
+    task_history = scenario.startswith("detached_history_")
     with_png = scenario.startswith("png")
     group = scenario.startswith("png_group")
     mixed = scenario.startswith("png_group_mixed")
@@ -512,16 +646,20 @@ async def test_settles_nonterminal_legacy_task_from_the_original_wire(
     if mixed or scenario == "png_group_jpeg_only":
         assert runtime_binary(RuntimeFeature.LEGACY_MIXED_DOCUMENT_IMAGE_TASK_COMPLETION) is not None
     db = inference_db
-    catalog = "deepseek" if protocol == "chat" else "openai-api"
+    catalog = ("mistral" if detached_chat and scenario != "detached_other_provider"
+               else "deepseek" if protocol == "chat" else "openai-api")
     provider = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == catalog))
     if provider is None:
         provider = LLMProvider(name="Synthetic provider", catalog_code=catalog)
     provider.base_url = f"http://127.0.0.1:{unused_tcp_port}/v1"
     provider.api_key = get_encryption_service().encrypt("synthetic-key")
     provider.is_active = True
+    model_name = ("mistral-small-2503" if detached_chat else "deepseek-chat" if protocol == "chat"
+                  else "gpt-4.1-2025-04-14" if detached else "gpt-4.1")
     model = LLM(
         provider=provider, code=f"legacy-completion-{uuid4().hex}",
-        llm_name="deepseek-chat" if protocol == "chat" else "gpt-4.1", label="Synthetic text provider",
+        llm_name=model_name,
+        label="Synthetic text provider",
     )
     requester = UserModel(email=f"legacy-{uuid4().hex}@example.test", hashed_password="unused")
     db.add_all([model, requester])
@@ -578,12 +716,25 @@ async def test_settles_nonterminal_legacy_task_from_the_original_wire(
     declared = [uri for _, uri, _, _ in sources]
     if scenario == "png_group_duplicate":
         declared.append(declared[0])
-    task = Task(
-        label="Synthetic report", objective=f"<p>{prompt}</p>", status=TaskStatus.EXEC,
-        agent=agent, data={"resource_uris": declared} if sources else {},
-        lease_token=token, lease_expires_at=now + timedelta(minutes=5),
-        attempt_count=1, requester_user_id=requester.id,
-    )
+    past: tuple[TaskMessage, ...] = ()
+    if task_history:
+        past = (
+            TaskMessage(text="The synthetic ferry is blue.", sender_display_name="Synthetic author"),
+            TaskMessage(text="Blue noted.", sender_display_name="Synthetic authoring agent",
+                        sender_agent_id=agent.id, sender_is_ai=True),
+        )
+        task = await task_service.create(TaskCreate(
+            label="Synthetic report", objective=f"<p>{prompt}</p>", status=TaskStatus.EXEC,
+            agent_id=agent.id, messages=list(past),
+        ), requester_user_id=requester.id)
+        task.lease_token, task.lease_expires_at, task.attempt_count = token, now + timedelta(minutes=5), 1
+    else:
+        task = Task(
+            label="Synthetic report", objective=f"<p>{prompt}</p>", status=TaskStatus.EXEC,
+            agent=agent, data={"resource_uris": declared} if sources else {},
+            lease_token=token, lease_expires_at=now + timedelta(minutes=5),
+            attempt_count=1, requester_user_id=requester.id,
+        )
     db.add(task)
     await db.flush()
     original = TaskAttempt(
@@ -595,10 +746,13 @@ async def test_settles_nonterminal_legacy_task_from_the_original_wire(
     monkeypatch.setattr(facade, "resolve_execution_model", AsyncMock(return_value=ResolvedModel(
         id=model.id, code=model.code, model_name=model.llm_name, label=model.label, requested_effort="standard",
     )))
-    monkeypatch.setattr(facade, "_build_task_run_context", AsyncMock(return_value=AgentRunContext()))
+    if not task_history:
+        monkeypatch.setattr(facade, "_build_task_run_context", AsyncMock(return_value=AgentRunContext()))
     monkeypatch.setattr(executor_service, "executor_instructions", AsyncMock(return_value=""))
     request = await facade.build_run_request(task)
     assert request.driver_code == "internal" and request.attempt_id == original.id
+    if task_history:
+        assert tuple(TaskMessage.model_validate(row) for row in request.conversation_history) == past
     await HarnessRunCheckpoint(request, result_factory=lambda: ExecutionResult(prompt=prompt)).begin_run()
     calls = []
 
@@ -635,6 +789,21 @@ async def test_settles_nonterminal_legacy_task_from_the_original_wire(
         "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": prompt}]}],
         "store": False,
     })
+    instructions = "Read the synthetic objective and provide only a text answer."
+    previous_text = tuple(message_prompt(row, self_agent_id=agent.id, self_external_id="galaris-bot") for row in past)
+    if detached:
+        if detached_chat:
+            system = "Different original instructions." if scenario == "detached_wrong_instructions" else instructions
+            prefix = [{"role": "assistant" if index == 1 else "user", "content": content}
+                      for index, content in enumerate(previous_text)]
+            if scenario == "detached_history_wire_reordered":
+                prefix.reverse()
+            payload["messages"] = [{"role": "system", "content": system}, *prefix, {"role": "user", "content": prompt}]
+            payload["stream_options"] = {"include_usage": True}
+        else:
+            # A plain UserPromptPart was encoded as a string by the pinned SDK.
+            payload["input"] = [{"role": "user", "content": prompt}]
+            payload["instructions"] = instructions
     image_urls = []
     if sources:
         # Exact EasyInputMessageParam emitted by the original SDK for the
@@ -669,7 +838,7 @@ async def test_settles_nonterminal_legacy_task_from_the_original_wire(
         llm_id=model.id, agent_id=agent.id, task_id=task.id, task_attempt_id=original.id,
         agent_run_id=request.run_id, purpose="agent.exec", prompt=prompt, protocol=protocol,
         sdk_request=True, allow_profile_fallback=False, profile_fallback_resolved=True,
-        body={"model": model.code, "stream": True, **payload},
+        body={"model": model.llm_name if detached and not detached_chat else model.code, "stream": True, **payload},
     )
     try:
         await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
@@ -679,6 +848,62 @@ async def test_settles_nonterminal_legacy_task_from_the_original_wire(
             original_wire = [chunk async for chunk in response.body_iterator]
         assert len(calls) == 1
         assert (b"[DONE]" if protocol == "chat" else b"response.completed") in b"".join(original_wire)
+        if detached:
+            await db.refresh(task, attribute_names=["data"])
+            opening = task.data[facade.RUN_CHECKPOINT_DATA_KEY]
+            sdk_run = str(uuid4())
+            sdk_time = datetime.now(timezone.utc).isoformat()
+            history = [
+                {"kind": "request", "state": "complete", "run_id": sdk_run, "timestamp": sdk_time,
+                 "instructions": instructions, "parts": [{"part_kind": "user-prompt",
+                     "content": "Different objective." if scenario == "detached_wrong_prompt" else prompt,
+                     "timestamp": sdk_time}]},
+                {"kind": "response", "state": "incomplete" if scenario == "detached_incomplete" else "complete",
+                 "run_id": sdk_run, "timestamp": sdk_time, "provider_name": "galaris", "finish_reason": "stop",
+                 "provider_details": {"timestamp": "1970-01-01T00:00:01Z",
+                                      "finish_reason": "stop" if detached_chat else "completed"},
+                 "model_name": "other-model" if scenario == "detached_wrong_model" else model.llm_name,
+                 "provider_response_id": "foreign-response" if scenario == "detached_wrong_response"
+                                         else f"synthetic-{protocol}",
+                 "parts": [{"part_kind": "text", "id": None if detached_chat else
+                            "foreign-item" if scenario == "detached_wrong_item" else "synthetic-item",
+                            "content": answer, "provider_name": None if detached_chat else "galaris"}]},
+            ]
+            if task_history:
+                # The actual old renderer creates these entries before the SDK
+                # allocates a run ID and copies only their text to Chat messages.
+                prefix = [
+                    {"kind": "response" if index == 1 else "request", "state": "complete", "run_id": None,
+                     "metadata": {"sender": {"user_id": None, "external_id": None, "nickname": source.sender_display_name,
+                                             "kind": "AI" if index == 1 else "human"}},
+                     "parts": [{"part_kind": "text" if index == 1 else "user-prompt", "content": content}]}
+                    for index, (source, content) in enumerate(zip(past, previous_text, strict=True))
+                ]
+                if scenario == "detached_history_opaque":
+                    prefix[1]["parts"].append({"part_kind": "thinking", "content": "Opaque history", "signature": "opaque"})
+                history = [*prefix, *history]
+            assert request.save_checkpoint
+            await request.save_checkpoint(AgentRunCheckpoint(
+                driver_code="internal", runtime_run_id=str(request.run_id), status="interrupted",
+                result=ExecutionResult(prompt=prompt, result=answer[:10]), data={
+                    **opening["data"], "message_history": history,
+                    "effects": [{"status": "outcome_unknown", "effect_policy": "non_idempotent"}]
+                    if scenario == "detached_unknown_effect" else [],
+                },
+            ))
+            if scenario == "detached_no_final_event":
+                events = (await db.scalars(select(LLMCallEvent).join(LLMCall).where(
+                    LLMCall.task_id == task.id, LLMCallEvent.payload["kind"].astext == "wire",
+                ))).all()
+                amended = 0
+                marker = b"data: [DONE]" if detached_chat else b'"type": "response.completed"'
+                for event in events:
+                    frame = event.payload["wire"]
+                    if frame.get("phase") == "chunk" and marker in (data := b64decode(frame["data"])):
+                        kept = data.replace(marker, b"") if detached_chat else b"\n"
+                        event.payload = {**event.payload, "wire": {**frame, "data": b64encode(kept).decode()}}
+                        amended += 1
+                assert amended == 1
         if sources:
             assert calls[0]["input"] == payload["input"]
             original_request = (await db.get(LLMInference, key, populate_existing=True)).request
@@ -697,12 +922,24 @@ async def test_settles_nonterminal_legacy_task_from_the_original_wire(
         # The provider committed success, but the original lease was lost before
         # the Task could record a result. Claim a different attempt for the same run.
         await db.refresh(task)
-        assert not (task.execution_result or {}).get("result")
+        assert (task.execution_result or {}).get("result", "") == (answer[:10] if detached else "")
         nonterminal = task.data[facade.RUN_CHECKPOINT_DATA_KEY]
-        assert nonterminal["status"] == "running"
+        assert nonterminal["status"] == ("interrupted" if detached else "running")
         await db.refresh(original, attribute_names=["data"])
+        if detached:
+            assert original.data["agent_checkpoint"] == nonterminal
+            if scenario in ("detached_archive_changed", "detached_history_archive_changed"):
+                original.data = {**original.data, "agent_checkpoint": {
+                    **nonterminal, "data": {**nonterminal["data"], "message_history": []},
+                }}
         original.status = TaskAttemptStatus.RETRY.value
         original.finished_at = datetime.now(timezone.utc)
+        if detached:
+            # Recovery closes the old claim before the scheduler opens its
+            # replacement. PostgreSQL's now() is the start of each transaction.
+            await db.commit()
+        if scenario == "detached_history_edited":
+            task.messages = [past[0].model_copy(update={"text": "The original text was changed."}), past[1]]
         next_token = uuid4()
         task.lease_token, task.attempt_count = next_token, 2
         renewed = TaskAttempt(
@@ -711,13 +948,37 @@ async def test_settles_nonterminal_legacy_task_from_the_original_wire(
         )
         db.add(renewed)
         await db.commit()
+        if scenario == "detached_unknown_effect":
+            # Acknowledging a provider's final text does not settle a local
+            # effect. Task's resume assessment must stop before driver entry.
+            with pytest.raises(HarnessCheckpointError, match="Unacknowledged effects require reconciliation"):
+                await facade.build_run_request(task)
+            await db.refresh(task, attribute_names=["data"])
+            assert task.data[facade.RUN_CHECKPOINT_DATA_KEY] == nonterminal
+            [call] = (await db.scalars(select(LLMCall).where(LLMCall.task_id == task.id))).all()
+            assert call.task_attempt_id == original.id and call.status == "completed" and len(calls) == 1
+            return
         resumed = await facade.build_run_request(task)
         assert resumed.driver_code == "internal" and resumed.run_id == request.run_id
         assert resumed.attempt_id == renewed.id and resumed.attempt_id != original.id
+        if scenario == "detached_lease_expired":
+            task.lease_expires_at = now - timedelta(seconds=1)
+            await db.commit()
         materialize = AsyncMock(side_effect=AssertionError("Recovery cannot reread attachment bytes"))
         monkeypatch.setattr(file_share, "materialize_resource", materialize)
+        if detached_chat and scenario == "detached_other_provider":
+            # A different provider advertising the same nominal model does
+            # not select the Mistral adapter or its no-fallback policy.
+            assert await complete_legacy_task(resumed) is None
+        if detached_chat and scenario == "detached_wrong_response":
+            # This guard belongs to the historical Mistral path itself, so it
+            # also applies when the unused legacy SDK is installed.
+            with pytest.raises(HarnessCheckpointError, match="without its retained Mistral receipt"):
+                await complete_legacy_task(resumed)
         if scenario not in {
-            "text", "empty_terminal", "png", "png_group", "png_group_four", "png_group_mixed", "png_group_mixed_jpeg_first",
+            "text", "empty_terminal", "detached_text", "detached_history_text", "detached_history_ack_edited",
+            "png", "png_group", "png_group_four",
+            "png_group_mixed", "png_group_mixed_jpeg_first",
         }:
             message = f"Task {sources[-1][2].upper()} is not readable" if scenario.endswith("revoked") else "cannot be verified"
             with pytest.raises(HarnessCheckpointError, match=message):
@@ -738,8 +999,19 @@ async def test_settles_nonterminal_legacy_task_from_the_original_wire(
             source = terminal["data"]["legacy_completed_exchange"]
             assert source["source_attempt_id"] == str(original.id) and source["inference_id"] == str(key)
             assert source["provider_response_id"] == f"synthetic-{protocol}"
+            if detached:
+                await db.refresh(original, attribute_names=["data"])
+                assert original.data["agent_checkpoint"] == nonterminal
+                assert terminal["data"]["message_history"] == nonterminal["data"]["message_history"]
+                assert source["detached_text"] is True
             observed = await facade.build_run_request(task)
             assert (await facade.run(observed)).result == answer
+            if scenario == "detached_history_ack_edited":
+                task.messages = [past[0], past[1].model_copy(update={"text": "An edit after completion."})]
+                await db.commit()
+                observed = await facade.build_run_request(task)
+                with pytest.raises(HarnessCheckpointError, match="Task text history"):
+                    await facade.run(observed)
             if sources:
                 receipts = [
                     {"uri": uri, "size_bytes": len(image), **({"media_type": "image/jpeg"} if kind == "jpeg" else {})}
@@ -753,8 +1025,12 @@ async def test_settles_nonterminal_legacy_task_from_the_original_wire(
                     await facade.run(observed)
                 await db.refresh(task, attribute_names=["data"])
                 assert task.data[facade.RUN_CHECKPOINT_DATA_KEY] == terminal
-        _, replay = await read_completed_protocol_stream(key, provider_request)
-        assert [chunk async for chunk in replay] == original_wire
+        if scenario != "detached_no_final_event":
+            _, replay = await read_completed_protocol_stream(key, provider_request)
+            assert [chunk async for chunk in replay] == original_wire
+        if detached:
+            [call] = (await db.scalars(select(LLMCall).where(LLMCall.task_id == task.id))).all()
+            assert call.task_attempt_id == original.id and call.status == "completed"
         materialize.assert_not_awaited()
         if sources:
             assert (await db.get(LLMInference, key, populate_existing=True)).request == original_request

@@ -147,10 +147,21 @@ def rust_voice_turn_protocol(llm: LLM, binary: Path) -> Literal["chat", "respons
 
 def rust_voice_uses_portable_responses(llm: LLM, binary: Path) -> bool:
     """Admit portable transcript history without provider-side IDs or SDK state."""
-    return (
-        llm.provider.catalog_code in {"fireworks", "groq"}
-        and rust_text_chat_turn_protocol(llm, binary) == "responses"
-    )
+    catalog = llm.provider.catalog_code
+    if (catalog not in {"fireworks", "groq", "huggingface", "mammouth"}
+            or rust_text_chat_turn_protocol(llm, binary) != "responses"):
+        return False
+    if catalog in {"fireworks", "groq"}:
+        return True
+
+    # A preset may choose another upstream, and a wire profile with provider
+    # reasoning context would require a separately qualified replay contract.
+    profile = portable_responses_profile(llm, "high")
+    if (llm.resource_type != "model" or profile is None
+            or profile.encrypted_reasoning or profile.reasoning_fields):
+        return False
+    # Keep each router's request contract: Hugging Face omits the store field.
+    return profile.store is None if catalog == "huggingface" else profile.store is False
 
 
 def rust_voice_uses_chat_gateway(llm: LLM, binary: Path) -> bool:
@@ -238,7 +249,8 @@ def voice_bound_profile_fallback_available(
     if not runtime_supports(binary, RuntimeFeature.VOICE_SECONDARY_PROTOCOL_FALLBACK) or not secondary.provider.is_active:
         return False
     if protocol == "responses":
-        return (rust_voice_uses_portable_responses(primary, binary) and secondary.provider.catalog_code == "openai-api"
+        return (primary.provider.catalog_code in {"fireworks", "groq"}
+                and rust_voice_uses_portable_responses(primary, binary) and secondary.provider.catalog_code == "openai-api"
                 and rust_openai_stateless(secondary) and rust_turn_protocol(secondary, binary) == "responses")
     return (
         rust_voice_uses_chat_gateway(primary, binary) and secondary.provider.catalog_code == "deepseek"
@@ -423,27 +435,54 @@ async def read_inference(inference_id: UUID) -> InferenceRead:
     return await read(inference_id)
 
 
+async def has_detached_mistral_task_call(origin: EmbeddedTaskInference) -> bool:
+    """Check the original physical provider, not the current provider configuration."""
+    from .inference_reader import has_detached_mistral_task_call as has_call
+    return await has_call(origin)
+
+
+class LegacyTaskTextHistory(TypedDict):
+    messages: tuple[dict[str, JsonValue], dict[str, JsonValue]]
+    rendered: tuple[str, str]
+
+
 async def read_legacy_task_completion(
     origin: EmbeddedTaskInference, *, document_png: bool = False, document_png_group: bool = False, task_read: bool = False,
-    document_task_read: bool = False, document_page_task_read: bool = False,
+    document_task_read: bool = False, document_page_task_read: bool = False, detached_text: bool = False,
+    task_text_history: LegacyTaskTextHistory | None = None,
+    sequential_task_reads: bool = False,
 ) -> LegacyTaskCompletion | None:
     """Recover a provable legacy Task reply without sending a provider request."""
     from .inference_reader import legacy_task_completion
     return await legacy_task_completion(
         origin, document_png=document_png, document_png_group=document_png_group, task_read=task_read,
-        document_task_read=document_task_read, document_page_task_read=document_page_task_read,
+        document_task_read=document_task_read, document_page_task_read=document_page_task_read, detached_text=detached_text,
+        task_text_history=task_text_history, sequential_task_reads=sequential_task_reads,
     )
+
+
+class LegacyChatTaskRead(TypedDict):
+    task_uri: str
+    provider_response_id: str
+    item_id: str | None
+    call_id: str
+    started_at: datetime
+    finished_at: datetime
+    result: dict[str, JsonValue]
 
 
 async def read_legacy_chat_reply(
     round_id: UUID, agent_id: int, requester: int, *, started: datetime, finished: datetime,
-    prompt: str, model: str, provider_response_id: str, item_id: str, text: str,
+    prompt: str, model: str, provider_response_id: str, item_id: str | None, text: str, prior_text: tuple[str, ...] = (),
+    task_read: LegacyChatTaskRead | None = None,
+    task_read_sequence: tuple[LegacyChatTaskRead, LegacyChatTaskRead] | None = None,
 ) -> AIResult | None:
     """Read an original completed exchange without opening a provider connection."""
     from .legacy_chat_reply import read_legacy_chat_reply as read
 
     return await read(round_id, agent_id, requester, started=started, finished=finished,
-        prompt=prompt, model=model, provider_response_id=provider_response_id, item_id=item_id, text=text)
+        prompt=prompt, model=model, provider_response_id=provider_response_id, item_id=item_id, text=text,
+        prior_text=prior_text, task_read=task_read, task_read_sequence=task_read_sequence)
 
 
 async def control_inference(inference_id: UUID, action: InferenceAction, *, command_id: UUID | None = None, expected_revision: int | None = None) -> InferenceCommand:
@@ -744,6 +783,7 @@ __all__ = [
     "ProviderAuthenticationError", "register_decision_provider",
     "register_inference_output", "inference_output_spec", "record_structured_inferences", "rust_planning_available",
     "start_inference", "prepare_inference", "read_inference", "read_legacy_task_completion", "read_legacy_chat_reply",
+    "has_detached_mistral_task_call", "LegacyTaskTextHistory",
     "control_inference", "stream_inference",
     "import_document_analysis",
     "start_inference_worker", "stop_inference_worker", "inference_worker_running",

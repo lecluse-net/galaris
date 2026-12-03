@@ -787,16 +787,22 @@ pub(super) async fn finish_standalone(
     Ok(true)
 }
 
+pub(super) struct LegacyTerminal<'a> {
+    pub saved_result: &'a Value,
+    pub recovered_result: Option<Value>,
+    pub receipt: Value,
+}
+
 /// Store a caller-proven terminal held under the exact expired Task/attempt
 /// locks. This is settlement only: the old lease is consumed, not renewed.
 pub(super) async fn finish_legacy_terminal(
     tx: &mut Tx<'_>, task_id: &str, attempt_id: &str, lease: &str, requester: i32,
-    result: Value, receipt: Value,
+    terminal: LegacyTerminal<'_>,
 ) -> Result<bool, Error> {
     let sql = format!("{LOAD}{OWNED} AND t.status='EXEC' AND t.lease_expires_at<=clock_timestamp()
                        AND t.cost=0.0 AND NOT t.paused AND NOT t.cancel_requested
                        AND t.execution_result=$3::jsonb FOR NO KEY UPDATE OF t");
-    let row = query(&sql).bind(task_id).bind(lease).bind(&result).fetch_optional(&mut **tx).await?;
+    let row = query(&sql).bind(task_id).bind(lease).bind(terminal.saved_result).fetch_optional(&mut **tx).await?;
     let Some(row) = row else { return Ok(false) };
     let task = TaskRow::read(&row)?;
     let attempt = attempt(tx, &task).await?;
@@ -805,6 +811,7 @@ pub(super) async fn finish_legacy_terminal(
             || attempt.try_get::<&str, _>("status").ok() != Some("CLAIMED")
             || attempt.try_get::<bool, _>("finished").ok() != Some(false)
     }) { return Ok(false) }
+    let result = terminal.recovered_result.as_ref().unwrap_or(terminal.saved_result);
     let Some(cost) = result["cost"].as_f64().filter(|cost| cost.is_finite() && *cost >= 0.0) else {
         return Ok(false);
     };
@@ -815,11 +822,12 @@ pub(super) async fn finish_legacy_terminal(
         phase: "SUCCESS".into(),
         failures: Some(0),
         error: Some(None),
+        result: terminal.recovered_result,
         attempt: Some(AttemptChange {
             status: "SUCCESS",
             retryable: Some(false),
             cost: Some(cost),
-            data: Some(json!({"standalone_legacy_terminal": receipt})),
+            data: Some(json!({"standalone_legacy_terminal": terminal.receipt})),
             ..Default::default()
         }),
         terminal: true,

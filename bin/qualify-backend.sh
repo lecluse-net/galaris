@@ -89,6 +89,13 @@ main() {
   # Hide the capture with the private parent directory, not by stripping
   # fixture read bits. The production probe runs under a different UID.
   (umask 022; tar --same-permissions --no-same-owner -xf "$archive" -C "$tree")
+  local host_version=
+  if [[ -e "$tree/.galaris-qualification-host-version" ]]; then
+    [[ -f "$tree/.galaris-qualification-host-version" && ! -L "$tree/.galaris-qualification-host-version" ]] ||
+      fail 'The frozen host version is not a regular file.'
+    host_version=$(<"$tree/.galaris-qualification-host-version")
+    numeric_host_version "$host_version" || fail 'The frozen host version is invalid.'
+  fi
   # Archive mtimes are deliberately zero for deterministic hashing. BuildKit's
   # local synchronizer must nevertheless see edits that keep the same size, in
   # particular in the named contexts still passed by directory.
@@ -103,6 +110,9 @@ main() {
   report="$store/runs/$snapshot/$mode-$(date -u +%Y%m%dT%H%M%SZ)-$$"
   mkdir -p -- "$report"
   printf 'Source SHA256: %s\nVariant: %s\nMode: %s\n' "$snapshot" "$variant" "$mode" | tee "$report/summary.txt"
+  if [[ -n "$host_version" ]]; then
+    printf 'Host build version: %s\n' "$host_version" | tee -a "$report/summary.txt"
+  fi
   if [[ "$without_sdk" == 1 ]]; then
     printf 'Pytest environment: disposable virtualenv without Pydantic AI\n' | tee -a "$report/summary.txt"
   fi
@@ -114,7 +124,7 @@ main() {
   else
     [[ $? == 1 ]] || fail "The cached image for $snapshot ($variant) has different provenance."
     [[ "$reuse" == 0 ]] || fail "No prepared $variant image for $snapshot. Reuse-only mode will not build it."
-    build_image "$tree" "$snapshot" "$variant" "$tag" "$cargo_cache"
+    build_image "$tree" "$snapshot" "$variant" "$tag" "$cargo_cache" "$host_version"
     image=$(image_for "$tag" "$snapshot" "$variant") ||
       fail "The built image did not attest the requested snapshot and variant."
   fi
@@ -127,7 +137,7 @@ main() {
 
   case "$mode" in
     prepare|prepare-native) ;;
-    prepare-native-http) check_native_http_image "$image" "$snapshot" ;;
+    prepare-native-http) check_native_http_image "$image" "$snapshot" "$host_version" ;;
     rust)
       docker run --rm --network none "$image" cargo test --workspace --locked --offline --release "$@" \
         2>&1 | tee "$report/test.log"
@@ -214,12 +224,27 @@ apply_python_overlay() {
     "$(backend_qualification_digest "$report/host-python.sha256")" "${#paths[@]}" | tee -a "$report/summary.txt"
 }
 
+numeric_host_version() {
+  local component='(0|[1-9][0-9]{0,8})'
+  local numeric_version="^$component\.$component\.$component$"
+  [[ "$1" =~ $numeric_version ]]
+}
+
+capture_archive() {
+  local root=$1 output=$2 metadata="$work/metadata" version
+  version=$(cd -- "$root" && bash bin/release-build-version.sh) || return
+  numeric_host_version "$version" || { printf 'Invalid qualification host version.\n' >&2; return 1; }
+  mkdir -p -- "$metadata" || return
+  printf '%s\n' "$version" > "$metadata/.galaris-qualification-host-version" || return
+  backend_qualification_archive "$root" "$output" "$metadata"
+}
+
 capture() {
   local root=$1 attempt frozen current
   for attempt in 1 2 3; do
-    if backend_qualification_archive "$root" "$work/source.tar" &&
+    if capture_archive "$root" "$work/source.tar" &&
         frozen=$(backend_qualification_digest "$work/source.tar") &&
-        current=$(backend_qualification_archive "$root" - | backend_qualification_digest) &&
+        current=$(capture_archive "$root" - | backend_qualification_digest) &&
         [[ "$frozen" == "$current" ]]; then
       return
     fi
@@ -260,7 +285,7 @@ cargo_cache_graph() (
 )
 
 build_image() {
-  local tree=$1 snapshot=$2 variant=$3 tag=$4 cargo_cache=$5
+  local tree=$1 snapshot=$2 variant=$3 tag=$4 cargo_cache=$5 host_version=$6
   local contexts=()
   if [[ "$variant" == native-http-stage ]]; then
     contexts=(
@@ -276,6 +301,9 @@ build_image() {
       --build-context "project_docs=$tree/project"
       --build-arg "GALARIS_BUILD_REVISION=$snapshot"
     )
+  fi
+  if [[ -n "$host_version" && "$variant" != native-runtime ]]; then
+    contexts+=(--build-arg "GALARIS_BUILD_VERSION=$host_version")
   fi
   if [[ "$cargo_cache" == 1 ]]; then
     grep -qxF 'ARG GALARIS_QUALIFICATION_CARGO_MODE=stock' "$tree/back/Dockerfile" 2>/dev/null &&
@@ -301,13 +329,14 @@ build_image() {
 }
 
 check_native_http_image() {
-  local image=$1 snapshot=$2 entrypoint
+  local image=$1 snapshot=$2 host_version=$3 entrypoint
   entrypoint=$(docker image inspect --format '{{json .Config.Entrypoint}}' "$image")
   [[ "$entrypoint" == '["/usr/local/bin/galaris-runtime","serve-native-http"]' ]] ||
     fail 'The standalone image does not start the Rust HTTP server directly.'
   docker run --rm --network none --entrypoint /bin/sh "$image" -ec '
     test "$(id -u)" = 1000
     test "$(cat /opt/galaris-revision)" = "$1"
+    test -z "$2" || test "$(cat /opt/galaris-version)" = "$2"
     test -x /usr/local/bin/galaris-runtime
     test -x /bin/atlas
     test -d /opt/galaris-documentation/docs
@@ -324,7 +353,7 @@ check_native_http_image() {
       exit 1
     fi
     sha256sum /usr/local/bin/galaris-runtime
-  ' check-native-http "$snapshot" 2>&1 | tee "$report/runtime.log"
+  ' check-native-http "$snapshot" "$host_version" 2>&1 | tee "$report/runtime.log"
 }
 
 run_pytest() {

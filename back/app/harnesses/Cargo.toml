@@ -12,6 +12,12 @@ fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"
 galaris-database = { path = "../../core/database" }
 galaris-dbadmin = { path = "../../core/dbadmin" }
 galaris-params = { path = "../../core/params" }
+galaris-user = { path = "../../core/user" }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
+uuid = "1"
+
+[dev-dependencies]
+tokio.workspace = true

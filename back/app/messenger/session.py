@@ -266,6 +266,8 @@ async def build_conversation_session(
     """Merge task fallback history with authoritative journal rows and bound it."""
 
     safe_limit = min(max(runtime_settings.MESSENGER_SESSION_MAX_MESSAGES * 3, 50), 500)
+    voice = platform.startswith("voice:")
+    canonical_order = voice or platform == "internal"
     canonical_room_id = None
     external_room_id = room_id
     try:
@@ -333,21 +335,22 @@ async def build_conversation_session(
         # Freeze the session at the triggering inbound message. A Task may start
         # later, after acknowledgements, progress notices, or a newer user turn
         # were journaled; none of those future rows belong to this request.
+        earlier_tie = (
+            Message.journal_position < current.journal_position if canonical_order else Message.id < current.id
+        )
         history_filters.append(
             or_(
                 Message.created_at < current.created_at,
                 and_(
                     Message.created_at == current.created_at,
-                    Message.id < current.id,
+                    earlier_tie,
                 ),
             )
         )
-    result = await get_db().execute(
-        select(Message)
-        .where(*history_filters)
-        .order_by(Message.created_at.desc())
-        .limit(safe_limit)
-    )
+    statement = select(Message).where(*history_filters).order_by(Message.created_at.desc())
+    if canonical_order:
+        statement = statement.order_by(Message.journal_position.desc())
+    result = await get_db().execute(statement.limit(safe_limit))
     rows = list(reversed(result.scalars().all()))
     attachment_ids: dict[UUID, list[UUID]] = {}
     if rows:
@@ -401,13 +404,18 @@ async def build_conversation_session(
         cursor = str(row.id)
         if row.remote_message_id in excluded_ids or str(row.id) in excluded_ids:
             continue
-        merged[f"remote:{row.remote_message_id}:{row.direction}"] = _record_message(
+        key = f"remote:{row.remote_message_id}:{row.direction}"
+        if canonical_order:
+            merged.pop(key, None)  # Keep a replacement at its own journal position.
+        merged[key] = _record_message(
             row,
             agent_id=agent_id,
             service_code=service_codes.get(int(row.service_id or 0), ""),
             file_ids=attachment_ids.get(row.id, ()),
         )
-    ordered = sorted(
+    # Canonical local Chat and Voice rows retain full precision and a stable tie breaker.
+    # Their public `time` stays in seconds and cannot be used to reorder them.
+    ordered = list(merged.values()) if canonical_order and rows else sorted(
         merged.values(),
         key=lambda message: (
             int(message.get("time") or 0),

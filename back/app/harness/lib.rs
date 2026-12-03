@@ -13,4 +13,6 @@ pub mod task_loop;
 mod text;
 
 pub use skill_catalog::run_guide as run_skill_guide;
+pub use skill_catalog::bootstrap_chat_catalogue;
+pub use skill_catalog::bootstrap_chat_skill;
 pub use text::confirm;

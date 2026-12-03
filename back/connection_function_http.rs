@@ -20,6 +20,8 @@ use galaris_connection::{
 use galaris_database::{PgConnection, PgPool};
 use galaris_http::{ApplicationReads, AuthorizedRead, query_fields, reject_method, secure_routes};
 use galaris_services::file_share_function_catalogue::definitions;
+use galaris_services::management_read;
+use galaris_services::permission_catalog::integrated_connection_tools;
 use galaris_user::access::{AccessMethod, lock_bound_credential};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -43,6 +45,7 @@ struct Context {
 pub fn router(api: ApplicationReads, writer: PgPool) -> Router {
     secure_routes(Router::new()
         .route("/api/connections/permission-options", get(permission_choices).head(reject_method).fallback(reject_method))
+        .route("/api/connections/service-options", get(service_options).head(reject_method).fallback(reject_method))
         .route("/api/connections/{connection_id}", get(details).fallback(reject_method))
         .route("/api/connections/{connection_id}/functions", get(functions).fallback(reject_method))
         .route("/api/connections/{connection_id}/capabilities", put(set_capability).fallback(reject_method))
@@ -72,7 +75,7 @@ fn id(raw: &str) -> Option<i64> {
 async fn details(
     State(context): State<Context>, headers: HeaderMap, Path(raw): Path<String>,
 ) -> Response {
-    if matches!(raw.as_str(), "function-permissions" | "service-options" | "find-by-param" | "overview") {
+    if matches!(raw.as_str(), "function-permissions" | "find-by-param" | "overview") {
         return problem(StatusCode::NOT_FOUND, "Not Found");
     }
     let target = id(&raw);
@@ -90,6 +93,20 @@ async fn details(
         Ok(Json(json!({"id":account.id, "service_id":account.service, "agent_id":account.agent,
             "active":account.active,"managed":scope})).into_response())
     })).await
+}
+
+async fn service_options(State(context): State<Context>, headers: HeaderMap) -> Response {
+    context
+        .api
+        .authorized_response(&headers, DETAILS, |db, caller| {
+            Box::pin(async move {
+                let include_globals = caller.codes.iter().any(|code| {
+                    management_read::READ_PRIVILEGES.contains(&code.as_str())
+                });
+                Ok(Json(management_read::connection_options(db, include_globals).await?).into_response())
+            })
+        })
+        .await
 }
 
 async fn permission_choices(
@@ -154,19 +171,24 @@ async fn functions(
             let message = caller.message(db, "connection_api.errors.inactive").await?;
             return Ok(Json(json!({"success":false,"message":message,"functions":[]})).into_response());
         }
-        if !account.integrated_file_share {
-            return Ok(unsupported());
-        }
-        let tools = definitions();
-        let names = tools.iter().map(|tool| tool.name.clone()).collect::<Vec<_>>();
+        let tools: Vec<_> = if account.integrated_file_share {
+            definitions().iter().map(|tool| (tool.name.as_str(), tool.description.as_str(),
+                                            tool.default_state, tool.conversation_enabled())).collect()
+        } else {
+            let Some(tools) = integrated_connection_tools(db, account.service).await? else {
+                return Ok(unsupported());
+            };
+            tools.into_iter().map(|tool| (tool.name, tool.description, tool.default_state, tool.conversation_enabled)).collect()
+        };
+        let names = tools.iter().map(|tool| tool.0.to_owned()).collect::<Vec<_>>();
         let policies = configuration::read_policies(db, account, &names, "tool").await?;
-        let functions = tools.iter().zip(policies).map(|(tool, mut policy)| {
-            policy.software = Some(tool.default_state);
-            let mut value = projection(&tool.name, "tool", policy);
-            value["key"] = json!(json!(["tool", tool.name, "native"]).to_string());
+        let functions = tools.into_iter().zip(policies).map(|((name, description, default, conversation), mut policy)| {
+            policy.software = Some(default);
+            let mut value = projection(name, "tool", policy);
+            value["key"] = json!(json!(["tool", name, "native"]).to_string());
             value["source"] = json!("native");
-            value["description"] = json!(tool.description);
-            value["conversation_enabled"] = json!(tool.conversation_enabled());
+            value["description"] = json!(description);
+            value["conversation_enabled"] = json!(conversation);
             value
         }).collect::<Vec<_>>();
         Ok(Json(json!({"success":true,"message":format!("{} function(s) available", functions.len()),
@@ -297,13 +319,22 @@ async fn set_capability(
         let Some(account) = configuration::lock_account(&mut tx, account).await? else {
             return localized(&mut tx, &caller, StatusCode::NOT_FOUND, NOT_FOUND).await;
         };
-        if !account.integrated_file_share {
-            return Ok(unsupported());
-        }
         let kind = change.capability_kind.label();
-        let software = if kind == "tool" {
-            definitions().iter().find(|tool| tool.name == change.function_name).map(|tool| tool.default_state)
-        } else { None };
+        let software = if account.integrated_file_share {
+            (kind == "tool").then(|| definitions().iter().find(|tool| tool.name == change.function_name)
+                .map(|tool| tool.default_state)).flatten()
+        } else {
+            // Only a named local tool can be disabled. Never create an enable,
+            // Ask, inheritance, resource or global rule via this new scope.
+            if change.global_policy || kind != "tool" || !matches!(change.state, Override::Disabled) {
+                return Ok(unsupported());
+            }
+            let Some(tool) = integrated_connection_tools(&mut tx, account.service).await?
+                .and_then(|tools| tools.into_iter().find(|tool| tool.name == change.function_name)) else {
+                return Ok(unsupported());
+            };
+            Some(tool.default_state)
+        };
         let (policy, count) = configuration::save(&mut tx, account, configuration::Update {
             name: &change.function_name, kind, state: change.state.committed(), software,
             global: change.global_policy, inherit_connection: change.inherit_connection,

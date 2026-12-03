@@ -193,10 +193,13 @@ async def record(
     status: str,
     metadata: dict[str, Any] | None = None,
     counts_as_unread: bool = True,
+    local_occurred_at: datetime | None = None,
 ) -> bool:
     """Insert a journal entry atomically and return ``False`` for a duplicate."""
     if not message.id:
         return True
+    if local_occurred_at is not None and local_occurred_at.utcoffset() is None:
+        raise ValueError("A local Messenger timestamp must carry a time zone.")
     room_id = message.room.id if message.room is not None else None
     messenger_room_id = (
         await resolve_messenger_room(
@@ -209,6 +212,9 @@ async def record(
                 if message.room is not None
                 else ConversationType.TEXT
             ),
+            # An outbound receipt may contain only a room locator. It cannot replace
+            # the topology observed on ingress or from the provider's room directory.
+            update_topology=direction == "inbound",
         )
         if room_id
         else None
@@ -283,7 +289,14 @@ async def record(
         "recipient_is_ai": recipient.is_ai if recipient is not None else False,
     }
     canonical_metadata.update(metadata or {})
-    created_at = _remote_datetime(message.time) or datetime.now(timezone.utc)
+    local_reply = platform == "internal" and direction == "outbound"
+    # Local Chat inputs use PostgreSQL's clock. A local adapter's seconds-only
+    # receipt can round the reply back to before its input, so it is not the
+    # event clock for a new journal entry. Explicit local event times still win.
+    if local_reply and local_occurred_at is None:
+        created_at = func.clock_timestamp()
+    else:
+        created_at = local_occurred_at or _remote_datetime(message.time) or datetime.now(timezone.utc)
     statement = (
         pg_insert(Message)
         .values(
@@ -379,7 +392,8 @@ async def record(
             text=message.text,
             attachments=_attachment_rows(message),
             reply_to=_bounded(message.reply_to, 512) or None,
-            created_at=created_at,
+            # A local timestamp describes the original event, not redelivery.
+            created_at=Message.created_at if local_reply or local_occurred_at is not None else created_at,
             metadata_=merged_metadata,
             deleted_at=None,
             deleted_by=None,
@@ -419,6 +433,7 @@ async def persist_inbound(
     connection_id: int,
     platform: str,
     metadata: dict[str, Any] | None = None,
+    local_occurred_at: datetime | None = None,
 ) -> bool:
     """Persist an inbound message in an independent committed transaction."""
     async with get_db_session():
@@ -429,6 +444,7 @@ async def persist_inbound(
             direction="inbound",
             status="received",
             metadata=metadata,
+            local_occurred_at=local_occurred_at,
         )
 
 
@@ -440,6 +456,7 @@ async def persist_outbound(
     status: str = "accepted",
     metadata: dict[str, Any] | None = None,
     commit_guard: Callable[[], Awaitable[bool]] | None = None,
+    local_occurred_at: datetime | None = None,
 ) -> bool:
     """Persist an outbound platform response in an independent transaction."""
     async with get_db_session():
@@ -450,6 +467,7 @@ async def persist_outbound(
             direction="outbound",
             status=status,
             metadata=metadata,
+            local_occurred_at=local_occurred_at,
         )
         if commit_guard is not None and not await commit_guard():
             # Roll back the tentative message and journal changes together.

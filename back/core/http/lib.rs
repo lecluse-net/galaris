@@ -21,6 +21,7 @@ mod signup;
 mod standalone;
 mod user_avatar;
 mod user_admin_account;
+mod user_admin_creation;
 mod user_account_removal;
 mod user_directory;
 mod user_help;
@@ -38,6 +39,7 @@ pub use authorize_assignment_write::router as assignment_write_router;
 pub use authorize_role_write::{RoleAccessObserver, router as role_write_router};
 pub use user_profile_write::router as user_profile_write_router;
 pub use user_admin_account::router as user_admin_account_router;
+pub use user_admin_creation::router as user_admin_creation_router;
 pub use galaris_socket::{ChatCallEvents, ChatCallNotice, ChatCallStatus, ChatEventProjections, DocumentEventProjection, GoalEventProjection, TaskEventProjections};
 pub use standalone::{
     ApplicationRoutes, ApplicationWorker, healthcheck, serve_standalone, serve_standalone_with, serve_standalone_with_pools,

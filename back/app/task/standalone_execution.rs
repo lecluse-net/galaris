@@ -129,7 +129,7 @@ pub(super) async fn interactive_candidate(tx: &mut Tx<'_>, task: &str) -> Result
     let identity: Option<Value> = row.try_get("identity")?;
     let ready = match (row.try_get::<&str, _>("phase")?, lease) {
         ("CREATE", None) if identity.is_none() && row.try_get::<i32, _>("attempt_count")? == 0 => {
-            provider::model(tx, row.try_get("profile_id")?, false).await?.is_some()
+            provider::direct_task_model(tx, row.try_get("profile_id")?, false).await?.is_some()
         }
         ("EXEC", Some(lease)) if row.try_get::<Option<&str>, _>("lease_owner")? == Some(WORKER) => {
             let Some(trace) = identity.filter(|trace| {
@@ -287,7 +287,7 @@ pub(super) async fn retry_ready(tx: &mut Tx<'_>, task: &str) -> Result<Option<i3
         || row.try_get::<Option<&str>, _>("lease")?.is_some()
         || row.try_get::<Option<&str>, _>("objective")?.and_then(prompt).is_none()
         || !standalone_retry::check(tx, task, marker.as_ref(), row.try_get("binding")?).await?
-        || provider::model(tx, row.try_get("profile_id")?, false).await?.is_none()
+        || provider::direct_task_model(tx, row.try_get("profile_id")?, false).await?.is_none()
     {
         return Ok(None);
     }
@@ -341,7 +341,7 @@ pub async fn claim<P: RequesterPolicy>(tx: &mut Tx<'_>, task: &str) -> Result<Ad
                          budget::Decision::Admit {..}) {
                 return Ok(Admission::Busy);
             }
-            let Some(model) = provider::model(tx, row.try_get("profile_id")?, false).await? else {
+            let Some(model) = provider::direct_task_model(tx, row.try_get("profile_id")?, false).await? else {
                 return Ok(Admission::ProviderUnavailable);
             };
             let cycle: String = query_scalar("SELECT gen_random_uuid()::text").fetch_one(&mut **tx).await?;
@@ -464,7 +464,7 @@ pub async fn next<C: ConversationAuthorizer, P: RequesterPolicy>(
     } else {
         let profile: Option<i32> = query_scalar("SELECT profile_id FROM public.agents WHERE id=$1")
             .bind(claim.agent).fetch_optional(&mut **tx).await?.flatten();
-        (profile, provider::model(tx, profile, true).await?)
+        (profile, provider::direct_task_model(tx, profile, true).await?)
     };
     let Some(row) = authority(tx, claim).await? else { return Ok(Next::Lost) };
     // At this boundary there is no locally-owned transport, either before

@@ -11,6 +11,7 @@ export interface MessengerInteraction {
   title: string
   body: string
   body_html?: string | null
+  process_diagram?: Record<string, unknown> | null
   options: { id: string; label: string }[]
   free_text: boolean
   status: 'PENDING' | 'PROCESSING' | 'RESOLVED' | 'EXPIRED'

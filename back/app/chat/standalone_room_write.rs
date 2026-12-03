@@ -1,7 +1,7 @@
 //! Admit the standalone plain Chat POST in one canonical transaction.
 
 use galaris_agent::dialogue::human_scope_for_read;
-use galaris_conversation::standalone_admission as queue;
+use galaris_conversation::{chat_task_proposal, standalone_admission as queue};
 use galaris_conversation::standalone_deep as deep;
 use galaris_conversation::standalone_round::{NormalAdmission, admit_normal_with_attachments, attachment};
 use galaris_database::{Error, Postgres, Settings, Transaction, query_scalar};
@@ -312,10 +312,23 @@ async fn submit_inner(
     // are part of the journal transaction. Rejection must not return a FROZEN
     // receipt or consume the browser's draft.
     if let Some(round) = &round {
-        match admit_normal_with_attachments(db, round, &message, role, resolver).await? {
-            NormalAdmission::Admitted => {}
-            NormalAdmission::Unsupported => return Ok(Err(Rejection::Unsupported)),
-            NormalAdmission::Busy => return Ok(Err(Rejection::Busy)),
+        if chat_task_proposal::is_task_intent(text) {
+            let Some(role) = role.filter(|_| !family.is_empty() && reply.is_none() && input.resource_uris.is_empty()) else {
+                return Ok(Err(Rejection::Unsupported));
+            };
+            match chat_task_proposal::admit(db, settings, &target, round, &message, role).await? {
+                chat_task_proposal::Admission::Admitted => {}
+                chat_task_proposal::Admission::Busy => return Ok(Err(Rejection::Busy)),
+                chat_task_proposal::Admission::NotLiteral | chat_task_proposal::Admission::Unsupported => {
+                    return Ok(Err(Rejection::Unsupported));
+                }
+            }
+        } else {
+            match admit_normal_with_attachments(db, round, &message, role, resolver).await? {
+                NormalAdmission::Admitted => {}
+                NormalAdmission::Unsupported => return Ok(Err(Rejection::Unsupported)),
+                NormalAdmission::Busy => return Ok(Err(Rejection::Busy)),
+            }
         }
     }
     match submitted_draft {

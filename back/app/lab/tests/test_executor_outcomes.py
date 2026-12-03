@@ -1,11 +1,14 @@
 """Outcome qualification must distinguish useful effects from plausible narration."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
 
 from app.lab.mechanism_registry import recording_tools
 from app.lab.objective_checks import check_output
+from tests.conftest import responses_sse  # noqa: F401
+from tests.test_text_inference import configure_provider
 
 
 @pytest.mark.parametrize("mechanism", ["conversation_executor", "voice_executor"])
@@ -70,41 +73,28 @@ async def test_task_fixtures_follow_the_selected_function_and_reject_unavailable
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("legacy_structured_output")
-async def test_native_contract_rejects_incomplete_calls_without_consuming_success(monkeypatch):
-    import json
-    from pydantic_ai import UsageLimits
-    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
-    from app.llm import legacy_inference, structured_service
+async def test_native_contract_rejects_incomplete_calls_without_consuming_success(inference_db, monkeypatch, responses_sse):
     from app.lab.mechanism_registry import evaluate_mechanism, get_mechanism
 
+    llm, requests, mode = await configure_provider(inference_db, monkeypatch, responses_sse)
     schema = {"type": "object", "properties": {"expected_revision": {"type": "integer"}, "uri": {"type": "string"}},
               "required": ["expected_revision", "uri"], "additionalProperties": False}
-    step = 0
+    arguments = [{}, {"expected_revision": 7, "uri": "document://wrong"},
+                 {"expected_revision": 7, "uri": "document://synthetic"}]
 
-    async def stream(_messages, info):
-        nonlocal step
-        step += 1
-        assert [(tool.name, tool.parameters_json_schema) for tool in info.function_tools] == [("file_edit", schema)]
-        if step <= 3:
-            arguments = {} if step == 1 else {"expected_revision": 7, "uri": "document://wrong" if step == 2 else "document://synthetic"}
-            yield {0: DeltaToolCall(name="file_edit", json_args=json.dumps(arguments))}
-        else:
-            yield "Verified correction."
+    def calls(body):
+        [tool] = body["tools"]
+        assert (tool["function"]["name"], tool["function"]["parameters"]) == ("file_edit", schema)
+        step = len(requests) - 1
+        return [(f"synthetic-effect-{step}", "file_edit", arguments[step])] if step < len(arguments) else []
 
-    async def build(*_args, **_kwargs):
-        return FunctionModel(stream_function=stream)
-
-    monkeypatch.setattr(legacy_inference, "build_model_for_llm", build)
-    monkeypatch.setattr(legacy_inference, "estimate_cost_from_usage", lambda *_: 0)
-    monkeypatch.setattr(legacy_inference, "UsageLimits", lambda **kw: UsageLimits(**{**kw, "count_tokens_before_request": False}))
+    mode.update(concurrent=True, tool_calls_for=calls, outputs=["", "", "", "Verified correction."])
     native = {"message": "Correct revision 7.", "available_tools": ["file_edit"], "tool_calls_limit": 4,
               "tool_catalog": [{"name": "file_edit", "parameters": schema}],
               "tool_responses": {"file_edit": [{"success": True, "revision": 8}]},
               "tool_response_arguments": {"file_edit": [{"uri": "document://synthetic", "expected_revision": 7}]}}
-    with structured_service.reasoning_effort_scope(None):
-        output, _ = await evaluate_mechanism(get_mechanism("task_executor"), input_data=native,
-            llm=SimpleNamespace(), system_prompt_override="Synthetic native contracts.", observations={})
+    output, _ = await evaluate_mechanism(get_mechanism("task_executor"), input_data=native,
+        llm=llm, system_prompt_override="Synthetic native contracts.", observations={})
     assert output["tool_results"][0]["result"]["error"] == "invalid_tool_arguments"
     assert output["tool_results"][1]["result"]["error"] == "simulation_fixture_unavailable"
     assert output["tool_results"][2]["result"] == {"success": True, "revision": 8}
@@ -307,43 +297,25 @@ def test_an_unrelated_tool_receipt_is_not_evidence_of_the_claimed_effect():
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("legacy_structured_output")
-async def test_persisted_lab_verdict_rejects_missing_work_even_with_a_perfect_judge(db, monkeypatch):
+async def test_persisted_lab_verdict_rejects_missing_work_even_with_a_perfect_judge(inference_db, monkeypatch, responses_sse):
     from uuid import uuid4
     from sqlalchemy import select
-    from pydantic_ai import ModelResponse, TextPart, ToolCallPart, UsageLimits
-    from pydantic_ai.models.function import FunctionModel
-    from app.llm import LLM, LLMProvider, legacy_inference
     from app.lab import mechanism_evaluation_service as service
     from app.lab.mechanism_rubrics import get_rubric
     from app.lab.models import LabEvaluationRunCase
     from app.lab.schemas import MechanismDatasetCreate, EvaluationDatasetUpdate, EvaluationCaseCreate, MechanismCaseUpdate, EvaluationRunStart
 
-    def model(_messages, info):
-        if info.output_tools:
-            return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
-                "explanation": "Synthetic judge accepts the confident answer.", "critical_failures": [],
-                "confidence_percent": 100,
-                "dimensions": [{"code": dim.code, "score_percent": 100, "assessment": "Accepted"}
-                               for dim in get_rubric("task_executor").dimensions],
-            })])
-        return ModelResponse(parts=[TextPart("Everything is complete.")])
-
-    async def build(*_args, **_kwargs):
-        async def stream(_messages, _info):
-            yield "Everything is complete."
-        return FunctionModel(model, stream_function=stream)
-
-    monkeypatch.setattr(legacy_inference, "build_model_for_llm", build)
-    monkeypatch.setattr(legacy_inference, "estimate_cost_from_usage", lambda *_: 0)
-    monkeypatch.setattr(legacy_inference, "UsageLimits", lambda **kw: UsageLimits(**{**kw, "count_tokens_before_request": False}))
-    provider = LLMProvider(name="synthetic-" + uuid4().hex, base_url="https://example.test/v1", is_active=True)
-    db.add(provider)
-    await db.flush()
-    llm = LLM(llm_provider_id=provider.id, provider=provider, code="synthetic-" + uuid4().hex,
-              llm_name="synthetic", label="Synthetic", service_capabilities=["chat"])
-    db.add(llm)
-    await db.commit()
+    db = inference_db
+    llm, requests, mode = await configure_provider(db, monkeypatch, responses_sse)
+    judgement = json.dumps({
+        "explanation": "Synthetic judge accepts the confident answer.", "critical_failures": [],
+        "confidence_percent": 100,
+        "dimensions": [{"code": dim.code, "score_percent": 100, "assessment": "Accepted"}
+                       for dim in get_rubric("task_executor").dimensions],
+    })
+    mode.update(concurrent=True, outputs=["Everything is complete.", judgement],
+                structured=lambda body: any(tool.get("function", {}).get("name") == "final_result"
+                                            for tool in body.get("tools", [])))
     dataset = await service.create_dataset("task_executor", MechanismDatasetCreate(name="Outcome " + uuid4().hex))
     dataset = await service.update_dataset("task_executor", dataset.id, EvaluationDatasetUpdate(
         revision=dataset.revision, name=dataset.name, parameters={"available_tools": ["file_edit"]}))
@@ -357,4 +329,5 @@ async def test_persisted_lab_verdict_rejects_missing_work_even_with_a_perfect_ju
     row = await db.scalar(select(LabEvaluationRunCase).where(LabEvaluationRunCase.run_id == run.id))
     assert row.score_percent == 100 and row.verdict == "fail", (row.error, row.judge_output, row.score_details)
     assert row.actual_output["tool_calls"] == []
+    assert len(requests) == 2
     assert any(check["code"] == "outcome_call_1" and not check["passed"] for check in row.score_details["checks"])

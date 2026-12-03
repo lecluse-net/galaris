@@ -406,19 +406,28 @@ async def _exercise_chat_attachments(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("revoke", [False, True])
+@pytest.mark.parametrize("driver", [RUST_HARNESS_CODE, "internal"])
 async def test_reply_now_replaces_chat_draft_with_current_attachment_grants(
-    inference_db, monkeypatch, unused_tcp_port, responses_sse, revoke,
+    inference_db, monkeypatch, unused_tcp_port, responses_sse, attachment_context, revoke, driver,
 ):
     db = inference_db
-    agent, requester, owner = await _scope(db)
-    title = Title(label=f"Synthetic document role {uuid4().hex}", gender="X")
-    db.add(title)
-    await db.flush()
-    author = Agent(code=f"author-{uuid4().hex}", first_name="Synthetic", last_name="Author",
-                   user_id=owner.id, title_id=title.id)
-    db.add(author)
-    await db.flush()
-    agent_id, user_id, author_id = agent.id, requester.id, author.id
+    if driver == "internal":
+        agent = await db.get(Agent, attachment_context["agent_id"])
+        author = await db.get(Agent, attachment_context["other_agent_id"])
+        assert agent is not None and author is not None
+        user_id, room_id = attachment_context["user_id"], attachment_context["room_id"]
+        monkeypatch.setattr(settings, "APP_ENV", "prod")
+    else:
+        agent, requester, owner = await _scope(db)
+        title = Title(label=f"Synthetic document role {uuid4().hex}", gender="X")
+        db.add(title)
+        await db.flush()
+        author = Agent(code=f"author-{uuid4().hex}", first_name="Synthetic", last_name="Author",
+                       user_id=owner.id, title_id=title.id)
+        db.add(author)
+        await db.flush()
+        user_id = requester.id
+    agent_id, author_id = agent.id, author.id
     for principal in (agent_id, author_id):
         await sync_integrated_service_connections(principal)
     provider = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == "openai-api"))
@@ -436,7 +445,7 @@ async def test_reply_now_replaces_chat_draft_with_current_attachment_grants(
     db.add(profile)
     await db.flush()
     agent.profile_id = profile.id
-    agent.agent_driver = RUST_HARNESS_CODE
+    agent.agent_driver = driver
     data_marker = f"Synthetic reply image-{uuid4().hex}"
     png = _private_png(data_marker)
     encoded = b64encode(png).decode("ascii")
@@ -451,9 +460,10 @@ async def test_reply_now_replaces_chat_draft_with_current_attachment_grants(
         document_id, owner_agent_id=author_id, target_agent_id=agent_id, access="read", task_id=None,
     )
     await db.commit()
-    room = await create_internal_room(actor_user_id=user_id, agent_id=agent_id)
-    assert room is not None
-    room_id = room.id
+    if driver != "internal":
+        room = await create_internal_room(actor_user_id=user_id, agent_id=agent_id)
+        assert room is not None
+        room_id = room.id
 
     signal = Signal("synthetic-reply-attachment")
     signal.connect(handle_incoming)
@@ -568,7 +578,8 @@ async def test_reply_now_replaces_chat_draft_with_current_attachment_grants(
                 stopped = await observer.get(ConversationRound, round_id)
                 assert stopped.status == "FROZEN" and stopped.response_only and stopped.lease_token is None, stopped.last_error
                 payload = await asyncio.to_thread(read_checkpoint_payload, stopped.encrypted_checkpoint)
-                assert "rust_tool_turn" in payload["data"]
+                assert payload["data"]["rust_tool_turn"]["production_local"] is (driver == "internal")
+                assert payload["driver_code"] == stopped.driver_code == "internal"
 
             if revoke:
                 async with get_db_session():
@@ -606,6 +617,7 @@ async def test_reply_now_replaces_chat_draft_with_current_attachment_grants(
             async with get_db_session() as observer:
                 final = await observer.get(ConversationRound, round_id)
                 assert final.status == "SUCCEEDED" and final.execution_result["result"] == answer, final.last_error
+                assert final.driver_code == "internal" and (await observer.get(Agent, agent_id)).agent_driver == driver
                 assert final.execution_result["metadata"]["inference_backend"] == "rust_conversation_reply"
                 outbound = list(await observer.scalars(select(Message).where(
                     Message.messenger_room_id == room_id, Message.direction == "outbound",

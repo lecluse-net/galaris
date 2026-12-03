@@ -1,23 +1,26 @@
-//! Browser-only review of the standalone private Data inventory's one-use question.
+//! Browser-only review of the standalone one-use File Create and Chat Task approvals.
+
+use std::sync::Arc;
 
 use axum::{
+    Router,
     body::to_bytes,
     extract::{Path, Request, State},
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Json, Response},
     routing::{get, post},
-    Router,
 };
 use galaris_authorize::role_privileges::lock_effective_privilege;
-use galaris_database::PgPool;
-use galaris_http::{query_fields, reject_method, secure_routes, ApplicationReads, AuthorizedRead};
+use galaris_conversation::chat_task_review::{self as task_review, Change};
+use galaris_database::{PgConnection, PgPool};
+use galaris_http::{ApplicationReads, AuthorizedRead, query_fields, reject_method, secure_routes};
 use galaris_services::private_file_create_authorization::{
     self as service, Answer, Cancellation, ReviewFilter, ReviewScope,
 };
 use galaris_task::recent_read::uuid;
-use galaris_user::access::{lock_bound_credential, AccessMethod};
+use galaris_user::access::{AccessMethod, lock_bound_credential};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const READ: &[&str] = &[
     "PERMISSION_ACCESS",
@@ -31,6 +34,7 @@ const REVOKE: &[&str] = &["PERMISSION_REVOKE"];
 struct Context {
     api: ApplicationReads,
     writer: PgPool,
+    task_keys: Option<Arc<task_review::Keys>>,
 }
 
 pub fn router(api: ApplicationReads, writer: PgPool) -> Router {
@@ -52,7 +56,11 @@ pub fn router(api: ApplicationReads, writer: PgPool) -> Router {
                 "/api/services/action-authorizations/{id}/cancel",
                 post(cancel).fallback(reject_method),
             )
-            .with_state(Context { api, writer }),
+            .with_state(Context {
+                api,
+                writer,
+                task_keys: task_review::Keys::from_environment().map(Arc::new),
+            }),
     )
 }
 
@@ -128,7 +136,13 @@ async fn list(State(context): State<Context>, headers: HeaderMap, uri: Uri) -> R
         limit,
         offset,
     };
-    match service::list(&mut connection, &scope(&caller), &filter).await {
+    let Ok(task_title) = caller
+        .message(&mut connection, "approval_preview.actions.task_run")
+        .await
+    else {
+        return internal();
+    };
+    match task_review::list(&mut connection, &scope(&caller), &filter, &task_title).await {
         Ok(mut page) => {
             if let Some(items) = page["items"]
                 .as_array_mut()
@@ -141,7 +155,11 @@ async fn list(State(context): State<Context>, headers: HeaderMap, uri: Uri) -> R
                     return internal();
                 };
                 for item in items {
-                    item["title"] = json!(title);
+                    item["title"] = json!(if item["capability_name"] == "task_run" {
+                        &task_title
+                    } else {
+                        &title
+                    });
                 }
             }
             Json(page).into_response()
@@ -175,7 +193,13 @@ async fn detail(
             "Invalid authorization UUID",
         );
     };
-    match service::detail(&mut connection, &scope(&caller), &id).await {
+    let current = scope(&caller);
+    match task_review::visible(&mut connection, &current, &id).await {
+        Ok(true) => return task_detail(&context, &headers, &caller, &mut connection, &id).await,
+        Ok(false) => (),
+        Err(_) => return internal(),
+    }
+    match service::detail(&mut connection, &current, &id).await {
         Ok(Some(mut item)) => {
             let Ok(title) = caller
                 .message(&mut connection, "approval_preview.actions.file_create")
@@ -198,6 +222,79 @@ async fn detail(
         Ok(None) => problem(StatusCode::NOT_FOUND, "Authorization not found"),
         Err(_) => internal(),
     }
+}
+
+async fn task_detail(
+    context: &Context,
+    headers: &HeaderMap,
+    previous: &AuthorizedRead,
+    reader: &mut PgConnection,
+    id: &str,
+) -> Response {
+    let Ok(mut tx) = context.writer.begin().await else {
+        return internal();
+    };
+    let user = previous.identity.user_id;
+    match lock_bound_credential(&mut tx, user, previous.identity.bound_credential()).await {
+        Ok(true) => (),
+        Ok(false) => return problem(StatusCode::FORBIDDEN, "Browser session required"),
+        Err(_) => return internal(),
+    }
+    let caller = match context
+        .api
+        .authorize_context_on(&mut tx, headers, READ)
+        .await
+    {
+        Ok(caller) if caller.identity == previous.identity => caller,
+        Ok(_) => return problem(StatusCode::FORBIDDEN, "Browser session required"),
+        Err(denial) => return denial,
+    };
+    let mut scoped = scope(&caller);
+    if let Some(role) = caller.identity.role_id {
+        if scoped.may_decide {
+            match lock_effective_privilege(&mut tx, user, Some(role), DECIDE[0]).await {
+                Ok(live) => scoped.may_decide = live,
+                Err(_) => return internal(),
+            }
+        }
+        if scoped.global {
+            match lock_effective_privilege(&mut tx, user, Some(role), "AGENT_MANAGE_ALL").await {
+                Ok(live) => scoped.global = live,
+                Err(_) => return internal(),
+            }
+        }
+    } else {
+        scoped.may_decide = false;
+        scoped.global = false;
+    }
+    let detail = task_review::detail(&mut tx, context.task_keys.as_deref(), &scoped, id).await;
+    if tx.rollback().await.is_err() {
+        return internal();
+    }
+    let mut detail = match detail {
+        Ok(Some(detail)) => detail,
+        Ok(None) => return problem(StatusCode::NOT_FOUND, "Authorization not found"),
+        Err(_) => return internal(),
+    };
+    let Ok(title) = caller
+        .message(reader, "approval_preview.actions.task_run")
+        .await
+    else {
+        return internal();
+    };
+    detail.value["title"] = json!(title);
+    if let Some(objective) = detail.objective {
+        let Ok(label) = caller.message(reader, "approval_preview.objective").await else {
+            return internal();
+        };
+        let Ok(once) = caller.message(reader, "approval_preview.once").await else {
+            return internal();
+        };
+        detail.value["decision_scope"] = json!(once);
+        detail.value["presentation"] =
+            json!({"title":title,"fields":[{"label":label,"value":objective,"format":"html"}]});
+    }
+    Json(detail.value).into_response()
 }
 
 #[derive(Deserialize)]
@@ -266,7 +363,21 @@ async fn answer(
         Ok(_) => return problem(StatusCode::FORBIDDEN, "PERMISSION_DECIDE is required"),
         Err(denial) => return denial,
     };
-    let result = service::answer(&mut tx, &scope(&caller), &id, decision.approved).await;
+    let scope = scope(&caller);
+    let result = match task_review::answer(
+        &mut tx,
+        context.task_keys.as_deref(),
+        &scope,
+        &id,
+        decision.approved,
+    )
+    .await
+    {
+        Ok(Some(Change::Accepted)) => Ok(Answer::Accepted),
+        Ok(Some(Change::Closed | Change::Unavailable)) => Ok(Answer::Closed),
+        Ok(None) => service::answer(&mut tx, &scope, &id, decision.approved).await,
+        Err(error) => Err(error),
+    };
     let response: Value = json!({"accepted":true});
     match result {
         Ok(Answer::Accepted) => {
@@ -344,7 +455,15 @@ async fn cancel(
             Err(_) => return internal(),
         }
     }
-    match service::cancel(&mut tx, &scope, &id).await {
+    let result = match task_review::cancel(&mut tx, context.task_keys.as_deref(), &scope, &id).await
+    {
+        Ok(Some(Change::Accepted)) => Ok(Cancellation::Cancelled),
+        Ok(Some(Change::Closed)) => Ok(Cancellation::Closed),
+        Ok(Some(Change::Unavailable)) => Ok(Cancellation::AgentUnavailable),
+        Ok(None) => service::cancel(&mut tx, &scope, &id).await,
+        Err(error) => Err(error),
+    };
+    match result {
         Ok(Cancellation::Cancelled) => {
             if tx.commit().await.is_ok() {
                 Json(json!({"cancelled": true})).into_response()

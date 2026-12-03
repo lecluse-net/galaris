@@ -12,6 +12,28 @@
 
 ## Point de reprise — 3 décembre 2026
 
+- Le gel `95034a9b` partage la projection `AIMessage`/`AIResult` et la
+  clôture transactionnelle de l'inférence entre les passerelles Responses,
+  Anthropic Messages et Chat signé. Trente-cinq tests sans SDK passent sur
+  PostgreSQL isolé, y compris les déconnexions, le périmètre du lecteur et
+  les fonctions clientes. Après redémarrage, la même inférence est lue
+  par les lecteurs Rust et historique sans rappel fournisseur. Le témoin
+  renforcé sur le même binaire avec une surcouche limitée au test voit
+  exactement un événement terminal, en dernière position du journal.
+- Le parcours navigateur bootstrap standard, capacités d'origine actives,
+  renvoie encore 501 au premier message sur `ccad4ff4`. L'inscription et le
+  salon fonctionnent, aucun appel n'est soumis. La première condition de
+  refus observée est la capture mémoire Dream active. Le catalogue complet
+  des outils autorisés reste une autre condition de bascule.
+- Le gel `ccad4ff4` branche le résultat terminal commun Rust d'`app.agent`
+  sur Chat texte (avec ou sans outils) et Voice, sans changer l'enveloppe
+  persistée, les routes ni le pilote par défaut. Onze scénarios Chat passent
+  sur PostgreSQL isolé sans Pydantic AI. Ils couvrent l'appel unique, les
+  reçus d'outils après redémarrage, la révocation, l'annuaire et le rappel
+  privé. La voix WebRTC sur l'image native sans Python passe le scénario
+  Chromium avec secours après HTTP 503 puis raccrochage, sans publication
+  du flux interrompu. Il reste à faire converger la requête, le routage et
+  le flux des trois modes derrière la façade.
 - Le protocole 86 ouvre la sélection explicite du pilote Rust hors développement
   avec le binaire empaqueté correspondant. Le pilote garde le code
   `rust_task_pilot` et les exécutions déjà admises gardent leur identité. La
@@ -1672,6 +1694,13 @@ La coexistence de Python et de Rust permet cette progression et le repli d'un pa
 pendant sa qualification. Au terme du portage, l’image du serveur Galaris fonctionne
 sans interpréteur Python.
 
+Une seule façade d'exécution dans `app.agent` prend la requête commune et le mode
+simple, agentique ou harnais. Les trois modes exposent `AIMessage` et un
+`AIResult` terminal, avec ou sans lecture en direct. Les scénarios communs de
+coupure, de reprise et de non-rejeu sont vérifiés à cette frontière. Les ports
+Task, Conversation et outils restent propriétaires de leurs effets durables.
+[Décision 0333](../decisions/0333-unified-ai-execution.md)
+
 Le serveur, DbAdmin et le système de plugins ciblent Rust. La migration retire
 SQLAlchemy et Pydantic AI du backend et les remplace par des composants Rust.
 Le format et le contrat d’exécution des plugins sont réécrits. La compatibilité avec
@@ -2028,6 +2057,117 @@ peut utiliser le lecteur Rust hors développement. La reprise utilise le reçu
 déjà durable, sans rappeler la lecture, et vérifie que l'accès est encore
 autorisé. La recette lecteur, « Répondre maintenant » et éditeur Process
 a passé 76 tests sur l'image v104 réutilisée sans SDK.
+Le contrôle « Répondre maintenant » dans le Chat interne hors développement
+passe aussi sur les profils directs Chat Completions de Mistral Small,
+Claude Sonnet 4.6, Gemini 2.5 Flash et DeepSeek V4 Pro, en plus du profil
+OpenAI Responses déjà porté. La reprise restitue un reçu
+terminé sans rappeler le fournisseur, un reçu absent ne déclenche aucun appel
+et un flux tronqué ne produit pas de message sortant. Le gel `9c269822` a
+passé 96 tests Chat, Task et PLAN sans Pydantic AI et sans surcouche sur
+PostgreSQL isolé. Ce lot clôt aussi les racines PLAN natives restées ouvertes
+après l'échec d'un groupe de collection si le reçu `BLOCKED` et le graphe
+sont intacts, sans rappeler le modèle ni exécuter un autre élément.
+Sur le même gel, 99 tests de checkpoint passent, dont la reprise Mistral
+avec un échange texte antérieur enregistré dans la Task. L'historique,
+l'ordre du corps fournisseur et le résultat durable doivent concorder.
+Le Chat Rust autonome accepte aussi Claude Sonnet 4.6 sans outil, pièce
+jointe ni secours. Les tests Chat concernés passent et Chromium confirme
+le parcours d'approbation dans l'image sans Python. En Voix hébergée, un
+tour de conversation qualifié passe par Rust même si les Tasks de l'agent
+sont affectées à Claude, Codex ou DeepSeek Harness. Les gardes du profil,
+du secours et du catalogue Voice restent en place. La suite ciblée a passé
+37 tests sans Pydantic AI sur le même binaire avec le raccord hôte du port.
+Le secours direct de même protocole est désormais couvert pour le texte
+seul. La recette vérifie Mistral vers Claude en Chat Completions et deux
+modèles OpenAI en Responses. Une erreur HTTP 503 avant ouverture du flux
+peut utiliser le secours dans le budget admis. Une erreur 400, un flux
+partiel ou un budget épuisé n'ouvrent aucun appel secondaire. La reprise
+relit le reçu physique secondaire sans nouvel envoi ou soumet uniquement
+le secours jamais envoyé. Modifier le profil entre les deux baux bloque
+la reprise. Les 44 scénarios passent sans SDK sur le binaire `7a2b1329`
+réutilisé avec les fichiers hôtes du port.
+Le même contrôle remplace sans SDK un brouillon natif du Chat `internal`
+avec des PNG Document immuables. La reprise du brouillon ne relance aucun
+outil. Le nouveau tour vérifie les droits avant l'envoi et omet le fichier
+révoqué. La livraison d'un reçu déjà complet ne relit pas le fichier. Les
+54 scénarios Chat ciblés passent sur `7a2b1329`, dont les cas sans secours
+et les autorisations de pièces jointes conservées ou révoquées.
+Le secours « Répondre maintenant » change aussi de protocole sans SDK,
+pour du texte sans outil ni pièce jointe. Les deux sens sont qualifiés avec
+Mistral Chat Completions vers OpenAI Responses, puis OpenAI Responses vers
+Claude Chat Completions.
+Il reste dans le même budget et n'est ouvert que sur un refus HTTP explicite
+admissible, jamais sur une connexion perdue avant les en-têtes ou sur un
+flux partiel. Après interruption, la reprise réutilise le reçu secondaire
+ou ne soumet que la route secondaire que le journal confirme comme jamais
+soumise. L'ordre des messages internes repose sur l'horodatage
+précis et la position durable du journal, même dans la même seconde.
+Le gel `97ff3ea2` passe 459 scénarios Chat, Messenger, pièces jointes et
+compatibilité runtime sur PostgreSQL isolé, sans Pydantic AI ni surcouche.
+Le Chat interne autonome `20e4c5b3` traite les tours texte ordinaires
+DeepSeek V4 Pro explicitement non pensants, sans outil, pièce jointe ni
+secours. Il compte le cache au tarif configuré et récupère un reçu complet
+après redémarrage sans nouvel appel. Il refuse un profil changé, un modèle
+de réponse différent, un flux tronqué et toute sortie d'outil ou de pensée.
+Une modification concurrente du secours ne bloque pas la requête et
+n'enregistre aucun message. Les 13 scénarios Chat passent sans SDK ni
+surcouche sur PostgreSQL isolé, y compris les routes Anthropic et OpenAI voisines.
+Hors développement, le Chat hébergé peut aussi enchaîner des lectures
+locales avec Mistral Small et Claude Sonnet 4.6. Il réutilise le reçu de
+la première lecture et le revérifie avant d'ouvrir la suivante. Une
+autorisation retirée arrête le tour avant un nouvel appel fournisseur.
+Les 17 scénarios du catalogue passent sans SDK sur le même binaire avec
+les fichiers hôtes du port.
+Le rejeu combiné sur `9faec1c8` avec les derniers fichiers hôtes passe
+92 scénarios Chat et Messenger. Il vérifie notamment que le journal local
+horodate les nouvelles réponses avec l'horloge PostgreSQL, sans modifier
+leur première date à la rediffusion. Une réponse ne précède plus son
+message d'entrée à cause de l'horodatage à la seconde de l'adaptateur.
+Le PLAN autonome peut demander un replan après un résultat `BLOCKED` pour
+un plan plat sans outil ni droit supplémentaire, sous garde de qualification.
+Une alternative unique et distincte est placée avant le suffixe intact.
+Après perte d'accusé, le reçu `agent.planning_recovery` est réutilisé sans
+nouvel appel. Une répétition d'objectif arrête le plan. Les 16 scénarios
+du gel `dd51e240`, puis les cinq scénarios ciblés du gel final `9faec1c8`,
+passent sur PostgreSQL sans le SDK. Le pilote de production n'est pas basculé.
+Le PLAN plat qualifié peut aussi reprendre après le blocage de la dernière
+feuille, y compris si elle est seule. L'alternative ne recrée pas les
+résultats du préfixe et ne s'ouvre que si le budget figé laisse une place.
+Une décision durable reste rejouable sans nouvel appel. Le gel `97ff3ea2`
+passe 71 tests sur PostgreSQL sans Pydantic AI ni surcouche, y compris les
+parcours agent et de compatibilité IPC. Le gel `dca8e3af` retire ensuite la
+garde d'environnement du replan pour le seul contrat plat déjà qualifié.
+Une ancienne tentative sans preuve figée n'acquiert pas de droit. Un reçu
+déjà durable reste consommable après redémarrage sans cette variable.
+Les parcours agent, groupes, collection et récupération passent 89 tests
+sur PostgreSQL sans SDK ni surcouche. La garde distincte de collection reste.
+Sur `20e4c5b3`, la continuation d'une collection déjà munie d'un
+inventaire publié et vérifié ne dépend plus de sa garde d'environnement.
+Rust revérifie le propriétaire, le Working Set et la révision, puis reprend
+les vagues sur les reçus durables, sans redemander l'inventaire au modèle.
+La découverte d'un nouvel inventaire, la création du Data et l'admission
+d'un accord neuf restent sous garde. Les 40 scénarios collection, groupe
+et récupération passent sans SDK ni surcouche sur PostgreSQL isolé.
+Le lecteur de checkpoints réussit aussi à terminer une Task interne v5
+Mistral Small 2503 qui a déjà exécuté un `task_get`. Les deux appels
+fournisseur doivent être terminés et correspondre à leurs reçus. La reprise
+ne rejoue ni la lecture ni le modèle et refuse une preuve divergente ou
+un droit révoqué. Les 112 scénarios passent sans SDK sur `dd51e240`.
+Un ancien `file_read` Mistral reprend aussi après lecture d'un Document
+HTML entier ou paginé. Le lecteur compare les octets, les blocs et le
+curseur avec la révision archivée et revérifie les droits actuels, sans
+rappeler le modèle ni l'outil. Les 130 scénarios passent sur `97ff3ea2`
+sans SDK ni surcouche.
+Le rejeu historique couvre également DeepSeek V4 Pro après un `task_get`
+déjà exécuté. Il compare le reçu et l'usage des deux échanges avant de
+livrer le texte final, sans relancer le fournisseur ou l'outil. Les traces
+privées restent dans leur journal d'origine et ne sont pas publiées avec
+le résultat. Les 140 scénarios passent sans SDK ni surcouche sur `dca8e3af`.
+Le rejeu Mistral Small 2503 traite aussi deux `task_get` en parallèle dans
+la même réponse. Il vérifie l'ordre des identifiants, les deux reçus et les
+deux autorisations avant toute restitution. Après la perte de l'accusé,
+il ne rejoue ni les lectures ni les appels fournisseur. Le gel `20e4c5b3`
+passe 150 tests de reprise sans SDK ni surcouche sur PostgreSQL isolé.
 Le Dispatcher OpenRouter reprend aussi les décisions structurées historiques
 si la première tentative n'a envoyé aucun appel. La requête reste inchangée
 et le transport Responses n'utilise ni stockage distant ni identifiants de
@@ -2039,11 +2179,43 @@ réexécute pas la lecture après réception de son résultat et ne livre rien
 après révocation. Un outil sans qualification de lecture n'entre pas dans
 ce parcours. Les 58 tests Chat, Services et Voix ont passé sur le binaire
 v109 avec les fichiers hôtes de ce port, y compris le secours vocal.
+Le Chat hébergé Sonnet 4.6 ouvre aussi une lecture MCP SSE sur accord
+ponctuel lié au transport. Le rejeu réutilise le reçu enregistré. Une
+révocation, un changement de transport pour la même connexion ou la perte
+du proxy natif ne déclenchent pas de nouvel appel et ne reprennent pas la
+voie SDK. Le binaire `97ff3ea2` et les trois fichiers hôtes du port passent
+16 scénarios sans SDK sur PostgreSQL isolé. Le gel exact `dca8e3af` passe
+ensuite 63 scénarios, dont les transports voisins du Chat autonome. Les
+écritures ne sont pas ouvertes par ce lot.
+Le même Chat hébergé Sonnet passe également par le proxy Rust pour une
+lecture MCP stdio d'un Service local déjà configuré. Le reçu n'est restitué
+qu'avec le même transport, la même commande et le même droit. Un retrait,
+un passage tardif à Enabled ou un remplacement par Streamable HTTP ne
+rejouent pas la lecture. Les 30 scénarios passent sans SDK sur le binaire
+`dca8e3af` avec les deux fichiers hôtes du port. Les écritures et les
+presets de plugins stdio restent hors périmètre.
 Le protocole 116 accepte un secours vocal OpenAI Responses après un profil
 DeepSeek Chat inactif, avant toute soumission. Une erreur HTTP, un flux
 partiel ou un accord déjà consommé ne basculent pas vers un autre fournisseur.
 Les 37 tests Voix et Task passent sur v109 sans SDK avec la correction
 hôte qui conserve le format des checkpoints Task et Chat historiques.
+En Voix hébergée, Hugging Face Responses conserve l'historique et le coût
+des tours qualifiés de la transcription à la synthèse. La reprise ne rejoue
+ni l'appel fournisseur ni un effet déjà enregistré. Les 41 scénarios Voix
+passent sans SDK avec les fichiers hôtes du port sur le binaire `97ff3ea2`.
+Le serveur vocal autonome et le fournisseur réel ne sont pas couverts par
+cette recette.
+Le serveur vocal autonome prend aussi en charge le profil Hugging Face
+`openai/gpt-oss-120b` explicitement choisi et sans secours distinct. Sur
+le paquet sans Python `95b57867`, Chromium entend deux réponses et SQL
+retrouve les deux appels et leurs coûts. Un administrateur qui modifie
+le secours pendant le tour ne bloque pas la Voix. Le tour concurrent se
+termine avant le commit de l'administrateur, sans appel au modèle ni synthèse.
+Un flux sans terminal et un reçu désignant un autre modèle sont aussi
+refusés, sans livrer de texte ni relancer l'appel. Le journal et Socket.IO
+en informent seulement le titulaire, et les ressources TURN sont libérées.
+Le fournisseur et les services audio sont synthétiques, et le périmètre
+des outils ne change pas. L'arrêt SIGTERM n'est pas exercé dans ce lot.
 Le protocole 117 reprend d'anciens échanges Responses terminés pour deux à
 quatre PNG Document. L'ordre, les empreintes et les droits des pièces sont
 vérifiés ensemble. Un refus ne relit pas les fichiers et ne renvoie pas
@@ -2146,6 +2318,139 @@ avec les fichiers hôtes du port. Huit comparaisons propres au SDK en sont
 exclues. Les 11 parcours Lab vérifiés sur ce même binaire sont déjà natifs
 pour l'inférence exercée.
 
+Le gel `62d94601` qualifie de nouveaux parcours sur PostgreSQL
+sans Pydantic AI. « Répondre maintenant » passe avec Claude Sonnet 4.6 et
+DeepSeek V4 Pro explicitement non-thinking. Le tour scelle son profil et
+le rôle réellement utilisé. Il réutilise le reçu confirmé après coupure,
+ne livre plus après révocation ou changement de profil et n'ouvre pas un
+nouvel appel lorsque le premier est ambigu (18 tests Chat). Le Chat normal
+Sonnet peut également effectuer une lecture MCP SSE déjà autorisée, avec
+deux appels fournisseur distincts. La reprise ne rejoue pas la lecture et
+une lecture non confirmée reste incertaine (29 tests MCP). Les écritures et
+les accords MCP Sonnet ne sont pas couverts par ce parcours.
+
+Le même gel accepte un PLAN forcé avec une liste ordonnée explicite et un
+Service File Share en mode Ask, sans flag d'expérimentation. La découverte
+doit reproduire la liste entière dans le même ordre. Aucun Data n'est créé
+avant l'accord et le reçu permet une reprise sans deuxième création. Le
+mode automatique Enabled garde son ancienne garde (42 tests PLAN).
+Le cas historique Mistral Small 2503 à deux lectures `task_get` séquentielles
+réconcilie trois échanges historiques, sans appel ni outil supplémentaire,
+après revalidation des deux lectures (160 tests de reprise).
+
+Sur `dce85217`, un verrou temporaire du profil ne fait plus perdre un reçu
+Chat déjà confirmé. Les modes normal et « Répondre maintenant » récupèrent
+le reçu après libération du verrou sans nouvel appel. En cas de révocation
+pendant l'attente, la réponse n'est pas livrée. Les 21 tests Chat ciblés
+passent sur le binaire exact sans SDK.
+
+Sur `b704753e`, le PLAN plat accepte DeepSeek V4 Pro explicitement
+non-thinking, de la planification à la synthèse. Le modèle et l'effort
+restent gelés. Les reçus des trois phases survivent à la perte d'accusé
+sans nouvel appel, et une soumission ambiguë n'est pas rejouée. Ce
+parcours ne qualifie ni les groupes, ni Collection, ni la replanification
+DeepSeek. La suite directe compte 26 tests réussis sans SDK, dont onze
+cas PLAN DeepSeek. Les 42 tests voisins des inventaires, groupes et
+reprises passent également sur le même gel sans SDK. Le paquet démarre
+sans Python pour une recette
+Chromium/Voix DeepSeek avec TURN et PostgreSQL. Un flux tronqué après
+deux réponses audibles n'ouvre ni synthèse supplémentaire ni secours.
+
+Le gel `bb138982` ajoute Gemini 3.5 Flash-Lite en effort `low` aux échanges
+texte directs, y compris « Répondre maintenant ». Une reprise relit le
+reçu sans rappeler le modèle et une révocation bloque la livraison. Le
+coût distingue le cache et le raisonnement sans exposer ce dernier dans
+le journal. Les 41 tests Chat et Task voisins passent sans SDK. Le même
+paquet sans Python passe la recette vocale Gemini avec interruption et
+sans nouvel appel de secours.
+
+Sur ce gel, DeepSeek peut aussi replanifier un PLAN plat bloqué. La
+reprise conserve le travail du préfixe et les tâches suivantes, refuse de
+répéter un effet incertain et garde le budget d'origine. Les plans déjà
+gelés sans permission de replanifier ne sont pas élargis. Les 44 tests
+PLAN, récupération et exécution DeepSeek passent sans SDK. Collection
+et Deep gardent leur admission distincte.
+
+Sur `04c0fe12`, le Chat Sonnet reprend également une lecture MCP
+Streamable HTTP déjà autorisée. Un reçu confirmé est réutilisé sans
+répétition. Révocation, passage en Ask ou changement de transport
+bloquent le tour restant. Les 36 tests MCP passent sans SDK, dont sept
+nouveaux avec Sonnet HTTP et les scénarios SSE et OpenAI conservés.
+
+Sur `72b81eb4`, le Chat normal avec DeepSeek V4 Pro explicitement
+non-thinking choisit également le secours OpenAI Responses configuré si
+le fournisseur primaire est déjà inactif avant la soumission. Le bail
+lie la tentative, les profils et le modèle facturé. Ni une erreur HTTP
+ni un effet inconnu ne déclenchent un autre envoi. Les 37 tests Chat,
+dont sept cas de secours, et les 36 tests MCP passent sur PostgreSQL
+sans SDK ni surcouche. Ce lot ne change pas la politique de secours de
+la voix ni de « Répondre maintenant ».
+Sur le même gel, trois échanges OpenAI Responses historiques et deux
+lectures `task_get` successives sont réconciliés sans rejouer d'effet.
+Le lecteur Rust vérifie les échanges, puis l'hôte vérifie les deux droits
+de lecture avant livraison. Les 49 tests de reprise passent sans SDK ni
+surcouche. Le raccord de compatibilité utilise encore l'hôte Python.
+Le texte durable Hugging Face Responses conserve aussi `openai_truncation`
+en `auto` ou `disabled` et omet `store`, même pour un ancien premier
+essai sans marqueur et sans appel enregistré. Un flux interrompu ne
+devient pas un succès. Les 56 tests texte, structuré et compatibilité
+passent sans SDK ni surcouche sur le gel `49cabf65`.
+Le Chat Mistral historique reprend aussi une lecture `task_get` déjà
+confirmée sans nouvel effet. Son journal Chat Completions ne contient
+pas d'identifiants d'items Responses. Le lecteur valide les arguments,
+le résultat et les deux terminaux, puis réévalue les droits à la
+livraison. Les 60 tests de reprise passent sans SDK ni surcouche sur
+`49cabf65`, avec le codec Rust inchangé.
+Le PLAN DeepSeek V4 Pro explicitement non-thinking peut aussi ouvrir
+un inventaire littéral ordonné avec File Share en mode Ask. Le modèle
+reste fixé jusqu'à la clôture. L'accord reste obligatoire et un accusé
+perdu ne crée pas un deuxième Data. Les 37 tests inventaire, Collection
+et groupe voisin passent sans SDK ni surcouche sur `49cabf65`. Les
+collections DeepSeek sans cette preuve et le mode Enabled restent exclus.
+Le petit modèle Mistral de Chat Completions garde également les séquences
+d'arrêt sur chaque appel structuré, y compris après correction de sortie.
+Un ancien premier essai sans appel peut être admis sans changer les
+paramètres enregistrés. Un flux interrompu ne débouche pas sur une
+nouvelle soumission. Les 65 tests Mistral, Anthropic, OpenAI et
+compatibilité passent sans SDK ni surcouche sur `fa8f0e0f`. Le contrat
+HTTP de qualification reste celui de l'hôte hybride.
+Le paquet sans Python `fa8f0e0f` répond aussi par WebRTC avec le profil
+Perplexity Agent API direct testé, sans outil ni secours. Les trois
+recettes Chromium, TURN et PostgreSQL exercent la réponse et le coût,
+puis le refus d'un reçu d'outil inattendu, d'un flux tronqué et d'un secours
+devenu actif. Le fournisseur synthétique impose les instructions séparées
+et les messages explicitement typés. Aucun fournisseur réel ni preset
+Perplexity n'est qualifié par cette recette.
+Sur `b4553269`, le Chat normal avec le modèle OpenRouter installé conserve
+le protocole Responses, l'effort `low`, les coûts fournisseur et l'historique
+public. La capacité `chat` est reconnue même si le modèle privilégie le
+champ `vision`. Le reçu permet de reprendre après redémarrage sans
+nouvel envoi, et une erreur ou un effet incertain ne lance pas un autre
+appel. Les 43 tests Chat et secours passent sans SDK ni surcouche. Le
+témoin historique avec le SDK est exécuté séparément. Ce parcours n'active
+ni média, ni outil, ni décideur, ni secours OpenRouter.
+Sur le même gel, une ancienne Task directe `internal` v4 reprend deux
+échanges OpenAI Responses GPT‑4.1 terminés autour d'un seul `task_get`.
+Les deux appels historiques sans demandeur physique sont rattachés par
+leur tentative d'origine. Le lecteur valide les reçus et les droits en
+vigueur sans rejouer la lecture ni le modèle. Les 170 tests PostgreSQL
+passent sans SDK ni surcouche, dont dix cas v4. Ce lot passe encore par
+le raccord hôte pour la livraison.
+Sur `2c70f616`, le scheduler traite aussi une Task texte standard avec
+le modèle OpenRouter installé, dans un profil explicite sans secours
+actif. Il garde le reçu et le coût si l'accusé disparaît, et ne rappelle
+pas le fournisseur si l'effet reste incertain. Les 33 tests directs
+et voisins passent sans SDK ni surcouche. Le même gel qualifie le PLAN
+qui lit le titre et le statut d'une seule Task du même demandeur et
+Agent. Les 28 tests PLAN passent sans SDK. Le défaut d'autorisation
+ou un changement de portée bloque la lecture ou la synthèse, sans
+outil fournisseur ni relecture après coupure.
+Sur `2c70f616`, le Chat Sonnet peut comparer deux éléments avec le même
+outil MCP Streamable HTTP déjà autorisé. Les deux reçus ordonnés et les
+trois emplacements fournisseur sont distincts. Un arrêt après dispatch
+sans reçu ne déclenche pas de rejeu. Les 43 tests PostgreSQL passent
+sans SDK ni surcouche, y compris un ancien tour avec un seul reçu.
+
 1. Refaire l'inventaire R01 sur l'ensemble des consommateurs. Identifier les composants
    à réutiliser ou à implémenter en Rust selon leurs contrats et leur coût de maintenance.
 2. Définir la matrice des capacités réellement prises en charge. Un retrait de capacité
@@ -2192,6 +2497,24 @@ de leurs usages côté serveur, dans les scripts et dans les tests.
 
 Progression du socle
 
+- Le serveur autonome `20e4c5b3` crée un Document Texte vierge par l'API.
+  Le Document reste privé, sa première révision et la projection Mémoire
+  sont enregistrées ensemble. Les tests comparent la réponse à FastAPI,
+  vérifient la révocation en cours de requête et l'annulation après une
+  panne SQL. Le Socket ne notifie que les destinataires autorisés,
+  y compris lorsque le créateur attribue le Document à un autre compte.
+  La création des autres formats, l'édition et la route source ne sont pas
+  qualifiées par ce lot.
+- Le même paquet sans Python sert les options de Service des Connexions.
+  Chromium rejoue le parcours historique Agents et Connexions avec le vrai
+  libellé et la modale en lecture seule. Le rôle de consultation n'obtient
+  pas les paramètres globaux. Après retrait d'une équipe, la même session
+  ne voit plus ni l'Agent ni sa Connexion, mais conserve les autres droits.
+  PostgreSQL retrouve un seul retrait audité et aucune autre mutation.
+  Le rejeu Chromium passe aussi sur `4b2b8d4d` après le raccord des dates UTC
+  au format historique. Le différentiel FastAPI vérifie les 20 Services
+  champ par champ et actualise les droits de la même session, sans livrer
+  de secret ni de configuration privée.
 - L'expansion de qualification reçoit la preuve du registre historique de la même
   version avant d'agir. L'exécutable Rust compare à nouveau les schémas sous
   verrou, journalise les actions historiques encore dues, et applique puis vérifie
@@ -2638,6 +2961,94 @@ Progression du socle
   Pour le journal d'inférence, reprendre les invariants de lot, de bail et de publication
   après commit du [plan de persistance agentique](persistance-agentique-async-native.md).
 
+Le gel `62d94601` enregistre le contenu d'un Document Texte inline par le
+PATCH normal. Le verrou et la révision optimistes conservent les conflits
+existants. Un job PostgreSQL durable regroupe les sauvegardes dans une seule
+révision après cinq minutes sans modification, même après redémarrage.
+Le rejet d'une écriture après révocation et l'absence de notification après
+rollback sont vérifiés. Les trois tests ciblés passent sans Pydantic AI.
+Sur `dce85217`, le même PATCH enregistre titre, mots-clés et contenu HTML
+dans une transaction. Une modification des seules métadonnées avance le
+verrou sans créer de révision ni réarmer le job. Le délai de révision débute
+après l'attente du verrou de partage. Les cinq tests ciblés couvrent la
+parité du reçu FastAPI, les lectures et la normalisation Unicode des
+contacts Mail sans fallback. Les médias et formats externes restent
+hors de ce chemin.
+Le même paquet passe la sauvegarde combinée depuis le véritable éditeur
+Texte dans Chromium. Une seule requête PATCH couvre les trois champs.
+Après réouverture dans une nouvelle session navigateur, le titre, les
+mots-clés et le corps sont inchangés. Un autre compte reçoit un refus
+avant et après l'écriture. La Bibliothèque, le partage et les suggestions
+de mots-clés ne sont pas qualifiés par ce parcours.
+
+Sur `bb138982`, le POST de recherche de la Bibliothèque fonctionne dans
+Chromium mobile en français. Le titulaire retrouve un Document Texte
+par titre ou par contenu. Le corps est chargé à l'ouverture, pas dans
+la liste. Un autre compte n'obtient ni identifiant ni titre des documents
+privés. Les tests PostgreSQL couvrent les filtres, les facettes, l'arbre,
+la pagination et la révocation sans changer de session. Les Documents
+sans principal autorisé ne sont comptés ni dans le total ni dans les
+facettes. L'écriture du partage et les miniatures restent distinctes.
+
+Sur `867e97ac`, le partage Document lit et enregistre la politique
+individuelle ou publique via les routes du panneau. Les descendants
+héritent de la nouvelle politique sans transformer une autorisation
+héritée en grant propre. En cas d'échec sur un descendant, l'écriture
+et les notifications sont toutes annulées. Après une révocation,
+l'ancien lecteur reçoit une invalidation sans identifiant et ne peut
+plus relire la ressource. Quatre tests HTTP, PostgreSQL et Socket
+passent sans SDK. Les réglages de partage des dossiers et les
+miniatures ne sont pas inclus dans ce lot.
+
+Sur `72b81eb4`, le catalogue des dossiers est propre au compte actif,
+même pour un administrateur global. Le déplacement sous un autre Document,
+le placement par rapport à un frère et le retour à la racine conservent
+le contenu et réconcilient transactionnellement les droits hérités. Un
+ancien lecteur n'obtient qu'une invalidation anonyme après révocation.
+Deux tests de catalogue/Bibliothèque passent sans surcouche. La recette
+de déplacement passe sur le même binaire avec une correction du seul
+appel de lecture du test. Chromium ouvre les vrais dossiers du compte et
+dépose le Document à la racine par HTTP, sans route simulée et sans
+Python dans le serveur. Le classement dans un dossier non racine et les
+mutations du catalogue restent distincts.
+Sur `49cabf65`, le classement dans un dossier personnel imbriqué place
+le Document après les sous-dossiers et les autres Documents de ce
+dossier. Un dossier étranger et une requête ambiguë ne modifient rien.
+Le classement personnel d'un autre lecteur est conservé et les anciens
+droits hérités cessent immédiatement. Trois tests HTTP, PostgreSQL et
+Socket passent sans SDK ni surcouche, placement, parent/racine et partage.
+La création passe aussi pour les dossiers personnels racine et imbriqués.
+Les positions restent distinctes lors de deux créations concurrentes.
+La notification privée et le travail de projection Memory sont liés au
+commit, et aucune notification n'échappe à une panne injectée. La
+recette passe sans SDK sur le même binaire avec une correction du seul
+test. Le renommage passe aussi sur `fa8f0e0f` via le vrai PUT. Le nom
+change sans toucher à l'identité, à l'icône, au classement ni aux droits.
+Trois tests PostgreSQL et Socket passent sans SDK ni surcouche. L'ordre
+modifiable des dossiers et l'exécution native du job Memory ne sont pas
+qualifiés par ce lot.
+
+Sur `62e4bcf9`, la création administrative par mot de passe enregistre
+le compte, son rôle par défaut, ses équipes et ses préférences dans une
+transaction. Le login réel confirme le rôle. Une erreur tardive ou un
+droit révoqué sous verrou ne laisse aucun compte partiel. Les 12 tests
+PostgreSQL d'administration passent sans SDK ni surcouche. Le parcours
+d'invitation reste explicitement indisponible, sans création de compte.
+Sur `fa8f0e0f`, l'écran Fournisseurs peut enregistrer la clé du fournisseur
+intégré OpenRouter, la laisser inchangée ou l'effacer. L'URL et l'identité
+du fournisseur sont conservées et aucun secret n'est renvoyé. Les quatre
+tests PostgreSQL passent sans SDK, dont le catalogue et les fournisseurs
+signés. L'exécution du premier Chat reste une recette séparée.
+Sur `b4553269`, les API de configuration ouvrent le catalogue des outils
+locaux et peuvent désactiver une fonction pour la seule connexion de
+l'Agent. La règle globale et les Agents frères restent inchangés. Les 15
+tests PostgreSQL passent sans SDK ni surcouche. Ce lot ne porte ni la
+réactivation de cet outil ni le changement de règle globale.
+La matrice des Skills et l'override par Agent conservent l'héritage et
+la révocation du rôle. Quatre tests passent sans SDK sur le même binaire,
+avec la seule fixture voisine mise à jour pour vérifier le vrai refus
+403. Le paquet système et ses réglages globaux ne sont pas modifiés.
+
 **Sortie :** installation et mise à jour réelles sur environnement isolé, mêmes données et
 droits, transports compatibles avec le frontend existant. **Retour :** compatibilité de
 schéma démontrée ; une ancienne image ne suffit pas à annuler des transformations de données.
@@ -2699,6 +3110,40 @@ CSV à son suivi privé et relu le même original après remplacement du
 conteneur. Le catalogue MIME correspond à celui de l'ancien serveur, le
 fichier et sa référence restent uniques, et aucune action d'installation
 n'est rejouée. Ce scénario ne change pas la cible de production.
+
+Le scénario Chromium du plugin documentaire signé passe sur le paquet
+`307719cb` sans Python ni route de test. L'interface installe, active,
+retire puis réinstalle la version valide. Deux mises à jour invalides,
+WASM et module navigateur, sont rejetées sans perdre la version active.
+Le lecteur ne peut pas modifier le registre et PostgreSQL confirme les
+reçus d'activation, sans forçage. Ce scénario ne qualifie pas l'écriture
+d'un Document avec le codec. Il monte une version d'hôte synthétique
+`0.4.0` en lecture seule dans la première preuve. Le bundle transmet
+désormais la version numérique d'hôte et le hash Git séparément, y compris
+avec un Compose archivé qui confondait les deux. L'image `a97d32e5` conserve
+le même binaire avec `0.3.1` dans la couche d'image. Chromium passe sans
+montage de version et PostgreSQL enregistre les mêmes opérations, sans
+forçage. Ce scénario ne porte pas sur le bundle de production complet.
+Sur le paquet `62e4bcf9`, le navigateur importe et active le véritable
+plugin de test signé, sans montage de version. L'API canonique crée son
+Document au format du codec et renvoie la première révision. La recette
+s'arrête encore sur la lecture de la source de cette révision. Elle ne
+prouve donc ni l'ouverture de l'éditeur ni une sauvegarde. Sur le même
+gel, les 11 tests ciblés sans SDK vérifient notamment le fichier, son
+empreinte, la révision, le partage et le rollback après erreur SQL ou
+révocation. Deux tests conditionnels sont ignorés par cette suite. Le
+cycle séparé d'administration Chromium passe sans montage de version.
+Sur `b4553269`, la lecture de source brute renvoie aussi le contenu courant
+et les révisions d'origine avec leur MIME. Elle réévalue l'autorisation
+pour le compte ou l'Agent effectif et refuse un binaire altéré. Un ayant
+droit peut toujours récupérer ses octets après retrait du plugin. Les deux
+tests PostgreSQL passent sans SDK. Le PATCH de l'éditeur et les conversions
+restent des preuves distinctes.
+Avec `2c70f616`, Chromium ouvre le vrai éditeur du plugin signé,
+sauvegarde et recharge la seconde révision sur le paquet sans Python.
+Le retrait bloque un PATCH suivant mais préserve les deux sources et
+leur historique. Les cinq tests PostgreSQL vérifient également concurrence,
+révocation en cours d'écriture et rollback, sans SDK ni surcouche.
 
 ### R12 — Retirer Python du serveur Galaris
 
@@ -2780,6 +3225,251 @@ indexe les 4 705 passages du corpus FR/EN et refuse une révision divergente
 sans modifier l'index. Le catalogue hybride n'exécute pas la nouvelle
 contribution Messenger. Cette preuve ne qualifie ni tous les profils
 historiques ni le basculement du serveur par défaut.
+
+Le banc standard `make tests-upgrade` sait aussi vérifier le candidat HTTP
+sans Python. Sur le gel `7a2b1329`, une base peuplée par l'image publiée 0.2.0
+converge et le même binaire ne change plus le schéma au rejeu. Le client de
+test est distinct du candidat. Les lectures authentifiées du document, de sa
+pièce jointe, de son résumé et de sa révision, ainsi que du Dataset et de sa
+révision, restituent les données au titulaire et sont toutes refusées à
+l'autre compte. Le retour à l'ancienne image avec la base, les fichiers et
+les clés collectés avant la migration passe aussi. Cette répétition porte
+sur des données synthétiques et ne remplace ni la qualification complète
+du bundle ni l'exercice des harnais externes.
+Le même `make tests-upgrade` passe sur le paquet recompilé `6828308c`,
+sans reconstruction pendant l'exercice ni reçu de promotion. Il vérifie
+les six lectures du titulaire et les six refus pour l'autre compte, une
+nouvelle convergence sans changement du schéma et la restauration dans
+l'image 0.2.0 à partir de la base et des fichiers antérieurs.
+Le contrôle d'intégrité du reçu de mise à niveau ne lance plus Python
+dans le backend natif. L'image immuable de l'exécuteur SSH du bundle le
+vérifie hors réseau, avec des preuves montées en lecture seule. La
+qualification complète reste bloquée tant que le banc des harnais et
+les fixtures navigateur héritées n'ont pas d'équivalent pour le serveur
+Rust. Les contrôles ciblés ne produisent pas de reçu de qualification
+complète et la cible de production reste inchangée.
+Le scénario Chromium PWA à deux onglets réutilise désormais le même oracle
+sur le paquet sans Python, sans routes de test dans le serveur. Il exerce
+le redémarrage du worker, le retour réseau, le renouvellement de session et
+la conservation de la réponse du Chat. Le registre PostgreSQL confirme un
+seul round, une entrée, une réponse liée et un seul appel fournisseur.
+Le rejeu sur le paquet `6828308c` démarre et passe aussi. Le binaire y a
+la même empreinte que dans l'image de qualification `97ff3ea2`. Cette
+preuve ciblée ne remplace pas la suite navigateur de publication.
+
+Sur `62d94601`, le paquet HTTP sans Python et l'image des suites partagent
+la même empreinte ELF. Le paquet passe les contrôles de démarrage et le
+contrôle documentaire hors réseau. `make tests-upgrade` depuis l'image
+0.2.0 confirme la convergence, les refus d'accès Document/Dataset, une
+seconde convergence sans modification et le retour à l'ancien binaire à
+partir de la sauvegarde. Dans Chromium, la reprojection du catalogue Texte
+permet d'ouvrir l'éditeur réel. Une réponse de lecture tardive après le
+passage aux Paramètres ne réactive pas l'abonnement Document et ne change
+pas le journal des notifications globales. Ces preuves ne produisent pas
+de reçu de promotion et n'activent pas la cible Rust en production.
+
+Le banc des harnais distingue la consultation du statut géré depuis le
+paquet sans Python, avec un manager synthétique externe, de l'exécution
+complète d'un harnais. Sur `b704753e`, le PUT natif enregistre le choix
+initial de Codex sans provisionner de conteneur. Il vérifie le rôle, l'Agent
+et l'absence de Task racine active dans la même transaction, y compris face
+à une réouverture concurrente. Trois tests passent sans Pydantic AI.
+Cette préférence reste intermédiaire. Elle ne qualifie ni la séquence
+complète depuis l'éditeur Agent, ni les actions de gestion du conteneur,
+ni la disponibilité du driver.
+
+Sur `bb138982`, les vrais PUT et DELETE ramènent à l'interne un choix
+Codex créé en Rust qui n'a jamais été provisionné. Une Task ouverte,
+un état prêt ou en provisionnement ainsi qu'une affectation historique
+sans preuve native empêchent ce retrait. Les six tests PostgreSQL, sans
+SDK, vérifient le rôle, la concurrence et le rejeu idempotent. Aucun
+conteneur n'est créé ou retiré dans ce retour.
+
+Sur `04c0fe12`, l'éditeur réel vérifie les Tasks bloquantes, enregistre
+le profil puis le choix de harnais. Chromium couvre le passage à Codex
+non provisionné et le retour à l'interne après réouverture, avec le nom
+édité conservé et aucune affectation restante. Les huit tests HTTP
+PostgreSQL passent sans SDK. Aucun manager ou conteneur d'Agent n'est
+lancé par ce parcours. L'action de création et l'observation d'un
+runtime Codex restent à porter.
+
+Le manager externe annonce désormais `creation-receipt/v1`. Il publie
+ensemble le dossier et le reçu d'une création froide. Le reçu est relu
+uniquement pour l'UUID et l'empreinte exacts après authentification.
+Un POST sur un dossier existant reste un conflit. Les 50 tests isolés
+incluent la concurrence et les arrêts avant et après publication, ainsi
+que l'exclusion du reçu des fichiers exportables. Le worker Rust doit
+encore consommer cette preuve et vérifier l'aptitude de Codex avant de
+publier `ready`.
+
+Le gel `72b81eb4` compile le client natif de cette preuve. Sept tests Rust
+confirment une seule soumission quand la capacité est annoncée, un GET
+du seul reçu exact si l'accusé est perdu et aucun renvoi sur conflit.
+Cinq tests HTTP voisins passent sans SDK sur le même gel. Le client
+n'est encore appelé par aucune route ni aucun worker. Il ne prouve que
+la création du dossier, pas l'aptitude de Codex.
+Le port MCP interne de `49cabf65` reprend le verrou historique et
+préserve le jeton système actif lorsqu'il est cohérent. Quatre appels
+concurrents sur PostgreSQL obtiennent un seul identifiant. Le test
+vérifie la lecture d'un jeton historique, le refus en cas de corruption
+ou de doublon et l'annulation transactionnelle. Le lecteur historique
+déchiffre aussi le nouveau jeton sur la base de test. Ce port ne monte
+aucune route et ne confère pas d'autorité d'exécution à un run Codex.
+Sur `62e4bcf9`, le worker testé isole la phase de création de dossier.
+Il réclame l'état en PostgreSQL avant l'unique POST. La reprise relit le
+reçu, sans renvoyer le POST. Une autorité révoquée ou une politique
+modifiée pendant l'appel interdit l'adoption. Le banc utilise les
+images natives exactes, PostgreSQL 17 et un manager synthétique. Le
+worker n'est pas encore monté dans le superviseur, et il ne déclare ni
+coordonnée de runtime ni état `ready`.
+Sur `b4553269`, le serveur Rust démarre ce worker sous supervision. Un
+POST de création dont l'accusé disparaît n'est pas rejoué après
+redémarrage. Le worker relit le reçu exact et traite les pages suivantes
+même si certaines entrées sont verrouillées, révoquées ou sans reçu.
+Les six tests HTTP passent sans SDK. Un dossier créé reste en
+`provisioning`, sans coordonnées ni démarrage du runtime.
+
+La répétition de mise à niveau sur l'image native `867e97ac` passe
+depuis l'image publiée 0.2.0. Elle exerce les lectures historiques
+Document et Dataset, leurs refus d'accès, une seconde synchronisation
+sans modification et la restauration dans l'ancien binaire. C'est une
+preuve isolée sur le même exécutable que les tests, pas une
+qualification du bundle de production.
+La même répétition passe ensuite sur le paquet `72b81eb4`. Les contrôles
+hors réseau vérifient son exécutable sans interpréteur Python, la lecture
+de la documentation embarquée et l'identité de la source gelée. La
+production continue à utiliser la cible hybride jusqu'à la recette de
+promotion complète.
+Le profil navigateur d'installation vérifie également `72b81eb4` sur
+un volume PostgreSQL vierge pour Chromium, Firefox et WebKit. Le
+premier compte obtient le rôle attendu
+et crée puis retrouve son salon après rechargement. Le processus
+serveur est Rust, sans Python, sans données préchargées et sans route
+de test. Cette recette ciblée ne remplace pas le gate navigateur ni
+la qualification du harnais nécessaires à la promotion.
+Avec `b4553269`, Chromium va jusqu'au premier échange sur une base
+neuve. L'administrateur crée et configure l'Agent, son profil, la clé,
+le Skill et les restrictions d'outils par les routes publiques. Avant la
+configuration, l'envoi est refusé sans appel physique. Après, un
+rechargement pendant l'appel et une nouvelle lecture conservent le même
+message et sa réponse, avec un seul reçu PostgreSQL. Seule l'URL de
+banc OpenRouter est remplacée par celle du fournisseur synthétique.
+Ce profil texte sans outil ne qualifie pas le gate complet de release.
+Le profil navigateur d'installation `--with-standard-chat` conserve
+désormais la configuration héritée d'origine. Sur `b4553269` et
+`2c70f616`, l'Agent installé hérite du profil OpenRouter avec décideur,
+de quatre Skills actives, de 17 connexions actives et des trois réglages
+de capture/contexte. Le premier POST ordinaire renvoie 501 avant tout
+message, round, appel ou reçu PostgreSQL. Il ne faut donc pas utiliser
+le parcours texte configuré comme preuve du Chat standard. Cette recette
+sera rejouée avec les mêmes préconditions après les ports partagés de
+profil, décision, Skills, contexte et outils. Elle garde le test des
+fonctions locales habilitées et de la reprise du reçu physique.
+
+L'oracle d'offre legacy sur le bootstrap réel, sans exécuter d'outil ni
+contacter de fournisseur, mesure 59 définitions sur chacun des deux tours :
+57 fonctions MCP actives (26 déclarées en lecture, 31 non idempotentes)
+et 2 fonctions Skills. La capture d'écran desktop est seule absente du
+catalogue MCP statique dans ce salon. Une permission active ne désigne
+pas nécessairement un nouveau port à écrire, mais chacun de ces contrats
+doit être raccordé ou couvert avant de basculer le profil standard.
+
+Le gel `5679cb5e` qualifie la sélection du profil texte hérité sans SDK sur
+PostgreSQL isolé. Les 45 tests ciblés passent, avec un seul témoin de
+comparaison SDK ignoré dans cet environnement. Changer le profil hérité après
+un accusé perdu bloque la livraison de l'ancien reçu, même si les deux profils
+désignent le même modèle. Le worker Task Rust qualifie également 47 scénarios
+v4/v5 sans SDK. Pour le checkpoint v4 `task_get` complet, il publie le résultat
+depuis les reçus du bail expiré, sans rejouer la lecture ni appeler le fournisseur.
+Un auteur ou un accès au Service ou à la Task révoqué empêche la clôture.
+Ces deux preuves n'activent pas le profil Chat standard ni le pilote par défaut.
+Le paquet HTTP Rust du même gel (`bf52a04c`) qualifie le secours vocal
+Mistral vers OpenAI dans Chromium avec TURN et PostgreSQL isolés. Un HTTP
+503 primaire définitif autorise le secours, avec un reçu et une dépense
+distincts pour chaque appel. Un flux ambigu ou un changement du secours
+interdit le second appel, un primaire sain ne le déclenche pas et un
+primaire désactivé ne crée pas de faux reçu. Les deux modes d'arrêt,
+raccrochage et SIGTERM après un fragment du secours, libèrent TURN sans
+resoumission.
+
+Sur `2db11c32`, le même build Rust partagé vérifie neuf scénarios HTTP
+sur PostgreSQL sans SDK ni surcouche. Le profil texte hérité avec Jev
+rejoue les reçus de décision et de secours sans renvoi (4 cas). Un profil
+fermé avec la lecture Documentation exécute la projection Rust du vrai
+corpus, refuse un outil supplémentaire non porté et réutilise le résultat
+exact après redémarrage (4 cas). Le reçu Contact est attribué au libellé
+canonique et compatible avec la déduplication et la reprise historique
+(1 cas). Ce dernier test utilise encore le consommateur Contact Python
+pour traiter le reçu expiré. Aucun de ces profils ne qualifie la totalité
+du bootstrap inchangé.
+Le même gel vérifie cinq tests unitaires des quatre Skills système et un
+test Memory natif sur un vrai PostgreSQL. Il distingue le premier Contact
+visible d'un catalogue vide, vérifie la révocation et ne compte qu'un usage
+de la carte à la reprise. Ces contrôles ne montent pas encore Skills et
+Memory dans le worker Chat de bootstrap.
+Le rejeu des suites voisines OpenRouter et MCP sur cette même image donne
+53 tests réussis sans SDK, avec le seul témoin de comparaison SDK ignoré.
+
+Le gel `99f87085` compose Jev et la lecture Documentation dans le même
+tour. Le gel précédent refusait leur combinaison avant appel. Le nouveau
+gel qualifie la réponse directe quand aucun outil n'est choisi, le refus
+après révocation, et la reprise d'un résultat Documentation déjà reçu.
+Le changement réel de l'index après interruption ne remplace pas le
+résultat scellé et aucun appel Jev n'est répété. Le témoin de reprise a
+resynchronisé le cache de profil du seul oracle Python, sans modifier
+le binaire testé.
+
+Le même gel fait produire au worker Rust une proposition Topic pour
+une première entrée admissible et sans sujet existant. Les tests forcent
+les deux ordres entre réponse et proposition, prouvent le reçu Dream et
+l'appel physique, et rejouent la soumission sans créer un autre choix,
+un Topic ou un document. Les tests du refus vérifient le double clic,
+la reprise d'un ancien refus capturé et un nouvel envoi dans le même
+salon. L'acceptation/réutilisation du Topic et le parcours intact du
+bootstrap avec tous ses outils et la capture Memory restent à qualifier.
+Les lecteurs d'annuaire Agent et la fenêtre canonique Messenger/Memory
+passent leurs contrôles PostgreSQL dans leurs domaines, pas encore dans
+la composition du Chat standard.
+
+Le gel `34621f4f` monte les Skills système et la lecture Documentation
+dans le même worker Rust. Trois cas HTTP passent sur PostgreSQL sans SDK.
+Le catalogue initial ne révèle pas le lecteur Lab avant son chargement,
+puis le modèle reçoit le texte de la vraie ressource. La reprise utilise
+les deux effets sauvegardés (Skills et Documentation) et le reçu Jev,
+malgré un changement de l'index. Une révocation avant projection empêche
+le chargement. Le gel antérieur renvoyait 501 sur les trois mêmes POST.
+La fixture de test a été ajoutée aux images intactes, pas au code runtime.
+Ce profil fermé ne remplace pas le test des 59 fonctions, du rappel et
+de la capture du Chat installé par défaut.
+
+Le retrait du SDK avance aussi dans les chemins qui n'utilisent pas le
+catalogue Chat. Sur le binaire `b4553269` conservé comme oracle, la
+compatibilité Anthropic locale ne charge plus Pydantic AI. Les 25 cas
+sans SDK incluent le transport, les sorties structurées et les alias,
+et 15 cas de parité passent avec le SDK 2.61.0. Sur `34621f4f`, le Lab
+et les outils d'enregistrement utilisent l'implémentation Rust avec
+21 témoins sans SDK. Cette recette remplace les seules sources Python
+concernées et les fixtures, pas le binaire Rust. Les autres fallbacks
+du harnais ou des fournisseurs n'ont pas été retirés par ces deux lots.
+
+La reprise du choix Topic a deux témoins supplémentaires sur `99f87085`.
+Après arrêt forcé, un reçu fournisseur complet donne une seule proposition
+au redémarrage, sans nouveau POST. Un fragment SSE sans fin valide est
+résolu comme non utilisable, sans choix ni répétition. Le rappel Memory et
+les lectures Task ont des preuves PostgreSQL dans leurs domaines, mais
+leur raccord dans le même tour Chat doit encore être validé sur le gel
+qui les active.
+
+Le gel versionné `62e4bcf9` contient aussi la version hôte issue des tags,
+0.3.1, séparée de son empreinte source. Il la transmet au paquet Rust
+sans montage ou variable de substitution. Le contrôle de publication
+hors réseau vérifie ces deux valeurs, le binaire et l'absence de Python.
+Les vieux gels sans version embarquée gardent leur comportement. Le
+test du contrôleur vérifie qu'un changement de version crée un nouveau
+gel et ne modifie pas les images construites à partir d'un gel antérieur.
+La répétition depuis l'image publiée 0.2.0 confirme sur ce même paquet
+versionné la convergence, les droits Document et Dataset, puis le retour
+à l'ancien binaire à partir des données et fichiers originaux de test.
 
 1. Vérifier que le registre couvre tous les modules actifs, imports différés, scripts,
    outils CLI, contributions d'installation, skills et formats historiques maintenus.

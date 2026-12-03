@@ -162,7 +162,7 @@ async def test_standalone_skill_catalogue_keeps_browser_reads_live_and_read_only
             denied = await same(ROOT, 403, headers=no_read)
             assert "SKILL_ACCESS" in str(denied)
             assert (await native.post(ROOT, headers=reader, json={})).status_code == 405
-            assert (await native.get(f"{ROOT}/authorizations", headers=reader)).status_code == 404
+            await same(f"{ROOT}/authorizations", 403, headers=reader)
 
             # A local link is never read, even with access to this public Skill.
             (package / "alias.md").symlink_to(package / "SKILL.md")

@@ -10,8 +10,8 @@ pub const CATALOGUE_ACCESS: &[&str] = &[
     "AGENT_EDIT",
 ];
 
-const PROVIDERS: &str = include_str!("runtime_catalogue.json");
-const STATIC_BRIDGES: &str = "
+pub(super) const PROVIDERS: &str = include_str!("runtime_catalogue.json");
+pub(super) const STATIC_BRIDGES: &str = "
 WITH providers AS (
   SELECT * FROM jsonb_to_recordset($1::text::jsonb->'providers')
       AS p(code text, driver_code text, capabilities jsonb)
@@ -20,13 +20,14 @@ WITH providers AS (
   ('deepseek_harness', '8b214e15-34c6-5e5f-ba1c-2685a4fd3a21'::uuid, 'DeepSeek Agent', 'harness.deepseek.enabled', 'true', NULL::integer),
   ('hermes', '49fe13b9-436a-5644-aaad-dea9937f74ee'::uuid, 'Hermes Agent', 'harness.hermes.enabled', 'false', 1)
 ), bridges AS (
-  SELECT b.*, p.driver_code, p.capabilities,
+  SELECT b.*, p.driver_code, p.capabilities, config.name IS NOT NULL AS policy_present,
       lower(trim(coalesce(config.value,b.default_enabled))) IN ('1','true','yes','on') AS enabled
   FROM bridge_identity b JOIN providers p USING (code) LEFT JOIN public.params config ON config.name=b.setting
 )";
 
 /// Configured choices remain visible and keep their stored on/off settings
-/// and assignment counts. The standalone host cannot install these runtimes.
+/// and assignment counts. Only the initial Codex preference can be saved here,
+/// without installing or starting a runtime.
 pub async fn catalogue(
     db: &mut PgConnection,
     user: i32,
@@ -36,10 +37,10 @@ pub async fn catalogue(
     let rows = query_scalar(&format!("{STATIC_BRIDGES}, choices AS (
       SELECT id,label AS name, code AS provider_code,label AS provider_label,driver_code,enabled,
         NULL::text AS base_url,NULL::text AS model,false AS token_configured,'{{\"bridge\":true}}'::jsonb AS settings,
-        1 AS revision,capabilities,true AS containerized,parallel AS max_parallel_tasks,false AS has_error
+        1 AS revision,capabilities,true AS containerized,parallel AS max_parallel_tasks,false AS has_error,policy_present
       FROM bridges UNION ALL
       SELECT h.id,h.name,h.provider_code,'OpenAI Messages',h.driver_code,h.enabled,h.base_url,h.model,
-        coalesce(h.api_token_encrypted,'')<>'',h.settings,h.revision,p.capabilities,false,1,coalesce(h.last_error,'')<>''
+        coalesce(h.api_token_encrypted,'')<>'',h.settings,h.revision,p.capabilities,false,1,coalesce(h.last_error,'')<>'',false
       FROM public.harnesses h JOIN providers p ON p.code=h.provider_code
       WHERE h.provider_code='openai_messages' AND h.deleted_at IS NULL
     ), counts AS (
@@ -48,7 +49,8 @@ pub async fn catalogue(
       WHERE $3 OR EXISTS (SELECT FROM public.agents g WHERE g.id=a.agent_id AND g.deleted_at IS NULL AND g.user_id=$2)
       GROUP BY a.provider_code,a.harness_id
     )
-    SELECT to_jsonb(c)-'has_error' || jsonb_build_object('selectable',false,'assigned_agents',coalesce(k.assigned,0),
+    SELECT to_jsonb(c)-'has_error'-'policy_present' || jsonb_build_object(
+        'selectable',c.provider_code='codex' AND c.enabled AND c.policy_present,'assigned_agents',coalesce(k.assigned,0),
         'last_error',CASE WHEN c.has_error THEN 'Harness reported an error' END)
     FROM choices c LEFT JOIN counts k ON k.provider_code=c.provider_code AND
       k.harness_id IS NOT DISTINCT FROM CASE WHEN c.containerized THEN NULL ELSE c.id END
@@ -64,6 +66,22 @@ pub enum Selection {
     Missing,
     Conflict(&'static str),
     Found(Value),
+}
+
+/// Match the persisted assignment projection limit of the Skill API. This
+/// neither invalidates a receipt nor queries the provider or manager.
+pub async fn needs_skill_projection(db: &mut PgConnection, agent: i32) -> Result<bool, Error> {
+    query_scalar(&format!(
+        "{STATIC_BRIDGES}
+         SELECT EXISTS(SELECT FROM public.agent_harnesses a
+             JOIN bridges b ON b.code=a.provider_code
+             WHERE a.agent_id=$2 AND a.lifecycle_status<>'deprovisioning'
+               AND b.capabilities @> '[\"skills\"]'::jsonb)"
+    ))
+    .bind(PROVIDERS)
+    .bind(agent)
+    .fetch_one(db)
+    .await
 }
 
 pub async fn for_agent(

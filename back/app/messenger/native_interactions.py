@@ -16,7 +16,7 @@ from core.i18n import current_language, is_supported, render_prompt, t
 from .contracts import NativeInteractionAnswer, NativeInteractionOption, NativeMessengerInteraction
 from .events import message_journaled
 from .facade import enabled_specs
-from .interactions import ChoiceOption, choice_authorized, choice_body_html, choice_is_authorization, resolve_pending_choice
+from .interactions import ChoiceOption, choice_authorized, choice_body_html, choice_is_authorization, choice_process_diagram, resolve_pending_choice
 from .models import Interaction, Message, MessengerUser, Room, RoomUser
 
 
@@ -118,6 +118,7 @@ def _snapshot(record: Interaction, *, participant: str | None, authorized: bool)
         title=record.title,
         body=record.body,
         body_html=choice_body_html(record) if recipient_authorized else None,
+        process_diagram=choice_process_diagram(record) if recipient_authorized else None,
         options=[NativeInteractionOption.model_validate(option) for option in record.options],
         free_text=record.free_text,
         status=status,

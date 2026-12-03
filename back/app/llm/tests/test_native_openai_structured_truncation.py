@@ -24,6 +24,7 @@ from core.util import get_encryption_service
 from main import app
 from tests import conftest as inference_fixtures
 from tests.authorization_fixtures import grant_privileges
+from .stored_inference import remove_admission_flags
 
 
 responses_sse = inference_fixtures.responses_sse
@@ -41,14 +42,15 @@ def validate(value: Count) -> Count:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("model_name", "mode", "truncation", "cancel"), [
-    ("gpt-4o-mini", "tool", "disabled", False),
-    ("gpt-4.1", "prompted", "auto", False),
-    ("gpt-4o-mini", "tool", "disabled", True),
+@pytest.mark.parametrize(("model_name", "mode", "truncation", "cancel", "historical"), [
+    ("gpt-4o-mini", "tool", "disabled", False, False),
+    ("gpt-4.1", "prompted", "auto", False, False),
+    ("gpt-4o-mini", "tool", "disabled", True, False),
+    pytest.param("gpt-4o-mini", "tool", "disabled", False, True, id="historical"),
 ])
 async def test_openai_responses_structured_truncation_keeps_option_and_call_receipts(
     inference_db, committed_database, monkeypatch, unused_tcp_port, responses_sse,
-    model_name, mode, truncation, cancel,
+    model_name, mode, truncation, cancel, historical,
 ):
     assert runtime_binary(RuntimeFeature.STRUCTURED_OUTPUT) is not None
     assert runtime_binary(RuntimeFeature.LIVE_CHAT_PROVIDER_TRANSPORT) is not None
@@ -147,6 +149,11 @@ async def test_openai_responses_structured_truncation_keeps_option_and_call_rece
             prepared = InferenceRead.model_validate_json(admitted.content)
             assert prepared.status == "prepared" and prepared.request.parameters == request.parameters and not sent
             url = f"{_API}/{prepared.id}"
+            if historical:
+                await remove_admission_flags(
+                    committed_database, prepared.id, "rust_responses_truncation", "rust_transport_llm_ids",
+                )
+                prepared = InferenceRead.model_validate_json((await client.get(url)).content)
             start = await client.post(url + "/commands", json={"action": "start", "expected_revision": prepared.revision})
             assert start.status_code == 200, start.text
             if cancel:
@@ -203,5 +210,5 @@ async def test_openai_responses_structured_truncation_keeps_option_and_call_rece
         if mode == "tool":
             [receipt] = [item for item in sent[1]["input"] if item.get("type") == "function_call_output"]
             assert receipt["call_id"] == "synthetic-count-1"
-    assert prepared.request.rust_responses_truncation and not prepared.request.rust_generic_output
-    assert prepared.request.rust_transport_llm_ids == (llm.id,)
+    assert prepared.request.rust_responses_truncation is not historical and not prepared.request.rust_generic_output
+    assert prepared.request.rust_transport_llm_ids == (() if historical else (llm.id,))

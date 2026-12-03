@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 
 from app.agent import HarnessCheckpointError, HarnessExecutionError, assess_checkpoint
 from app.services.facade import AuthorizationClosed, AuthorizationRequired, authorization_status
+from pydantic import JsonValue, TypeAdapter
 from pydantic_core import to_jsonable_python
 from app.services.contracts import ToolExecutionContext, tool_execution
 from .checkpoint_policy import AMENDMENT_RESUME_KEY, RECORDED_TOOL_STATUSES
@@ -516,7 +517,7 @@ class HarnessRunCheckpoint:
         native = self._repair_history("rejections", self.effects)
         if native is not None:
             for entry in native["rejections"]:
-                effect = self.effects[entry["effect_index"]]
+                effect = self.effects[cast(int, entry["effect_index"])]
                 self._record_rejection(effect, entry["error"])
             return
         from pydantic_ai import messages
@@ -1165,40 +1166,151 @@ def checkpoint_is_safe(checkpoint: AgentRunCheckpoint) -> bool:
 
 
 @dataclass(frozen=True)
+class SavedChatTaskRead:
+    operation_id: UUID
+    task_uri: str
+    provider_response_id: str
+    provider_item_id: str | None
+    tool_call_id: str
+    started_at: datetime
+    finished_at: datetime
+    result: dict[str, JsonValue]
+
+
+@dataclass(frozen=True)
 class SavedChatReply:
     prompt: str
     text: str
     model: str
     provider_response_id: str
-    item_id: str
+    # Responses identifies each message item. Chat Completions only identifies
+    # its outer completion, so the historical SDK leaves TextPart.id null.
+    item_id: str | None
+    prior_text: tuple[str, ...] = ()
+    task_read: SavedChatTaskRead | None = None
+    task_read_sequence: tuple[SavedChatTaskRead, SavedChatTaskRead] | None = None
+
+
+def _chat_journal_object(value: object) -> dict[str, object]:
+    return cast(dict[str, object], value) if isinstance(value, dict) else {}
+
+
+def _chat_journal_part(message: dict[str, object], kind: str) -> dict[str, object]:
+    raw_parts = message.get("parts")
+    parts = cast(list[object], raw_parts) if isinstance(raw_parts, list) else []
+    if len(parts) != 1:
+        return {}
+    part = _chat_journal_object(parts[0])
+    return part if part.get("part_kind") == kind else {}
+
+
+def _saved_chat_task_read(
+    token: dict[str, object], returned: dict[str, object], effect: dict[str, object], sdk_run: str, model: str,
+    *, chat: bool = False,
+) -> SavedChatTaskRead:
+    call = _chat_journal_part(token, "tool-call")
+    read = _chat_journal_part(returned, "tool-return")
+    provider, item_id, stored_call_id = token.get("provider_response_id"), call.get("id"), call.get("tool_call_id")
+    if (token.get("kind") != "response" or token.get("state", "complete") != "complete"
+            or token.get("finish_reason") not in (("tool_call",) if chat else (None, "stop", "tool_call"))
+            or token.get("model_name") != model
+            or token.get("run_id") != sdk_run or token.get("failed_attempts") not in (None, [])
+            or token.get("workspace_ref") is not None or returned.get("kind") != "request"
+            or returned.get("state", "complete") != "complete" or returned.get("run_id") != sdk_run
+            or not isinstance(provider, str) or not 1 <= len(provider) <= 256
+            or not isinstance(stored_call_id, str) or not 1 <= len(stored_call_id) <= 256
+            or (item_id is not None if chat else not isinstance(item_id, str) or not 1 <= len(item_id) <= 256)):
+        raise HarnessCheckpointError("The saved Chat read has an incomplete provider binding.")
+    call_id, separator, joined_item = stored_call_id.partition("|")
+    if not call_id or (separator and joined_item != item_id):
+        raise HarnessCheckpointError("The saved Chat read has a different provider item.")
+    if chat and (separator or len(call_id) != 9 or not call_id.isascii() or not call_id.isalnum()):
+        raise HarnessCheckpointError("The saved Mistral Chat read has an unsupported tool call identity.")
+    raw_args = effect.get("arguments")
+    args = _chat_journal_object(raw_args)
+    uri, operation, started, finished, stamp = (
+        args.get("task_id"), effect.get("operation_id"), effect.get("started_at"), effect.get("finished_at"), token.get("timestamp"),
+    )
+    reference = effect.get("response_ref")
+    content = call.get("args")
+    try:
+        if not (isinstance(uri, str) and isinstance(operation, str) and isinstance(started, str)
+                and isinstance(finished, str) and isinstance(stamp, str) and isinstance(reference, str)):
+            raise ValueError("missing read identifiers")
+        target = UUID(uri.removeprefix("galaris://task/"))
+        operation_id = UUID(operation)
+        started_at, finished_at = datetime.fromisoformat(started), datetime.fromisoformat(finished)
+        raw_binding: object = json.loads(reference)
+        binding = cast(list[object], raw_binding) if isinstance(raw_binding, list) else []
+        if (len(binding) != 3 or binding[0] != sdk_run or binding[2] != provider
+                or not isinstance(binding[1], str) or datetime.fromisoformat(binding[1]) != datetime.fromisoformat(stamp)
+                or str(operation_id) != operation or uri != f"galaris://task/{target}"
+                or started_at.tzinfo is None or finished_at.tzinfo is None or not started_at <= finished_at
+                or args != {"task_id": uri} or (json.loads(content) if isinstance(content, str) else content) != args):
+            raise ValueError("incorrect read identifiers")
+        result = TypeAdapter(dict[str, JsonValue]).validate_python(effect.get("result"), strict=True)
+    except (ValueError, RecursionError) as exc:
+        raise HarnessCheckpointError("The saved Chat read has invalid local evidence.") from exc
+    if (effect.get("status") != "completed" or effect.get("outcome") != "returned" or effect.get("effect_policy") != "read"
+            or effect.get("concurrency_policy") != "safe" or effect.get("policy_version") != 5 or effect.get("id") != operation
+            or effect.get("tool_call_id") != stored_call_id or effect.get("signature") != _signature("task_get", args)
+            or any(effect.get(key) is not None for key in ("mcp_receipt", "mcp_dispatch_attempt", "native_document_creation",
+                                                          "authorization_request_id", "authorization_continuation", "recovery_scope"))
+            or call.get("tool_name") != "task_get" or read.get("tool_name") != "task_get"
+            or read.get("tool_call_id") != stored_call_id or read.get("outcome") != "success"
+            or json.dumps(read.get("content"), sort_keys=True) != json.dumps(result, sort_keys=True)
+            or result.get("resource_uri") != uri or result.get("id") != str(target)
+            or not isinstance(result.get("status"), str) or result.get("error") is not None):
+        raise HarnessCheckpointError("The saved Chat read is not the exact completed task_get receipt.")
+    return SavedChatTaskRead(operation_id, uri, provider, cast(str | None, item_id), call_id, started_at, finished_at, result)
 
 
 def historical_chat_reply(checkpoint: AgentRunCheckpoint | None, run: UUID) -> SavedChatReply | None:
     """Observe an old, detached text completion without restoring SDK objects."""
     if (checkpoint is None or checkpoint.driver_code != "internal" or checkpoint.runtime_run_id != str(run)
-            or checkpoint.status != "interrupted" or checkpoint.result is not None):
+            or checkpoint.status not in {"running", "interrupted"} or checkpoint.result is not None):
         return None
     data = checkpoint.data
     if (set(data) != {"version", "execution_strategy", "resume_safe", "resume_reconcilable", "message_history",
                      "effects", "waiting_for_children"} or type(data["version"]) is not int or data["version"] != 5
             or data["execution_strategy"] != "direct" or data["resume_safe"] is not True
-            or data["resume_reconcilable"] is not False or data["waiting_for_children"] is not False or data["effects"] != []):
+            or data["resume_reconcilable"] is not False or data["waiting_for_children"] is not False):
+        return None
+    effect = _historical_read_effect(checkpoint) if historical_task_read_checkpoint(checkpoint) else None
+    effects = [effect] if effect is not None else []
+    if historical_task_read_pair_checkpoint(checkpoint):
+        effects = [_chat_journal_object(item) for item in cast(list[object], data["effects"])]
+    if data["effects"] != [] and not effects:
+        return None
+    if checkpoint.status != "interrupted":
+        if effects:
+            raise HarnessCheckpointError("The saved Chat read has no recoverable terminal response.")
         return None
     history = data["message_history"]
-    if not isinstance(history, list) or len(history) != 2 or not all(isinstance(item, dict) for item in history):
+    if not isinstance(history, list):
+        if effects:
+            raise HarnessCheckpointError("The saved Chat read has no recoverable history.")
         return None
-    request, response = cast(list[dict[str, object]], history)
+    entries = cast(list[object], history)
+    if len(entries) not in ((2 + 2 * len(effects),) if effects else (2, 6)) or not all(isinstance(item, dict) for item in entries):
+        if effects:
+            raise HarnessCheckpointError("The saved Chat read has incomplete checkpoint history.")
+        return None
+    read_history: list[dict[str, object]] = []
+    if not effects:
+        *prefix, request, response = cast(list[dict[str, object]], entries)
+    else:
+        request, *read_history, response = cast(list[dict[str, object]], entries)
+        prefix = []
     if request.get("kind") != "request" or response.get("kind") != "response":
+        if effects:
+            raise HarnessCheckpointError("The saved Chat read does not end in a response.")
         return None
 
-    def one_part(message: dict[str, object], kind: str) -> dict[str, object]:
-        parts = message.get("parts")
-        if isinstance(parts, list) and len(parts) == 1 and isinstance(parts[0], dict) and parts[0].get("part_kind") == kind:
-            return cast(dict[str, object], parts[0])
-        return {}
-
-    user, text = one_part(request, "user-prompt"), one_part(response, "text")
+    user, text = _chat_journal_part(request, "user-prompt"), _chat_journal_part(response, "text")
     if not user or not text:
+        if effects:
+            raise HarnessCheckpointError("The saved Chat read has an unsupported input or response.")
         return None
     sdk_run = request.get("run_id")
     if (request.get("state", "complete") != "complete" or response.get("state") != "complete"
@@ -1212,15 +1324,71 @@ def historical_chat_reply(checkpoint: AgentRunCheckpoint | None, run: UUID) -> S
             or not isinstance(answer, str) or not answer.strip() or len(answer) > 64_000
             or not isinstance(model, str) or not 1 <= len(model) <= 300
             or not isinstance(provider_response_id, str) or not 1 <= len(provider_response_id) <= 256
-            or not isinstance(item_id, str) or not 1 <= len(item_id) <= 256 or text.get("citations") not in (None, [])):
+            or (item_id is not None and (not isinstance(item_id, str) or not 1 <= len(item_id) <= 256))
+            or text.get("citations") not in (None, [])):
         raise HarnessCheckpointError("The saved Chat reply has an unsupported text or provider identity.")
-    return SavedChatReply(prompt, answer, model, provider_response_id, item_id)
+    prior_text: list[str] = []
+    for index, past in enumerate(prefix):
+        human = index % 2 == 0
+        part = _chat_journal_part(past, "user-prompt" if human else "text")
+        content = part.get("content")
+        if (past.get("kind") != ("request" if human else "response") or past.get("state", "complete") != "complete"
+                or any(past.get(field) is not None for field in ("run_id", "conversation_id", "provider_response_id",
+                    "provider_name", "provider_details", "model_name", "finish_reason", "instructions", "workspace_ref"))
+                or any(part.get(field) is not None for field in ("id", "provider_name", "provider_details", "citations"))
+                or not isinstance(content, str) or not content.strip() or len(content) > 12_000):
+            raise HarnessCheckpointError("The saved Chat reply has unsupported earlier text messages.")
+        prior_text.append(content)
+    task_read = None
+    task_read_sequence = None
+    if effects:
+        chat = item_id is None
+        if chat and (len(effects) != 1 or model != "mistral-small-2503"):
+            raise HarnessCheckpointError("The saved Chat read lacks a supported provider answer.")
+        reads = [
+            _saved_chat_task_read(read_history[2 * index], read_history[2 * index + 1], effect, sdk_run, model, chat=chat)
+            for index, effect in enumerate(effects)
+        ]
+        if len(reads) == 1:
+            task_read = reads[0]
+        else:
+            first, second = reads
+            if (first.operation_id == second.operation_id or first.tool_call_id == second.tool_call_id
+                    or first.task_uri == second.task_uri or first.finished_at > second.started_at
+                    or len({first.provider_response_id, second.provider_response_id, provider_response_id}) != 3
+                    or len({first.provider_item_id, second.provider_item_id, item_id}) != 3):
+                raise HarnessCheckpointError("The saved Chat reads do not match distinct sequential responses.")
+            task_read_sequence = (first, second)
+    return SavedChatReply(prompt, answer, model, provider_response_id, item_id, tuple(prior_text), task_read, task_read_sequence)
 
 
 def historical_task_read_checkpoint(checkpoint: AgentRunCheckpoint | None) -> bool:
     """Identify a candidate only; the Rust reader binds history and both exchanges."""
     effect = _historical_read_effect(checkpoint)
     return effect is not None and effect.get("tool_name") == "task_get"
+
+
+def historical_task_read_pair_checkpoint(checkpoint: AgentRunCheckpoint | None) -> bool:
+    """Identify a two-read candidate only. Rust verifies the complete journal."""
+    if (checkpoint is None or checkpoint.driver_code != "internal" or checkpoint.data.get("version") != 5
+            or checkpoint.status not in {"running", "interrupted"} or checkpoint.data.get("execution_strategy") != "direct"):
+        return False
+    effects: object = checkpoint.data.get("effects")
+    pair = cast(list[object], effects) if isinstance(effects, list) else []
+    return len(pair) == 2 and all(
+        isinstance(raw, dict) and cast(dict[str, object], raw).get("tool_name") == "task_get" for raw in pair
+    )
+
+
+def historical_sequential_task_read_checkpoint(checkpoint: AgentRunCheckpoint | None) -> bool:
+    if checkpoint is None or not historical_task_read_pair_checkpoint(checkpoint):
+        return False
+    raw: object = checkpoint.data.get("message_history")
+    history = cast(list[object], raw) if isinstance(raw, list) else []
+    return len(history) >= 5 and all(
+        isinstance(raw_message, dict) and cast(dict[str, object], raw_message).get("kind") == kind
+        for raw_message, kind in zip(history[-4:], ("response", "request", "response", "request"), strict=True)
+    )
 
 
 def historical_document_read_checkpoint(checkpoint: AgentRunCheckpoint | None, *, page: bool = False) -> bool:
@@ -1252,9 +1420,10 @@ def _historical_read_effect(checkpoint: AgentRunCheckpoint | None) -> dict[str, 
     if checkpoint is None or checkpoint.driver_code != "internal" or checkpoint.data.get("version") != 5:
         return None
     effects: object = checkpoint.data.get("effects")
-    if not isinstance(effects, list) or len(effects) != 1:
+    entries = cast(list[object], effects) if isinstance(effects, list) else []
+    if len(entries) != 1:
         return None
-    effect = cast(list[object], effects)[0]
+    effect = entries[0]
     return cast(dict[str, object], effect) if isinstance(effect, dict) else None
 
 

@@ -287,6 +287,7 @@ class TelegramMessenger(Messenger):
             ),
             room=ObservedMessengerRoom(
                 id=room_id,
+                kind="direct" if native.chat.type == "private" else "group",
                 connection_id=self.connection_id,
                 service_id=self.service_id,
             ),

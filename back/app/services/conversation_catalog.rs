@@ -5,18 +5,22 @@
 //! never confuse unavailable discovery with a proof that no tool can execute.
 
 use std::{collections::{BTreeMap, BTreeSet}, sync::OnceLock};
-use galaris_database::{Error, Postgres, Row, Transaction, query, query_scalar};
+use galaris_database::{Error, PgRow, Postgres, Row, Transaction, query, query_scalar};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::function_policy::{Account, State, committed, committed_tools_disabled};
 use crate::mcp_read::ReadTransport;
 
+#[path = "conversation_local_reads.rs"]
+mod local_reads;
+pub use local_reads::*;
+
 type Tx<'a> = Transaction<'a, Postgres>;
 type Catalog = BTreeMap<String, Vec<String>>;
 static ALLOWED: OnceLock<Catalog> = OnceLock::new();
 
-fn builtins() -> &'static Catalog {
+pub(super) fn builtins() -> &'static Catalog {
     ALLOWED.get_or_init(|| serde_json::from_str(include_str!("conversation_tool_catalog.json"))
         .expect("compiled Conversation tool catalogue"))
 }
@@ -38,13 +42,19 @@ pub struct ReadTool {
     pub transport: ReadTransport,
 }
 
-pub enum Profile { Empty, OneRead(ReadTool), Unsupported, Busy }
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct TaskAsk {
+    pub service_id: i32,
+    pub connection_id: i32,
+}
+
+pub enum Profile { Empty, OneRead(ReadTool), OneTaskAsk(TaskAsk), Unsupported, Busy }
 
 pub async fn prove_empty(tx: &mut Tx<'_>, agent: i32) -> Result<Empty, Error> {
     Ok(match profile(tx, agent, false).await? {
         Profile::Empty => Empty::Proven,
         Profile::Busy => Empty::Busy,
-        Profile::Unsupported | Profile::OneRead(_) => Empty::Unsupported,
+        Profile::Unsupported | Profile::OneRead(_) | Profile::OneTaskAsk(_) => Empty::Unsupported,
     })
 }
 
@@ -55,7 +65,7 @@ pub async fn prove_text_profile(tx: &mut Tx<'_>, agent: i32) -> Result<Profile, 
     profile(tx, agent, true).await
 }
 
-async fn profile(tx: &mut Tx<'_>, agent: i32, allow_read: bool) -> Result<Profile, Error> {
+async fn lock_active_connections(tx: &mut Tx<'_>, agent: i32) -> Result<Option<Vec<PgRow>>, Error> {
     let services: Vec<i32> = query_scalar(
         "SELECT DISTINCT service_id FROM public.connections WHERE agent_id=$1 AND active ORDER BY service_id",
     ).bind(agent).fetch_all(&mut **tx).await?;
@@ -65,11 +75,13 @@ async fn profile(tx: &mut Tx<'_>, agent: i32, allow_read: bool) -> Result<Profil
         if !query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock_shared(147, $1)")
             .bind(service).fetch_one(&mut **tx).await?
         {
-            return Ok(Profile::Busy);
+            return Ok(None);
         }
     }
     let rows = query(
-        "SELECT c.id, c.service_id, s.code, s.conversation_tools,
+        "SELECT c.id, c.service_id, s.code, s.conversation_tools, s.can_disable,
+                s.messenger_config->>'service' AS messenger_kind,
+                nullif(s.mcp_config,'null'::jsonb) IS NOT NULL AS has_mcp,
                 CASE WHEN c.singleton_key=0 AND s.can_disable
                   AND NULLIF(s.catalog->>'plugin_code','') IS NOT NULL
                   AND NULLIF(s.catalog->>'plugin_version','') IS NOT NULL
@@ -82,10 +94,18 @@ async fn profile(tx: &mut Tx<'_>, agent: i32, allow_read: bool) -> Result<Profil
          FROM public.connections c JOIN public.services s ON s.id=c.service_id
          WHERE c.agent_id=$1 AND c.active ORDER BY c.service_id,c.id FOR SHARE OF c,s",
     ).bind(agent).fetch_all(&mut **tx).await?;
-    let mut read_tool = None;
+    for row in &rows {
+        let service: i32 = row.try_get("service_id")?;
+        if services.binary_search(&service).is_err() { return Ok(None); }
+    }
+    Ok(Some(rows))
+}
+
+async fn profile(tx: &mut Tx<'_>, agent: i32, allow_tools: bool) -> Result<Profile, Error> {
+    let Some(rows) = lock_active_connections(tx, agent).await? else { return Ok(Profile::Busy) };
+    let (mut read_tool, mut task) = (None, None);
     for row in rows {
         let service: i32 = row.try_get("service_id")?;
-        if services.binary_search(&service).is_err() { return Ok(Profile::Busy); }
         let account = Account { connection: row.try_get("id")?, service, agent };
         let code: &str = row.try_get("code")?;
         let declared: Value = row.try_get("conversation_tools")?;
@@ -95,7 +115,7 @@ async fn profile(tx: &mut Tx<'_>, agent: i32, allow_read: bool) -> Result<Profil
             let Some(entries) = entries.as_array() else { return Ok(Profile::Unsupported); };
             if origin == "external" {
                 if entries.is_empty() { continue; }
-                if !allow_read || read_tool.is_some() || builtins().contains_key(code) {
+                if !allow_tools || read_tool.is_some() || task.is_some() || builtins().contains_key(code) {
                     return Ok(Profile::Unsupported);
                 }
                 let transport = match row.try_get::<Option<&str>, _>("signed_read_transport")? {
@@ -123,9 +143,18 @@ async fn profile(tx: &mut Tx<'_>, agent: i32, allow_read: bool) -> Result<Profil
                 return Ok(Profile::Unsupported);
             }
         }
+        if allow_tools && code == "task" && declared.get("native").and_then(Value::as_array)
+            .is_some_and(|tools| tools.iter().any(|name| name == "task_run"))
+            && committed(tx, Account { ..account }, "task_run", "tool", State::Ask).await?
+                .is_some_and(|decision| decision.state == State::Ask)
+        {
+            if task.is_some() || read_tool.is_some() { return Ok(Profile::Unsupported); }
+            names.remove("task_run");
+            task = Some(TaskAsk { service_id: service, connection_id: account.connection });
+        }
         if !committed_tools_disabled(tx, &account, &names.into_iter().collect::<Vec<_>>()).await? {
             return Ok(Profile::Unsupported);
         }
     }
-    Ok(read_tool.map_or(Profile::Empty, Profile::OneRead))
+    Ok(task.map_or_else(|| read_tool.map_or(Profile::Empty, Profile::OneRead), Profile::OneTaskAsk))
 }

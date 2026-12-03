@@ -114,14 +114,14 @@ struct Agent<'a> {
 }
 
 pub(super) struct Projection {
-    title: String,
-    html: String,
-    search: String,
-    keywords: String,
-    metadata: String,
+    pub(super) title: String,
+    pub(super) html: String,
+    pub(super) search: String,
+    pub(super) keywords: String,
+    pub(super) metadata: String,
     provenance: String,
-    digest: String,
-    semantic: String,
+    pub(super) digest: String,
+    pub(super) semantic: String,
 }
 
 fn hash(value: &str) -> String { format!("{:x}", Sha256::digest(value.as_bytes())) }
@@ -306,6 +306,16 @@ pub(super) async fn publish_private(
             .map_err(|error| sql_diagnostic(database, "create the private source Memory projection", &error))?;
         (item, true, true)
     };
+    publish_projection_receipts(tx, database, &item, kind, src, rendered, revision, enqueue).await?;
+    Ok(item)
+}
+
+/// All inline managed editorial projections carry the same revision,
+/// source provenance and semantic indexing intent.
+pub(super) async fn publish_projection_receipts(
+    tx: &mut Transaction<'_, Postgres>, database: &Settings, item: &str,
+    kind: &str, src: &str, rendered: &Projection, revision: bool, enqueue: bool,
+) -> Result<(), String> {
     if revision {
         query(
             "INSERT INTO public.memory_revisions (id, item_id, revision, provider_code, resource_id, content,
@@ -313,7 +323,7 @@ pub(super) async fn publish_private(
              SELECT gen_random_uuid(), id, revision, provider_code, resource_id, content, content_hash,
                     content_type, media_type, content_profile_version, metadata->>'memory_filename', title, keywords, metadata, temporal
              FROM public.memory_items WHERE id=$1::text::uuid",
-        ).bind(&item).execute(&mut **tx).await
+        ).bind(item).execute(&mut **tx).await
             .map_err(|error| sql_diagnostic(database, "publish the historical source Memory revision", &error))?;
     }
     query(
@@ -324,7 +334,7 @@ pub(super) async fn publish_private(
               content_hash=excluded.content_hash, metadata=excluded.metadata
          WHERE (prior.excerpt,prior.content_hash,prior.metadata) IS DISTINCT FROM
                (excluded.excerpt,excluded.content_hash,excluded.metadata)",
-    ).bind(&item).bind(src).bind(&rendered.provenance).bind(kind).execute(&mut **tx).await
+    ).bind(item).bind(src).bind(&rendered.provenance).bind(kind).execute(&mut **tx).await
         .map_err(|error| sql_diagnostic(database, "publish the canonical source Memory provenance", &error))?;
     if enqueue {
         query(
@@ -332,10 +342,10 @@ pub(super) async fn publish_private(
              VALUES(gen_random_uuid(), 'semantic_index', encode(sha256(convert_to(
                  'semantic_index:' || $1::text || ':' || $2::text || ':' || gen_random_uuid()::text, 'UTF8')), 'hex'),
                  jsonb_build_object('item_id', $1::text, 'source_fingerprint', $2::text))",
-        ).bind(&item).bind(&rendered.semantic).execute(&mut **tx).await
+        ).bind(item).bind(&rendered.semantic).execute(&mut **tx).await
             .map_err(|error| sql_diagnostic(database, "queue the committed source Memory semantic projection", &error))?;
     }
-    Ok(item)
+    Ok(())
 }
 
 pub(super) async fn read_limit(connection: &mut PgConnection, database: &Settings) -> Result<usize, String> {

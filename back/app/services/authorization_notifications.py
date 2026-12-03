@@ -10,11 +10,11 @@ from loguru import logger
 
 from sqlalchemy import or_, select, update, func
 
-from app.messenger import ChoiceOption, ChoiceRequest, ChoiceResolution, PendingChoice, register_choice_handler, request_user_choice, expire_user_choice, settle_user_choice
+from app.messenger import ChoiceOption, ChoiceRequest, ChoiceResolution, PendingChoice, choice_addressed_to, register_choice_handler, request_user_choice, expire_user_choice, settle_user_choice
 from core.database import get_db, get_db_session
 from core.i18n import current_language, t
 
-from .authorization import answer_action, can_remember_action, human_decision_option, wake_authorization_context, AuthorizationAction, resolve_action_mode
+from .authorization import answer_action, authorization_notification_origin, can_remember_action, human_decision_option, wake_authorization_context, AuthorizationAction, resolve_action_mode
 from .authorization_models import ActionAuthorization
 from .authorization_presentation import ApprovalPresentation, approval_scope, approval_title, notification_content, present_authorization
 from .contracts import ToolCallRejectedError
@@ -43,7 +43,7 @@ async def _answer(interaction: PendingChoice, resolution: ChoiceResolution) -> N
         return
     identifier = UUID(str(interaction.metadata["authorization_request_id"]))
     row = await get_db().get(ActionAuthorization, identifier)
-    if row is None or row.agent_id != interaction.agent_id or interaction.user_id != f"user:{row.approver_user_id}":
+    if row is None or row.agent_id != interaction.agent_id or not await choice_addressed_to(interaction.id, row.approver_user_id):
         return
     await answer_action(identifier, user_id=row.approver_user_id, approved=resolution.option_id in {"allow", "allow_always"},
                         remember=resolution.option_id in {"allow_always", "deny_always"})
@@ -169,13 +169,15 @@ async def _deliver_notification(
         service = await get_service_by_id(row.service_id) if row.service_id is not None else None
         presentation = {"title": approval_title(row, language, service), "fields": []}
     body, body_html = notification_content(presentation, language=language, scope=scope)
+    origin = await authorization_notification_origin(row.agent_id, row.context_key, row.approver_user_id)
     if lease is not None and not await native_authorization_storage.notification_current(lease):
         return
     interaction = await request_user_choice(
         agent_id=row.agent_id, user_id=row.approver_user_id,
+        prefer_conversation=True, origin_message=origin,
         request=ChoiceRequest(
             kind=KIND, title=t("permissions.title", language),
-            body=body, body_html=body_html,
+            body=body, body_html=body_html, process_diagram=presentation.get("process_diagram"),
             options=options,
             metadata={"authorization_request_id": str(row.id)},
             timeout_seconds=(max(1, int((row.expires_at - datetime.now(timezone.utc)).total_seconds()))

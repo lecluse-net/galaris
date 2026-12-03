@@ -37,6 +37,18 @@ const SERVICE_EDIT: &[&str] = &["SERVICE_EDIT"];
 const MULTIPART_LIMIT: usize = ARCHIVE_LIMIT + 64 * 1024;
 #[path = "document_attachment_http.rs"]
 mod document_attachment_http;
+#[path = "document_create_http.rs"]
+mod document_create_http;
+#[path = "document_edit_http.rs"]
+mod document_edit_http;
+#[path = "document_nesting_http.rs"]
+mod document_nesting_http;
+#[path = "document_read_http.rs"]
+mod document_read_http;
+#[path = "document_sharing_http.rs"]
+mod document_sharing_http;
+#[path = "document_source_http.rs"]
+mod document_source_http;
 #[path = "plugin_data_template_http.rs"]
 mod plugin_data_template_http;
 #[path = "signed_file_browser_http.rs"]
@@ -77,6 +89,19 @@ pub fn router(pool: PgPool, writer: PgPool, policy: HostPolicy) -> Result<Router
         context.policy.clone(),
         context.revocations.clone(),
     )?;
+    let database = galaris_database::Settings::from_environment()?;
+    let document_edit = document_edit_http::method(
+        context.api.clone(), context.writer.clone(), context.policy.clone(), context.revocations.clone(),
+    );
+    let document_reads = document_read_http::router(
+        context.api.clone(), context.writer.clone(), database.clone(), document_edit,
+    );
+    let document_create = document_create_http::router(
+        context.api.clone(), context.writer.clone(), context.policy.clone(), context.revocations.clone(),
+    );
+    let document_sharing = document_sharing_http::router(context.api.clone(), context.writer.clone(), database.clone());
+    let document_nesting = document_nesting_http::router(context.api.clone(), context.writer.clone(), database);
+    let document_source = document_source_http::router(context.api.clone());
     let data_templates = plugin_data_template_http::router(
         context.api.clone(), context.policy.clone(), context.revocations.clone(),
     );
@@ -161,6 +186,11 @@ pub fn router(pool: PgPool, writer: PgPool, policy: HostPolicy) -> Result<Router
             .with_state(context)
             .merge(files)
             .merge(attachments)
+            .merge(document_reads)
+            .merge(document_create)
+            .merge(document_sharing)
+            .merge(document_nesting)
+            .merge(document_source)
             .merge(data_templates),
     ))
 }
@@ -217,7 +247,11 @@ pub async fn load_summary_formats(connection: &mut PgConnection) -> Result<Regis
 async fn catalogue(State(context): State<Context>, headers: HeaderMap) -> Response {
     let Context { api, policy, .. } = context;
     api.authorized(&headers, DOCUMENT_PRIVILEGES, move |connection| {
-        Box::pin(async move { Ok(load(connection, &policy, Selection::All).await?.catalogue()) })
+        Box::pin(async move {
+            Ok(load(connection, &policy, Selection::All)
+                .await?
+                .document_catalogue())
+        })
     })
     .await
 }

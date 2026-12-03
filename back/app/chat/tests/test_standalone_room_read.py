@@ -48,6 +48,10 @@ async def test_standalone_personal_chat_reopens_the_canonical_room(committed_dat
         title = Title(label=f"Synthetic room title {key}", gender="X")
         writer.add_all([read, manage, unauthorized, approval, owner, stranger, blocked, team, title])
         await writer.flush()
+        diagram = {"schema_version": "galaris.bpmn/v1", "nodes": [
+            {"id": "start", "kind": "start", "title": "Synthetic start", "config": {}, "x": 0, "y": 0},
+            {"id": "end", "kind": "end", "title": "Synthetic end", "config": {}, "x": 0, "y": 0},
+        ], "flows": [{"id": "finish", "source": "start", "target": "end", "condition": None}]}
         writer.add_all([
             Assignment(user_id=owner.id, role_id=read.id, is_default=True),
             Assignment(user_id=owner.id, role_id=manage.id),
@@ -115,11 +119,12 @@ async def test_standalone_personal_chat_reopens_the_canonical_room(committed_dat
             Attachment(message_id=sent.id, position=0, file_id=file.id),
             StoredFile(id=file.id, name="Récit.txt", media_type="text/plain", size_bytes=12,
                        sha256="d" * 64, backend="disk", storage_key=f"synthetic-{key}"),
-            Interaction(reference=key.upper(), kind="remembered_permission", agent_id=agent.id,
+            Interaction(reference=key.upper(), kind="tool_action_authorization", agent_id=agent.id,
                         connection_id=connection.id, service_id=service.id, room_id=str(room.id),
                         user_id=person.external_id, title="Synthetic permission", body="Read the report",
                         options=[{"id": "yes", "label": "Read", "aliases": ["private-alias"]}],
-                        metadata_={"_body_html": "<p>Not visible in this role</p>", "private": "do not show"},
+                        metadata_={"_body_html": "<p>Not visible in this role</p>", "private": "do not show",
+                                   "_authorization_process_diagram": diagram},
                         prompt_message_id=str(sent.id)),
         ])
         room_id, other_id, file_id, agent_id, team_id = room.id, other.id, file.id, agent.id, team.id
@@ -159,6 +164,7 @@ async def test_standalone_personal_chat_reopens_the_canonical_room(committed_dat
         assert (await read(f"/rooms/{room_id}", mine))["pending_question_without_deadline"] is True
         permitted = (await read(f"/rooms/{room_id}/messages", mine))["items"][-1]["interaction"]
         assert permitted["can_answer"] and permitted["body_html"] == "<p>Not visible in this role</p>"
+        assert permitted["process_diagram"] == diagram
         async with committed_database.begin() as writer:
             await writer.execute(delete(RolePrivilege).where(RolePrivilege.role_id == read_role,
                                                              RolePrivilege.privilege_id == decision))
@@ -193,6 +199,7 @@ async def test_standalone_personal_chat_reopens_the_canonical_room(committed_dat
         assert delivery["interaction"]["is_authorization"] is True
         assert delivery["interaction"]["can_answer"] is False
         assert delivery["interaction"]["body_html"] is None
+        assert delivery["interaction"].get("process_diagram") is None
         assert delivery["interaction"]["options"] == [{"id": "yes", "label": "Read"}]
         assert delivery["mcp_presentations"][0]["id"] == presentation_id
         assert "internal_only" not in delivery["mcp_presentations"][0]
