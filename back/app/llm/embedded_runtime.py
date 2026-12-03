@@ -116,6 +116,15 @@ class EmbeddedTaskInference(_EmbeddedInference):
 
         await authorize_task_tool_dispatch(self.task_id, self.attempt_id, self.agent_id, run_id=self.run_id)
 
+    async def authorize_attachment_delivery(self) -> str | None:
+        from app.task.facade import authorize_task_attachment_delivery
+
+        return await authorize_task_attachment_delivery(
+            self.task_id, self.attempt_id, self.agent_id, run_id=self.run_id,
+            model_id=self.model_id, model_code=self.model_code, reasoning_effort=self.reasoning_effort,
+            executor_profile_effort=self.executor_profile_effort,
+        )
+
     @property
     def purpose(self) -> LLMCallPurpose:
         return LLMCallPurpose.AGENT_EXEC

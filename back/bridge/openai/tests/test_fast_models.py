@@ -105,14 +105,26 @@ async def test_fast_discovery_and_metadata_inherit_base_capabilities(monkeypatch
     assert found.id == fast.id and found.context_length == base.context_length
 
 
-def test_fast_alias_uses_base_sdk_profile():
+def test_fast_alias_uses_base_native_profile(monkeypatch):
     from app.llm.provider_facade import request_parameter_policy_for, responses_policy_for
-    from pydantic_ai.profiles.openai_codex import openai_codex_model_profile
+    from pydantic_ai.profiles import openai, openai_codex
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("The OpenAI bridge must not load a Pydantic AI model profile.")
+
+    monkeypatch.setattr(openai, "openai_model_profile", unexpected)
+    monkeypatch.setattr(openai_codex, "openai_codex_model_profile", unexpected)
 
     connection = ProviderConnection(id=7, name="Synthetic ChatGPT", catalog_code="openai-codex",
         provider_type="openai_codex", base_url="https://chatgpt.com/backend-api/codex")
-    assert request_parameter_policy_for(connection, "gpt-6-sol:fast") == request_parameter_policy_for(connection, "gpt-6-sol")
-    assert responses_policy_for(connection).model_profile("gpt-6-sol:fast") == openai_codex_model_profile("gpt-6-sol")
+    model = "gpt-6-sol-2099-12-01"
+    assert request_parameter_policy_for(connection, f"{model}:fast") == request_parameter_policy_for(connection, model)
+    policy = responses_policy_for(connection)
+    assert policy is not None and policy.native_model_profile is not None
+    fast = policy.native_model_profile(f"{model}:fast")
+    assert fast == policy.native_model_profile(model)
+    assert fast.supports_reasoning_context and fast.supports_reasoning_mode
+    assert fast.unsupported_parameters == ("max_tokens", "temperature", "top_p")
 
 
 @pytest.mark.asyncio

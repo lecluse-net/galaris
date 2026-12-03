@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import cast
 
 from loguru import logger
@@ -9,12 +10,19 @@ from sqlalchemy import Table, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent import Agent, list_driver_specs
+from core import settings
 from core.dbadmin import DbAdminAction, DbAdminPhase, SchemaTransitionSet, DbAdminDataSource, DbAdminDataset, DbAdminRegistry, DbAdminReconciler
+from core.native_runtime import RuntimeFeature, runtime_binary
 from core.params import Param, Params
 
 from . import storage
 from .models import AgentSkill, Skill, SkillCategory
 from .contracts import SKILL_CATALOGUE_LOCK
+
+
+INITIAL_CATEGORY_LABEL = "Galaris"
+_OWNERSHIP_RECOVERY = "app.skill.ownership_recovery"
+_RENAME_TOOL = "app.skill.rename_tool"
 
 
 async def _tool_renamed(session: AsyncSession, _delta: SchemaTransitionSet) -> bool:
@@ -145,7 +153,7 @@ async def _galaris_category_rows(
     session: AsyncSession,
 ) -> tuple[dict[str, object], ...]:
     category_id = await session.scalar(
-        select(SkillCategory.id).where(SkillCategory.label == "Galaris")
+        select(SkillCategory.id).where(SkillCategory.label == INITIAL_CATEGORY_LABEL)
     )
     if category_id is None:
         raise RuntimeError("DbAdmin could not resolve the Galaris skill category")
@@ -180,7 +188,7 @@ def datasets() -> tuple[DbAdminDataset, ...]:
             key="app.skill.galaris_category",
             table=cast(Table, SkillCategory.__table__),
             natural_key=("label",),
-            rows=({"label": "Galaris"},),
+            rows=({"label": INITIAL_CATEGORY_LABEL},),
             update_columns=(),
             depends_on=("app.skill.installed",),
         ),
@@ -208,22 +216,51 @@ def datasets() -> tuple[DbAdminDataset, ...]:
 DATA_SOURCE = DbAdminDataSource(key="app.skill", factory=datasets)
 
 
-def register_dbadmin(registry: DbAdminRegistry) -> None:
-    from .learning_upgrade import needs_personal_learning, personal_learning_complete, transfer_personal_learning
+def _native_environment() -> dict[str, str]:
+    # Keep hybrid driver extensions and the configured storage mount consistent
+    # with the Python APIs while the dedicated worker owns the transaction.
+    return {
+        **_skills_root_environment(),
+        "GALARIS_DBADMIN_SKILL_DRIVERS": json.dumps([spec.code for spec in list_driver_specs()]),
+    }
 
-    registry.register_data_source(DATA_SOURCE)
-    registry.register_action(DbAdminAction(
+
+def _skills_root_environment() -> dict[str, str]:
+    return {"GALARIS_DBADMIN_SKILLS_ROOT": settings.GALARIS_SKILLS_ROOT}
+
+
+def _personal_learning_action() -> DbAdminAction:
+    from .learning_upgrade import needs_personal_learning, personal_learning_complete, transfer_with_compatibility
+
+    return DbAdminAction(
         key="app.skill.personal_learning", phase=DbAdminPhase.AFTER_EXPAND,
         checksum="personal-files-evidence-and-suspension-v1",
-        predicate=needs_personal_learning, handler=transfer_personal_learning,
+        predicate=needs_personal_learning, handler=transfer_with_compatibility,
         postcondition=personal_learning_complete,
-    ))
-    registry.register_action(DbAdminAction(
-        key="app.skill.rename_tool", phase=DbAdminPhase.AFTER_EXPAND,
-        checksum="same-tool-id-explicit-legacy-active-all-v1",
-        predicate=lambda _delta: True, handler=_rename_tool, postcondition=_tool_renamed,
-    ))
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.skill.ownership_recovery", handler=_recover_releases,
-        depends_on=("app.skill.assignments",),
-    ))
+    )
+
+
+def register_dbadmin(registry: DbAdminRegistry) -> None:
+    native_skill = runtime_binary(RuntimeFeature.SKILL_BOOTSTRAP) is not None
+    if native_skill:
+        registry.register_native_datasets("app.skill", protected_environment=_native_environment)
+    else:
+        registry.register_data_source(DATA_SOURCE)
+    native_actions = registry.native_action_keys("app.skill")
+    if "app.skill.personal_learning" not in native_actions:
+        registry.register_action(_personal_learning_action())
+    if native_actions:
+        registry.register_native_actions("app.skill", protected_environment=_skills_root_environment)
+    if _RENAME_TOOL not in native_actions:
+        registry.register_action(DbAdminAction(
+            key=_RENAME_TOOL, phase=DbAdminPhase.AFTER_EXPAND,
+            checksum="same-tool-id-explicit-legacy-active-all-v1",
+            predicate=lambda _delta: True, handler=_rename_tool, postcondition=_tool_renamed,
+        ))
+    if native_skill and _OWNERSHIP_RECOVERY in registry.native_reconciler_keys("app.skill"):
+        registry.register_native_reconcilers("app.skill", protected_environment=_skills_root_environment)
+    else:
+        registry.register_reconciler(DbAdminReconciler(
+            key=_OWNERSHIP_RECOVERY, handler=_recover_releases,
+            depends_on=("app.skill.assignments",),
+        ))

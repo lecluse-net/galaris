@@ -329,6 +329,25 @@ async def rebuild_messenger_contacts(
             synced_scopes.add(scope)
             contacts_synced += 1
 
+    linked_rounds, linked_outputs, linked_tasks = await _link_messenger_contact_projections()
+    await db.commit()
+
+    return MessengerContactRebuildResult(
+        rows_scanned=rows_scanned,
+        contacts_synced=contacts_synced,
+        ai_senders_skipped=ai_senders_skipped,
+        invalid_senders_skipped=invalid_senders_skipped,
+        journal_rows_linked=journal_rows_linked,
+        output_messages_linked=linked_outputs,
+        conversation_rounds_linked=linked_rounds,
+        tasks_linked=linked_tasks,
+        failures=_bounded_failures(failures, failure_count=failure_count),
+    )
+
+
+async def _link_messenger_contact_projections() -> tuple[int, int, int]:
+    """Historical final projection in its caller's transaction."""
+
     from app.conversation import (
         ConversationRound,
         ConversationRoundMessage,
@@ -336,6 +355,7 @@ async def rebuild_messenger_contacts(
     )
     from app.task import Task
 
+    db = get_db()
     round_contact = (
         select(Message.contact_memory_item_id)
         .join(
@@ -355,19 +375,10 @@ async def rebuild_messenger_contacts(
         update(ConversationRound)
         .where(
             ConversationRound.contact_memory_item_id.is_(None),
-            exists(
-                select(Message.id).where(
-                    exists(
-                        select(ConversationRoundMessage.message_id).where(
-                            ConversationRoundMessage.round_id
-                            == ConversationRound.id,
-                            ConversationRoundMessage.message_id == Message.id,
-                            ConversationRoundMessage.role == "input",
-                        )
-                    ),
-                    Message.contact_memory_item_id.is_not(None),
-                )
-            ),
+            # Use the same correlated evidence as the assignment. A nested
+            # existence check in its own round scope could also rewrite an
+            # unrelated round to NULL and report it as linked.
+            round_contact.is_not(None),
         )
         .values(contact_memory_item_id=round_contact)
     )
@@ -436,19 +447,7 @@ async def rebuild_messenger_contacts(
         )
         .values(contact_memory_item_id=task_contact)
     )
-    await db.commit()
-
-    return MessengerContactRebuildResult(
-        rows_scanned=rows_scanned,
-        contacts_synced=contacts_synced,
-        ai_senders_skipped=ai_senders_skipped,
-        invalid_senders_skipped=invalid_senders_skipped,
-        journal_rows_linked=journal_rows_linked,
-        output_messages_linked=_rowcount(linked_outputs),
-        conversation_rounds_linked=_rowcount(linked_rounds),
-        tasks_linked=_rowcount(linked_tasks),
-        failures=_bounded_failures(failures, failure_count=failure_count),
-    )
+    return _rowcount(linked_rounds), _rowcount(linked_outputs), _rowcount(linked_tasks)
 
 
 __all__ = [

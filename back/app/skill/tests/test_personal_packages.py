@@ -18,6 +18,7 @@ from app.skill.schemas import SkillCreate
 from app.services.models import Service
 from app.services.contracts import MANAGEMENT_SCOPE_PARAM
 from core.database import get_db
+from core.user import UserModel
 
 
 async def set_scope(agent_id: int, scope: str) -> None:
@@ -41,12 +42,26 @@ def personal(code: str = "shared-name", body: str = "Synthetic procedure") -> Sk
 
 @pytest_asyncio.fixture
 async def agents(db: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    return await seed_skill_agents(db, tmp_path, monkeypatch)
+
+
+@pytest_asyncio.fixture
+async def committed_skill_agents(dbadmin_db: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    manager = UserModel(email="synthetic-skill-upgrade-manager@example.test", hashed_password="unused", is_active=True)
+    dbadmin_db.add(manager)
+    await dbadmin_db.flush()
+    return await seed_skill_agents(dbadmin_db, tmp_path, monkeypatch, manager_id=manager.id)
+
+
+async def seed_skill_agents(
+    db: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, manager_id: int | None = None,
+):
     monkeypatch.setattr(type(storage.settings), "GALARIS_SKILLS_ROOT", str(tmp_path / "skills"))
     monkeypatch.setattr(storage, "SYSTEM_SKILLS", ())
     title = Title(label="Mx", gender="M")
     db.add(title)
     await db.flush()
-    result = [Agent(title_id=title.id, code=f"private-{suffix}", first_name="Synthetic",
+    result = [Agent(user_id=manager_id, title_id=title.id, code=f"private-{suffix}", first_name="Synthetic",
                     last_name=suffix, agent_driver="internal") for suffix in ("a", "b", "admin")]
     db.add_all(result)
     tool = await db.scalar(select(Service).where(Service.code.in_(("skill_management", "skills"))))

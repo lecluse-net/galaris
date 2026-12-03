@@ -26,7 +26,6 @@ BACKEND_CAPABILITY_FILES = (
     "schemas.py",
     "router.py",
     "mcp.py",
-    "privileges.py",
     "listener.py",
 )
 FRONTEND_CAPABILITIES = (
@@ -262,6 +261,7 @@ def backend_modules(root: Path) -> list[BackendModule]:
         if value is not None:
             entries.extend(_module_literals(value, assignments))
 
+    privilege_owners = {entry["module"] for entry in privileges(root)}
     result: list[BackendModule] = []
     seen: set[str] = set()
     for name, conditional in entries:
@@ -271,6 +271,8 @@ def backend_modules(root: Path) -> list[BackendModule]:
         layer = cast(Layer, name.split(".", 1)[0])
         path = root / "back" / Path(*name.split("."))
         capabilities = [item for item in BACKEND_CAPABILITY_FILES if (path / item).is_file()]
+        if name in privilege_owners:
+            capabilities.append("privileges.catalog")
         if contains_source(path / "i18n", frozenset({".py"})):
             capabilities.append("i18n/")
         if contains_source(path / "tests", frozenset({".py"})):
@@ -712,29 +714,23 @@ def mcp_tools(root: Path, trees: dict[Path, ast.Module]) -> list[McpToolInfo]:
     return sorted(result, key=lambda item: (item["namespace"], item["name"], item["file"]))
 
 
-def privileges(root: Path, trees: dict[Path, ast.Module]) -> list[PrivilegeInfo]:
+def privileges(root: Path) -> list[PrivilegeInfo]:
+    path = root / "back/core/authorize/privileges.catalog"
+    if not path.is_file():
+        return []
     result: list[PrivilegeInfo] = []
-    for path, tree in trees.items():
-        if path.name != "privileges.py":
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        declaration = line.strip()
+        if not declaration or declaration.startswith("#"):
             continue
-        for node in tree.body:
-            if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-                continue
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            value_node = node.value
-            if not isinstance(value_node, ast.Constant) or not isinstance(value_node.value, str):
-                continue
-            for target in targets:
-                if isinstance(target, ast.Name) and re.fullmatch(r"[A-Z][A-Z0-9_]+", target.id):
-                    result.append(
-                        {
-                            "module": module_key(path, root),
-                            "constant": target.id,
-                            "value": value_node.value,
-                            "file": relative(path, root),
-                            "line": node.lineno,
-                        }
-                    )
+        owner, code = declaration.split()
+        result.append({
+            "module": owner,
+            "constant": code,
+            "value": f"privilege.{code}",
+            "file": relative(path, root),
+            "line": number,
+        })
     return sorted(result, key=lambda item: (item["module"], item["constant"]))
 
 
@@ -789,7 +785,7 @@ def build_project_map(root: Path) -> ProjectMap:
             "routes": routes(root, trees),
             "models": models(root, trees),
             "mcp_tools": mcp_tools(root, trees),
-            "privileges": privileges(root, trees),
+            "privileges": privileges(root),
         },
         "frontend": {
             "modules": front_modules,

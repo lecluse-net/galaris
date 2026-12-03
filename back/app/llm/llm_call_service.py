@@ -19,12 +19,15 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from core import websocket
 from core.database import AsyncSessionLocal, get_db
+from core.failure_journal import FailureEvent, record_failure_in_session
 from core.i18n import render_prompt, tr
 from core.params import runtime_settings
 from core.user import get_current_token_label, get_current_user_id
+from . import call_admission, call_lifecycle
 from .correlation import current_llm_correlation_ref
 from .embedded_runtime import (
-    EmbeddedInferenceOrigin, EmbeddedRequestLimitExceeded, bind_embedded_call, embedded_lineage,
+    EmbeddedDeepInference, EmbeddedInferenceOrigin, EmbeddedRequestLimitExceeded, EmbeddedRoundInference,
+    EmbeddedTaskInference, bind_embedded_call, embedded_lineage,
     current_media_inference_origin,
 )
 from .accounting_scope import record_persisted_call_cost
@@ -315,7 +318,7 @@ async def _task_call_lineage(
     )
 
 
-def _public(call: LLMCall) -> dict[str, Any]:
+def _public(call: LLMCall | dict[str, Any]) -> dict[str, Any]:
     payload = LLMCallRead.model_validate(call).model_dump(mode="json")
     payload["response_text"] = _clean_text(payload.get("response_text"))
     payload["reasoning"] = _clean_text(payload.get("reasoning"))
@@ -1015,6 +1018,9 @@ def _merge_tool_results(
 
 async def record_provider_receipt(call_id: UUID, request_id: str) -> None:
     """Persist provider acceptance before an embedded Deep stream can be interrupted."""
+    if call_lifecycle.supported():
+        await call_lifecycle.write("receipt", call_id, controls={"request_id": request_id})
+        return
     async with AsyncSessionLocal() as db:
         await db.execute(update(LLMCall).where(
             LLMCall.id == call_id, LLMCall.status == "running", LLMCall.upstream_request_id.is_(None),
@@ -1033,6 +1039,24 @@ async def update_running_call(
 ) -> None:
     """Publish a partial trace while the provider is streaming."""
     response_text, reasoning, current_tools = await asyncio.to_thread(_compact_trace_output, trace)
+    if call_lifecycle.supported():
+        payload = await call_lifecycle.write(
+            "progress", call_id,
+            trace=_native_trace(trace, response_text, reasoning, current_tools, first_token_at),
+            accounting=lambda provider: _native_accounting(
+                provider, as_dict(trace.get("usage")), input_rate, cached_input_rate, output_rate,
+            ),
+        )
+        if payload is not None:
+            current, previous = as_dict(payload["after"]), as_dict(payload["before"])
+            for record in (current, previous):
+                for key in ("updated_at", "first_token_at", "completed_at"):
+                    value = record.get(key)
+                    if isinstance(value, str):
+                        record[key] = datetime.fromisoformat(value)
+            _record_native_cost(call_id, current)
+            await _publish_progress(current, previous)
+        return
     # Do not fetch prompts, input messages or raw responses on every heartbeat.
     fields = (
         "id", "status", "purpose", "task_id", "agent_id", "agent_run_id", "conversation_round_id", "correlation_ref",
@@ -1069,23 +1093,25 @@ async def update_running_call(
         record_persisted_call_cost(call.id, call.cost, inference_cost=call.inference_cost,
             cost_estimated=call.cost_estimated, is_subscription=call.is_subscription,
             status=call.status, usage=call.usage, purpose=call.purpose)
-        payload: dict[str, Any] = {
-            name: getattr(call, name) for name in fields
-            if name not in {"response_text", "reasoning", "tool_calls", "started_at", "provider_code", "is_subscription"}
-        }
-        payload["base_updated_at"] = base_updated_at
-        for name, previous, current in (
-            ("response_text", previous_text, response_text),
-            ("reasoning", previous_reasoning, reasoning),
-        ):
-            payload[name] = ({"append": current[len(previous):]} if current.startswith(previous)
-                             else {"replace": current})
-        if call.tool_calls != previous_tools:
-            payload["tool_calls"] = [tool for tool in (
-                _clean_tool_call(raw) for raw in call.tool_calls
-            ) if tool is not None]
-        payload = _PROGRESS_PAYLOAD_ADAPTER.dump_python(payload, mode="json")
-    await websocket.emit("llm_call", "progress", payload, None)
+        current = {name: getattr(call, name) for name in fields}
+    await _publish_progress(current, {
+        "updated_at": base_updated_at, "response_text": previous_text,
+        "reasoning": previous_reasoning, "tool_calls": previous_tools,
+    })
+
+
+async def _publish_progress(current: dict[str, Any], previous: dict[str, Any]) -> None:
+    payload = {name: value for name, value in current.items()
+               if name not in {"response_text", "reasoning", "tool_calls", "started_at", "provider_code", "is_subscription"}}
+    payload["base_updated_at"] = previous["updated_at"]
+    for name in ("response_text", "reasoning"):
+        before, after = str(previous[name] or ""), str(current[name] or "")
+        payload[name] = ({"append": after[len(before):]} if after.startswith(before) else {"replace": after})
+    if current["tool_calls"] != previous["tool_calls"]:
+        payload["tool_calls"] = [tool for tool in (
+            _clean_tool_call(raw) for raw in as_list(current["tool_calls"])
+        ) if tool is not None]
+    await websocket.emit("llm_call", "progress", _PROGRESS_PAYLOAD_ADAPTER.dump_python(payload, mode="json"), None)
 
 
 async def create_running_call(
@@ -1224,7 +1250,7 @@ async def create_running_call(
     if requester_user_id is None:
         requester_user_id = (get_current_user_id() or (authority.requester_user_id if authority else None)
                              or task_requester_user_id)
-    from .profile_fallback import profile_fallback_route
+    from .profile_route import profile_fallback_route
     from .correlation import current_deep_session
 
     deep_session_id = None
@@ -1296,8 +1322,11 @@ async def _admit_running_call(
     embedded_origin: EmbeddedInferenceOrigin | None, verify_internal_attempt: bool,
 ) -> LLMCall:
     from . import provider_scheduler
+    from .call_capture import inference_owner
+    from .inference_transport import committed
     from .provider_models import LLM, LLMProvider
-    from .subscription_policy import enforce_subscription_access
+    from .provider_permits import start_renewal, wait_for_capacity
+    from .subscription_policy import CHATGPT_CATALOG_CODE
     from core.database import release_db_transaction
     import anyio
 
@@ -1309,55 +1338,111 @@ async def _admit_running_call(
     if provider is None or not provider.is_active:
         raise LookupError("LLM provider is unavailable.")
     provider_id, limit = provider.id, provider.effective_max_concurrent_calls
+    available = call_admission.supported()
+    scoped = available and call_admission.supports_scoped()
+    embedded_task = embedded_origin if isinstance(embedded_origin, EmbeddedTaskInference) else None
+    conversation = embedded_origin if isinstance(embedded_origin, (EmbeddedRoundInference, EmbeddedDeepInference)) else None
+    use_native = available and (
+        (scoped and (embedded_origin is None or embedded_task is not None))
+        or (conversation is not None and call_admission.supports_conversations())
+        or (embedded_origin is None and not verify_internal_attempt and provider.catalog_code != CHATGPT_CATALOG_CODE)
+    )
     await release_db_transaction()
     queued_at = monotonic()
     permit = await provider_scheduler.acquire_call(
         provider_id, limit, context.priority, owner=context.owner, requester=context.requester, mission=context.mission,
     )
     persisted = False
+    bound = False
+    unconfirmed: UUID | None = None
     try:
-        # A queued caller must not start after provider deactivation or after a
-        # subscription authority has been revoked while it waited.
-        from .provider_permits import lock_capacity
-        provider = await lock_capacity(provider_id, context.priority)
-        waited = monotonic() - queued_at
-        if embedded_origin is not None:
-            call.requester_user_id = await embedded_origin.authorize(model_loop=call.purpose == embedded_origin.purpose)
-        elif verify_internal_attempt:
-            from app.task.facade import authorize_internal_task_inference
+        waited = 0.0
+        if use_native:
+            call_id, owner, user_id = uuid4(), inference_owner.get(), get_current_user_id()
+            authority = current_execution_authority()
+            payload = call_admission.encode(call, capture, call_id=call_id, provider_id=provider_id,
+                                            priority=context.priority, owner=owner, user_id=user_id,
+                                            authority=authority, scoped=scoped, embedded_task=embedded_task,
+                                            internal_task=verify_internal_attempt, conversation=conversation)
 
-            if (call.task_id is None or call.task_attempt_id is None or call.agent_id is None
-                    or call.agent_run_id is None):
-                raise PermissionError("The Pydantic request has no complete Task attempt identity.")
-            call.requester_user_id = await authorize_internal_task_inference(
-                call.task_id, call.task_attempt_id, call.agent_id, run_id=call.agent_run_id,
-            )
-        await enforce_subscription_access(
-            provider, task_id=call.task_id, conversation_round_id=call.conversation_round_id,
-            process_run_id=call.process_run_id,
-        )
-        if embedded_origin is not None and call.purpose == embedded_origin.purpose:
-            await _enforce_embedded_request_limit(embedded_origin)
-        await _persist_running_call(call, capture, provider_id=provider_id, priority=context.priority)
-        persisted = True
+            async def reserve() -> call_admission.Reservation | None:
+                nonlocal persisted, unconfirmed
+                unconfirmed = call_id
+                result = await call_admission.reserve(payload, scoped=scoped, conversation=conversation)
+                unconfirmed = None
+                if result.state == "admitted":
+                    persisted = True
+                    call.id = call_id
+                    result.apply(call, call_id, owner, user_id, scoped=scoped)
+                    _bind_capture(capture, call_id)
+                await result.verify()
+                return None if result.state == "saturated" else result
+
+            # Only the single transaction is shielded. Cancellation while
+            # waiting for capacity must still release the in-process ticket.
+            await wait_for_capacity(db.get_bind().engine, provider_id, lambda: committed(reserve))
+            waited = monotonic() - queued_at
+        if not persisted:
+            # Either the original or the locked provider configuration
+            # requires a subscription policy that still belongs to Python.
+            waited = await _admit_contextual_call(call, capture, provider_id, context, embedded_origin,
+                                                  verify_internal_attempt, queued_at=queued_at)
+            persisted = True
         if embedded_origin is not None and call.purpose == embedded_origin.purpose:
             logger.debug("Embedded provider slot acquired after {embedded_provider_wait_seconds:.3f}s (call={llm_call_id})",
                          embedded_provider_wait_seconds=waited, llm_call_id=str(call.id))
         provider_scheduler.bind_call(call.id, permit)
-        from .provider_permits import start_renewal
+        bound = True
         start_renewal()
         await websocket.emit("llm_call", "create", _public(call), None)
         return call
     except BaseException:
         with anyio.CancelScope(shield=True):
-            if persisted:
-                await finalize_call(call.id, trace={}, status="cancelled")
-            else:
-                await db.rollback()
+            try:
+                if (abandoned := call.id if persisted else unconfirmed) is not None:
+                    # The stable identity also covers a worker exiting between
+                    # PostgreSQL commit and acknowledgement.
+                    await finalize_call(abandoned, trace={}, status="cancelled")
+                else:
+                    await db.rollback()
+            except Exception:
+                logger.exception("Could not clean up provider admission for model {}", call.llm_id)
         raise
     finally:
-        if not persisted:
+        if not bound:
             permit.release()
+
+
+async def _admit_contextual_call(
+    call: LLMCall, capture: TextCallCapture | None, provider_id: int, context: AdmissionContext,
+    embedded_origin: EmbeddedInferenceOrigin | None, verify_internal_attempt: bool, *, queued_at: float,
+) -> float:
+    from .provider_permits import lock_capacity
+    from .subscription_policy import enforce_subscription_access
+
+    # A queued caller must not start after provider deactivation or after a
+    # subscription authority has been revoked while it waited.
+    provider = await lock_capacity(provider_id, context.priority)
+    waited = monotonic() - queued_at
+    if embedded_origin is not None:
+        call.requester_user_id = await embedded_origin.authorize(model_loop=call.purpose == embedded_origin.purpose)
+    elif verify_internal_attempt:
+        from app.task.facade import authorize_internal_task_inference
+
+        if (call.task_id is None or call.task_attempt_id is None or call.agent_id is None
+                or call.agent_run_id is None):
+            raise PermissionError("The Pydantic request has no complete Task attempt identity.")
+        call.requester_user_id = await authorize_internal_task_inference(
+            call.task_id, call.task_attempt_id, call.agent_id, run_id=call.agent_run_id,
+        )
+    await enforce_subscription_access(
+        provider, task_id=call.task_id, conversation_round_id=call.conversation_round_id,
+        process_run_id=call.process_run_id,
+    )
+    if embedded_origin is not None and call.purpose == embedded_origin.purpose:
+        await _enforce_embedded_request_limit(embedded_origin)
+    await _persist_running_call(call, capture, provider_id=provider_id, priority=context.priority)
+    return waited
 
 
 async def _enforce_embedded_request_limit(origin: EmbeddedInferenceOrigin) -> None:
@@ -1411,9 +1496,13 @@ async def _persist_running_call(call: LLMCall, capture: TextCallCapture | None, 
             "kind": "request", "request": capture.request,
         }))
     await db.commit()
+    _bind_capture(capture, call.id)
+
+
+def _bind_capture(capture: TextCallCapture | None, call_id: UUID) -> None:
     if capture is not None:
-        capture.call_id = call.id
-        capture.call_ids.append(call.id)
+        capture.call_id = call_id
+        capture.call_ids.append(call_id)
 
 
 def _compact_request_trace(
@@ -1554,6 +1643,39 @@ def _update_call_cost(
     return True
 
 
+def _native_accounting(
+    provider_code: str | None, usage: dict[str, Any], input_rate: float | None,
+    cached_input_rate: float | None, output_rate: float | None,
+) -> dict[str, Any]:
+    # Provider bridge contribution only. Rust decides whether the evidence is
+    # admissible against the current locked row and writes it atomically.
+    counters = usage_counters(usage)
+    cost, estimated = _cost(usage, counters, input_rate, cached_input_rate, output_rate, provider_code)
+    evidence = _cost_usage(usage, input_rate, cached_input_rate, output_rate, estimated, cost)
+    return {"usage": evidence, "counters": counters, "inference_cost": cost, "estimated": estimated}
+
+
+def _native_trace(
+    trace: dict[str, Any], response_text: str, reasoning: str, tools: list[dict[str, Any]],
+    first_token_at: datetime | None, *, raw_response: str | None = None,
+    error: str | None = None, effective_model: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "response_text": response_text, "reasoning": reasoning, "tool_calls": tools,
+        "finish_reason": trace.get("finish_reason"), "upstream_request_id": trace.get("upstream_request_id"),
+        "first_token_at": first_token_at.isoformat() if first_token_at else None,
+        "raw_response": raw_response, "error": error, "effective_model": effective_model,
+    }
+
+
+def _record_native_cost(call_id: UUID, value: dict[str, Any]) -> None:
+    record_persisted_call_cost(
+        call_id, value["cost"], inference_cost=value["inference_cost"],
+        cost_estimated=value["cost_estimated"], is_subscription=value["is_subscription"],
+        status=value["status"], usage=value["usage"], purpose=value["purpose"],
+    )
+
+
 async def finalize_call(
     call_id: UUID,
     *,
@@ -1571,6 +1693,7 @@ async def finalize_call(
     """Finalize from an independent session, including after a streaming response."""
     from .provider_scheduler import release_call
 
+    released = False
     try:
         # Trace preparation may wait on the thread pool or process large payloads.
         # Do not hold the call lock: journal writers need it while owning the
@@ -1579,6 +1702,29 @@ async def finalize_call(
             _compact_trace_output, trace
         )
         stored_error = await asyncio.to_thread(compact_trace_images, error)
+        capture_failure = status not in {"completed", "cancelled", "running"}
+        if call_lifecycle.supported() and (not capture_failure or call_lifecycle.supports_incidents()):
+            usage = as_dict(trace.get("usage"))
+            call_state = await call_lifecycle.write(
+                "finalize", call_id,
+                trace=_native_trace(
+                    trace, response_text, reasoning, current_tools, first_token_at,
+                    raw_response=raw_response, error=stored_error if isinstance(stored_error, str) else None,
+                    effective_model=effective_model,
+                ),
+                controls={"status": status, "preserve_completed": preserve_completed, "has_usage": bool(usage)},
+                accounting=lambda provider: _native_accounting(provider, usage, input_rate, cached_input_rate, output_rate),
+                failure=(lambda snapshot: _failure_event(LLMCallRead.model_validate(snapshot))) if capture_failure else None,
+            )
+            if call_state is not None:
+                _record_native_cost(call_id, call_state)
+                if call_state["deleted_at"] is None:
+                    # Preserve the existing order: the local scheduler is
+                    # released before publishing the durable terminal update.
+                    release_call(call_id)
+                    released = True
+                    await websocket.emit("llm_call", "update", _public(call_state), None)
+            return
         async with AsyncSessionLocal() as db:
             from .provider_permits import release_permit
             call = await db.scalar(select(LLMCall).where(LLMCall.id == call_id).with_for_update()
@@ -1634,24 +1780,18 @@ async def finalize_call(
                 status=call.status, usage=call.usage, purpose=call.purpose)
             payload = _public(call) if call.deleted_at is None else None
     finally:
-        release_call(call_id)
+        if not released:
+            release_call(call_id)
     if payload is not None:
         await websocket.emit("llm_call", "update", payload, None)
 
 
-async def _record_failure_incident(db: AsyncSession, call: LLMCall) -> None:
-    """Append the canonical failure snapshot without risking LLM finalization."""
-
-    from core.failure_journal import (
-        FailureEvent,
-        record_failure_in_session,
-    )
-
+def _failure_event(call: LLMCall | LLMCallRead) -> FailureEvent:
     error_message = str(call.error or f"LLM call ended with status {call.status}")
     error_type = error_message.partition(":")[0].strip()
     if not error_type or len(error_type) > 300 or " " in error_type:
         error_type = "LLMCallError"
-    event = FailureEvent(
+    return FailureEvent(
         idempotency_key=f"llm-call:{call.id}",
         kind="llm",
         occurred_at=call.completed_at or datetime.now(timezone.utc),
@@ -1715,9 +1855,13 @@ async def _record_failure_incident(db: AsyncSession, call: LLMCall) -> None:
             },
         },
     )
+
+
+async def _record_failure_incident(db: AsyncSession, call: LLMCall) -> None:
+    """Append the canonical failure snapshot without risking LLM finalization."""
     try:
         async with db.begin_nested():
-            await record_failure_in_session(db, event)
+            await record_failure_in_session(db, _failure_event(call))
     except Exception:
         logger.exception(
             "Could not persist LLM failure incident for call {}", call.id

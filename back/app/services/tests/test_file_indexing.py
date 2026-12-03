@@ -1,15 +1,31 @@
 """Administrator indexing preferences preserve integrated definitions and provider limits."""
 
+import asyncio
+import json
+
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.services import service
-from app.services.dbadmin import datasets, _reconcile_standard_params
-from app.services.contracts import FILE_INDEXING_PARAM
+from app.services.dbadmin import datasets
+from app.services.contracts import FILE_INDEXING_PARAM, MANAGEMENT_SCOPE_PARAM
+from app.services.protocols import protocol_parameters
 from app.services.schemas import ServiceGlobalParamsUpdate
 from app.services.models import Service
 from app.services.projections import to_public
+from core.database import NativePostgresError, run_postgres_command
 from core.dbadmin import reconcile_dataset
+from core.native_runtime import RuntimeFeature, runtime_binary
+
+
+async def converge_parameters():
+    binary = runtime_binary(RuntimeFeature.NATIVE_DBADMIN_CATALOGUES)
+    assert binary is not None
+    receipt = await run_postgres_command(binary, "dbadmin-run-native-data",
+        {"key": "app.services.standard_params"}, timeout=30)
+    frames = [json.loads(line) for line in receipt.splitlines()]
+    assert frames[-1]["kind"] == "reconciler"
+    assert all(frame["kind"] == "progress" for frame in frames[:-1])
 
 
 def setting(value, forced=False):
@@ -17,7 +33,8 @@ def setting(value, forced=False):
 
 
 @pytest.mark.asyncio
-async def test_console_indexing_preference_survives_integrated_sync(db):
+async def test_console_indexing_preference_survives_integrated_sync(dbadmin_db):
+    db = dbadmin_db
     console = await db.scalar(select(Service).where(Service.code == "console"))
     assert to_public(console).global_params[FILE_INDEXING_PARAM].value == "known_uris"
     original_config = dict(console.file_share_config)
@@ -34,7 +51,8 @@ async def test_console_indexing_preference_survives_integrated_sync(db):
     await service.update_global_params(console.id, setting("excluded"))
     for dataset in datasets():
         await reconcile_dataset(db, dataset)
-    await _reconcile_standard_params(db)
+    await db.commit()
+    await converge_parameters()
     await db.refresh(console)
     assert to_public(console).global_params[FILE_INDEXING_PARAM].value == "excluded"
 
@@ -46,6 +64,7 @@ async def test_console_indexing_preference_survives_integrated_sync(db):
     ({"service": "affine", "base_url": ""}, ["excluded", "known_uris"]),
     ({"service": "grav", "base_url": ""}, []),
     ({"service": "nextcloud", "base_url": ""}, ["excluded", "known_uris", "recursive"]),
+    ({"service": "samba", "base_url": ""}, ["excluded", "known_uris", "recursive"]),
 ])
 async def test_provider_limits_apply_to_custom_service_codes(db, config, allowed):
     tool = Service(code="synthetic-indexed-files", label="Synthetic files",
@@ -66,15 +85,19 @@ async def test_provider_limits_apply_to_custom_service_codes(db, config, allowed
 
 
 @pytest.mark.asyncio
-async def test_existing_mail_provider_gets_indexing_default_and_keeps_administrator_override(db):
+async def test_existing_mail_provider_gets_indexing_default_and_keeps_administrator_override(dbadmin_db):
+    db = dbadmin_db
     tool = Service(code="synthetic-mail-indexing", label="Synthetic Mail", mail_config={})
     db.add(tool)
-    await db.flush()
-    await _reconcile_standard_params(db)
+    await db.commit()
+    await converge_parameters()
+    await db.refresh(tool)
     assert to_public(tool).global_params[FILE_INDEXING_PARAM].value == "known_uris"
 
     await service.update_global_params(tool.id, setting("excluded"))
-    await _reconcile_standard_params(db)
+    await db.commit()
+    await converge_parameters()
+    await db.refresh(tool)
     assert to_public(tool).global_params[FILE_INDEXING_PARAM].value == "excluded"
 
 
@@ -163,7 +186,8 @@ async def test_standard_indexing_local_global_forced_and_default_resolution(db):
 
 
 @pytest.mark.asyncio
-async def test_legacy_preferences_backfill_once_without_overwriting_standard_values(db):
+async def test_legacy_preferences_backfill_once_without_overwriting_standard_values(dbadmin_db):
+    db = dbadmin_db
     console = await db.scalar(select(Service).where(Service.code == "console"))
     console.file_indexing_mode = "known_uris"
     console.global_params = {name: entry for name, entry in console.global_params.items() if name != FILE_INDEXING_PARAM}
@@ -175,15 +199,116 @@ async def test_legacy_preferences_backfill_once_without_overwriting_standard_val
     await db.flush()
     for dataset in datasets():
         await reconcile_dataset(db, dataset)
-    await _reconcile_standard_params(db)
+    await db.commit()
+    await converge_parameters()
+    await db.refresh(console)
+    await db.refresh(custom)
     assert console.global_params[FILE_INDEXING_PARAM]["value"] == "known_uris"
     assert custom.global_params[FILE_INDEXING_PARAM]["value"] == "recursive"
     assert custom.global_params["note"] == {"value": "Preserved value", "forced": True}
     assert custom.connection_schema["params"]["note"]["label"] == "Custom note"
     await service.update_global_params(console.id, setting("excluded"))
     await service.update_global_params(custom.id, setting("known_uris", forced=True))
-    await _reconcile_standard_params(db)
+    await db.commit()
+    await converge_parameters()
+    await db.refresh(console)
+    await db.refresh(custom)
     for dataset in datasets():
         await reconcile_dataset(db, dataset)
     assert console.global_params[FILE_INDEXING_PARAM]["value"] == "excluded"
     assert custom.global_params[FILE_INDEXING_PARAM] == {"value": "known_uris", "forced": True}
+
+
+@pytest.mark.asyncio
+async def test_parameter_reconciliation_preserves_shared_secrets_and_rolls_back_until_repaired(dbadmin_db):
+    db = dbadmin_db
+    calendar = protocol_parameters("calendar")
+    opaque_number = 31415926535897932384626433832795
+    tool = Service(code="synthetic-shared-service-parameters", label="Synthetic shared settings",
+        connection_schema={"vendor_metadata": {"number": opaque_number}, "params": {
+            **calendar, "mcp_bearer": {"type": "string"}, "note": {"type": "string", "default": "safe default"},
+            "rest_url": {"type": "string"}, "legacy_bool": {"type": "boolean", "default": True},
+        }},
+        global_params={"password": {"value": "synthetic-opaque-password", "forced": True},
+            "rest_url": {"value": "https://api.example.test", "forced": False}, "opaque_extension": None,
+            "vendor_metadata": {"number": opaque_number}},
+        rest_config={"base_url": "${connection:rest_url}", "auth": {"type": "basic", "login_param": "username"}},
+        mcp_config={"type": "http", "auth": {"type": "bearer", "param": "mcp_bearer"}},
+        listener_config={"connection_key": "${connection:client_secret}"},
+        messenger_config={"service": "matrix"}, file_share_config={"service": "samba"},
+        file_indexing_mode="recursive")
+    broken = Service(code="synthetic-unsafe-auth-shape", label="Synthetic damaged Service",
+        mcp_config={"type": "http", "auth": "SYNTHETIC_VALUE_NOT_FOR_DIAGNOSTICS"})
+    db.add_all([tool, broken])
+    await db.flush()
+    historical = (tool.connection_schema, tool.global_params, tool.updated_at)
+    await db.commit()
+
+    with pytest.raises(NativePostgresError, match="invalid saved MCP authentication configuration") as exc:
+        await converge_parameters()
+    assert "SYNTHETIC_VALUE_NOT_FOR_DIAGNOSTICS" not in str(exc.value)
+    await db.refresh(tool)
+    assert (tool.connection_schema, tool.global_params, tool.updated_at) == historical
+
+    broken.mcp_config = None
+    expected = service.connection_schema_for_service(tool)
+    await db.commit()
+    await converge_parameters()
+    await db.refresh(tool)
+    assert tool.connection_schema == expected
+    params = tool.connection_schema["params"]
+    assert params["mcp_bearer"]["type"] == params["client_secret"]["type"] == params["password"]["type"] == "password"
+    assert not params["username"]["builtin"] and not params["password"]["builtin"]
+    assert params["client_secret"]["builtin"] and "timezone" not in params
+    assert params[MANAGEMENT_SCOPE_PARAM]["default"] == "team"
+    assert MANAGEMENT_SCOPE_PARAM not in tool.global_params
+    assert tool.global_params["password"] == historical[1]["password"]
+    assert tool.global_params["rest_url"] == historical[1]["rest_url"]
+    assert tool.global_params["opaque_extension"] is None
+    assert tool.global_params["vendor_metadata"] == tool.connection_schema["vendor_metadata"] == {"number": opaque_number}
+    assert tool.global_params["legacy_bool"] == {"value": "True", "forced": False}
+    assert tool.global_params[FILE_INDEXING_PARAM] == {"value": "recursive", "forced": False}
+    stamp = tool.updated_at
+    await db.commit()
+    await converge_parameters()
+    await db.refresh(tool)
+    assert tool.updated_at == stamp
+
+
+@pytest.mark.asyncio
+async def test_parameter_reconciliation_retries_instead_of_overwriting_a_concurrent_edit(committed_database):
+    async with committed_database.begin() as db:
+        tool = Service(code="synthetic-concurrent-parameters", label="Synthetic concurrent settings",
+            file_share_config={"service": "nextcloud"}, file_indexing_mode="recursive")
+        db.add(tool)
+        await db.flush()
+        identity = tool.id
+    chosen = {"value": "excluded", "forced": True}
+    async with committed_database() as editor, committed_database() as observer:
+        await editor.execute(text("UPDATE services SET global_params = CAST(:value AS jsonb) WHERE id = :id"),
+            {"id": identity, "value": json.dumps({FILE_INDEXING_PARAM: chosen})})
+        native = asyncio.create_task(converge_parameters())
+        try:
+            async with asyncio.timeout(10):
+                while not native.done():
+                    queued = await observer.scalar(text("""
+                        SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+                            WHERE application_name = 'galaris-dbadmin' AND datname = current_database()
+                              AND wait_event_type = 'Lock' AND cardinality(pg_blocking_pids(pid)) > 0)"""))
+                    await observer.rollback()
+                    if queued:
+                        break
+                    await asyncio.sleep(.025)
+                assert not native.done(), "Rust must wait for the in-flight write before checking its version"
+                await editor.commit()
+            with pytest.raises(NativePostgresError, match="changed during parameter reconciliation"):
+                await native
+        finally:
+            await editor.rollback()
+            if not native.done():
+                await native
+    await converge_parameters()
+    async with committed_database() as db:
+        saved = await db.get(Service, identity)
+        assert saved.global_params[FILE_INDEXING_PARAM] == chosen
+        assert saved.connection_schema["params"][FILE_INDEXING_PARAM]["default"] == "known_uris"

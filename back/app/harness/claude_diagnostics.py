@@ -14,6 +14,13 @@ from app.agent.contracts import HarnessFailure
 
 
 _STDERR_MARKERS = {
+    "claude task transport failed (": "task_transport",
+    "claude launcher failed (configuration,": "launcher_configuration",
+    "claude launcher failed (worker,": "launcher_worker",
+    "claude launcher failed (open-slot,": "launcher_slot_unavailable",
+    "claude launcher failed (lock-slot,": "launcher_slot_busy",
+    "claude launcher failed (inherit-slot,": "launcher_slot_inheritance",
+    "claude launcher failed (exec,": "launcher_exec",
     "no conversation found": "session_missing",
     "unrecognized_model": "model_unrecognized",
     "permission denied": "permission_denied",

@@ -1,0 +1,32 @@
+[package]
+name = "galaris-process"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+galaris-authorize.workspace = true
+galaris-database = { path = "../../core/database" }
+galaris-dbadmin = { path = "../../core/dbadmin" }
+galaris-document.workspace = true
+galaris-llm.workspace = true
+galaris-params.workspace = true
+galaris-runtime-protocol.workspace = true
+galaris-services.workspace = true
+galaris-share = { path = "../share" }
+galaris-task = { path = "../task" }
+reqwest.workspace = true
+# AST-only parsing for the historical deterministic condition grammar.
+ruff_python_ast = "=0.0.21"
+ruff_python_parser = "=0.0.21"
+serde.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision", "raw_value"] }
+sha1 = "0.11"
+sha2 = "0.10"
+tokio.workspace = true
+unicode-normalization = "0.1.26"
+xml = "1.4.0"

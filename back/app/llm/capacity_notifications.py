@@ -2,14 +2,15 @@
 
 import asyncio
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import aclosing, contextmanager
 from contextvars import Context
 from dataclasses import dataclass, field
 from typing import Any, Protocol, cast
 
-import asyncpg  # pyright: ignore[reportMissingTypeStubs]
 from loguru import logger
 from sqlalchemy.engine import Engine
+
+from core.database import postgres_notification_stream
 
 CHANNEL = "llm_provider_capacity"
 
@@ -25,28 +26,45 @@ class _Listener:
     waiters: dict[int, set[asyncio.Event]] = field(default_factory=dict[int, set[asyncio.Event]])
 
     async def listen(self, engine: Engine) -> None:
-        url = engine.url.set(drivername="postgresql")
         while True:
-            connection: _Connection | None = None
             try:
-                closed = asyncio.Event()
-                connection = cast(_Connection, await cast(Any, asyncpg).connect(
-                    url.render_as_string(hide_password=False), timeout=3))
-                connection.add_termination_listener(lambda _: closed.set())
-                await connection.add_listener(CHANNEL, self.notify)
-                # A release may have committed while LISTEN was being installed.
-                for events in self.waiters.values():
-                    for event in events:
-                        event.set()
-                await closed.wait()
+                stream = postgres_notification_stream(engine.url, CHANNEL)
+                if stream is None:
+                    await self._listen_legacy(engine)
+                else:
+                    async with aclosing(stream):
+                        async for payload in stream:
+                            if payload is None:
+                                self._ready()
+                            else:
+                                self.notify(payload)
             except Exception as exc:
                 logger.debug("Provider capacity listener disconnected ({})", type(exc).__name__)
-            finally:
-                if connection is not None:
-                    connection.terminate()
             await asyncio.sleep(2)
 
-    def notify(self, _connection: object, _pid: int, _channel: str, payload: str) -> None:
+    async def _listen_legacy(self, engine: Engine) -> None:
+        """Keep old development images usable before rebuilding their listener."""
+        import asyncpg  # pyright: ignore[reportMissingTypeStubs]
+
+        url = engine.url.set(drivername="postgresql")
+        connection = cast(_Connection, await cast(Any, asyncpg).connect(
+            url.render_as_string(hide_password=False), timeout=3))
+        try:
+            closed = asyncio.Event()
+            connection.add_termination_listener(lambda _: closed.set())
+            await connection.add_listener(CHANNEL, lambda _connection, _pid, _channel, payload: self.notify(payload))
+            self._ready()
+            await closed.wait()
+        finally:
+            connection.terminate()
+
+    def _ready(self) -> None:
+        # A release may have committed while LISTEN was being installed.
+        for events in self.waiters.values():
+            for event in events:
+                event.set()
+
+    def notify(self, payload: str) -> None:
         if payload.isascii() and payload.isdecimal() and len(payload) <= 10:
             for event in self.waiters.get(int(payload), ()):
                 event.set()

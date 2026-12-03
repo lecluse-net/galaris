@@ -6,21 +6,22 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import text
 
-from core.database import engine
+from core import settings
 from core.dbadmin import DbAdminEnumMapping, DbAdminFatalError, DbAdminRegistry
 from core.dbadmin.contracts import EnumTransition
 from core.dbadmin._internal.enums import prepare_enum_transitions
+from core.dbadmin.tests.enum_probe import enum_context
 
 
 @pytest_asyncio.fixture
-async def connection():
-    async with engine.connect() as connection:
-        transaction = await connection.begin()
-        try:
-            yield connection
-        finally:
-            await transaction.rollback()
-    await engine.dispose()
+async def connection(committed_database):
+    async with committed_database.kw["bind"].connect() as connection:
+        yield connection
+
+
+async def apply(connection, changes, mappings):
+    await connection.commit()
+    await prepare_enum_transitions(changes, mappings)
 
 
 def registry(name="safety_state"):
@@ -54,10 +55,10 @@ async def test_replacement_preserves_defaults_privileges_owner_and_replay(connec
         "SELECT pg_get_userbyid(typowner), typacl::text, obj_description(oid, 'pg_type') "
         "FROM pg_type WHERE typname='safety_state' AND typnamespace='public'::regnamespace"
     ))).one()
-    await prepare_enum_transitions(connection, (transition(),), registry())
+    await apply(connection, (transition(),), registry())
     # The default must already work before Atlas (or a failure in the next phase).
     await connection.execute(text("INSERT INTO public.safety_rows DEFAULT VALUES"))
-    await prepare_enum_transitions(connection, (transition(),), registry())
+    await apply(connection, (transition(),), registry())
     assert (await connection.execute(text("SELECT state::text FROM public.safety_rows"))).scalars().all() == ["new", "new"]
     after = (await connection.execute(text(
         "SELECT pg_get_userbyid(typowner), typacl::text, obj_description(oid, 'pg_type') "
@@ -72,7 +73,7 @@ async def test_stale_snapshot_cannot_silently_null_an_unexpected_label(connectio
     await connection.execute(text("CREATE TABLE public.safety_rows (state public.safety_state)"))
     await connection.execute(text("INSERT INTO public.safety_rows VALUES ('unexpected')"))
     with pytest.raises(DbAdminFatalError, match="changed since inspection"):
-        await prepare_enum_transitions(connection, (transition(),), registry())
+        await apply(connection, (transition(),), registry())
     assert await connection.scalar(text("SELECT state::text FROM public.safety_rows")) == "unexpected"
 
 
@@ -91,11 +92,11 @@ async def test_stale_snapshot_cannot_silently_null_an_unexpected_label(connectio
     "CREATE TABLE public.safety_partitioned (state public.safety_state) PARTITION BY LIST (state)",
     "ALTER TABLE public.safety_rows ADD UNIQUE (state), ADD FOREIGN KEY (state) REFERENCES public.safety_rows (state)",
 ])
-async def test_unsupported_dependencies_fail_without_poisoning_transaction(connection, dependency):
+async def test_unsupported_dependencies_leave_source_unchanged(connection, dependency):
     await setup(connection)
     await connection.execute(text(dependency))
     with pytest.raises(DbAdminFatalError, match="dependency"):
-        await prepare_enum_transitions(connection, (transition(),), registry())
+        await apply(connection, (transition(),), registry())
     assert await connection.scalar(text("SELECT state::text FROM public.safety_rows")) == "old"
 
 
@@ -107,8 +108,9 @@ async def test_long_enum_name_and_shadow_schema_do_not_redirect_ddl(connection):
     await connection.execute(text("INSERT INTO public.safety_rows VALUES ('old')"))
     await connection.execute(text("CREATE SCHEMA safety_shadow"))
     await connection.execute(text(f'CREATE TYPE safety_shadow."{name}" AS ENUM (\'untouched\')'))
-    await connection.execute(text("SET LOCAL search_path TO safety_shadow, public"))
-    await prepare_enum_transitions(connection, (transition(name),), registry(name))
+    database = (await enum_context(connection))["database_name"]
+    await connection.execute(text(f'ALTER DATABASE "{database}" SET search_path TO safety_shadow, public'))
+    await apply(connection, (transition(name),), registry(name))
     assert await connection.scalar(text("SELECT state::text FROM public.safety_rows")) == "new"
     assert await connection.scalar(text(f"SELECT 'untouched'::safety_shadow.\"{name}\"::text")) == "untouched"
 
@@ -120,7 +122,7 @@ async def test_shared_enum_reordering_preserves_indexes_nulls_and_defaults(conne
     await connection.execute(text("CREATE TABLE public.safety_more (state public.safety_state UNIQUE DEFAULT 'open')"))
     await connection.execute(text("INSERT INTO public.safety_more VALUES ('old'), (NULL)"))
     change = EnumTransition("safety_state", ("open", "old"), ("new", "open"))
-    await prepare_enum_transitions(connection, (change,), registry())
+    await apply(connection, (change,), registry())
     await connection.execute(text("INSERT INTO public.safety_more DEFAULT VALUES"))
     assert (await connection.execute(text("SELECT state::text FROM public.safety_more ORDER BY state"))).scalars().all() == ["new", "open", None]
     assert await connection.scalar(text("SELECT indisvalid FROM pg_index WHERE indexrelid='public.safety_index'::regclass"))
@@ -134,15 +136,13 @@ async def test_many_to_one_mapping_cannot_break_a_unique_key(connection):
     mappings = DbAdminRegistry()
     mappings.register_enum_mapping(DbAdminEnumMapping("safety_state", {"old": "open"}))
     with pytest.raises(DbAdminFatalError, match="dependency"):
-        await prepare_enum_transitions(connection, (EnumTransition("safety_state", ("open", "old"), ("open",)),), mappings)
+        await apply(connection, (EnumTransition("safety_state", ("open", "old"), ("open",)),), mappings)
     assert await connection.scalar(text("SELECT count(DISTINCT state) FROM public.safety_rows")) == 2
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("interruption", [RuntimeError, asyncio.CancelledError])
+@pytest.mark.parametrize("interruption", ["error", "cancel"])
 async def test_failed_batch_rolls_back_ddl_defaults_and_rows_then_retries(connection, interruption):
-    from sqlalchemy import event
-
     await setup(connection)
     await connection.execute(text("CREATE TYPE public.safety_second AS ENUM ('open', 'old')"))
     await connection.execute(text("CREATE TABLE public.safety_second_rows (state public.safety_second DEFAULT 'old')"))
@@ -152,24 +152,69 @@ async def test_failed_batch_rolls_back_ddl_defaults_and_rows_then_retries(connec
     mappings = registry()
     mappings.register_enum_mapping(DbAdminEnumMapping("safety_second", {"old": "new"}))
 
-    # Simulate cancellation after the first enum has been converted. Exercise
-    # real DDL and PostgreSQL rollback, not mocked migration operations.
-    def interrupt(conn, cursor, statement, parameters, context, executemany):
-        if 'ALTER TABLE "public"."safety_second_rows"' in statement:
-            raise interruption("synthetic interruption")
-
-    event.listen(connection.sync_connection, "before_cursor_execute", interrupt)
-    try:
-        with pytest.raises(interruption, match="synthetic interruption"):
-            await prepare_enum_transitions(connection, changes, mappings)
-    finally:
-        event.remove(connection.sync_connection, "before_cursor_execute", interrupt)
+    # Inject a failure after earlier native changes, without mocking any DDL.
+    barrier = 432918
+    effect = (
+        f"PERFORM pg_advisory_xact_lock({barrier});" if interruption == "cancel"
+        else "RAISE EXCEPTION 'synthetic interruption';"
+    )
+    await connection.execute(text(f"""
+        CREATE FUNCTION public.safety_interrupt() RETURNS event_trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF EXISTS (
+                SELECT 1 FROM pg_event_trigger_ddl_commands()
+                WHERE objid = 'public.safety_second_rows'::regclass
+            ) THEN
+                IF NOT EXISTS (SELECT 1 FROM public.safety_rows WHERE state::text = 'new')
+                OR NOT EXISTS (
+                    SELECT 1 FROM pg_enum WHERE enumtypid = 'public.safety_add'::regtype AND enumlabel = 'extra'
+                ) THEN
+                    RAISE EXCEPTION 'batch did not reach the interruption after earlier changes';
+                END IF;
+                {effect}
+            END IF;
+        END
+        $$
+    """))
+    await connection.execute(text(
+        "CREATE EVENT TRIGGER safety_interrupt ON ddl_command_end WHEN TAG IN ('ALTER TABLE') "
+        "EXECUTE FUNCTION public.safety_interrupt()"
+    ))
+    await connection.commit()
+    if interruption == "error":
+        with pytest.raises(DbAdminFatalError, match="synthetic interruption"):
+            await prepare_enum_transitions(changes, mappings)
+    else:
+        await connection.execute(text(f"SELECT pg_advisory_lock({barrier})"))
+        migrating = asyncio.create_task(prepare_enum_transitions(changes, mappings))
+        try:
+            async with asyncio.timeout(10):
+                while not await connection.scalar(text(
+                    "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted "
+                    f"AND objid={barrier} AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))"
+                )):
+                    if migrating.done():
+                        await migrating
+                        pytest.fail("Native ENUM batch finished before cancellation")
+                    await asyncio.sleep(0.02)
+            migrating.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await migrating
+        finally:
+            if not migrating.done():
+                migrating.cancel()
+                await asyncio.gather(migrating, return_exceptions=True)
+            await connection.execute(text(f"SELECT pg_advisory_unlock({barrier})"))
+        # A terminated process cannot commit. Acquiring a conflicting table lock
+        # also waits until PostgreSQL has discarded its open transaction.
+        await connection.execute(text("LOCK TABLE public.safety_rows IN ACCESS SHARE MODE"))
+    await connection.execute(text("DROP EVENT TRIGGER safety_interrupt"))
     assert await connection.scalar(text("SELECT state::text FROM public.safety_rows")) == "old"
     await connection.execute(text("INSERT INTO public.safety_rows DEFAULT VALUES"))
     assert await connection.scalar(text("SELECT count(*) FROM public.safety_rows WHERE state='old'")) == 2
     assert await connection.scalar(text("SELECT count(*) FROM pg_type WHERE typname LIKE 'dbadmin_enum_%' OR typname LIKE 'dbadmin_old_%'")) == 0
     assert await connection.scalar(text("SELECT count(*) FROM pg_enum e JOIN pg_type t ON t.oid=e.enumtypid WHERE t.typname='safety_add'")) == 1
-    await prepare_enum_transitions(connection, changes, mappings)
+    await apply(connection, changes, mappings)
     assert await connection.scalar(text("SELECT state::text FROM public.safety_second_rows")) == "new"
 
 
@@ -180,37 +225,27 @@ async def test_label_conversion_preserves_literals(connection, label):
     change = EnumTransition("safety_state", ("open", "old"), ("open", label))
     mappings = DbAdminRegistry()
     mappings.register_enum_mapping(DbAdminEnumMapping("safety_state", {"old": label}))
-    await prepare_enum_transitions(connection, (change,), mappings)
+    await apply(connection, (change,), mappings)
     await connection.execute(text("INSERT INTO public.safety_rows DEFAULT VALUES"))
     assert (await connection.execute(text("SELECT state::text FROM public.safety_rows"))).scalars().all() == [label, label]
     # A later release must recognize and preserve that quoted constant default.
     mappings = DbAdminRegistry()
     mappings.register_enum_mapping(DbAdminEnumMapping("safety_state", {label: "final"}))
-    await prepare_enum_transitions(connection, (EnumTransition("safety_state", ("open", label), ("open", "final")),), mappings)
+    await apply(connection, (EnumTransition("safety_state", ("open", label), ("open", "final")),), mappings)
     await connection.execute(text("INSERT INTO public.safety_rows DEFAULT VALUES"))
     assert (await connection.execute(text("SELECT state::text FROM public.safety_rows"))).scalars().all() == ["final"] * 3
 
 
 @pytest.mark.asyncio
-async def test_lock_timeout_leaves_upgrade_replayable():
-    from sqlalchemy.exc import DBAPIError
-
-    async with engine.begin() as connection:
-        await setup(connection)
-    try:
-        async with engine.begin() as blocker:
-            await blocker.execute(text("LOCK TABLE public.safety_rows IN ACCESS SHARE MODE"))
-            async with engine.begin() as connection:
-                await connection.execute(text("SET LOCAL lock_timeout='50ms'"))
-                with pytest.raises(DBAPIError, match="lock timeout"):
-                    await prepare_enum_transitions(connection, (transition(),), registry())
-                assert await connection.scalar(text("SELECT state::text FROM public.safety_rows")) == "old"
-        async with engine.begin() as connection:
-            await prepare_enum_transitions(connection, (transition(),), registry())
-            await connection.execute(text("INSERT INTO public.safety_rows DEFAULT VALUES"))
-            assert await connection.scalar(text("SELECT count(*) FROM public.safety_rows WHERE state='new'")) == 2
-    finally:
-        async with engine.begin() as connection:
-            await connection.execute(text("DROP TABLE public.safety_rows"))
-            await connection.execute(text("DROP TYPE public.safety_state"))
-        await engine.dispose()
+async def test_lock_timeout_leaves_upgrade_replayable(connection, monkeypatch):
+    await setup(connection)
+    await connection.commit()
+    async with connection.begin():
+        await connection.execute(text("LOCK TABLE public.safety_rows IN ACCESS SHARE MODE"))
+        monkeypatch.setattr(settings, "DB_LOCK_TIMEOUT_MS", 50)
+        with pytest.raises(DbAdminFatalError, match="lock timeout"):
+            await prepare_enum_transitions((transition(),), registry())
+        assert await connection.scalar(text("SELECT state::text FROM public.safety_rows")) == "old"
+    await prepare_enum_transitions((transition(),), registry())
+    await connection.execute(text("INSERT INTO public.safety_rows DEFAULT VALUES"))
+    assert await connection.scalar(text("SELECT count(*) FROM public.safety_rows WHERE state='new'")) == 2

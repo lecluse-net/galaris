@@ -66,9 +66,10 @@ async def test_revocation_serializes_with_rotation(
                     await sessions.revoke_all_user_sessions(user_id)
                 elif operation == "mfa":
                     from core.user import mfa_service
+                    from tests.mfa_reference import totp
                     import time
                     await sessions._lock_user_sessions(user_id)
-                    await mfa_service.confirm_setup(user_id, mfa_service._totp("JBSWY3DPEHPK3PXP", int(time.time()) // 30))
+                    await mfa_service.confirm_setup(user_id, totp("JBSWY3DPEHPK3PXP", int(time.time()) // 30))
                 else:
                     from core.user.schemas import UserUpdate
                     from core.user.user_service import update

@@ -14,6 +14,8 @@ from app.llm import (
 class XAIResponsesTransport:
     """Prepare xAI create and compaction requests without OpenAI-only fields."""
 
+    supports_native_upstream = True
+
     async def prepare_responses_request(
         self,
         provider_id: int,

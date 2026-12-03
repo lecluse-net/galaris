@@ -1,25 +1,16 @@
 """A signed curated catalogue served from one operator-configured HTTPS origin."""
 
-from datetime import datetime, timedelta, timezone
-import fcntl
-from hashlib import sha256
-import os
-from pathlib import Path
-import re
-from tempfile import NamedTemporaryFile
-from time import monotonic
-from typing import Literal, Self
-from urllib.parse import urlsplit
+from datetime import datetime
+from typing import Any, Literal
 
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-import httpx
-from pydantic import AwareDatetime, Field, model_validator
+from pydantic import AwareDatetime, Field
 
 from core import settings
+from core.native_runtime import RuntimeFeature, run_core_rule
 
-from .bundles import Bundle, MAX_UPLOAD_BYTES, read_bundle
+from .bundles import Bundle, read_bundle
 from .contracts import Digest, Manifest, ManifestModel
+from .native_verification import validate_signed_index
 
 MAX_INDEX_BYTES = 1024 * 1024
 SIGNATURE_BYTES = 64
@@ -42,88 +33,42 @@ class CatalogueIndex(ManifestModel):
     releases: list[CatalogueRelease] = Field(max_length=128)
     revoked: list[Digest] = Field(max_length=2048)
 
-    @model_validator(mode="after")
-    def check_series(self) -> Self:
-        if not self.issued_at < self.expires_at <= self.issued_at + timedelta(days=7):
-            raise ValueError("Invalid catalogue validity window")
-        if len({(item.manifest.code, item.manifest.version) for item in self.releases}) != len(self.releases):
-            raise ValueError("Duplicate catalogue release")
-        if len({item.digest for item in self.releases}) != len(self.releases):
-            raise ValueError("Duplicate catalogue digest")
-        if len(set(self.revoked)) != len(self.revoked):
-            raise ValueError("Duplicate catalogue revocation")
-        return self
-
     def current(self, now: datetime) -> bool:
         return self.issued_at <= now < self.expires_at
 
 
-def _origin() -> tuple[str, bytes] | None:
+def _origin() -> tuple[str, str] | None:
     base, key = settings.PLUGIN_CATALOG_REMOTE_URL, settings.PLUGIN_CATALOG_REMOTE_PUBLIC_KEY
     if not (base or key):
         return None
-    url = urlsplit(base)
-    if (url.scheme != "https" or not url.hostname or url.username is not None or url.query or url.fragment
-            or not re.fullmatch(r"[a-fA-F0-9]{64}", key)):
-        raise ValueError("The catalogue requires a configured HTTPS origin and an Ed25519 public key")
-    return base.rstrip("/") + "/", bytes.fromhex(key)
+    return base.rstrip("/") + "/", key
 
 
-def _fetch(url: str, limit: int) -> bytes:
-    started = monotonic()
-    with httpx.Client(timeout=5, trust_env=False, follow_redirects=False) as client:
-        with client.stream("GET", url, headers={"Accept-Encoding": "identity"}) as response:
-            response.raise_for_status()
-            if response.headers.get("content-encoding", "identity").lower() != "identity":
-                raise ValueError("Compressed catalogue response is unsupported")
-            data = bytearray()
-            for chunk in response.iter_raw():
-                if len(chunk) > limit - len(data) or monotonic() - started > 12:
-                    raise ValueError("Catalogue response exceeded its bounds")
-                data.extend(chunk)
-            return bytes(data)
+def _native(origin: str, action: dict[str, Any], *, timeout: float = 5) -> bytes:
+    try:
+        return run_core_rule(
+            "plugin-remote-catalogue", {"origin": origin, **action},
+            feature=RuntimeFeature.PLUGIN_MANIFEST, timeout=timeout,
+        )
+    except RuntimeError as exc:
+        raise ValueError("Remote plugin catalogue command failed") from exc
 
 
 def verify_signed_index(envelope: bytes, key: bytes) -> CatalogueIndex:
     if not SIGNATURE_BYTES < len(envelope) <= SIGNATURE_BYTES + MAX_INDEX_BYTES:
         raise ValueError("Invalid signed catalogue size")
-    body = envelope[SIGNATURE_BYTES:]
-    Ed25519PublicKey.from_public_bytes(key).verify(envelope[:SIGNATURE_BYTES], body)
-    return CatalogueIndex.model_validate_json(body)
+    if len(key) != 32:
+        raise ValueError("Invalid catalogue public key size")
+    validate_signed_index(envelope, key)
+    return CatalogueIndex.model_validate_json(envelope[SIGNATURE_BYTES:])
 
 
-def _load_cache(path: Path, key: bytes) -> tuple[CatalogueIndex, bytes] | None:
-    try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        return None
-    with os.fdopen(descriptor, "rb") as source:
-        data = source.read(SIGNATURE_BYTES + MAX_INDEX_BYTES + 1)
-    return verify_signed_index(data, key), data
-
-
-def _save_cache(path: Path, data: bytes) -> None:
-    with NamedTemporaryFile(dir=path.parent, prefix=".index-", delete=False) as output:
-        temporary = Path(output.name)
-        try:
-            output.write(data)
-            output.flush()
-            os.fsync(output.fileno())
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
-    descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
-def _cache_path(base: str, key: bytes) -> Path:
-    root = settings.PLUGIN_CATALOG_DIRECTORY / ".remote"
-    if root.is_symlink():
-        raise ValueError("Invalid catalogue cache directory")
-    return root / sha256(base.encode() + key).hexdigest()
+def _read_index(base: str, key: str, *, refresh: bool) -> CatalogueIndex | None:
+    envelope = _native(base, {
+        "kind": "snapshot" if refresh else "read_cache", "key": key,
+        "directory": str(settings.PLUGIN_CATALOG_DIRECTORY),
+    }, timeout=30 if refresh else 5)
+    return CatalogueIndex.model_validate_json(envelope[SIGNATURE_BYTES:]) if envelope else None
 
 
 def cached_revocations() -> frozenset[str]:
@@ -131,9 +76,8 @@ def cached_revocations() -> frozenset[str]:
     location = _origin()
     if location is None:
         return frozenset()
-    base, key = location
-    cached = _load_cache(_cache_path(base, key), key)
-    return frozenset(cached[0].revoked) if cached is not None else frozenset()
+    cached = _read_index(*location, refresh=False)
+    return frozenset(cached.revoked) if cached is not None else frozenset()
 
 
 def snapshot() -> tuple[str, CatalogueIndex] | None:
@@ -141,36 +85,12 @@ def snapshot() -> tuple[str, CatalogueIndex] | None:
     if location is None:
         return None
     base, key = location
-    candidate: tuple[CatalogueIndex, bytes] | None = None
-    try:
-        signature = _fetch(base + "index.sig", SIGNATURE_BYTES)
-        if len(signature) == SIGNATURE_BYTES:
-            envelope = signature + _fetch(base + "index.json", MAX_INDEX_BYTES)
-            candidate = verify_signed_index(envelope, key), envelope
-    except (httpx.HTTPError, InvalidSignature, ValueError):
-        pass
-
-    path = _cache_path(base, key)
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lock = os.open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        previous = _load_cache(path, key)
-        now = datetime.now(timezone.utc)
-        if candidate is not None and candidate[0].current(now):
-            index, envelope = candidate
-            if previous is None or (index.sequence > previous[0].sequence
-                    and set(previous[0].revoked).issubset(index.revoked)):
-                _save_cache(path, envelope)
-                return base, index
-        # The last accepted series stays authoritative for rollbacks and revocations.
-        return (base, previous[0]) if previous is not None else None
-    finally:
-        os.close(lock)
+    index = _read_index(base, key, refresh=True)
+    return (base, index) if index is not None else None
 
 
 def archive(base: str, entry: CatalogueRelease) -> bytes:
-    content = _fetch(base + f"archives/{entry.digest}.zip", MAX_UPLOAD_BYTES)
+    content = _native(base, {"kind": "fetch_archive", "digest": entry.digest}, timeout=14)
     bundle = read_bundle(content)
     if (bundle.digest, bundle.signer, bundle.manifest) != (entry.digest, entry.signer, entry.manifest):
         raise ValueError("Archive differs from the signed catalogue declaration")

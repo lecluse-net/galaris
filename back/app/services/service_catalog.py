@@ -6,13 +6,13 @@ import json
 from importlib.metadata import version
 from pathlib import Path
 import re
-from typing import Any, Literal, cast
+from typing import Literal
 
 import httpx
 from loguru import logger
-from pydantic import BaseModel, Field, ValidationError
-import yaml
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from core import settings
+from core.native_runtime import RuntimeFeature, run_core_rule
 
 from .capabilities import supported_capabilities
 from .schemas import ServiceCreate
@@ -23,7 +23,10 @@ BUNDLED = Path(__file__).with_suffix("")
 CACHE = Path("/data/service-catalog/snapshot.json")
 MAX_FILE_BYTES = 524_288
 MAX_ENTRIES = 100
+_YAML_BATCH_SIZE = 16
 _refresh_lock = asyncio.Lock()
+_DEFINITIONS = TypeAdapter(list[ServiceCreate])
+_FILENAMES = TypeAdapter(list[str])
 
 
 class ServicePreset(BaseModel):
@@ -58,46 +61,41 @@ def preset(definition: ServiceCreate, *, declared_protocols: frozenset[str] = fr
     return ServicePreset(definition=definition, compatible=reason == "supported", compatibility=reason)
 
 
+def validate_catalog_definitions(presets: list[dict[str, object]]) -> list[ServiceCreate]:
+    """Apply the shared Service schema to definitions admitted by the Rust catalogue."""
+    return _DEFINITIONS.validate_python(presets)
+
+
+def _read_yaml(operation: dict[str, str | int | list[int]], contents: tuple[bytes, ...]) -> bytes:
+    if any(len(content) > MAX_FILE_BYTES for content in contents):
+        raise ValueError("Service catalogue YAML is too large")
+    try:
+        return run_core_rule("service-catalog-yaml", operation,
+                             feature=RuntimeFeature.SERVICE_CATALOG_YAML, binary_inputs=contents)
+    except RuntimeError as exc:
+        raise ValueError(str(exc)) from exc
+
+
+def _definitions(contents: list[str]) -> list[ServiceCreate]:
+    definitions: list[ServiceCreate] = []
+    for offset in range(0, len(contents), _YAML_BATCH_SIZE):
+        batch = tuple(content.encode("utf-8") for content in contents[offset:offset + _YAML_BATCH_SIZE])
+        payload = _read_yaml({"kind": "presets", "sizes": [len(content) for content in batch]}, batch)
+        definitions.extend(_DEFINITIONS.validate_json(payload))
+    return definitions
+
+
 def parse_catalog_definition(content: str) -> ServiceCreate:
-    if len(content.encode("utf-8")) > MAX_FILE_BYTES:
-        raise ValueError("Service preset is too large")
-    raw: Any = yaml.safe_load(content)  # type: ignore[call-overload]
-    definition = ServiceCreate.model_validate(raw)
-    # The catalogue distributes configuration, not literal secrets or executables.
-    if definition.mcp_config and (definition.mcp_config.type == "stdio"
-            or definition.mcp_config.auth.token_static or definition.mcp_config.headers or definition.mcp_config.env):
-        raise ValueError("Catalogue presets cannot distribute commands or literal credentials")
-    if definition.listener_config and definition.listener_config.token:
-        raise ValueError("Catalogue presets cannot distribute credentials")
-    if any(item.type == "password" and item.default for item in definition.connection_schema.params.values()):
-        raise ValueError("Catalogue presets cannot contain secret defaults")
-    if definition.catalog is None:
-        raise ValueError("Missing catalogue metadata")
-    return definition
+    return _definitions([content])[0]
 
 
 def _filenames(content: str) -> list[str]:
-    raw: Any = yaml.safe_load(content)  # type: ignore[call-overload]
-    if not isinstance(raw, dict):
-        raise ValueError("Unsupported catalogue index")
-    mapping = cast(dict[str, Any], raw)
-    if mapping.get("format_version") != 1:
-        raise ValueError("Unsupported catalogue index")
-    entries: object = mapping.get("services")
-    if not isinstance(entries, list) or not 0 < len(cast(list[object], entries)) <= MAX_ENTRIES:
-        raise ValueError("Invalid catalogue index")
-    names: list[str] = []
-    for entry in cast(list[object], entries):
-        if not isinstance(entry, str) or not re.fullmatch(r"[a-z][a-z0-9-]*\.yaml", entry):
-            raise ValueError("Invalid service filename")
-        names.append(entry)
-    if len(names) != len(set(names)):
-        raise ValueError("Duplicate service filename")
-    return names
+    encoded = content.encode("utf-8")
+    return _FILENAMES.validate_json(_read_yaml({"kind": "index", "size": len(encoded)}, (encoded,)))
 
 
 def _catalog(contents: list[str], *, source: Literal["bundled", "github"], revision: str) -> ServiceCatalog:
-    entries = [preset(parse_catalog_definition(content)) for content in contents]
+    entries = [preset(definition) for definition in _definitions(contents)]
     codes = [entry.definition.code for entry in entries]
     if len(set(codes)) != len(codes):
         raise ValueError("Duplicate service code")
@@ -193,7 +191,7 @@ async def refresh_catalog() -> ServiceCatalog:
                 snapshot = await asyncio.to_thread(_catalog, contents, source="github", revision=revision)
             await asyncio.to_thread(_save_snapshot, snapshot)
             return await asyncio.to_thread(read_catalog)
-        except (httpx.HTTPError, OSError, ValueError, TimeoutError, yaml.YAMLError):
+        except (httpx.HTTPError, OSError, ValueError, TimeoutError):
             logger.warning("Service catalogue refresh failed; retaining the last usable catalogue")
             previous = await asyncio.to_thread(read_catalog)
             previous.refresh_failed = True

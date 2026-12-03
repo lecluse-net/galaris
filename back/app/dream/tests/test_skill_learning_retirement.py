@@ -10,12 +10,14 @@ from app.dream import DreamReceipt
 from app.dream.dbadmin import register_dbadmin
 from app.dream.registry import mechanisms, register_default_mechanisms
 from core.dbadmin import DbAdminRegistry
+from core.dbadmin.actions import run_reconcilers
 from core.params import Param, Params, params_service, runtime_settings
 from core.params.access import parameter_privileges
 
 
 @pytest.mark.asyncio
-async def test_upgrade_retires_dream_work_and_preserves_skill_thresholds(db, monkeypatch):
+async def test_upgrade_retires_dream_work_and_preserves_skill_thresholds(dbadmin_db, monkeypatch):
+    db = dbadmin_db
     monkeypatch.setattr(runtime_settings, "SKILL_LEARNING_MIN_EVIDENCE", 3)
     threshold = await db.get(Param, Params.SKILL_LEARNING_MIN_EVIDENCE)
     await db.delete(threshold)
@@ -41,11 +43,9 @@ async def test_upgrade_retires_dream_work_and_preserves_skill_thresholds(db, mon
     assert historical_key not in {mechanism.key for mechanism in mechanisms()}
     registry = DbAdminRegistry()
     register_dbadmin(registry)
-    retirement = next(item for item in registry.reconcilers if item.key.endswith("retire_skill_learning_receipts"))
     for _ in range(2):
         await params_service.sync()
-        await retirement.handler(db)
-        await db.commit()
+        assert await run_reconcilers(registry) == ()
 
     await db.refresh(running)
     await db.refresh(finished)

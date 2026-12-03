@@ -149,6 +149,7 @@ async def test_execute_native_tool_reuses_authorization_and_effect_projection(
     projection.assert_any_await(
         7,
         runtime="internal",
+        conversation_only=False,
         allowed_tool_names={"messenger_room_send_file"},
         task_id=task_id,
         resources=None,
@@ -1323,7 +1324,7 @@ def test_internal_model_rejection_is_not_an_mcp_argument_error(status, kind) -> 
 @pytest.mark.parametrize("status,kind", [
     (400, "invalid_arguments"), (401, "authentication"), (403, "permission_denied"),
     (404, "not_found"), (409, "already_exists"), (405, "unsupported"),
-    (408, "timeout"), (413, "capacity"), (429, "rate_limited"), (500, "provider"),
+    (408, "timeout"), (413, "capacity"), (429, "rate_limited"), (465, "provider"), (500, "provider"),
     (502, "provider"), (504, "timeout"),
 ])
 def test_remote_http_diagnostics_preserve_status_and_hide_provider_payload(language, remote, status, kind):

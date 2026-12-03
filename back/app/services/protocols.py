@@ -2,6 +2,9 @@
 
 from contextvars import ContextVar, Token
 from collections.abc import Collection, Callable, Awaitable
+from functools import lru_cache
+import json
+from pathlib import Path
 from typing import Any, Literal, cast
 import re
 from pydantic import BaseModel, ConfigDict, Field
@@ -91,162 +94,46 @@ async def resolve_protocol_connection(agent_id: int, protocol: Literal["mail", "
     return candidates[0]
 
 
-def _param(
-    type_: str = "string",
-    *,
-    required: bool = True,
-    default: str = "",
-    description: str = "",
-    options: list[dict[str, str]] | None = None,
-) -> dict[str, Any]:
-    return {
-        "type": type_,
-        "required": required,
-        "default": default,
-        "description": description,
-        "options": options or [],
-    }
-
-
-
-def _mail_connection_params() -> dict[str, dict[str, Any]]:
-    return {
-        "email_address": _param(description="Mailbox email address used as SMTP sender"),
-        "password": _param(
-            "password",
-            description="Mailbox password or application password used by IMAP and SMTP",
-        ),
-        "imap_host": _param(description="IMAP server DNS name"),
-        "imap_port": _param("integer", default="993", description="IMAP server port"),
-        "imap_security": _param(
-            options=[{"value": "tls"}, {"value": "starttls"}],
-            default="tls", description="IMAP transport security: tls or starttls"
-        ),
-        "allowed_mailboxes": _param(
-            required=False,
-            default="",
-            description="Allowed IMAP folders separated by commas (e.g. INBOX, Projects); empty allows all folders. Exact names; list subfolders separately",
-        ),
-        "smtp_host": _param(description="SMTP submission server DNS name"),
-        "smtp_port": _param("integer", default="465", description="SMTP submission port"),
-        "smtp_security": _param(
-            options=[{"value": "tls"}, {"value": "starttls"}],
-            default="tls", description="SMTP transport security: tls or starttls"
-        ),
-        "connect_timeout_s": _param(
-            "integer", required=False, default="10", description="Connection timeout in seconds"
-        ),
-        "operation_timeout_s": _param(
-            "integer", required=False, default="30", description="I/O timeout in seconds"
-        ),
-        "poll_interval_s": _param(
-            "integer",
-            required=False,
-            default="600",
-            description="Delay between inbox polls in seconds",
-        ),
-        "poll_interval_minutes": _param(
-            "integer",
-            required=False,
-            description="Delay between inbox polls in minutes",
-        ),
-        "max_attachment_mb": _param(
-            "integer",
-            required=False,
-            default="10",
-            description="Maximum size of one attachment in megabytes",
-        ),
-        "max_total_attachment_mb": _param(
-            "integer",
-            required=False,
-            default="20",
-            description="Maximum total attachment size per outgoing message in megabytes",
-        ),
-        "approver_user_id": _param(
-            "user",
-            required=False,
-            description="Human user responsible for approving outgoing messages",
-        ),
-    }
-
-
-def _calendar_connection_params() -> dict[str, dict[str, Any]]:
-    return {
-        "url": _param("password", required=False, description="HTTPS CalDAV calendar URL, or private iCalendar subscription URL"),
-        "username": _param(required=False, description="Optional HTTP authentication login"),
-        "password": _param("password", required=False, description="Optional HTTP authentication password"),
-        "client_id": _param(required=False, description="OAuth application client ID; normally configured globally on the Service"),
-        "client_secret": _param("password", required=False, description="OAuth application secret; normally configured globally on the Service"),
-        "label": _param(required=False, description="Calendar label; defaults to the provider label"),
-        "owner_label": _param(required=False, description="Human owner of the calendar"),
-        "sync_interval_hours": _param("integer", required=False, default="2", description="Automatic synchronization interval in whole hours, from 1 to 8760, shared by calendars of this connection"),
-        "source_kind": _param(required=False, default="caldav", description="Calendar provider",
-            options=[{"value": "caldav", "label": "CalDAV"}, {"value": "ical", "label": "iCalendar subscription"},
-                     {"value": "google", "label": "Google Calendar"}, {"value": "microsoft", "label": "Microsoft 365 / Outlook"},
-                     {"value": "icloud", "label": "Apple iCloud"}]),
-        "auth_type": _param(required=False, default="basic", options=[{"value": "basic", "label": "Password"}, {"value": "oauth", "label": "OAuth 2.0"}]),
-        "tenant": _param(required=False, default="common", description="Microsoft directory tenant; common accepts work and personal accounts"),
-        "issuer": _param(required=False, description="CalDAV OAuth issuer HTTPS URL"),
-        "authorization_endpoint": _param(required=False, description="CalDAV OAuth authorization HTTPS endpoint"),
-        "token_endpoint": _param(required=False, description="CalDAV OAuth token HTTPS endpoint"),
-        "scope": _param(required=False, description="CalDAV OAuth scopes"),
-        "timezone": _param(
-            required=False,
-            default="Europe/Paris",
-            description="IANA timezone used to search for available working-hour slots",
-        ),
-        "workday_start": _param(
-            required=False,
-            default="09:00",
-            description="Default local start of the working day (HH:MM)",
-        ),
-        "workday_end": _param(
-            required=False,
-            default="18:00",
-            description="Default local end of the working day (HH:MM)",
-        ),
-        "slot_step_minutes": _param(
-            "integer",
-            required=False,
-            default="15",
-            description="Default increment in minutes when searching for free slots",
-        ),
-    }
+@lru_cache(maxsize=1)
+def _protocol_catalogue() -> dict[str, Any]:
+    source = Path(__file__).with_name("protocol_parameters.json")
+    return cast(dict[str, Any], json.loads(source.read_text(encoding="utf-8")))
 
 
 def protocol_parameters(protocol: str) -> dict[str, dict[str, Any]]:
-    definitions = _mail_connection_params() if protocol == "mail" else _calendar_connection_params()
-    if protocol == "mail":
-        definitions["allowed_mailboxes"]["widget"] = "mail_folder_tree"
-    for order, (name, definition) in enumerate(definitions.items()):
-        definition.update(builtin=True, order=order,
-            label=f"services.connectionParamLabels.{name}",
-            description=f"services.connectionParamDescriptions.{protocol}.{name}")
-        for option in definition.get("options", []):
-            option["label"] = f"services.connectionParamOptions.{protocol}.{name}.{option['value']}"
+    source = _protocol_catalogue()["mail" if protocol == "mail" else "calendar"]["parameters"]
+    definitions: dict[str, dict[str, Any]] = {}
+    for order, entry in enumerate(source):
+        name = entry["name"]
+        prefix = "services.connectionParam"
+        definitions[name] = {
+            "type": entry["type"], "required": entry["required"], "default": entry["default"],
+            "builtin": True, "order": order, "label": f"{prefix}Labels.{name}",
+            "description": f"{prefix}Descriptions.{protocol}.{name}",
+            "options": [{"value": option, "label": f"{prefix}Options.{protocol}.{name}.{option}"}
+                        for option in entry.get("options", ())],
+            **({"widget": entry["widget"]} if "widget" in entry else {}),
+        }
     return definitions
 
 
 def protocol_parameter_bindings(protocol: str) -> dict[str, dict[str, Any]]:
     """Technical roles reference typed connection parameters, never literal credentials."""
-    if protocol == "calendar":
-        definitions = protocol_parameters(protocol)
-        names = ("url", "username", "password", "client_id", "client_secret", "label", "owner_label", "sync_interval_hours")
-        return {name: {"parameter": "login" if name == "username" else name, "legacy_parameter": name,
-            "label": f"services.connectionParamLabels.{name}", "definition": definitions[name]} for name in names}
-    if protocol != "mail":
+    source = _protocol_catalogue().get(protocol)
+    if source is None:
         return {}
     definitions = protocol_parameters(protocol)
-    roles = {"email_address": ("email_address", "email"), "imap_username": ("email_address", "login"),
-        "imap_password": ("password", "password"), "smtp_username": ("email_address", "login"),
-        "smtp_password": ("password", "password"), "allowed_mailboxes": ("allowed_mailboxes", "folders"),
-        "poll_interval_minutes": ("poll_interval_minutes", "poll_interval_minutes"),
-        "approver_user_id": ("approver_user_id", "user_id")}
-    return {role: {"parameter": suggested, "legacy_parameter": name,
-        "label": f"services.connectionParamLabels.{role}",
-        "section": f"services.protocolSections.{'smtp' if role.startswith('smtp_') or role in {'email_address', 'approver_user_id'} else 'imap'}",
-        "definition": {**definitions[name], **({"label": "services.connectionParamLabels.login", "description": ""} if suggested == "login" else {})}}
-        for role, (name, suggested) in roles.items()}
+    return {
+        entry["role"]: {
+            "parameter": entry["parameter"], "legacy_parameter": entry["legacy_parameter"],
+            "label": f"services.connectionParamLabels.{entry['role']}",
+            **({"section": f"services.protocolSections.{entry['section']}"} if "section" in entry else {}),
+            "definition": {**definitions[entry["legacy_parameter"]],
+                **({"label": "services.connectionParamLabels.login", "description": ""}
+                   if entry.get("login_label") else {})},
+        }
+        for entry in source["bindings"]
+    }
 
 
 def referenced_protocol_params(*configs: object, mcp_config: dict[str, Any] | None = None) -> set[str]:

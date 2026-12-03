@@ -152,7 +152,7 @@ async def close_application_pool() -> AsyncIterator[None]:
 
 
 @pytest_asyncio.fixture(scope="function")
-async def db() -> AsyncIterator[AsyncSession]:
+async def db(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[AsyncSession]:
     """Roll back every database change, including service-level commits."""
 
     # pytest-asyncio strict creates one loop per test. Replace any pool inherited from a
@@ -171,7 +171,33 @@ async def db() -> AsyncIterator[AsyncSession]:
             )
 
         database_module.AsyncSessionLocal = isolated_session_factory  # type: ignore[assignment]
-        from app.llm import llm_call_service
+        from app.conversation import checkpoint_journal, native_scheduler as conversation_scheduler, native_turn_admission
+        from app.incident import native_storage as incident_storage
+        from app.llm import call_admission, call_lifecycle, llm_call_service
+        from app.services import native_authorization_storage
+        from app.task import native_live, native_outcome, native_run_storage, native_scheduler, native_tree
+        from bridge.mail import native_inbound
+
+        # A separate SQLx connection cannot observe rows held in this savepoint
+        # fixture. Real native transactions are exercised in committed_database.
+        monkeypatch.setattr(call_lifecycle, "supported", lambda: False)
+        monkeypatch.setattr(call_admission, "supported", lambda: False)
+        monkeypatch.setattr(checkpoint_journal, "native_write_supported", lambda: False)
+        monkeypatch.setattr(conversation_scheduler, "supported", lambda: False)
+        monkeypatch.setattr(native_turn_admission, "supported", lambda: False)
+        monkeypatch.setattr(incident_storage, "supported", lambda: False)
+        monkeypatch.setattr(native_run_storage, "supported", lambda: False)
+        monkeypatch.setattr(native_run_storage, "control_supported", lambda: False)
+        monkeypatch.setattr(native_live, "supported", lambda: False)
+        monkeypatch.setattr(native_scheduler, "supported", lambda: False)
+        monkeypatch.setattr(native_scheduler, "renewal_supported", lambda: False)
+        monkeypatch.setattr(native_scheduler, "inline_supported", lambda: False)
+        monkeypatch.setattr(native_outcome, "supported", lambda: False)
+        monkeypatch.setattr(native_outcome, "workflow_supported", lambda: False)
+        monkeypatch.setattr(native_tree, "supported", lambda: False)
+        monkeypatch.setattr(native_tree, "retry_supported", lambda: False)
+        monkeypatch.setattr(native_inbound, "supported", lambda: False)
+        monkeypatch.setattr(native_authorization_storage, "supported", lambda: False)
 
         original_llm_factory = llm_call_service.AsyncSessionLocal
         llm_call_service.AsyncSessionLocal = isolated_session_factory  # type: ignore[assignment]
@@ -222,7 +248,31 @@ async def client(committed_database, monkeypatch: pytest.MonkeyPatch) -> AsyncIt
 
         database_middleware.AsyncSessionLocal = isolated_session_factory  # type: ignore[assignment]
         database_module.AsyncSessionLocal = isolated_session_factory  # type: ignore[assignment]
-        from app.llm import llm_call_service
+        from app.conversation import checkpoint_journal, native_scheduler as conversation_scheduler, native_turn_admission
+        from app.incident import native_storage as incident_storage
+        from app.llm import call_admission, call_lifecycle, llm_call_service
+        from app.services import native_authorization_storage
+        from app.task import native_live, native_outcome, native_run_storage, native_scheduler, native_tree
+        from bridge.mail import native_inbound
+
+        monkeypatch.setattr(call_lifecycle, "supported", lambda: False)
+        monkeypatch.setattr(call_admission, "supported", lambda: False)
+        monkeypatch.setattr(checkpoint_journal, "native_write_supported", lambda: False)
+        monkeypatch.setattr(conversation_scheduler, "supported", lambda: False)
+        monkeypatch.setattr(native_turn_admission, "supported", lambda: False)
+        monkeypatch.setattr(incident_storage, "supported", lambda: False)
+        monkeypatch.setattr(native_run_storage, "supported", lambda: False)
+        monkeypatch.setattr(native_run_storage, "control_supported", lambda: False)
+        monkeypatch.setattr(native_live, "supported", lambda: False)
+        monkeypatch.setattr(native_scheduler, "supported", lambda: False)
+        monkeypatch.setattr(native_scheduler, "renewal_supported", lambda: False)
+        monkeypatch.setattr(native_scheduler, "inline_supported", lambda: False)
+        monkeypatch.setattr(native_outcome, "supported", lambda: False)
+        monkeypatch.setattr(native_outcome, "workflow_supported", lambda: False)
+        monkeypatch.setattr(native_tree, "supported", lambda: False)
+        monkeypatch.setattr(native_tree, "retry_supported", lambda: False)
+        monkeypatch.setattr(native_inbound, "supported", lambda: False)
+        monkeypatch.setattr(native_authorization_storage, "supported", lambda: False)
 
         original_llm_factory = llm_call_service.AsyncSessionLocal
         llm_call_service.AsyncSessionLocal = isolated_session_factory  # type: ignore[assignment]
@@ -246,6 +296,8 @@ async def committed_database(monkeypatch):
     Unlike the rollback fixture, this exercises row locks and transaction
     visibility across workers. Only this fixture's uniquely named DB is dropped.
     """
+    from app.task import native_live
+
     assert settings.APP_ENV == "test" and settings.POSTGRES_DB == "test_db"
     name = f"test_concurrency_{uuid4().hex}"
     url = database_module.engine.url
@@ -258,15 +310,38 @@ async def committed_database(monkeypatch):
             created = True
         factory = async_sessionmaker(isolated, expire_on_commit=False)
         monkeypatch.setattr(database_module, "AsyncSessionLocal", factory)
+        # Native workers open independent connections from the application settings.
+        monkeypatch.setattr(settings, "POSTGRES_DB", name)
         async with factory() as session:
             await _load_internal_test_secrets(session)
+        native_live.start()
         yield factory
     finally:
+        await native_live.stop()
         await isolated.dispose()
         if created:
             async with admin.connect() as connection:
                 await connection.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
         await admin.dispose()
+
+
+@pytest.fixture
+def legacy_structured_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep FunctionModel tests on the compatibility SDK while testing it."""
+    from app.llm import rust_recording_tools, rust_structured_provider
+
+    monkeypatch.setattr(rust_structured_provider, "generic_output_available", lambda _request: False)
+    monkeypatch.setattr(rust_structured_provider, "scoped_output_binary", lambda: None)
+    monkeypatch.setattr(rust_recording_tools, "recording_tools_binary", lambda: None)
+
+
+@pytest_asyncio.fixture
+async def dbadmin_db(committed_database) -> AsyncIterator[AsyncSession]:
+    """Provide a contextual session in the same isolated database as native DbAdmin."""
+    from core.database import get_db_session
+
+    async with get_db_session() as session:
+        yield session
 
 
 @pytest_asyncio.fixture

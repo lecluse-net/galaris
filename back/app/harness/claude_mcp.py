@@ -89,8 +89,10 @@ class ClaudeMcp:
         return [f"{_PREFIX}{name}" for name in self.definitions]
 
     def server_config(self) -> dict[str, McpServerConfig]:
-        server = Server[dict[str, Any]](_SERVER, on_list_tools=self._list_tools, on_call_tool=self._call_tool)
-        return {_SERVER: McpSdkServerConfig(type="sdk", name=_SERVER, instance=server)}
+        return {_SERVER: McpSdkServerConfig(type="sdk", name=_SERVER, instance=self.mcp_server())}
+
+    def mcp_server(self) -> Server[dict[str, Any]]:
+        return Server[dict[str, Any]](_SERVER, on_list_tools=self._list_tools, on_call_tool=self._call_tool)
 
     def hook(self) -> HookMatcher:
         return HookMatcher(hooks=[self._pre_tool], on_failure="block")
@@ -273,9 +275,10 @@ class ClaudeMcp:
                 hint = " Use file_info on the exact file_create path without a checksum to inspect it." if target else ""
                 return _tool_error("Earlier effects or authorization must be reconciled before another tool can run." + hint)
             execution.reconciliation_read = True
-        if not execution.reconciliation_read and await self._recorded_before(execution.tool_name, arguments):
-            return _tool_error("This effective tool call is already recorded in an earlier Galaris attempt.")
         effect = policy != "read"
+        # A live read can refresh its result even if an old checkpoint logged it as an effect.
+        if effect and await self._recorded_before(execution.tool_name, arguments):
+            return _tool_error("This effective tool call is already recorded in an earlier Galaris attempt.")
         if effect and journal is None:
             return _tool_error("This tool requires a durable Galaris effect journal.")
         if self._reserve_tool is not None:

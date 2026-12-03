@@ -93,7 +93,7 @@ async def test_deep_call_recovery_waits_for_live_provider_permit(attachment_cont
     await send(context, room, "@deep Synthetic trace recovery")
     claim = await deep._claim()
     assert claim is not None
-    submission_id, _ = claim
+    submission_id = claim.submission
     async with get_db_session() as db:
         submission = await db.get(DeepSubmission, submission_id)
         assert submission is not None and submission.lease_token is not None
@@ -216,7 +216,7 @@ async def test_deep_recovers_a_reply_already_recorded_in_messenger(attachment_co
     await send(context, room, "@deep First request")
     claim = await deep._claim()
     assert claim is not None
-    submission_id, _ = claim
+    submission_id = claim.submission
     persist = deep._persist
 
     async def lose_worker(*args, **kwargs):
@@ -580,7 +580,7 @@ async def test_five_conversations_claim_independent_sessions_and_deny_cross_room
         await send(context, room, "Synthetic independent work")
     await send(context, rooms[0], "Synthetic next input")
     claims = [await deep._claim() for _ in range(5)]
-    assert {room for _, room in claims} == set(rooms)
+    assert {claim.room for claim in claims if claim is not None} == set(rooms)
     assert await deep._claim() is None
     async with get_db_session() as db:
         sessions = (await db.scalars(select(DeepSession).where(DeepSession.room_id.in_(rooms)))).all()
@@ -616,7 +616,9 @@ async def test_deep_projects_safe_failure_details(attachment_context, monkeypatc
             failure=HarnessFailure(code="quota", message=private_detail)))
 
     await send(context, room, "@deep Synthetic request")
-    submission_id, _ = await deep._claim()
+    claim = await deep._claim()
+    assert claim is not None
+    submission_id = claim.submission
     if origin in {"historic", "unrecorded"}:
         await deep._persist(submission_id, room, [], state="failed")
         if origin == "historic":
@@ -629,7 +631,7 @@ async def test_deep_projects_safe_failure_details(attachment_context, monkeypatc
                 ))
     else:
         monkeypatch.setattr(deep, "stream_deep_submission", rejected_harness)
-        await deep._run(submission_id, room)
+        await deep._run(*claim)
 
     [failed] = (await room_info(context, room))["submissions"]
     assert failed["state"] == "failed" and failed["response_message_id"] is None

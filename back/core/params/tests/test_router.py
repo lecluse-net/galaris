@@ -24,6 +24,7 @@ def authenticated_parameter_policy(monkeypatch, mock_db):
     monkeypatch.setattr(router.user_service, "get_current_user", AsyncMock(return_value=Mock(id=1)))
     monkeypatch.setattr(router, "check_privilege", AsyncMock(return_value=True))
     monkeypatch.setattr(router, "get_db", lambda: mock_db)
+    monkeypatch.setattr(router.native_listing, "binary_for", lambda _db: None)
 
 @pytest.fixture
 def mock_db():

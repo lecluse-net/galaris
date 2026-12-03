@@ -519,11 +519,12 @@ def _browser_connection_params() -> dict[str, dict[str, Any]]:
     }
 
 
-def mandatory_service_rows() -> list[dict[str, Any]]:
+def mandatory_service_rows(*, messenger_driver: str | None = None) -> list[dict[str, Any]]:
     """Return built-in tool rows ready for persistence."""
     from app.services.service import default_global_params
     from .parameter_definitions import with_standard_params
 
+    driver = runtime_settings.MESSENGER_DRIVER if messenger_driver is None else messenger_driver
     rows: list[dict[str, Any]] = []
     messenger_kind_by_tool = {
         "nextcloud_talk": "nextcloud_talk",
@@ -535,14 +536,14 @@ def mandatory_service_rows() -> list[dict[str, Any]]:
     for spec in INTEGRATED_SERVICE_SPECS:
         if (
             spec.code == "messenger"
-            and runtime_settings.MESSENGER_DRIVER == "nextcloud_talk"
+            and driver == "nextcloud_talk"
         ):
             continue
         bridge_kind = messenger_kind_by_tool.get(spec.code)
         connection_schema: dict[str, Any] = (
             {
                 "params": _messenger_connection_params(
-                    bridge_kind if bridge_kind is not None else None
+                    bridge_kind if bridge_kind is not None else driver
                 )
             }
             if spec.code == "messenger" or bridge_kind is not None
@@ -584,7 +585,7 @@ def mandatory_service_rows() -> list[dict[str, Any]]:
                     option["label"] = f"services.connectionParamOptions.{spec.code}.{name}.{option['value']}"
         connection_schema = with_standard_params(connection_schema, code=spec.code,
             file_share_config={"service": spec.file_share_service} if spec.file_share_service else None,
-            messenger_config={"service": spec.messenger_service or bridge_kind or runtime_settings.MESSENGER_DRIVER}
+            messenger_config={"service": spec.messenger_service or bridge_kind or driver}
             if spec.messenger_service or bridge_kind or spec.code == "messenger" else None)
         global_params = default_global_params(connection_schema)
         if spec.code == "browser":

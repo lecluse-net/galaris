@@ -13,6 +13,20 @@ _correlation_ref: ContextVar[str | None] = ContextVar(
     default=None,
 )
 _deep_session: ContextVar[UUID | None] = ContextVar("llm_deep_session", default=None)
+_conversation_rust_transport: ContextVar[bool] = ContextVar("conversation_rust_transport", default=False)
+
+
+def current_conversation_rust_transport() -> bool:
+    return _conversation_rust_transport.get()
+
+
+@contextmanager
+def conversation_rust_transport(enabled: bool) -> Generator[None]:
+    token = _conversation_rust_transport.set(enabled)
+    try:
+        yield
+    finally:
+        _conversation_rust_transport.reset(token)
 
 
 def current_deep_session() -> UUID | None:

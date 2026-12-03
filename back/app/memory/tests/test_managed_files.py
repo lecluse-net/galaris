@@ -23,6 +23,7 @@ from core.storage import FileAlias, StoredFile, file_path
 from core.storage.migration import cleanup_legacy_files, transfer_legacy_files
 from file_storage_composition import legacy_inventory, needs_file_storage
 from core.dbadmin import SchemaTransitionSet
+from tests.native_storage import native_storage_mounts as native_storage_mounts
 
 
 @pytest.mark.asyncio
@@ -384,7 +385,7 @@ async def test_shared_document_bytes_do_not_consume_the_chat_quota(agents, memor
 
 @pytest.mark.asyncio
 async def test_populated_upgrade_through_dbadmin_preserves_content_and_resumes_after_ddl(
-    inference_db, committed_database, memory_storage, monkeypatch, tmp_path,
+    inference_db, committed_database, memory_storage, monkeypatch, native_storage_mounts,
 ):
     """Exercise the actual upgrade phases and real commits in a disposable clone."""
     from sqlalchemy import text
@@ -403,11 +404,8 @@ async def test_populated_upgrade_through_dbadmin_preserves_content_and_resumes_a
     db = inference_db
     isolated_engine = committed_database.kw["bind"]
     monkeypatch.setattr(settings, "POSTGRES_DB", isolated_engine.url.database)
-    monkeypatch.setattr(orchestrator, "engine", isolated_engine)
-    monkeypatch.setattr(atlas, "engine", isolated_engine)
     monkeypatch.setattr(orchestrator, "_load_contributions", lambda registry: None)
     monkeypatch.setattr(type(settings), "GALARIS_MEMORY_ROOT", str(memory_storage))
-    monkeypatch.setattr(type(settings), "GALARIS_INTERNAL_MESSENGER_ROOT", str(tmp_path / "legacy-chat"))
 
     title = Title(label="Synthetic upgrade", gender="X")
     owner = Agent(title=title, code=f"upgrade-{uuid4().hex}", first_name="Synthetic", last_name="Owner", agent_driver="internal")
@@ -445,7 +443,7 @@ async def test_populated_upgrade_through_dbadmin_preserves_content_and_resumes_a
         connection_id=connection.id, platform="internal", direction="outbound", status="sent")
     await db.commit()
 
-    old_attachment = memory_storage / str(attachment.id)[:2] / str(attachment.id)
+    old_attachment = native_storage_mounts.memory / str(attachment.id)[:2] / str(attachment.id)
     old_attachment.parent.mkdir(parents=True, exist_ok=True)
     file_path(attachment.id).replace(old_attachment)
     # Reconstruct the schema immediately before the file registry was introduced.
@@ -488,8 +486,7 @@ async def test_populated_upgrade_through_dbadmin_preserves_content_and_resumes_a
             raise RuntimeError("Synthetic process failure after committed file schema expansion")
         return result
 
-    monkeypatch.setattr(orchestrator, "apply_target", interrupt_after_expansion)
-    first = await orchestrator.synchronize_database(target_registry=registry)
+    first = await orchestrator.synchronize_database(target_registry=registry, _atlas_effect=interrupt_after_expansion)
     assert first.verdict is DbAdminVerdict.FATAL
     assert old_attachment.read_bytes() == b"preserved appendix"
     assert chat_file.source.read_bytes() == b"preserved chat bytes"

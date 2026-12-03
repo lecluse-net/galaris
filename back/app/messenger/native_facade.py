@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Literal, cast
@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 from loguru import logger
 from sqlalchemy import Select, and_, case, func, or_, select, tuple_, true, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import load_only
 
 from core.database import get_db, get_db_session
 from core.storage import rename_stored_file
@@ -780,12 +781,47 @@ async def _room_has_expected_agent(room_id: UUID, agent_id: int) -> bool:
     return ai_agent_ids == [agent_id]
 
 
-async def _member_dto(user: MessengerUser, membership: RoomUser) -> NativeMessengerMember:
+def _avatar_user_id(user: MessengerUser | None, *, internal: bool) -> int | None:
+    if user is None or user.is_ai or not internal:
+        return None
+    if user.galaris_user_id is not None:
+        return user.galaris_user_id
+    match = re.fullmatch(r"user:([1-9][0-9]{0,9})", user.external_id)
+    if match is None:
+        return None
+    user_id = int(match[1])
+    return user_id if user_id <= 2_147_483_647 else None
+
+
+async def _avatar_urls(user_ids: Collection[int | None]) -> dict[int, str]:
+    ids = {user_id for user_id in user_ids if user_id is not None}
+    if not ids:
+        return {}
+    users = await get_db().scalars(
+        select(User).where(User.id.in_(ids), User.avatar_key.is_not(None))
+        .options(load_only(User.id, User.avatar_key, User.avatar_mime_type, raiseload=True))
+    )
+    return {user.id: url for user in users if (url := user.avatar_url) is not None}
+
+
+async def _message_avatar_urls(
+    messages: Sequence[Message], *, viewer_user_id: int | None = None,
+) -> dict[int, str]:
+    return await _avatar_urls([
+        viewer_user_id,
+        *(_avatar_user_id(m.sender, internal=m.platform == INTERNAL_PLATFORM) for m in messages),
+    ])
+
+
+def _member_dto(
+    user: MessengerUser, membership: RoomUser, *, account_id: int | None, avatar_url: str | None,
+) -> NativeMessengerMember:
     return NativeMessengerMember(
         id=user.id,
         external_id=user.external_id,
         display_name=user.display_name or user.external_id,
-        avatar_url=None,
+        avatar_url=avatar_url,
+        galaris_user_id=account_id,
         is_ai=user.is_ai,
         agent_id=user.agent_id,
         role=membership.role,
@@ -794,15 +830,12 @@ async def _member_dto(user: MessengerUser, membership: RoomUser) -> NativeMessen
     )
 
 
-def _user_avatar_url(user: User | None) -> str | None:
-    return user.avatar_url if user is not None else None
-
-
 async def _message_dto(
     message: Message,
     *,
     human_avatar_url: str | None = None,
     human_external_id: str | None = None,
+    avatar_urls: Mapping[int, str] | None = None,
     viewer_galaris_user_id: int | None = None,
     viewer_agent_id: int | None = None,
     memberships: dict[tuple[UUID, UUID], RoomUser] | None = None,
@@ -814,6 +847,7 @@ async def _message_dto(
     sender = message.sender
     sender_dto = None
     if sender is not None:
+        account_id = _avatar_user_id(sender, internal=message.platform == INTERNAL_PLATFORM)
         membership = (
             memberships.get((message.messenger_room_id, sender.id))
             if memberships is not None else await get_db().get(
@@ -826,10 +860,10 @@ async def _message_dto(
             external_id=sender.external_id,
             display_name=sender.display_name or sender.external_id,
             avatar_url=(
-                human_avatar_url
-                if not sender.is_ai and sender.external_id == human_external_id
-                else None
+                avatar_urls.get(account_id) if account_id is not None and avatar_urls is not None
+                else human_avatar_url if not sender.is_ai and sender.external_id == human_external_id else None
             ),
+            galaris_user_id=account_id,
             is_ai=sender.is_ai,
             agent_id=sender.agent_id,
             role=membership.role if membership is not None else "member",
@@ -941,10 +975,11 @@ async def _room_list_projection(
         for membership in sender_memberships
     }
     answers = await message_interaction_answers(messages)
+    avatar_urls = await _message_avatar_urls(messages)
     for message in messages:
         if message.messenger_room_id is not None:
             projection.last_messages[message.messenger_room_id] = await _message_dto(
-                message, memberships=memberships, interaction_answer=answers.get(message.id),
+                message, memberships=memberships, avatar_urls=avatar_urls, interaction_answer=answers.get(message.id),
             )
     unread_rows = await db.execute(
         select(RoomUser.room_id, RoomUser.user_id, func.count(Message.id))
@@ -1008,7 +1043,13 @@ async def _room_dto(
             )
         ).all()
         await enrich_messenger_users([user for user, _relation in rows])
-        members = [await _member_dto(user, relation) for user, relation in rows]
+        account_ids = [_avatar_user_id(user, internal=is_internal) for user, _relation in rows]
+        avatars = await _avatar_urls(account_ids)
+        members = [
+            _member_dto(user, relation, account_id=account_id,
+                        avatar_url=avatars.get(account_id) if account_id is not None else None)
+            for (user, relation), account_id in zip(rows, account_ids, strict=True)
+        ]
     if projection is None:
         projection = await _room_list_projection(
             [room.id], [membership] if membership is not None else [], viewer_user_id=viewer_user_id,
@@ -1512,8 +1553,7 @@ async def list_chat_messages(
         )
         rows.reverse()
         hydrated = await journal.hydrate_messages(rows)
-    actor = await get_db().get(User, user_id)
-    avatar_url = _user_avatar_url(actor)
+    avatar_urls = await _message_avatar_urls(hydrated, viewer_user_id=user_id)
     choices = await message_interactions(
         hydrated, viewer_user_id=user_id if agent_id is None else None,
     )
@@ -1522,7 +1562,8 @@ async def list_chat_messages(
         items=[
             await _message_dto(
                 message,
-                human_avatar_url=avatar_url,
+                avatar_urls=avatar_urls,
+                human_avatar_url=avatar_urls.get(user_id),
                 human_external_id=(
                     message.sender.external_id
                     if message.sender is not None
@@ -1628,15 +1669,15 @@ async def get_chat_message(
     if row is None:
         return None
     message = (await journal.hydrate_messages([row]))[0]
-    actor = await get_db().get(User, user_id)
-    avatar_url = _user_avatar_url(actor)
+    avatar_urls = await _message_avatar_urls([message], viewer_user_id=user_id)
     choices = await message_interactions(
         [message], viewer_user_id=user_id if agent_id is None else None,
     )
     answers = await message_interaction_answers([message])
     return await _message_dto(
         message,
-        human_avatar_url=avatar_url,
+        avatar_urls=avatar_urls,
+        human_avatar_url=avatar_urls.get(user_id),
         human_external_id=(
             message.sender.external_id
             if message.sender is not None
@@ -1829,14 +1870,13 @@ async def list_internal_messages(
     )
     rows.reverse()
     hydrated = await journal.hydrate_messages(rows)
-    actor = await get_db().get(User, user_id)
-    human_avatar_url = _user_avatar_url(actor)
+    avatar_urls = await _message_avatar_urls(hydrated)
     answers = await message_interaction_answers(hydrated)
     return NativeMessengerMessagePage(
         items=[
             await _message_dto(
                 message,
-                human_avatar_url=human_avatar_url,
+                avatar_urls=avatar_urls,
                 human_external_id=human_external_id(user_id),
                 viewer_galaris_user_id=user_id,
                 interaction_answer=answers.get(message.id),
@@ -2173,6 +2213,7 @@ async def publish_internal_message(
         raise RuntimeError("The native message was not persisted.")
     return await _message_dto(
         stored,
+        avatar_urls=await _message_avatar_urls([stored]),
         human_external_id=sender_external_id,
         viewer_galaris_user_id=user_id,
     )

@@ -690,7 +690,7 @@ async def test_runtime_edits_a_long_document_after_three_reads(
     provider = _CountingFunctionModel(stream_function=model)
     if native_compaction:
         class ResponsesModel(_CountingFunctionModel):
-            responses_policy = ProviderResponsesPolicy(model_profile=lambda _: None, supports_compaction=True)
+            responses_policy = ProviderResponsesPolicy(supports_compaction=True)
 
             async def compact_messages(self, context, *, instructions):
                 nonlocal compactions

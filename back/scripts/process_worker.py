@@ -163,6 +163,7 @@ async def run_worker(fd: int) -> None:
     # providers and MCP policies. Its API lifespan is owned by the parent.
     import_module("main")
     from app.agent import register_dispatcher_output_contracts
+    from app.agent.planner_contracts import register_planner_output_contracts
     from app.plugin.facade import (
         RUNTIME_RECONCILE_INTERVAL, generation_fingerprint, reconcile_executable_plugins, restore_executable_plugins,
     )
@@ -208,6 +209,7 @@ async def run_worker(fd: int) -> None:
             await configure_runtime_observability()
         register_runtime_settings()
         register_dispatcher_output_contracts()
+        register_planner_output_contracts()
         prepare_contact_detection()
         websocket.set_event_relay(emit)
         scheduler.register_periodic_job(

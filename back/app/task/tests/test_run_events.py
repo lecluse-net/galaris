@@ -38,7 +38,7 @@ def test_tool_detail_preview_is_bounded_redacted_and_does_not_mutate_the_source(
 
 @pytest.mark.asyncio
 async def test_live_run_projection_is_room_scoped_and_bounded(
-    monkeypatch: pytest.MonkeyPatch,
+    committed_database, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     emitted: list[tuple[tuple[object, ...], dict[str, object]]] = []
     delivered = asyncio.Event()
@@ -86,7 +86,7 @@ async def test_live_run_projection_is_room_scoped_and_bounded(
 
 @pytest.mark.asyncio
 async def test_terminal_projection_keeps_authoritative_bounded_tool_messages(
-    monkeypatch: pytest.MonkeyPatch,
+    committed_database, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     emitted: list[object] = []
     delivered = asyncio.Event()

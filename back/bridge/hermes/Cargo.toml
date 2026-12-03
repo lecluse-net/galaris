@@ -1,0 +1,16 @@
+[package]
+name = "galaris-hermes"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+galaris-database = { path = "../../core/database" }
+galaris-dbadmin = { path = "../../core/dbadmin" }
+galaris-params = { path = "../../core/params" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"

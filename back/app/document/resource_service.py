@@ -342,14 +342,17 @@ async def restore_document_content_revision(
         item.thumbnail_id = None
         from .formats import document_format_definition
         try:
-            item.search_text = document_format_definition(item.document_format).extract_content(content)[:2_000_000]
+            definition = document_format_definition(item.document_format)
+            item.search_text = (await definition.extract_content_async(content))[:2_000_000]
         except ValueError:
             item.search_text = ""
         get_db().add(revision_for(item, author_agent_id=actor_agent_id if isinstance(actor_agent_id, int) else None))
         await _commit_with_conflict("The document changed while restoring its content")
-        await _emit_document_event("update", item)
+        loaded = await _get_item_record(item_id, revisions=False)
+        assert loaded is not None
+        await _emit_document_event("update", loaded)
         await notify_document(item_id, "content")
-        return item
+        return loaded
     return await update_item(
         item_id,
         DocumentUpdate(
@@ -929,6 +932,7 @@ async def update_item(
     new_resource_id: str | None = None
     new_file: UUID | None = None
     document_content: bytes | None = None
+    extracted_text: str | None = None
     content_changed = False
     provider = get_storage(item.provider_code)
     if "payload" in fields and data.payload is not None:
@@ -936,7 +940,10 @@ async def update_item(
         if item.document_format == "data" and (data.content_type not in (None, "text") or data.media_type not in (None, "application/json")):
             raise DocumentConflictError("A Data document remains JSON")
         if item.node_kind == "document":
-            validate_document_content(item.document_format, content)
+            if item.storage_kind == "file":
+                await complete_io(validate_document_content, item.document_format, content)
+            else:
+                validate_document_content(item.document_format, content)
         future_content_type = data.content_type or item.content_type
         future_media_type = data.media_type or item.media_type
         if future_content_type == "text" and future_media_type in {
@@ -979,14 +986,15 @@ async def update_item(
         content_changed = item.content_hash != digest
         if content_changed:
             from .formats import document_format_definition
-            extracted = document_format_definition(item.document_format).extract_content(content)[:2_000_000]
+            definition = document_format_definition(item.document_format)
+            extracted_text = await definition.extract_content_async(content)
             if item.document_format == "data" and isinstance(actor_agent_id, HumanActor):
                 from .data.service import reserve_budget
                 await reserve_budget(actor_agent_id.user_id, item.id, len(content))
             item.storage_kind = "file" if future_content_type == "binary" else "text"
             item.content_hash = digest
             item.size_bytes = len(content)
-            item.search_text = extracted
+            item.search_text = extracted_text[:2_000_000]
 
     scalar_fields = (
         "title",
@@ -1039,7 +1047,7 @@ async def update_item(
         item.title = item.search_text[:120]
     document_format_changed = any(previous_values[field] != getattr(item, field) for field in ("content_type", "media_type"))
     if content_changed or document_format_changed:
-        await refresh_document_search(item, content=document_content)
+        await refresh_document_search(item, content=document_content, extracted_text=extracted_text)
     _set_semantic_fingerprint(item)
     meaningful_change = bool(
         fields
@@ -1307,7 +1315,12 @@ async def get_item(item_id: UUID, *, agent_id: int | HumanActor, revision: int |
         raise DocumentConflictError("Document content does not match its resource")
     if record_llm_access:
         # Account for reads without committing the caller's pending work.
-        await get_db().execute(update(Document).where(Document.id == item.id).values(last_accessed_at=datetime.now(timezone.utc), access_count=Document.access_count + 1).execution_options(synchronize_session=False))
+        # A counted read is not an edit. Suppress HistoryMixin's onupdate
+        # timestamp so exact editor metadata and approval snapshots stay valid.
+        await get_db().execute(update(Document).where(Document.id == item.id).values(
+            last_accessed_at=datetime.now(timezone.utc), access_count=Document.access_count + 1,
+            updated_at=Document.updated_at,
+        ).execution_options(synchronize_session=False))
     return item, content, access, item.content_type, item.media_type
 
 
@@ -1343,7 +1356,10 @@ async def create_item(data: DocumentItemCreate, *, actor_task_id: UUID | None = 
     if data.visibility != "private" or data.read_only:
         raise DocumentPermissionError("A new document is private and editable")
     content = decode_payload(data.payload)
-    validate_document_content(data.document_format, content)
+    if data.content_type == "binary":
+        await complete_io(validate_document_content, data.document_format, content)
+    else:
+        validate_document_content(data.document_format, content)
     from .formats import document_format_definition
     definition = document_format_definition(data.document_format)
     media_type = data.media_type
@@ -1387,7 +1403,8 @@ async def create_item(data: DocumentItemCreate, *, actor_task_id: UUID | None = 
             await assert_item_access(existing, data.owner_agent_id)
             return existing, False
     identity = prepared_clone.identity if prepared_clone else uuid4()
-    extracted = definition.extract_content(content)[:2_000_000]
+    extracted_text = await definition.extract_content_async(content)
+    extracted = extracted_text[:2_000_000]
     binary_file: UUID | None = None
     if definition.storage_kind == "file":
         from .content import prepare_binary_content
@@ -1423,7 +1440,7 @@ async def create_item(data: DocumentItemCreate, *, actor_task_id: UUID | None = 
             await sync_document_structure(item)
         db.add(revision_for(item, author_agent_id=None if owner_user_id is not None else data.owner_agent_id, task_id=actor_task_id))
         from .resource_summaries import refresh_pending
-        await refresh_pending(item, content)
+        await refresh_pending(item, content, extracted_text=extracted_text)
         if initial_editor_agent_id is not None:
             if owner_user_id is None:
                 raise ValueError("An initial editor grant requires a human-owned document")
@@ -1472,19 +1489,24 @@ async def _source_targets(kind: str, reference: str) -> tuple[UUID | None, UUID 
     return None, await get_db().scalar(select(ConversationRound.id).where(ConversationRound.id==identity))
 
 
-async def refresh_document_search(item: Document, *, content: bytes | None = None) -> None:
+async def refresh_document_search(
+    item: Document, *, content: bytes | None = None, extracted_text: str | None = None,
+) -> None:
     if content is None:
         content=await get_storage(item.provider_code).read(item.resource_id)
     if item.node_kind == "document" and item.document_format not in {"text", "data", "dataset", "process"}:
-        from .formats import document_format_definition
-        text = document_format_definition(item.document_format).extract_content(content)[:2_000_000]
+        if extracted_text is None:
+            from .formats import document_format_definition
+            definition = document_format_definition(item.document_format)
+            extracted_text = await definition.extract_content_async(content)
+        text = extracted_text[:2_000_000]
     else:
         text=_search_text(content, content_type=item.content_type, media_type=item.media_type)
     if item.summary_resource_id:
         text += "\n" + visible_text((await get_storage(item.summary_provider_code).read(item.summary_resource_id)).decode())
     item.search_text=text
     from .resource_summaries import refresh_pending
-    await refresh_pending(item, content)
+    await refresh_pending(item, content, extracted_text=extracted_text)
 
 
 def _set_semantic_fingerprint(item: Document) -> None:

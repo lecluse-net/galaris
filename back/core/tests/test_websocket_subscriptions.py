@@ -11,6 +11,40 @@ from core.user.models import User
 
 
 @pytest.mark.asyncio
+async def test_avatar_event_never_sends_identity_or_photo_to_subscribers(monkeypatch):
+    server = SimpleNamespace(emit=AsyncMock(), disconnect=AsyncMock())
+    users = [User(id=id_, email=f"avatar-{id_}@example.test", hashed_password="x", is_active=True)
+             for id_ in (1, 2, 3)]
+    db = Mock()
+    db.execute = AsyncMock(return_value=Mock())
+    db.execute.return_value.scalars.return_value.all.return_value = users
+
+    @asynccontextmanager
+    async def session():
+        yield
+
+    monkeypatch.setattr(websocket, "_sio", server)
+    monkeypatch.setattr(websocket, "get_db_session", session)
+    monkeypatch.setattr(websocket, "get_db", lambda: db)
+    monkeypatch.setattr(websocket, "_identity_is_valid", AsyncMock(return_value=True))
+    monkeypatch.setattr(websocket, "_connected_identities", {
+        sid: websocket._SocketIdentity(user.id, None, token=sid)
+        for sid, user in zip(("owner", "viewer", "legacy"), users, strict=True)
+    })
+    interests = frozenset({"user_avatar.changed", "user_avatar.self"})
+    monkeypatch.setattr(websocket, "_event_subscriptions", {"owner": interests, "viewer": interests})
+
+    await websocket.emit("user_avatar", "changed", {"user_id": 1})
+    server.emit.assert_not_awaited()
+    await websocket.emit("user_avatar", "changed", {})
+    assert {call.kwargs["room"] for call in server.emit.await_args_list} == {"owner", "viewer"}
+    assert all(call.args == ("user_avatar.changed", {"data": {}}) for call in server.emit.await_args_list)
+    server.emit.reset_mock()
+    await websocket.emit("user_avatar", "self", {"user_id": 1})
+    server.emit.assert_awaited_once_with("user_avatar.self", {"data": {}}, room="owner")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("joined_only", [False, True])
 async def test_resource_audience_preserves_notifications_and_can_limit_live_streams(monkeypatch, joined_only):
     from socketio import AsyncServer

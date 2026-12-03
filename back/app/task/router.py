@@ -230,10 +230,9 @@ async def retry_task(task_id: UUID, command: TaskCommand):
     """Explicitly retry a failed task from its execution checkpoint."""
     from app.task.runner import go_next
 
-    await _task_scope_or_404(task_id)
-
+    scope = await current_management_scope()
     try:
-        task = await task_service.retry(task_id, command.expected_revision)
+        task = await task_service.retry(task_id, command.expected_revision, scope=scope)
     except (task_service.TaskConflictError, ValueError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if task is None:
@@ -337,8 +336,8 @@ async def pause_task(
     task_id: UUID,
 ):
     """Pause a task and its unfinished descendants."""
-    await _task_scope_or_404(task_id)
-    task = await task_service.pause_tree(task_id)
+    scope = await current_management_scope()
+    task = await task_service.pause_tree(task_id, scope=scope)
     if task is None:
         raise HTTPException(status_code=404, detail=await _detail("not_found"))
     logger.info(f"Task paused: {task.label}")
@@ -353,8 +352,8 @@ async def resume_task(
     """Resume a task and its unfinished descendants."""
     from app.task.runner import go_next
 
-    await _task_scope_or_404(task_id)
-    task = await task_service.resume_tree(task_id)
+    scope = await current_management_scope()
+    task = await task_service.resume_tree(task_id, scope=scope)
     if task is None:
         raise HTTPException(status_code=404, detail=await _detail("not_found"))
     go_next(task_id, fast=True)

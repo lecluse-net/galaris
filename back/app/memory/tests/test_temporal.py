@@ -124,25 +124,34 @@ def test_impossible_or_empty_constraints_are_rejected(parts, anchor_model):
 
 
 @pytest.mark.asyncio
-async def test_global_timezone_upgrade_preserves_dates_history_and_acquisitions(agents, memory_storage, db):
+@pytest.mark.parametrize("native", [False, True], ids=["legacy", "compiled"])
+async def test_global_timezone_upgrade_preserves_dates_history_and_acquisitions(
+    committed_agents, memory_storage, dbadmin_db, native,
+):
     from sqlalchemy import select, text
 
     from app.memory.dbadmin import _reconcile_temporal_timezone
     from app.memory.models import MemoryAcquisition, MemoryItem, MemoryRevision, MemorySource
+    from core.dbadmin._internal.dataset_merge import run_native_reconciler
+    from core.dbadmin.datasource import DbAdminNativeReconciler
 
-    owner, _ = agents
+    db = dbadmin_db
+    owner_id = committed_agents[0].id
     acquired = await acquisition_service.acquire_memory(MemoryAcquisitionCreate(
-        agent_id=owner.id, title='Synthetic calendar migration', content='<p>Preserved evidence.</p>',
+        agent_id=owner_id, title='Synthetic calendar migration', content='<p>Preserved evidence.</p>',
         source_ref='manual:timezone-upgrade', temporal=MemoryTemporalAnchor(month=9, day=27, hour=9),
     ))
-    item = await db.get(MemoryItem, acquired.memory_id)
+    item_id = acquired.memory_id
+    item = await db.get(MemoryItem, item_id)
     original_revision = item.revision
     await service.update_item(item.id, MemoryItemUpdate(
         expected_revision=original_revision, temporal=MemoryTemporalAnchor(month=9, day=28, hour=9),
-    ), actor_agent_id=owner.id)
+    ), actor_agent_id=owner_id)
     for table in ('memory_items', 'memory_revisions'):
         await db.execute(text(
-            f"UPDATE {table} SET temporal = temporal || '{{\"timezone\":\"America/Toronto\"}}'::jsonb "
+            f"UPDATE {table} SET temporal = temporal || '{{\"timezone\":\"America/Toronto\"}}'::jsonb, "
+            "metadata = metadata || jsonb_build_object('timezone', 'Unrelated', 'temporal', "
+            "temporal || '{\"timezone\":\"America/Toronto\"}'::jsonb) "
             "WHERE temporal IS NOT NULL"
         ))
     for table in ('memory_candidates', 'memory_sources'):
@@ -151,26 +160,37 @@ async def test_global_timezone_upgrade_preserves_dates_history_and_acquisitions(
             "(metadata -> 'temporal') || '{\"timezone\":\"America/Toronto\"}'::jsonb) "
             "WHERE jsonb_typeof(metadata -> 'temporal') = 'object'"
         ))
-    async with db.begin_nested() as savepoint:
-        await _reconcile_temporal_timezone(db)
-        await savepoint.rollback()
-    assert await db.scalar(select(MemoryItem.temporal['timezone'].as_string()).where(MemoryItem.id == item.id)) == 'America/Toronto'
+    if not native:
+        async with db.begin_nested() as savepoint:
+            await _reconcile_temporal_timezone(db)
+            await savepoint.rollback()
+    assert await db.scalar(select(MemoryItem.temporal['timezone'].as_string()).where(MemoryItem.id == item_id)) == 'America/Toronto'
+    await db.commit()
     for _ in range(2):
-        await _reconcile_temporal_timezone(db)
+        if native:
+            await run_native_reconciler(DbAdminNativeReconciler("app.memory.temporal_timezone"))
+            db.expire_all()
+        else:
+            await _reconcile_temporal_timezone(db)
+        await db.commit()
     await db.refresh(item)
     assert item.temporal == MemoryTemporalAnchor(month=9, day=28, hour=9).model_dump(mode='json')
     assert item.revision == original_revision + 1
-    revisions = list(await db.scalars(select(MemoryRevision.temporal).where(
-        MemoryRevision.item_id == item.id,
-    ).order_by(MemoryRevision.revision)))
+    assert item.metadata_['temporal'] == item.temporal and item.metadata_['timezone'] == 'Unrelated'
+    snapshots = (await db.execute(select(MemoryRevision.temporal, MemoryRevision.metadata_).where(
+        MemoryRevision.item_id == item_id,
+    ).order_by(MemoryRevision.revision))).all()
+    revisions = [temporal for temporal, _ in snapshots]
     assert [value['day'] for value in revisions] == [27, 28]
     assert all('timezone' not in value for value in revisions)
+    assert all(temporal == metadata['temporal'] and metadata['timezone'] == 'Unrelated'
+               for temporal, metadata in snapshots)
     record = await db.get(MemoryAcquisition, acquired.acquisition_id)
     await db.refresh(record)
     assert record.metadata_['temporal'] == MemoryTemporalAnchor(month=9, day=27, hour=9).model_dump(mode='json')
-    source_metadata = await db.scalar(select(MemorySource.metadata_).where(MemorySource.item_id == item.id))
+    source_metadata = await db.scalar(select(MemorySource.metadata_).where(MemorySource.item_id == item_id))
     assert source_metadata['temporal'] == record.metadata_['temporal']
-    assert 'Preserved evidence.' in (await service.get_item(item.id, agent_id=owner.id))[1].decode()
+    assert 'Preserved evidence.' in (await service.get_item(item_id, agent_id=owner_id))[1].decode()
 
 
 @pytest.mark.asyncio

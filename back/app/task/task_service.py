@@ -353,7 +353,12 @@ def submission_identity(agent_id: int | None, idempotency_key: str) -> UUID:
     return uuid5(NAMESPACE_URL, f"galaris:task:{agent_id}:{idempotency_key}")
 
 
-async def get_submission(agent_id: int, idempotency_key: str) -> Task | None:
+def plan_descendant_identity(agent_id: int | None, group: UUID, slot: int) -> UUID:
+    """Reserve one identity for this ordinary PLAN group's child slot."""
+    return submission_identity(agent_id, f"plan-descendant:{group}:slot:{slot}")
+
+
+async def get_submission(agent_id: int | None, idempotency_key: str) -> Task | None:
     """Observe an admitted invocation even when its caller lost the receipt."""
     return await get_db().scalar(select(Task).where(Task.id == submission_identity(agent_id, idempotency_key))
         .execution_options(include_historized=True))
@@ -378,6 +383,19 @@ async def create(task_data: TaskCreate, *, idempotency_key: str | None = None,
             await require_peer_task_access(existing)
             await db.commit()
             return existing
+    new_task = await prepare_creation(task_data, identity=submission_id, requester_user_id=requester_user_id)
+    db.add(new_task)
+    await db.commit()
+    await db.refresh(new_task)
+
+    await publish_created(new_task)
+
+    return new_task
+
+
+async def prepare_creation(task_data: TaskCreate, *, identity: UUID | None = None,
+                           requester_user_id: int | None = None) -> Task:
+    """Resolve existing Task admission rules without adding or committing a row."""
     await apply_goal_lineage(task_data)
     await apply_reasoning_effort_lineage(task_data)
     await apply_calendar_lineage(task_data)
@@ -388,24 +406,18 @@ async def create(task_data: TaskCreate, *, idempotency_key: str | None = None,
         if requester is None or not requester.is_active:
             raise PermissionError("An active Task requester is required")
         new_task.requester_user_id = requester_user_id
-    if submission_id is not None:
-        new_task.id = submission_id
+    if identity is not None:
+        new_task.id = identity
     await apply_requester_lineage(new_task)
     from .execution_scope import initialize_scope
     await initialize_scope(new_task)
-    await apply_topic_lineage(new_task, db=db)
+    await apply_topic_lineage(new_task)
     new_task.data = {
         **(new_task.data or {}),
         "language": await current_language(
             (new_task.data or {}).get("language"), user_id=new_task.requester_user_id,
         ),
     }
-    db.add(new_task)
-    await db.commit()
-    await db.refresh(new_task)
-
-    await publish_created(new_task)
-
     return new_task
 
 
@@ -469,22 +481,30 @@ async def create_from_messenger(
 async def workflow_operation(task_id: UUID) -> AsyncGenerator[bool]:
     """Admit an inline Tool context using the normal Harness capacity and lease."""
     import asyncio
-    from . import scheduler
-    task = await _get_by_id_for_update(task_id)
-    if task is None or task.ai or not (task.data or {}).get("workflow_operation"):
-        raise ValueError("This Task is not a workflow operation context")
-    if is_held_by_user(task):
-        await get_db().commit()
-        yield False
-        return
-    try:
-        token = await scheduler.claim_inline_execution(task_id)
-    except scheduler.InlineClaimUnavailable:
-        await get_db().commit()
-        yield False
-        return
-    transition(task, TaskEvent.START_EXECUTION)
-    await save(task)
+    from . import native_scheduler, scheduler
+
+    if native_scheduler.inline_supported():
+        try:
+            token = await scheduler.claim_native_inline_execution(task_id, workflow=True)
+        except scheduler.InlineClaimUnavailable:
+            yield False
+            return
+    else:
+        task = await _get_by_id_for_update(task_id)
+        if task is None or task.ai or not (task.data or {}).get("workflow_operation"):
+            raise ValueError("This Task is not a workflow operation context")
+        if is_held_by_user(task):
+            await get_db().commit()
+            yield False
+            return
+        try:
+            token = await scheduler.claim_inline_execution(task_id)
+        except scheduler.InlineClaimUnavailable:
+            await get_db().commit()
+            yield False
+            return
+        transition(task, TaskEvent.START_EXECUTION)
+        await save(task)
     heartbeat = asyncio.create_task(scheduler.maintain_inline_execution(task_id, token))
     try:
         yield True
@@ -498,7 +518,12 @@ async def workflow_operation(task_id: UUID) -> AsyncGenerator[bool]:
 
 async def suspend_workflow_operation(task_id: UUID) -> None:
     """Await one-operation authorization without leaving a runnable context Task."""
-    from . import scheduler
+    from . import native_outcome, scheduler
+
+    if native_outcome.workflow_supported():
+        await native_outcome.workflow(task_id)
+        await get_db().get(Task, task_id, populate_existing=True)
+        return
     task = await _get_by_id_for_update(task_id, refresh=True)
     if task is None or task.ai or not (task.data or {}).get("workflow_operation"):
         raise ValueError("This Task is not a workflow operation context")
@@ -520,6 +545,13 @@ async def suspend_workflow_operation(task_id: UUID) -> None:
 
 async def complete_workflow_operation(task_id: UUID, result: dict[str, Any], *, error: str | None = None) -> None:
     """Complete the durable, non-agent Task which owns a workflow Tool context."""
+    from . import native_outcome
+
+    if native_outcome.workflow_supported():
+        await native_outcome.workflow(task_id, result=result, error=error)
+        await get_db().get(Task, task_id, populate_existing=True)
+        return
+
     task = await _get_by_id_for_update(task_id, refresh=True)
     if task is None:
         raise LookupError("Workflow operation Task not found")
@@ -668,10 +700,19 @@ async def update(
     return await save(task)
 
 
-async def retry(task_id: UUID, expected_revision: int) -> Optional[Task]:
+async def retry(task_id: UUID, expected_revision: int, *, scope: AgentManagementScope | None = None) -> Optional[Task]:
     """Explicit command to retry failed or blocked work."""
+    from . import native_tree
 
-    task = await _get_by_id_for_update(task_id)
+    if native_tree.retry_supported():
+        return await native_tree.retry(task_id, expected_revision, scope=scope)
+    return await _retry_contextual(task_id, expected_revision, scope=scope)
+
+
+async def _retry_contextual(
+    task_id: UUID, expected_revision: int, *, scope: AgentManagementScope | None = None,
+) -> Optional[Task]:
+    task = await _get_by_id_for_update(task_id, refresh=True, scope=scope)
     if task is None:
         return None
     if task.revision != expected_revision:
@@ -684,7 +725,7 @@ async def retry(task_id: UUID, expected_revision: int) -> Optional[Task]:
         )
     data = dict(task.data) if isinstance(task.data, dict) else {}
     blocked = can_retry_blocked(task)
-    if blocked and task.lease_token is not None:
+    if task.lease_token is not None:
         raise TaskEditConflict(await tr("task_api.errors.action_running"))
     raw_recovery = data.get(_DELIVERY_RECOVERY_DATA_KEY)
     recovery = (
@@ -692,6 +733,7 @@ async def retry(task_id: UUID, expected_revision: int) -> Optional[Task]:
         if isinstance(raw_recovery, dict)
         else None
     )
+    delivery_child: Task | None = None
     if recovery is not None and str(recovery.get("status") or "") == "ready":
         try:
             child_id = UUID(str(recovery.get("child_task_id") or ""))
@@ -706,6 +748,8 @@ async def retry(task_id: UUID, expected_revision: int) -> Optional[Task]:
             raise TaskEditConflict(
                 "The delivery-only retry is no longer applicable to this Task."
             )
+        if child.lease_token is not None:
+            raise TaskEditConflict(await tr("task_api.errors.action_running"))
         filename = str(recovery.get("filename") or "").strip()
         destination = str(recovery.get("destination") or "").strip()
         tool_name = str(recovery.get("tool") or "").strip()
@@ -761,7 +805,7 @@ async def retry(task_id: UUID, expected_revision: int) -> Optional[Task]:
         task.data = data
         task.execution_result = None
         task.feedback = None
-        await save(child)
+        delivery_child = child
     elif data.get("organization") == "clarify":
         # Explicit retry does not answer the missing intent. Reassess the request
         # rather than bypassing its unanswered question and invoking the executor.
@@ -866,7 +910,10 @@ async def retry(task_id: UUID, expected_revision: int) -> Optional[Task]:
     task.next_attempt_at = None
     task.consecutive_failures = 0
     task.cancel_requested = False
-    return await save(task)
+    saved = await save(task)
+    if delivery_child is not None:
+        await publish_updated(delivery_child)
+    return saved
 
 
 async def cancel(task_id: UUID, expected_revision: int, *, scope: AgentManagementScope | None = None) -> Optional[Task]:
@@ -1198,23 +1245,49 @@ async def apply_topic_lineage(
             return
 
 
-async def pause_tree(task_id: UUID) -> Optional[Task]:
+def native_tree_controls_supported() -> bool:
+    from . import native_tree
+
+    return native_tree.supported()
+
+
+async def pause_tree(
+    task_id: UUID, *, scope: AgentManagementScope | None = None, observed: Task | None = None,
+) -> Optional[Task]:
     """Pause a task and all unfinished descendants."""
-    return await _set_tree_paused(task_id, paused=True)
+    from . import native_tree
+
+    if native_tree.supported():
+        task, _ = await native_tree.tree(task_id, "pause", scope=scope, observed=observed)
+        return task
+    return await _set_tree_paused(task_id, paused=True, scope=scope)
 
 
-async def resume_tree(task_id: UUID) -> Optional[Task]:
+async def resume_tree(task_id: UUID, *, scope: AgentManagementScope | None = None) -> Optional[Task]:
     """Resume a task and all unfinished descendants without changing their phase."""
-    return await _set_tree_paused(task_id, paused=False)
+    from . import native_tree
+
+    if native_tree.supported():
+        task, _ = await native_tree.tree(task_id, "resume", scope=scope)
+        return task
+    return await _set_tree_paused(task_id, paused=False, scope=scope)
+
+
+async def continue_visible_tree(task: Task) -> tuple[Task | None, Literal["resumed", "terminal", "unchanged", "retried"]]:
+    """Revalidate the observed assignment before continuing a visible Chat task."""
+    from . import native_tree
+
+    updated, state = await native_tree.tree(task.id, "continue", observed=task)
+    return updated, state if state in ("resumed", "terminal", "retried") else "unchanged"
 
 
 async def resume_or_retry(task: Task) -> tuple[Task | None, Literal["resumed", "retried", "unchanged"]]:
     """Continue a Task whose row the caller has already locked."""
     reasons = pause_reasons(task)
     if task.status not in _TERMINAL_STATUSES and (PAUSE_USER in reasons or (task.paused and not reasons)):
-        return await resume_tree(task.id), "resumed"
+        return await _set_tree_paused(task.id, paused=False), "resumed"
     if task.lease_token is None and (task.status == TaskStatus.ERROR or can_retry_blocked(task)):
-        return await retry(task.id, task.revision), "retried"
+        return await _retry_contextual(task.id, task.revision), "retried"
     return task, "unchanged"
 
 
@@ -1231,7 +1304,10 @@ async def preempt_running_agent_tasks(
     if agent_id is None:
         return []
 
-    from app.task import scheduler
+    from . import native_tree, scheduler
+
+    if native_tree.supported():
+        return await native_tree.preempt(agent_id, exclude=exclude_task_id)
 
     db = get_db()
     preempted: list[UUID] = []
@@ -1278,10 +1354,12 @@ async def preempt_running_agent_tasks(
     return preempted
 
 
-async def _set_tree_paused(task_id: UUID, *, paused: bool) -> Optional[Task]:
+async def _set_tree_paused(
+    task_id: UUID, *, paused: bool, scope: AgentManagementScope | None = None,
+) -> Optional[Task]:
     db = get_db()
     root = await get_by_id(task_id, for_update=True)
-    if root is None:
+    if root is None or (scope is not None and not scope.allows(root.agent_id)):
         return None
 
     tasks = await _collect_tree(root, set(), for_update=True)

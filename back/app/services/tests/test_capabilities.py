@@ -3,15 +3,14 @@
 import pytest
 from uuid import uuid4
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.services import service
 from app.services.capabilities import supported_capabilities
-from app.services.capability_migration import _introduces_selections, _populate_selections, _selections_populated
 from app.services.models import Service
 from app.services.projections import to_public
 from app.services.schemas import ServiceCreate, ServiceUpdate
-from core.dbadmin import SchemaTransitionSet
+from core.dbadmin import DbAdminActionStatus, DbAdminRegistry, DbAdminVerdict, orchestrator
 
 
 @pytest.mark.parametrize("values", [["http.mcp", "sse.mcp"], ["nextcloud.file_share", "samba.file_share"],
@@ -61,23 +60,58 @@ async def test_selection_configuration_mismatch_cannot_change_saved_protocol(db)
 
 
 @pytest.mark.asyncio
-async def test_capability_backfill_keeps_existing_configuration_and_is_idempotent(db):
-    delta = SchemaTransitionSet(added_columns=frozenset({"services.capabilities"}))
-    assert _introduces_selections(delta) and not _introduces_selections(SchemaTransitionSet())
+async def test_capability_backfill_resumes_without_replacing_explicit_selections(dbadmin_db, monkeypatch):
+    db = dbadmin_db
+    registry = DbAdminRegistry()
+    registry.register_native_actions("app.services.capabilities")
+    monkeypatch.setattr(orchestrator, "_load_contributions", lambda _: None)
     tool = Service(code="capability-migration", label="Existing synthetic service",
         mcp_config={"type": "sse", "url": "https://mcp.example.test", "auth": {"token": "opaque-encrypted-value"}},
         file_share_config={"service": "vendor_share", "base_url": "https://files.example.test"},
+        rest_config={}, messenger_config={"service": "one_bot"}, listener_config={},
         mail_config={}, calendar_config={}, global_params={"host": {"value": "imap.example.test", "forced": True}})
-    db.add(tool)
+    explicit = Service(code="capability-explicit", label="Synthetic explicit service",
+        mcp_config={"type": "http"}, mail_config={})
+    broken = Service(code="capability-broken", label="Synthetic malformed historical settings")
+    db.add_all([tool, explicit, broken])
     await db.flush()
-    original = (tool.id, tool.label, tool.mcp_config.copy(), tool.file_share_config.copy(), tool.global_params.copy())
-    assert not await _selections_populated(db, delta)
-    await _populate_selections(db, delta)
-    await _populate_selections(db, delta)
-    assert await _selections_populated(db, delta)
-    assert tool.capabilities == ["sse.mcp", "vendor_share.file_share", "imap_smtp.mail", "caldav.calendar"]
-    assert (tool.id, tool.label, tool.mcp_config, tool.file_share_config, tool.global_params) == original
-    assert await db.scalar(select(Service.id).where(Service.id == tool.id)) == original[0]
+    ids = [tool.id, explicit.id, broken.id]
+
+    async def snapshots(projection):
+        return (await db.execute(text(f"SELECT {projection} FROM services WHERE id = ANY(:ids) ORDER BY id"),
+            {"ids": ids})).all()
+
+    preserved = "id, label, mcp_config, file_share_config, rest_config, messenger_config, listener_config, mail_config, calendar_config, global_params"
+    original = (await snapshots(preserved))[:2]
+    await db.execute(text("UPDATE services SET mcp_config='true'::jsonb WHERE id = :id"), {"id": broken.id})
+    await db.execute(text("ALTER TABLE services DROP COLUMN capabilities"))
+    await db.commit()
+
+    key = "app.tools.capability_selections"
+    first = await orchestrator.synchronize_database(target_registry=registry)
+    assert first.verdict is DbAdminVerdict.FATAL
+    assert any(item.key == key and item.status is DbAdminActionStatus.FAILED for item in first.action_results), first.issues
+    assert (await snapshots("capabilities")) == [([],), ([],), ([],)]
+    await db.execute(text("UPDATE services SET mcp_config=NULL WHERE id = :id"), {"id": broken.id})
+    await db.execute(text("UPDATE services SET capabilities = '[\"another.mcp\", \"vendor.custom\"]'::jsonb WHERE id = :id"),
+        {"id": explicit.id})
+    await db.commit()
+
+    resumed = await orchestrator.synchronize_database(target_registry=registry)
+    assert resumed.verdict is DbAdminVerdict.CONVERGED, resumed.issues
+    assert any(item.key == key and item.status is DbAdminActionStatus.APPLIED for item in resumed.action_results)
+    assert (await snapshots("capabilities")) == [
+        (["sse.mcp", "rest.api", "vendor_share.file_share", "one_bot.messenger", "webhook.listener",
+          "imap_smtp.mail", "caldav.calendar"],),
+        (["another.mcp", "vendor.custom", "imap_smtp.mail"],),
+        ([],),
+    ]
+    assert (await snapshots(preserved))[:2] == original
+    snapshot = await snapshots("id, capabilities, xmin::text")
+    replay = await orchestrator.synchronize_database(target_registry=registry)
+    assert replay.verdict is DbAdminVerdict.CONVERGED, replay.issues
+    assert all(item.key != key for item in replay.action_results)
+    assert await snapshots("id, capabilities, xmin::text") == snapshot
 
 
 def test_catalogue_exposes_functional_strings_and_translatable_standard_labels():

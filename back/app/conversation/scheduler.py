@@ -17,6 +17,8 @@ from app.agent import AIMessage
 from core import settings
 from core.database import Base, get_db_session, watch_committed_changes
 from core.failure_journal import mark_failure_run_recovered
+from . import native_scheduler, native_turn_admission
+from .checkpoint_journal import start_checkpoint_writer, stop_checkpoint_writer
 from .contracts import ConversationLeaseLostError
 
 
@@ -97,6 +99,9 @@ def start() -> None:
             _wake_contacts, when=lambda entity: vars(entity).get("contact_authorization_pending") is not False,
         )
         _watching_changes = True
+    start_checkpoint_writer()
+    native_turn_admission.start()
+    native_scheduler.start()
     _scheduler_task = asyncio.create_task(_run_loop(), name="conversation-scheduler")
     logger.info("Conversation scheduler started")
 
@@ -121,6 +126,9 @@ async def stop() -> None:
         await asyncio.gather(*running, return_exceptions=True)
     _running.clear()
     _notifications.clear()
+    await stop_checkpoint_writer()
+    await native_turn_admission.stop()
+    await native_scheduler.stop()
     logger.info("Conversation scheduler stopped")
 
 
@@ -177,8 +185,11 @@ async def cancel_round(round_id: UUID) -> bool:
 
 
 async def _claim() -> ClaimedRound | None:
-    from .service import claim_next_round
+    from .service import LEASE_SECONDS, claim_next_round
 
+    if native_scheduler.supported():
+        claim = await native_scheduler.claim_round(_WORKER_ID, LEASE_SECONDS)
+        return (claim.id, claim.lease) if claim is not None else None
     async with get_db_session():
         round_ = await claim_next_round(_WORKER_ID)
         if round_ is None:
@@ -186,6 +197,13 @@ async def _claim() -> ClaimedRound | None:
         if round_.lease_token is None:
             raise RuntimeError(f"Claimed conversation round {round_.id} has no lease token.")
         return round_.id, round_.lease_token
+
+
+def native_round_changed() -> None:
+    """Fan out a committed SQLx transition to the same worker lanes as ORM commits."""
+    wake()
+    _wake_deliveries()
+    _wake_contacts()
 
 
 async def _claim_round_notification() -> UUID | None:

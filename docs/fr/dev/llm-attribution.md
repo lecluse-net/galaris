@@ -25,9 +25,10 @@ round partagé, déterminent explicitement une attribution vide.
 | API LLM directe, dictée personnelle, opérations ponctuelles Lab, analyse de documents, image, résumés audio et multimédia | En l’absence d’une source prioritaire, le compte authentifié prime, suivi du demandeur enregistré par l’inférence, de celui porté par l’appel, puis de l’identité conservée par la génération multimédia. |
 | Travail système, lien supprimé ou provenance devenue insuffisante | `NULL` en l’absence de preuve exploitable. Le responsable actuel de l’agent et le propriétaire de la ressource ne servent jamais de repli. |
 
-L’implémentation partage la même projection entre l’admission et l’[action DbAdmin](dbadmin.md).
+L’admission et l’[action DbAdmin](dbadmin.md) exécutée en Rust partagent la même projection SQL.
 L’ajout de la colonne déclenche une reprise par lots, après le transfert éventuel des anciens
-coûts. Elle traite aussi les traces archivées et préserve les attributions existantes.
+coûts. Si le transfert n’a pas abouti, l’attribution reste à reprendre même lorsque la
+colonne existe déjà. Elle traite aussi les traces archivées et préserve les attributions existantes.
 L’historique utilise les liens encore disponibles. Une ancienne transcription vocale ou
 Messenger sans lien enregistré peut ainsi rester vide. Le champ `correlation_ref` fourni
 par un client d’inférence autonome ne constitue pas une preuve d’identité.

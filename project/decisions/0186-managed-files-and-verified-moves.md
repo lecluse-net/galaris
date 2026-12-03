@@ -47,6 +47,10 @@ Deleting a document removes its file aliases in the same transaction as its meta
 and ACLs. Files without another reference are soft-deleted. Only after commit may the
 cleanup verify and unlink their bytes; `purged_at` records completion. Permanent
 tombstones reject UUID resurrection, and DbAdmin resumes pending purges in bounded pages.
+DbAdmin's Rust catalogue owns volume binding and purge recovery. After a successful
+disk check and unlink, or a verified earlier unlink, PostgreSQL records completion
+with derivative removal in the same transaction. Deferred files retain their
+derivatives. Per-file diagnostics and progress are emitted after each committed page.
 Chat aliases, independent-owner reservations and immutable archive reservations protect
 shared bytes. Reservations are not access grants. No sweep of active or merely unlisted
 files is authorized by this lifecycle.

@@ -5,9 +5,11 @@ from collections.abc import Collection
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.dbadmin import DbAdminAction, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
+from core.dbadmin import DbAdminAction, DbAdminFatalError, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
 
 _ARCHIVE = "galaris_migration.document_summary_history_sources"
+_GROUP = "app.document.summary_retirement"
+_ACTION = "app.document.retire_summary_history"
 
 
 async def archive_exists(session: AsyncSession) -> bool:
@@ -71,6 +73,12 @@ async def complete(session: AsyncSession, _delta: SchemaTransitionSet) -> bool:
 
 
 def register(registry: DbAdminRegistry) -> None:
-    registry.register_action(DbAdminAction(key="app.document.retire_summary_history",
+    keys = registry.native_action_keys(_GROUP)
+    if keys:
+        if keys != frozenset({_ACTION}):
+            raise DbAdminFatalError("Compiled Document summary retirement has an unexpected action catalogue")
+        registry.register_native_actions(_GROUP)
+        return
+    registry.register_action(DbAdminAction(key=_ACTION,
         phase=DbAdminPhase.BEFORE_EXPAND, checksum="preserve-current-summary-before-retiring-history",
         predicate=needed, handler=preserve_current, postcondition=complete))

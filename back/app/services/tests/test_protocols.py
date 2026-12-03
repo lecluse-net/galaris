@@ -1,20 +1,20 @@
 """Provider Services compose protocols while preserving connection ownership and upgrades."""
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.agent.models import Agent, Title
 from app.connection import Connection, ConnectionParam, ConnectionFunctionState, ServiceFunctionState, connection_service
 from app.services import service, native_service_codes_for_service
 from app.services.models import Service
-from app.services.protocols import ProtocolConfig, bind_protocol_connection, protocol_parameters, reset_protocol_connection
+from app.services.protocols import ProtocolConfig, bind_protocol_connection, protocol_parameters, reset_protocol_connection, with_protocol_params
 from app.services.schemas import ServiceCreate, ServiceUpdate, ServiceGlobalParamsUpdate, ServiceGlobalParamUpdate, FileShareConfig, ConnectionSchema, McpAuth, McpConfig
 from app.services.projections import to_public
-from app.services.protocol_migration import _convert_legacy_tools, _introduces_protocols, _legacy_tools_converted
 from app.calendar.models import CalendarFeed
 from bridge.mail.models import MailOutboundDelivery
 from bridge.mail.connection_service import resolve_connection, resolve_mail_connection
-from core.dbadmin import SchemaTransitionSet
+from core.dbadmin import DbAdminActionStatus, DbAdminRegistry, DbAdminVerdict, orchestrator
+from core.user import UserModel
 from core.util import get_encryption_service
 from app.services.rest_contracts import RestAuth, RestConfig
 
@@ -222,12 +222,13 @@ async def test_provider_composes_mail_calendar_and_keeps_connections_isolated(db
 
 
 @pytest.mark.asyncio
-async def test_protocol_upgrade_preserves_legacy_connections_secrets_and_calendar_history(db):
+async def test_protocol_upgrade_preserves_legacy_connections_secrets_and_calendar_history(dbadmin_db, monkeypatch):
     from app.services.mandatory_services import sync_mandatory_services
 
-    transitions = SchemaTransitionSet(added_columns=frozenset({"services.mail_config", "services.calendar_config"}))
-    assert _introduces_protocols(transitions)
-    assert not _introduces_protocols(SchemaTransitionSet())
+    db = dbadmin_db
+    registry = DbAdminRegistry()
+    registry.register_native_actions("app.services.protocols")
+    monkeypatch.setattr(orchestrator, "_load_contributions", lambda _: None)
     legacy_mail = Service(code="mail", label="Existing mailbox provider", connection_schema={"params": {"password": {"type": "password"}}},
         messenger_config={"service": "mail"}, file_share_config={"service": "mail", "base_url": ""},
         global_params={"imap_host": {"value": "imap.example.test", "forced": True}})
@@ -237,9 +238,10 @@ async def test_protocol_upgrade_preserves_legacy_connections_secrets_and_calenda
     native_id = native.id
     await db.flush()
     title = Title(label="Migration", gender="N")
-    db.add_all([legacy_mail, legacy_calendar, title])
+    user = UserModel(email="mail-calendar-upgrade@example.test", hashed_password="unused")
+    db.add_all([legacy_mail, legacy_calendar, title, user])
     await db.flush()
-    agent = Agent(title_id=title.id, code="migration-protocol-agent", first_name="Synthetic", last_name="Migration")
+    agent = Agent(user_id=user.id, title_id=title.id, code="migration-protocol-agent", first_name="Synthetic", last_name="Migration")
     db.add(agent)
     await db.flush()
     mail = Connection(service_id=legacy_mail.id, agent_id=agent.id, active=False)
@@ -260,10 +262,44 @@ async def test_protocol_upgrade_preserves_legacy_connections_secrets_and_calenda
     db.add_all([global_policy, local_policy, delivery])
     await db.flush()
     original = (mail.id, calendar.id, feed.id, feed.url_encrypted, legacy_mail.global_params)
-    assert not await _legacy_tools_converted(db, transitions)
-    await _convert_legacy_tools(db, transitions)
-    await _convert_legacy_tools(db, transitions)
-    assert await _legacy_tools_converted(db, transitions)
+    legacy_mail_schema = legacy_mail.connection_schema
+    legacy_calendar_schema = legacy_calendar.connection_schema
+    await db.execute(text("UPDATE services SET connection_schema = '1'::jsonb WHERE id = :id"), {"id": legacy_calendar.id})
+    await db.execute(text("ALTER TABLE services DROP COLUMN calendar_config"))
+    await db.commit()
+    key = "app.tools.mail_calendar_protocols"
+    first = await orchestrator.synchronize_database(target_registry=registry)
+    assert first.verdict is DbAdminVerdict.FATAL
+    assert any(item.key == key and item.status is DbAdminActionStatus.FAILED for item in first.action_results), first.issues
+    await db.refresh(legacy_mail)
+    assert legacy_mail.mail_config is None and legacy_mail.file_share_config["service"] == "mail"
+    # An explicit provider configuration saved before the retry must win.
+    configured_mail = {"settings": {"imap_host": "imap.example.test", "smtp_host": "smtp.example.test"},
+        "param_map": {"email_address": "login", "imap_username": "login", "smtp_username": "login",
+                      "imap_password": "password", "smtp_password": "password"}}
+    legacy_mail.mail_config = configured_mail
+    legacy_mail.connection_schema = {**legacy_mail_schema, "params": {
+        **legacy_mail_schema["params"], "login": {"type": "string"}}}
+    expected_mail = with_protocol_params(legacy_mail.connection_schema,
+        mail=ProtocolConfig.model_validate(configured_mail), calendar=None)
+    await db.refresh(legacy_calendar)
+    legacy_calendar.connection_schema = legacy_calendar_schema
+    await db.commit()
+    resumed = await orchestrator.synchronize_database(target_registry=registry)
+    assert resumed.verdict is DbAdminVerdict.CONVERGED, resumed.issues
+    assert any(item.key == key and item.status is DbAdminActionStatus.APPLIED for item in resumed.action_results)
+    await db.refresh(legacy_mail)
+    await db.refresh(legacy_calendar)
+    assert legacy_mail.mail_config == configured_mail and legacy_mail.connection_schema == expected_mail
+    assert legacy_calendar.calendar_config == {} and legacy_calendar.connection_schema == with_protocol_params(
+        legacy_calendar_schema, mail=None, calendar=ProtocolConfig())
+    stamp = (legacy_mail.updated_at, legacy_calendar.updated_at)
+    replay = await orchestrator.synchronize_database(target_registry=registry)
+    assert replay.verdict is DbAdminVerdict.CONVERGED, replay.issues
+    assert all(item.key != key for item in replay.action_results)
+    await db.refresh(legacy_mail)
+    await db.refresh(legacy_calendar)
+    assert (legacy_mail.updated_at, legacy_calendar.updated_at) == stamp
     for _ in range(2):
         await sync_mandatory_services()
         await db.refresh(native)
@@ -275,7 +311,7 @@ async def test_protocol_upgrade_preserves_legacy_connections_secrets_and_calenda
     assert not mail.active and calendar.active
     assert (await db.scalar(select(ConnectionParam.param_value).where(ConnectionParam.connection_id == mail.id))) == secret
     assert to_public(legacy_mail).can_edit and to_public(legacy_calendar).can_edit
-    assert legacy_mail.mail_config == {} and legacy_calendar.calendar_config == {}
+    assert legacy_mail.mail_config == configured_mail and legacy_calendar.calendar_config == {}
     assert legacy_mail.messenger_config is None and legacy_mail.file_share_config is None
     await db.refresh(global_policy)
     await db.refresh(local_policy)

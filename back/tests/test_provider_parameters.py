@@ -25,7 +25,7 @@ from app.llm import provider_facade, request_parameters
 from app.llm import pydantic_ai_utils
 from app.llm.provider_models import LLM, LLMProvider
 from pydantic_ai import Agent, PromptedOutput, UsageLimits
-from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
+from pydantic_ai.exceptions import ContentFilterError, ModelAPIError, ModelHTTPError, UnexpectedModelBehavior
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.models import ModelRequestParameters
 from pydantic import BaseModel, Field
@@ -327,6 +327,39 @@ def test_controls_do_not_overwrite_native_content_or_budget_and_are_idempotent()
     assert body == original
 
 
+@pytest.mark.parametrize("codex", [False, True])
+def test_native_openai_catalogue_preserves_established_wire_capabilities(codex):
+    from app.llm.facade import openai_wire_profile
+    from app.llm.legacy_provider_profile import project_wire_profile
+    from pydantic_ai.profiles.openai import openai_model_profile
+    from pydantic_ai.profiles.openai_codex import openai_codex_model_profile
+
+    historical_profile = openai_codex_model_profile if codex else openai_model_profile
+    for model in (
+        "gpt-4.1", "gpt-5-chat-latest", "gpt-5", "gpt-5-pro", "gpt-5-codex", "gpt-5.1-codex", "gpt-5.1-chat-latest",
+        "gpt-5.1", "gpt-5.2-chat-latest", "gpt-5.2-pro", "gpt-5.2", "gpt-5.3-chat-latest", "gpt-5.3-codex",
+        "gpt-5.4-pro-2026-03-05", "gpt-5.4-nano", "gpt-5.5-pro", "gpt-5.5", "gpt-5.6-sol", "gpt-6-astra",
+        "gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna", "o1-mini-2024-09-12", "o3", "o4-mini", "opaque-deployment",
+    ):
+        assert openai_wire_profile(model, codex=codex) == project_wire_profile(dict(historical_profile(model))), model
+
+
+@pytest.mark.parametrize("model", ["gpt-6.2-astra", "gpt-6.2-sol"])
+def test_openai_six_two_keeps_supported_reasoning_controls_without_the_sdk(monkeypatch, model):
+    from pydantic_ai.profiles import openai
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("The active OpenAI parameter policy must not use a Pydantic AI profile.")
+
+    monkeypatch.setattr(openai, "openai_model_profile", unexpected)
+    policy = request_parameter_policy_for(connection("openai-api"), model)
+    assert policy.reasoning_default and "none" not in policy.efforts
+    body = {"input": "Synthetic", "temperature": 0.1, "reasoning": {"effort": "none", "context": "all_turns", "mode": "pro"}}
+    adapted = adapt_request_parameters(body, policy, "responses")
+    assert adapted["reasoning"] == {"effort": "low", "context": "all_turns", "mode": "pro"}
+    assert "temperature" not in adapted
+
+
 def test_unknown_model_preserves_functional_payload_without_speculative_tuning():
     policy = request_parameter_policy_for(connection("mammouth"), "new-router-preset")
     body = {"model": "new-router-preset", "input": "Work", "temperature": 0,
@@ -422,20 +455,20 @@ def test_deepseek_forced_tool_choice_requires_thinking_off():
 
 
 @pytest.mark.parametrize("thinking", ["adjustable", "always", "unsupported"])
-def test_deepseek_parameter_controls_follow_sdk_capabilities_for_opaque_model(monkeypatch, thinking):
-    from pydantic_ai.profiles.openai import OpenAIModelProfile
-    from pydantic_ai.providers.deepseek import DeepSeekProvider
+def test_deepseek_parameter_controls_follow_declared_capabilities_for_opaque_model(monkeypatch, thinking):
+    from app.llm.facade import WireModelProfile
+    from app.llm.provider_wire_profile import DeepSeekModelProfile
+    from bridge.deepseek import parameters
 
     def profile(model_name):
         assert model_name == "opaque-deployment"
-        return OpenAIModelProfile(
-            supports_thinking=thinking != "unsupported",
-            thinking_always_enabled=thinking == "always",
-            thinking_enabled_by_default=thinking == "adjustable",
-            supports_forced_tool_choice_with_thinking=thinking != "adjustable",
+        return DeepSeekModelProfile(
+            wire=WireModelProfile(), adjustable_thinking=thinking == "adjustable",
+            default_thinking=thinking != "unsupported",
+            forced_tools_when_reasoning=thinking != "adjustable",
         )
 
-    monkeypatch.setattr(DeepSeekProvider, "model_profile", staticmethod(profile))
+    monkeypatch.setattr(parameters, "deepseek_wire_profile", profile)
     policy = request_parameter_policy_for(connection("deepseek"), "opaque-deployment")
     sent = adapt_request_parameters({"temperature": 0.2, "reasoning_effort": "medium"}, policy, "chat")
     if thinking == "adjustable":
@@ -447,6 +480,113 @@ def test_deepseek_parameter_controls_follow_sdk_capabilities_for_opaque_model(mo
         assert sent == {}
     else:
         assert sent == {"temperature": 0.2}
+
+
+def test_native_deepseek_catalogue_preserves_model_controls_and_wire_profile():
+    from app.llm.facade import deepseek_wire_profile
+    from app.llm.legacy_provider_profile import project_wire_profile
+    from pydantic_ai.providers.deepseek import DeepSeekProvider
+
+    for model in (
+        "deepseek-chat", "deepseek-reasoner", "deepseek-v4-pro", "deepseek-v4-flash-0731",
+        "deepseek-r1-distill", "r1", "opaque-deployment",
+    ):
+        legacy = dict(DeepSeekProvider.model_profile(model) or {})
+        profile = deepseek_wire_profile(model)
+        assert profile.wire == project_wire_profile(legacy), model
+        assert profile.adjustable_thinking == bool(
+            legacy.get("supports_thinking") and not legacy.get("thinking_always_enabled")
+        ), model
+        assert profile.default_thinking == bool(
+            legacy.get("thinking_enabled_by_default") or legacy.get("thinking_always_enabled")
+        ), model
+        assert profile.forced_tools_when_reasoning == legacy["supports_forced_tool_choice_with_thinking"], model
+
+
+def test_native_openrouter_catalogue_preserves_upstream_wire_traits_and_gateway_overrides():
+    from app.llm.facade import openrouter_wire_profile
+    from app.llm.legacy_provider_profile import project_wire_profile
+    from pydantic_ai.providers.openrouter import OpenRouterProvider
+
+    for model in (
+        "openai/gpt-5.6-sol", "~openai/o1-mini:free", "openai/gpt-4.1", "openai/gpt-6-astra",
+        "deepseek/deepseek-v4-flash-0731", "deepseek/deepseek-reasoner", "google/gemini-3.1-pro-preview",
+        "anthropic/claude-sonnet-4.6", "~anthropic/claude-opus-5.5:exacto", "anthropic/claude-fable-5",
+        "anthropic/claude-mythos-preview", "anthropic/claude-haiku-5.5", "qwen/qwen-3-coder:free",
+        "qwen/qwen3.5", "x-ai/grok-3-mini-fast", "x-ai/grok-4.6", "cohere/command-a-reasoning",
+        "amazon/nova-pro", "moonshotai/kimi-k2.6", "mistralai/magistral", "meta-llama/llama-4-maverick",
+        "z-ai/glm-5.3", "openrouter/auto", "opaque/o1-mini",
+    ):
+        assert openrouter_wire_profile(model) == project_wire_profile(
+            dict(OpenRouterProvider.model_profile(model) or {})
+        ), model
+
+
+def test_direct_and_routed_reasoning_profiles_do_not_call_the_sdk(monkeypatch):
+    from app.llm.provider_facade import responses_policy_for
+    from pydantic_ai.providers.deepseek import DeepSeekProvider
+    from pydantic_ai.providers.openrouter import OpenRouterProvider
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("The migrated provider policy must not use a Pydantic AI profile.")
+
+    monkeypatch.setattr(DeepSeekProvider, "model_profile", staticmethod(unexpected))
+    monkeypatch.setattr(OpenRouterProvider, "model_profile", staticmethod(unexpected))
+    direct = responses_policy_for(connection("deepseek")).native_model_profile("deepseek-v4-custom")
+    routed = responses_policy_for(connection("openrouter")).native_model_profile("deepseek/deepseek-v4-custom")
+    policy = request_parameter_policy_for(connection("deepseek"), "deepseek-v4-custom")
+    assert direct.chat_thinking_field == "reasoning_content" and direct.chat_thinking_requires_field
+    assert routed.chat_thinking_field == "reasoning" and not routed.chat_thinking_requires_field
+    assert policy.reasoning_default and not policy.forced_tools_when_reasoning
+
+
+@pytest.mark.parametrize("provider,models", [
+    ("anthropic", ("claude-opus-4-7", "claude-opus-4-8", "claude-opus-5-5", "claude-fable-5-1",
+                   "claude-mythos-preview", "claude-haiku-5-5", "claude-sonnet-4-6", "opaque")),
+    ("gemini", ("gemini-2.0-flash", "gemini-pro", "gemini-2.5-flash-image", "gemini-2.5-pro",
+                "gemini-3.1-pro-preview", "gemini-4-argon", "gemini-3-flash", "gemma-3-27b", "opaque")),
+    ("groq", ("openai/gpt-oss-120b", "qwen/qwen3-32b", "qwen-qwq-32b", "deepseek-r1-distill",
+              "llama-4-maverick", "meta-llama/llama-4-scout", "llama-3.3-70b", "groq/compound",
+              "openai/gpt-5.6-sol", "OPENAI/O1-MINI", "qwen-3-coder", "opaque")),
+    ("xai", ("grok-4.3", "grok-latest", "grok-3", "grok-4-fast-reasoning", "grok-4.5-latest",
+             "grok-4.6", "grok-4.7", "grok-build-latest", "grok-3-mini-fast", "grok-3-mini-preview",
+             "grok-4.6-latest", "opaque")),
+    ("cerebras", ("gpt-oss-120b", "GPT-OSS-120B", "zai-glm-4.7", "llama-3.3-70b", "opaque")),
+    ("cohere", ("command-a-reasoning", "command-a", "opaque")),
+    ("fireworks", ("accounts/fireworks/models/qwen-3-coder", "ACCOUNTS/FIREWORKS/MODELS/QWEN-3-CODER",
+                   "accounts/fireworks/models/deepseek-v4-pro", "qwen-3-coder", "opaque")),
+])
+def test_native_endpoint_profiles_preserve_the_legacy_wire_and_parameters(provider, models):
+    from app.llm.facade import endpoint_model_profile
+    from app.llm.legacy_provider_profile import sdk_endpoint_projection
+
+    for model in models:
+        assert endpoint_model_profile(provider, model) == sdk_endpoint_projection(provider, model), model
+
+
+def test_native_endpoint_controls_do_not_load_the_sdk_projection(monkeypatch):
+    from app.llm import legacy_provider_profile
+    from app.llm.provider_facade import responses_policy_for
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("The native provider policy must not invoke the legacy SDK catalogue.")
+
+    monkeypatch.setattr(legacy_provider_profile, "sdk_endpoint_projection", unexpected)
+    for code, model, expected in (
+        ("groq", "qwen/qwen3-test", ("none", "high")),
+        ("xai", "grok-4-1-fast-non-reasoning", ("none", "low", "medium", "high")),
+        ("gemini", "gemini-2.5-pro-test", ("low", "medium", "high")),
+        ("cerebras", "zai-glm-test", ("none",)),
+        ("cohere", "synthetic-reasoning", ("none", "high")),
+    ):
+        assert request_parameter_policy_for(connection(code), model).efforts == expected
+
+    claude = request_parameter_policy_for(connection("anthropic-api"), "claude-opus-4-8-test")
+    assert "temperature" not in claude.chat
+    fireworks = responses_policy_for(connection("fireworks")).native_model_profile(
+        "accounts/fireworks/models/qwen-3-coder-test"
+    )
+    assert not fireworks.supports_forced_tool_choice and not fireworks.supports_strict_tool_definition
 
 
 @pytest.mark.parametrize("budget", [0, -1, True, "200"])
@@ -481,6 +621,14 @@ async def test_sdk_inference_composes_with_provider_contract(
     monkeypatch, code, model_name, protocol, effort, output_mode, responses_sse,
 ):
     """A valid SDK request reaches HTTP and a corrected result survives validation."""
+    await run_sdk_inference_scenario(
+        monkeypatch, code, model_name, protocol, effort, output_mode, responses_sse,
+    )
+
+
+async def run_sdk_inference_scenario(
+    monkeypatch, code, model_name, protocol, effort, output_mode, responses_sse, *, scenario="corrected",
+):
     profile = get_provider_profile(code)
     provider = LLMProvider(
         id=2, name=code, catalog_code=code if profile else None,
@@ -492,8 +640,10 @@ async def test_sdk_inference_composes_with_provider_contract(
         cost_per_cached_input_token=0, cost_per_output_token=0)
     llm.provider = provider
     requests = []
+    responses = []
     resource = "document://report/current"
     expected = {"conclusion": "Report completed", "resources": [resource]}
+    prompt = f"Report on {resource}"
 
     def upstream(request):
         body = json.loads(request.content)
@@ -509,8 +659,11 @@ async def test_sdk_inference_composes_with_provider_contract(
                 assert not isinstance(body.get("tool_choice"), dict)
         if effort in {"high", "max"} and code == "openrouter" and "deepseek-v4" in model_name:
             assert body["reasoning"]["effort"] == effort
+        if scenario == "rate_limited":
+            return httpx.Response(429, json={"error": {"message": "Synthetic rate limit"}},
+                headers={"Retry-After": "17", "X-Request-Id": "synthetic-request"})
         # An invalid first result must cause a bounded retry, never silent acceptance.
-        value = {**expected, "conclusion": ""} if len(requests) == 1 else expected
+        value = {**expected, "conclusion": ""} if scenario == "corrected" and len(requests) == 1 else expected
         content = "Report completed" if output_mode == "text" else json.dumps(value)
         tools = body.get("tools", [])
         uses_output_tool = output_mode == "tool" and bool(tools)
@@ -535,21 +688,44 @@ async def test_sdk_inference_composes_with_provider_contract(
                   "status": "completed", "content": [{"type": "output_text", "text": content, "annotations": []}]}])
             terminal = {"id": f"resp_{len(requests)}", "object": "response",
                 "created_at": 1, "model": model_name, "status": "completed", "output": output}
+            if scenario == "refused":
+                terminal.update(status="incomplete", output=[], incomplete_details={"reason": "content_filter"})
             if body.get("stream"):
+                stream = responses_sse(terminal)
+                if scenario == "truncated":
+                    # The tool item arrived in full, but its enclosing response never ended.
+                    stream = stream.rsplit("\n\n", 2)[0] + "\n\n"
                 return httpx.Response(200, headers={"content-type": "text/event-stream"},
-                    content=responses_sse(terminal))
+                    content=stream)
             return httpx.Response(200, json=terminal)
         delta = ({"tool_calls": [{"index": 0, "id": f"call_{len(requests)}", "type": "function",
             "function": {"name": tool["name"], "arguments": content}}]} if uses_output_tool else {"content": content})
+        finish_reason = "tool_calls" if uses_output_tool else "stop"
+        if scenario == "truncated":
+            finish_reason = None
+        elif scenario == "refused":
+            delta = {}
+            finish_reason = "content_filter"
         chunk = {"id": f"chat_{len(requests)}", "object": "chat.completion.chunk", "created": 1,
-            "model": model_name, "choices": [{"index": 0, "delta": delta,
-            "finish_reason": "tool_calls" if uses_output_tool else "stop"}]}
+            "model": model_name, "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]}
+        stream = f"data: {json.dumps(chunk)}\n\n"
+        if finish_reason is not None:
+            stream += "data: [DONE]\n\n"
         return httpx.Response(200, headers={"content-type": "text/event-stream"},
-            content=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+            content=stream)
+
+    def record_response(request):
+        response = upstream(request)
+        responses.append({
+            "status": response.status_code,
+            "headers": dict(response.headers),
+            "body": response.text,
+        })
+        return response
 
     class ProviderClient(httpx.AsyncClient):
         def __init__(self, **kwargs):
-            super().__init__(transport=httpx.MockTransport(upstream), **kwargs)
+            super().__init__(transport=httpx.MockTransport(record_response), **kwargs)
 
     monkeypatch.setattr(proxy_service.httpx, "AsyncClient", ProviderClient)
     @asynccontextmanager
@@ -583,13 +759,39 @@ async def test_sdk_inference_composes_with_provider_contract(
         model = pydantic_ai_utils.InternalLLMChatModel(llm, **options)
     output_type = str if output_mode == "text" else PromptedOutput(InferenceReport) if output_mode == "prompted" else InferenceReport
     agent = Agent(model, output_type=output_type, retries={"output": 1})
+    python_error = None
+    output = None
     try:
-        result = await agent.run(f"Report on {resource}", usage_limits=UsageLimits(request_limit=2, count_tokens_before_request=True))
-    except Exception as exc:
-        pytest.fail(f"A compatible {code}/{model_name}/{protocol} inference failed: {type(exc).__name__}: {exc}")
-    assert result.output == ("Report completed" if output_mode == "text" else InferenceReport(**expected))
-    assert len(requests) == (1 if output_mode == "text" else 2)
+        result = await agent.run(prompt, usage_limits=UsageLimits(request_limit=2, count_tokens_before_request=True))
+    except (ContentFilterError, ModelAPIError, UnexpectedModelBehavior, RuntimeError) as exc:
+        assert scenario != "corrected", f"A compatible {code}/{model_name}/{protocol} inference failed: {exc}"
+        python_error = {"type": type(exc).__name__, "message": str(exc).partition("\n")[0]}
+        if scenario == "rate_limited":
+            assert isinstance(exc, ModelHTTPError)
+            assert exc.status_code == 429 and exc.retry_after == 17
+            assert exc.headers["x-request-id"] == "synthetic-request"
+            python_error.update(status=exc.status_code, retry_after=exc.retry_after, request_id=exc.headers["x-request-id"])
+        elif scenario == "truncated":
+            assert "ended before" in str(exc)
+        elif scenario == "refused":
+            assert isinstance(exc, ContentFilterError)
+        assert len(requests) == 1
+    else:
+        assert scenario == "corrected", f"{code}/{protocol} returned a result for {scenario}"
+        assert result.output == ("Report completed" if output_mode == "text" else InferenceReport(**expected))
+        assert len(requests) == (1 if output_mode == "text" else 2)
+        output = result.output if output_mode == "text" else result.output.model_dump()
     assert all(call.kwargs["conversation_round_id"] == round_id for call in create_trace.await_args_list)
+    return {
+        "provider": code,
+        "model": model_name,
+        "scenario": scenario,
+        "prompt": prompt,
+        "requests": requests,
+        "responses": responses,
+        "result": output,
+        "error": python_error,
+    }
 
 
 @pytest.mark.asyncio

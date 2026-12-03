@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import Any, cast
 
+from httpx import HTTPStatusError
 from loguru import logger
 from PIL import Image
 
@@ -21,6 +22,7 @@ from . import image_service
 from .schemas import ImageDimension, ImageGenerationOptions, PdfPageNumber
 from app.llm import ImageDimensionsError
 from app.services import RecoverableToolError
+from app.services.contracts import ToolCallRejectedError
 from app.file_share import (
     ResourceContext,
     ResourceUri,
@@ -41,6 +43,10 @@ from core.document import render_pdf_page
 _DEFAULT_MIME = "image/png"
 _MAX_IMAGE_RESOURCE_BYTES = 32_000_000
 _MAX_PDF_RESOURCE_BYTES = 64_000_000
+
+
+class ImageSourceRejected(RecoverableToolError, ToolCallRejectedError):
+    """Source fetch failed before model invocation or persistence."""
 
 
 async def _context_language(ctx: McpToolContext) -> str:
@@ -286,12 +292,17 @@ async def describe_image(
         resource_ctx = await _resource_context(ctx, language)
         with TemporaryDirectory(prefix="galaris_image_read_") as directory:
             path = Path(directory) / "source"
-            materialized = await materialize_resource(
-                resource_ctx,
-                file,
-                path,
-                max_bytes=_MAX_IMAGE_RESOURCE_BYTES,
-            )
+            try:
+                materialized = await materialize_resource(
+                    resource_ctx,
+                    file,
+                    path,
+                    max_bytes=_MAX_IMAGE_RESOURCE_BYTES,
+                )
+            except HTTPStatusError as exc:
+                raise ImageSourceRejected(_message(
+                    language, "source_http_failed", status=exc.response.status_code,
+                )) from exc
             media_type = materialized.media_type
             if not media_type.startswith("image/"):
                 media_type = mimetypes.guess_type(materialized.name)[0] or media_type
@@ -307,6 +318,8 @@ async def describe_image(
                     await record_resource_description(resource_ctx, materialized.uri, description)
                     await analysis.save(description)
                 return description
+    except ImageSourceRejected:
+        raise
     except Exception as exc:
         logger.exception("MCP describe_image failed")
         raise RecoverableToolError(_message(language, "description_failed", error=str(exc))) from exc

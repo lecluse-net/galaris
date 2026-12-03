@@ -5,7 +5,7 @@ from httpx import AsyncClient
 import jwt
 from starlette import status
 
-from core.authorize.update_admin_role import ADMIN_ROLE_CODE
+from core.authorize import ADMIN_ROLE_CODE
 from core import settings
 from core.secrets import auth_secret_key
 
@@ -98,7 +98,16 @@ async def test_document_preferences_are_saved_per_user(client: AsyncClient, fiel
 @pytest.mark.asyncio
 async def test_user_can_upload_replace_and_delete_self_hosted_avatar(
     client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from core import websocket
+
+    notifications: list[tuple[str, str, dict[str, object]]] = []
+
+    async def emit(subject: str, action: str, data: dict[str, object]) -> None:
+        notifications.append((subject, action, data))
+
+    monkeypatch.setattr(websocket, "emit", emit)
     headers = await _registered_user_headers(client)
 
     initial = await client.get("/api/auth/me", headers=headers)
@@ -111,6 +120,7 @@ async def test_user_can_upload_replace_and_delete_self_hosted_avatar(
         files={"file": ("avatar.png", b"not-a-png", "image/png")},
     )
     assert spoofed.status_code == status.HTTP_400_BAD_REQUEST
+    assert notifications == []
 
     png = b"\x89PNG\r\n\x1a\nself-hosted-avatar"
     uploaded = await client.post(
@@ -144,6 +154,9 @@ async def test_user_can_upload_replace_and_delete_self_hosted_avatar(
     assert deleted.status_code == status.HTTP_200_OK
     assert deleted.json()["avatar_url"] is None
     assert (await client.get(second_url)).status_code == status.HTTP_404_NOT_FOUND
+    assert notifications == [
+        ("user_avatar", "changed", {}), ("user_avatar", "self", {"user_id": initial.json()["id"]}),
+    ] * 3
 
 
 @pytest.mark.asyncio

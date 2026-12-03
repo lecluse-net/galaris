@@ -7,6 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.dbadmin import DbAdminAction, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
+from core.native_runtime import RuntimeFeature, runtime_binary
 
 _TABLES = {"tools": "services", "tool_function_state": "service_function_state",
     "tool_action_authorizations": "service_action_authorizations"}
@@ -163,6 +164,9 @@ async def service_names_complete(session: AsyncSession, _transitions: SchemaTran
 
 
 def register_naming_migration(registry: DbAdminRegistry) -> None:
+    if runtime_binary(RuntimeFeature.SERVICE_NAMING_MIGRATION) is not None:
+        registry.register_native_actions("app.services.naming")
+        return
     registry.register_action(DbAdminAction(key="app.services.rename_domain", phase=DbAdminPhase.BEFORE_EXPAND,
         checksum="service-identities-parameters-policies-v1", predicate=needs_service_names,
         handler=rename_services, postcondition=service_names_complete))

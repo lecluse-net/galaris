@@ -7,6 +7,42 @@ import pytest
 
 
 @pytest.fixture
+def chat_completions_sse():
+    def encode(model, *, text="", tool=None, tools=(), terminal=True, reasoning=""):
+        events = []
+        calls = (tool,) if tool is not None else tools
+        if calls:
+            reasoning = reasoning or "Check the synthetic evidence."
+            events.extend([
+                {"role": "assistant", "reasoning_content": reasoning, "tool_calls": [
+                    {"index": index, "id": identity, "type": "function",
+                     "function": {"name": name, "arguments": arguments[:4]}}
+                    for index, (name, identity, arguments) in enumerate(calls)
+                ]},
+                {"tool_calls": [{"index": index, "function": {"arguments": arguments[4:]}}
+                                for index, (_, _, arguments) in reversed(list(enumerate(calls)))]},
+            ])
+        else:
+            if reasoning:
+                events.append({"role": "assistant", "reasoning_content": reasoning})
+            events.append({"role": "assistant", "content": text})
+        reason = "tool_calls" if calls else "stop"
+        chunks = [
+            {"choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
+            for delta in events
+        ]
+        if terminal:
+            chunks.append({"choices": [{"index": 0, "delta": {}, "finish_reason": reason}],
+                           "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15}})
+        return "".join("data: " + json.dumps({
+            "id": "synthetic-chat", "object": "chat.completion.chunk", "created": 1,
+            "model": model, **chunk,
+        }, ensure_ascii=False) + "\n\n" for chunk in chunks) + ("data: [DONE]\n\n" if terminal else "")
+
+    return encode
+
+
+@pytest.fixture
 def responses_sse():
     """Emit a Responses stream with item deltas, including empty terminal output."""
     def encode(terminal, *, empty_terminal=False):
@@ -52,7 +88,8 @@ def responses_sse():
                     events.append({"type": "response.reasoning_summary_text.done", **summary_address, "text": part["text"]})
                     events.append({"type": "response.reasoning_summary_part.done", **summary_address, "part": part})
             events.append({"type": "response.output_item.done", "output_index": index, "item": item})
-        events.append({"type": "response.completed", "response": {
+        terminal_type = "response.incomplete" if terminal["status"] == "incomplete" else "response.completed"
+        events.append({"type": terminal_type, "response": {
             **terminal, "output": [] if empty_terminal else terminal["output"],
         }})
         return "".join(f"data: {json.dumps({**event, 'sequence_number': index})}\n\n"

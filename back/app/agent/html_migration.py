@@ -1,10 +1,46 @@
 """Finish legacy profile conversion before removing its format columns."""
 
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.dbadmin import DbAdminAction, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
+from core.database import run_postgres_command
+from core.dbadmin import DbAdminAction, DbAdminFatalError, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
+from core.native_runtime import RuntimeFeature, runtime_binary
+from core.settings import settings
 from core.util import RichTextError, convert_legacy_to_html
+
+
+class _Applied(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    status: Literal["applied"]
+    converted: Annotated[int, Field(ge=0, le=500)]
+
+
+class _LegacyRequired(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    status: Literal["legacy_required"]
+
+
+_PAGE_RECEIPT = TypeAdapter(_Applied | _LegacyRequired)
+
+
+async def _convert_native_page() -> bool:
+    binary = runtime_binary(RuntimeFeature.AGENT_EDITORIAL_HTML)
+    if binary is None:
+        return False
+    output = await run_postgres_command(
+        binary, "dbadmin-agent-editorial-html", {}, timeout=settings.DBADMIN_COMMAND_TIMEOUT_SECONDS,
+    )
+    try:
+        receipt = _PAGE_RECEIPT.validate_json(output)
+    except ValidationError:
+        # A transport/protocol failure can follow a committed native page.
+        # Never try a second processor if that receipt cannot be validated.
+        raise DbAdminFatalError("Native Agent editorial migration returned an invalid receipt") from None
+    return isinstance(receipt, _Applied)
 
 
 def needs_conversion(transitions: SchemaTransitionSet) -> bool:
@@ -39,6 +75,8 @@ async def complete(session: AsyncSession, _transitions: SchemaTransitionSet) -> 
 
 
 async def convert_batch(session: AsyncSession, _transitions: SchemaTransitionSet) -> None:
+    if await _convert_native_page():
+        return
     rows = (await session.execute(text("""
         SELECT id, personality, job_description, profile_media_type FROM agents
         WHERE profile_media_type IS DISTINCT FROM 'text/html'
@@ -62,14 +100,17 @@ async def convert_batch(session: AsyncSession, _transitions: SchemaTransitionSet
 
 
 def register_html_conversion(registry: DbAdminRegistry) -> None:
-    registry.register_action(DbAdminAction(
-        key="app.agent.prepare_profile_retirement", phase=DbAdminPhase.BEFORE_EXPAND,
-        checksum="new-profiles-remain-html-until-format-column-retirement-v1",
-        predicate=needs_conversion, handler=prepare_retirement, postcondition=retirement_ready,
-    ))
-    registry.register_action(DbAdminAction(
-        key="app.agent.editorial_html", phase=DbAdminPhase.AFTER_EXPAND,
-        checksum="html-profile-retire-format-and-source",
-        compatible_checksums=frozenset({"html-profile-1-preserve-source"}),
-        predicate=needs_conversion, handler=convert_batch, postcondition=complete,
-    ))
+    native = registry.native_action_keys("app.agent")
+    if "app.agent.prepare_profile_retirement" not in native:
+        registry.register_action(DbAdminAction(
+            key="app.agent.prepare_profile_retirement", phase=DbAdminPhase.BEFORE_EXPAND,
+            checksum="new-profiles-remain-html-until-format-column-retirement-v1",
+            predicate=needs_conversion, handler=prepare_retirement, postcondition=retirement_ready,
+        ))
+    if "app.agent.editorial_html" not in native:
+        registry.register_action(DbAdminAction(
+            key="app.agent.editorial_html", phase=DbAdminPhase.AFTER_EXPAND,
+            checksum="html-profile-retire-format-and-source",
+            compatible_checksums=frozenset({"html-profile-1-preserve-source"}),
+            predicate=needs_conversion, handler=convert_batch, postcondition=complete,
+        ))

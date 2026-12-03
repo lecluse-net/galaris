@@ -48,6 +48,11 @@ class ExecutionEvidenceMiddleware(Middleware):
         execution = ToolExecutionContext(operation_id, context.message.name)
         execution.durable_mcp_receipt = isinstance(raw, dict) and cast(dict[str, Any], raw).get("durable_receipt") is True
         execution.track_mcp_dispatch = isinstance(raw, dict) and cast(dict[str, Any], raw).get("track_dispatch") is True
+        execution.require_read_only = isinstance(raw, dict) and cast(dict[str, Any], raw).get("require_read_only") is True
+        execution.enabled_native_read = isinstance(raw, dict) and cast(dict[str, Any], raw).get("enabled_native_read") is True
+        execution.conversation_effect_fence = (
+            isinstance(raw, dict) and cast(dict[str, Any], raw).get("conversation_effect_fence") is True
+        )
         execution.reconciliation_read = isinstance(raw, dict) and cast(dict[str, Any], raw).get("reconciliation_read") is True
         control: Any = meta.get(AUTHORIZATION_META_KEY) if meta else None
         if isinstance(control, dict) and isinstance(cast(dict[str, Any], control).get("continuation"), str):

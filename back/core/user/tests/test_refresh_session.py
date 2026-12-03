@@ -1,9 +1,14 @@
 """Persistent browser-session integration tests."""
 
+import base64
+import hmac
+
 import pytest
 from httpx import AsyncClient
 
 from core import settings
+from core.native_runtime import NativeProcess
+from core.secrets import auth_secret_key
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import event, select
 from sqlalchemy.engine import Engine
@@ -110,6 +115,10 @@ async def test_concurrent_refresh_reuses_same_rotation(
     assert first.status_code == 200
     rotated_refresh_token = client.cookies.get(settings.AUTH_REFRESH_COOKIE_NAME)
     assert rotated_refresh_token
+    expected = hmac.digest(
+        auth_secret_key().encode(), f"galaris-refresh:{initial_refresh_token}".encode(), "sha256",
+    )
+    assert rotated_refresh_token == base64.urlsafe_b64encode(expected).rstrip(b"=").decode()
 
     concurrent = await client.post(
         "/api/auth/refresh",
@@ -125,7 +134,9 @@ async def test_concurrent_refresh_reuses_same_rotation(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("state", ["expired", "expired_revoked", "inactive", "replayed_inactive", "unknown"])
+@pytest.mark.parametrize("state", [
+    "expired", "expired_revoked", "inactive", "replayed_inactive", "replayed_after_grace", "unknown",
+])
 async def test_invalid_refresh_cannot_resurrect_a_browser_session(db, state):
     user = User(email=f"{state}@example.test", hashed_password="unused", is_active=True)
     db.add(user)
@@ -141,10 +152,16 @@ async def test_invalid_refresh_cannot_resurrect_a_browser_session(db, state):
     elif state == "replayed_inactive":
         await sessions.rotate_refresh_token(token)
         user.is_active = False
+    elif state == "replayed_after_grace":
+        await sessions.rotate_refresh_token(token)
+        row.revoked_at = datetime.now(timezone.utc) - timedelta(
+            seconds=settings.AUTH_REFRESH_TOKEN_REUSE_GRACE_SECONDS + 1,
+        )
     elif state == "inactive":
         user.is_active = False
     await db.commit()
-    with pytest.raises(sessions.InvalidRefreshTokenError):
+    error = sessions.RefreshTokenReplayError if state.startswith("replayed") else sessions.InvalidRefreshTokenError
+    with pytest.raises(error):
         await sessions.rotate_refresh_token("unknown" if state == "unknown" else token)
     if state != "unknown":
         assert not await sessions.is_family_active(user.id, family)
@@ -153,6 +170,30 @@ async def test_invalid_refresh_cannot_resurrect_a_browser_session(db, state):
     with pytest.raises(sessions.InvalidRefreshTokenError):
         await sessions.family_for_token("unknown")
     assert not await sessions.revoke_refresh_token("unknown")
+
+
+@pytest.mark.asyncio
+async def test_failed_native_rotation_leaves_the_original_session_usable(db, monkeypatch):
+    user = User(email="lost-refresh-runtime@example.test", hashed_password="unused", is_active=True)
+    db.add(user)
+    await db.commit()
+    initial = await sessions.create_refresh_session(user.id)
+    family = await sessions.family_for_token(initial)
+    wait = NativeProcess.wait
+
+    async def report_failed_exit(process):
+        await wait(process)
+        return 1
+
+    with monkeypatch.context() as broken:
+        broken.setattr(NativeProcess, "wait", report_failed_exit)
+        with pytest.raises(RuntimeError, match="native refresh engine did not finish"):
+            await sessions.rotate_refresh_token(initial)
+
+    assert await sessions.is_family_active(user.id, family)
+    row = (await db.scalars(select(UserRefreshSession).where(UserRefreshSession.family_id == family))).one()
+    assert row.revoked_at is None and row.last_used_at is None
+    assert (await sessions.rotate_refresh_token(initial)).family == family
 
 
 @pytest.mark.asyncio

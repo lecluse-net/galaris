@@ -7,6 +7,7 @@ facade.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Mapping, Protocol, Sequence
 from uuid import UUID
 from .scope_contracts import EffectDescriptorV1, ScopePreflightV1
@@ -34,12 +35,78 @@ class TaskAmendmentRevisionConflict(TaskAmendmentUnavailableError):
     """Re-read the target; a stale amendment must not create an implicit duplicate."""
 
 
+@dataclass(frozen=True)
+class TaskExecutionAdmission:
+    attempt_id: UUID
+    first_execution: bool
+    latest_run: Mapping[str, object] | None = None
+    plan_release_attempt_id: UUID | None = None
+    dispatch_release_attempt_id: UUID | None = None
+
+
+@dataclass(frozen=True)
+class PlanSubgroupActivation:
+    task: AgentTask
+    context: Mapping[str, object]
+
+
+@dataclass(frozen=True)
+class PlanMaterializationAnchor:
+    ancestor: AgentTask
+    step: int
+
+
+@dataclass(frozen=True)
+class InitialCollectionWave:
+    inventory: Mapping[str, object]
+    inventory_uri: str
+    inventory_revision: int | None
+    wave_size: int
+    items: Sequence[Mapping[str, object]]
+
+
 class AgentTaskPort(Protocol):
     async def record_scope_preflight(self, task_id: UUID, *, agent_id: int,
         descriptor: EffectDescriptorV1 | None, tool_name: str,
         arguments: Mapping[str, object], operation_id: UUID | None = None,
         expected_scope_revision: int | None = None) -> ScopePreflightV1: ...
     async def save(self, task: AgentTask) -> AgentTask: ...
+    async def save_execution_route(self, task: AgentTask) -> AgentTask: ...
+    async def install_initial_plan(
+        self, task: AgentTask, plan: Mapping[str, object], result_contract: Mapping[str, object], *, cost: float,
+    ) -> None: ...
+    async def activate_plan_leaf(
+        self, parent: AgentTask, child: AgentTask, step: int, context: Mapping[str, object],
+    ) -> bool: ...
+    async def advance_plan_leaf(
+        self, parent: AgentTask, child: AgentTask, children: Sequence[AgentTask],
+        step: int, context: Mapping[str, object],
+    ) -> bool: ...
+    async def splice_blocked_plan_recovery(
+        self, parent: AgentTask, blocked: AgentTask, children: Sequence[AgentTask],
+        *, inserted: Mapping[str, object], rationale: str, cost: float,
+    ) -> bool: ...
+    async def activate_initial_plan_group(
+        self, parent: AgentTask, group: AgentTask, leaf: AgentTask, step: int,
+        group_context: Mapping[str, object], leaf_context: Mapping[str, object],
+        *, subgroup: PlanSubgroupActivation | None = None,
+    ) -> bool: ...
+
+    async def materialize_plan_children(
+        self, parent: AgentTask, drafts: Sequence[AgentTaskDraft],
+        *, anchor: PlanMaterializationAnchor | None = None,
+    ) -> Sequence[AgentTask] | None: ...
+    async def install_initial_collection_wave(
+        self, task: AgentTask, discovery: AgentTask, wave: InitialCollectionWave,
+    ) -> bool: ...
+    async def advance_collection_wave(
+        self, task: AgentTask, completed: AgentTask, *, cursor: int, wave_size: int,
+        items: Sequence[Mapping[str, object]],
+    ) -> bool: ...
+    async def finalize_plan_success(
+        self, task: AgentTask, children: Sequence[AgentTask], result: ExecutionResult,
+        *, cost: float, child_cost: float, feedback: str | None,
+    ) -> bool: ...
     async def refresh(self, task: AgentTask) -> AgentTask: ...
     async def create(self, draft: AgentTaskDraft) -> AgentTask: ...
     async def replace(self, draft: AgentTaskDraft, *, target_task_id: UUID,
@@ -54,6 +121,7 @@ class AgentTaskPort(Protocol):
         self, agent_id: int
     ) -> AgentTaskBlockers: ...
     async def operational_state(self, task_id: UUID) -> Mapping[str, Any]: ...
+    async def execution_admission(self, task: AgentTask) -> TaskExecutionAdmission | None: ...
     async def activate_agent_run(
         self, task: AgentTask, trace: Mapping[str, Any]
     ) -> UUID | None: ...
@@ -66,6 +134,7 @@ class AgentTaskPort(Protocol):
         data_patch: Mapping[str, Any] | None = None,
         execution_result: ExecutionResult | None = None,
         checkpoint_base: tuple[int, dict[str, int]] | None = None,
+        private_journal: Mapping[str, Any] | None = None,
     ) -> int | None: ...
     async def record_agent_run_activity(self, task_id: UUID, attempt_id: UUID, run_id: UUID) -> None: ...
     async def append_agent_run_event(self, event: AgentRunEventV1) -> None: ...
@@ -143,6 +212,66 @@ class _TaskPortProxy:
     async def save(self, task: AgentTask) -> AgentTask:
         return await self._require().save(task)
 
+    async def save_execution_route(self, task: AgentTask) -> AgentTask:
+        return await self._require().save_execution_route(task)
+
+    async def install_initial_plan(
+        self, task: AgentTask, plan: Mapping[str, object], result_contract: Mapping[str, object], *, cost: float,
+    ) -> None:
+        await self._require().install_initial_plan(task, plan, result_contract, cost=cost)
+
+    async def activate_plan_leaf(
+        self, parent: AgentTask, child: AgentTask, step: int, context: Mapping[str, object],
+    ) -> bool:
+        return await self._require().activate_plan_leaf(parent, child, step, context)
+
+    async def advance_plan_leaf(
+        self, parent: AgentTask, child: AgentTask, children: Sequence[AgentTask],
+        step: int, context: Mapping[str, object],
+    ) -> bool:
+        return await self._require().advance_plan_leaf(parent, child, children, step, context)
+
+    async def splice_blocked_plan_recovery(
+        self, parent: AgentTask, blocked: AgentTask, children: Sequence[AgentTask],
+        *, inserted: Mapping[str, object], rationale: str, cost: float,
+    ) -> bool:
+        return await self._require().splice_blocked_plan_recovery(
+            parent, blocked, children, inserted=inserted, rationale=rationale, cost=cost)
+
+    async def activate_initial_plan_group(
+        self, parent: AgentTask, group: AgentTask, leaf: AgentTask, step: int,
+        group_context: Mapping[str, object], leaf_context: Mapping[str, object],
+        *, subgroup: PlanSubgroupActivation | None = None,
+    ) -> bool:
+        return await self._require().activate_initial_plan_group(
+            parent, group, leaf, step, group_context, leaf_context, subgroup=subgroup,
+        )
+
+    async def materialize_plan_children(
+        self, parent: AgentTask, drafts: Sequence[AgentTaskDraft],
+        *, anchor: PlanMaterializationAnchor | None = None,
+    ) -> Sequence[AgentTask] | None:
+        return await self._require().materialize_plan_children(parent, drafts, anchor=anchor)
+
+    async def install_initial_collection_wave(
+        self, task: AgentTask, discovery: AgentTask, wave: InitialCollectionWave,
+    ) -> bool:
+        return await self._require().install_initial_collection_wave(task, discovery, wave)
+
+    async def advance_collection_wave(
+        self, task: AgentTask, completed: AgentTask, *, cursor: int, wave_size: int,
+        items: Sequence[Mapping[str, object]],
+    ) -> bool:
+        return await self._require().advance_collection_wave(
+            task, completed, cursor=cursor, wave_size=wave_size, items=items)
+
+    async def finalize_plan_success(
+        self, task: AgentTask, children: Sequence[AgentTask], result: ExecutionResult,
+        *, cost: float, child_cost: float, feedback: str | None,
+    ) -> bool:
+        return await self._require().finalize_plan_success(
+            task, children, result, cost=cost, child_cost=child_cost, feedback=feedback)
+
     async def refresh(self, task: AgentTask) -> AgentTask:
         return await self._require().refresh(task)
 
@@ -180,6 +309,9 @@ class _TaskPortProxy:
     async def operational_state(self, task_id: UUID) -> Mapping[str, Any]:
         return await self._require().operational_state(task_id)
 
+    async def execution_admission(self, task: AgentTask) -> TaskExecutionAdmission | None:
+        return await self._require().execution_admission(task)
+
     async def activate_agent_run(
         self, task: AgentTask, trace: Mapping[str, Any]
     ) -> UUID | None:
@@ -194,7 +326,9 @@ class _TaskPortProxy:
         data_patch: Mapping[str, Any] | None = None,
         execution_result: ExecutionResult | None = None,
         checkpoint_base: tuple[int, dict[str, int]] | None = None,
+        private_journal: Mapping[str, Any] | None = None,
     ) -> int | None:
+        extras = {"private_journal": private_journal} if private_journal is not None else {}
         return await self._require().persist_agent_run_state(
             task_id,
             expected_objective=expected_objective,
@@ -202,6 +336,7 @@ class _TaskPortProxy:
             data_patch=data_patch,
             execution_result=execution_result,
             checkpoint_base=checkpoint_base,
+            **extras,
         )
 
     async def record_agent_run_activity(self, task_id: UUID, attempt_id: UUID, run_id: UUID) -> None:

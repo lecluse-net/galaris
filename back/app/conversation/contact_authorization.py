@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import cast
+from uuid import UUID
 
 from loguru import logger
 from sqlalchemy import and_, or_, select
@@ -50,10 +51,10 @@ async def pause_for_contact_authorization(message: Message, *, agent_id: int, co
     return True
 
 
-async def _inputs(round_: ConversationRound) -> list[Message]:
+async def _inputs(round_id: UUID) -> list[Message]:
     rows = list(await get_db().scalars(select(Message).join(
         ConversationRoundMessage, ConversationRoundMessage.message_id == Message.id,
-    ).where(ConversationRoundMessage.round_id == round_.id,
+    ).where(ConversationRoundMessage.round_id == round_id,
             ConversationRoundMessage.role == "input").order_by(ConversationRoundMessage.sequence)))
     return await hydrate_messages(rows)
 
@@ -63,7 +64,11 @@ async def contact_round_authorized(round_: ConversationRound) -> bool:
     connection = await get_db().get(Connection, room.connection_id, populate_existing=True) if room else None
     if connection is None or not connection.active:
         return False
-    messages = await _inputs(round_)
+    return await contact_inputs_authorized(round_.id, connection)
+
+
+async def contact_inputs_authorized(round_id: UUID, connection: Connection) -> bool:
+    messages = await _inputs(round_id)
     if not messages:
         return False
     for message in messages:
@@ -82,7 +87,7 @@ async def _request(round_: ConversationRound) -> None:
     agent = await get_agent_record(connection.agent_id)
     if agent is None:
         return
-    messages = await _inputs(round_)
+    messages = await _inputs(round_.id)
     if not messages or messages[-1].sender is None:
         return
     message, sender = messages[-1], messages[-1].sender
@@ -181,7 +186,7 @@ async def contact_authorization_details(round_: ConversationRound) -> ContactAut
     connection = await get_db().get(Connection, room.connection_id) if room else None
     if connection is None:
         return None
-    messages = await _inputs(round_)
+    messages = await _inputs(round_.id)
     newest = messages[-1] if messages else None
     sender = newest.sender if newest else None
     agent = await get_agent_record(connection.agent_id)

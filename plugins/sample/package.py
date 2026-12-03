@@ -27,10 +27,18 @@ def build(source: Path, key: Ed25519PrivateKey) -> bytes:
             raise ValueError("Invalid contribution code")
         if family == "service_preset" and re.fullmatch(r"[a-z][a-z0-9-]*", code):
             entries = {"sha256": f"services/{code}.yaml"}
-        elif family == "document_format" and re.fullmatch(r"[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+", code):
-            entries = {"sha256": f"backend/{code}.py", "frontend_sha256": f"frontend/{code}.mjs"}
-        elif family in {"llm_provider", "preview_converter", "file_share_protocol"} and re.fullmatch(r"[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+", code):
-            entries = {"sha256": f"backend/{code}.py"}
+        elif (family == "document_format" and manifest["format_version"] == 3 and contribution["contract_version"] == 2
+              and re.fullmatch(r"[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+", code)):
+            extension = "wasm" if contribution.get("wasm") is not None else "json"
+            entries = {"sha256": f"backend/{code}.{extension}", "frontend_sha256": f"frontend/{code}.mjs"}
+            if extension == "wasm":
+                entries["initial_sha256"] = f"backend/{code}.bin"
+        elif (family == "preview_converter" and manifest["format_version"] == 3 and contribution["contract_version"] == 2
+              and re.fullmatch(r"[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+", code)):
+            entries = {"sha256": f"backend/{code}.wasm"}
+        elif (family in {"llm_provider", "file_share_protocol"} and manifest["format_version"] == 3 and contribution["contract_version"] == 2
+              and re.fullmatch(r"[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+", code)):
+            entries = {"sha256": f"backend/{code}.json"}
         elif family == "data_template" and re.fullmatch(r"[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+", code):
             entries = {"sha256": f"data/{code}.json"}
         else:

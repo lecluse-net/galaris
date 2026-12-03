@@ -9,10 +9,12 @@ from app.goal import dbadmin
 from app.goal.tests.test_autonomous_goal import setup_cycle
 from app.task import Task, TaskCreate, TaskStatus, task_service
 from core.database import get_db_session
-from core.dbadmin import DbAdminRegistry, DbAdminVerdict, SchemaTransitionSet
+from core.dbadmin import DbAdminActionStatus, DbAdminPhase, DbAdminRegistry, DbAdminVerdict, SchemaTransitionSet
+from core.dbadmin.actions import run_actions, stage_actions
 
 
 DELTA = SchemaTransitionSet(removed_columns=frozenset({"goal_cycles.review_task_id"}))
+KEY = "app.goal.retire_reviews"
 
 
 async def legacy_graph(session):
@@ -48,26 +50,34 @@ async def task_snapshots(session, identities):
         "data": deepcopy(task.data)} for task in tasks}
 
 
-def test_retirement_is_triggered_only_by_its_removed_column():
-    assert dbadmin.needs_review_retirement(DELTA)
-    assert not dbadmin.needs_review_retirement(SchemaTransitionSet())
-    assert not dbadmin.needs_review_retirement(SchemaTransitionSet(removed_columns=frozenset({"goals.unrelated"})))
-
-
 @pytest.mark.asyncio
-async def test_metadata_retirement_is_atomic_idempotent_and_preserves_task_state(db):
+async def test_metadata_retirement_is_atomic_idempotent_and_preserves_task_state(dbadmin_db):
+    db = dbadmin_db
     source_id, retired_ids = await legacy_graph(db)
     identities = [source_id, *retired_ids]
     before = await task_snapshots(db, identities)
-    assert not await dbadmin.review_retirement_complete(db, DELTA)
-    with pytest.raises(RuntimeError, match="Synthetic interruption"):
-        async with db.begin_nested():
-            await dbadmin.retire_review_metadata(db, DELTA)
-            raise RuntimeError("Synthetic interruption")
+    registry = DbAdminRegistry()
+    dbadmin.register_dbadmin(registry)
+    phase = DbAdminPhase.BEFORE_EXPAND
+    no_delta = SchemaTransitionSet()
+    unrelated = SchemaTransitionSet(removed_columns=frozenset({"goals.unrelated"}))
+    assert await run_actions(registry, phase, no_delta) == ((), ())
+    assert await run_actions(registry, phase, unrelated) == ((), ())
+    await stage_actions(registry, DELTA)
+    await db.execute(text("""ALTER TABLE public.dbadmin_actions
+        ADD CONSTRAINT synthetic_block_review_receipt
+        CHECK (key <> 'app.goal.retire_reviews' OR status <> 'applied')"""))
+    await db.commit()
+    failed, issues = await run_actions(registry, phase, no_delta)
+    assert [(result.key, result.status) for result in failed] == [(KEY, DbAdminActionStatus.FAILED)]
+    assert issues[0].fatal and "synthetic_block_review_receipt" in issues[0].message
     assert await task_snapshots(db, identities) == before
-    await dbadmin.retire_review_metadata(db, DELTA)
-    assert await dbadmin.review_retirement_complete(db, DELTA)
-    await dbadmin.retire_review_metadata(db, DELTA)
+    await db.execute(text("ALTER TABLE public.dbadmin_actions DROP CONSTRAINT synthetic_block_review_receipt"))
+    await db.commit()
+    applied, issues = await run_actions(registry, phase, no_delta)
+    assert not issues and [(result.key, result.status) for result in applied] == [(KEY, DbAdminActionStatus.APPLIED)]
+    repeated, issues = await run_actions(registry, phase, DELTA)
+    assert not issues and [(result.key, result.status) for result in repeated] == [(KEY, DbAdminActionStatus.ALREADY_SATISFIED)]
     after = await task_snapshots(db, identities)
     assert set(after) == set(before)
     assert after[source_id] == before[source_id]
@@ -86,8 +96,6 @@ async def test_real_dbadmin_contraction_drops_reference_but_keeps_every_task(com
 
     factory = committed_database
     isolated_engine = factory.kw["bind"]
-    monkeypatch.setattr(orchestrator, "engine", isolated_engine)
-    monkeypatch.setattr(atlas, "engine", isolated_engine)
     monkeypatch.setattr(atlas.settings, "POSTGRES_DB", isolated_engine.url.database)
     monkeypatch.setattr(orchestrator, "_load_contributions", lambda _registry: None)
     registry = DbAdminRegistry()
@@ -100,11 +108,15 @@ async def test_real_dbadmin_contraction_drops_reference_but_keeps_every_task(com
     assert result.verdict is DbAdminVerdict.CONVERGED, result.issues
     assert "goal_cycles.review_task_id" in result.transitions.removed_columns
     async with factory() as session:
-        assert not await dbadmin._review_reference_exists(session)
-        assert await dbadmin.review_retirement_complete(session, DELTA)
+        assert not await session.scalar(text("""SELECT EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='goal_cycles' AND column_name='review_task_id'
+        )"""))
         assert await session.scalar(select(func.count()).select_from(Task)) == count
         after = await task_snapshots(session, [source_id, *retired_ids])
         assert after[source_id] == before[source_id]
         assert all(after[identity]["row"] == before[identity]["row"] for identity in retired_ids)
+        assert all(not after[identity]["data"].get("goal_review") for identity in retired_ids)
+        assert all(after[identity]["data"]["retention_reasons"] == ["synthetic_other_owner"] for identity in retired_ids)
     repeated = await orchestrator.synchronize_database(target_registry=registry)
     assert repeated.verdict is DbAdminVerdict.CONVERGED, repeated.issues

@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.contracts import TaskMessage
@@ -91,8 +91,9 @@ async def test_force_termination_survives_stale_views_and_failed_followups(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failed_phase", [TaskStatus.PLAN, TaskStatus.DISPATCH])
 async def test_retry_resumes_failed_phase_before_any_plan_is_saved(
-    db: AsyncSession, monkeypatch: pytest.MonkeyPatch, failed_phase: TaskStatus,
+    inference_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, failed_phase: TaskStatus,
 ) -> None:
+    db = inference_db
     task = _task(status=TaskStatus.ERROR, ai=True, last_error="Synthetic failure",
                  attempt_count=2, consecutive_failures=1)
     routed = TaskAttempt(task=task, attempt_number=1, phase=TaskStatus.CREATE.value,
@@ -116,9 +117,10 @@ async def test_retry_resumes_failed_phase_before_any_plan_is_saved(
 
 @pytest.mark.asyncio
 async def test_retry_uses_delivery_only_recovery_for_failed_plan(
-    db: AsyncSession,
+    inference_db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    db = inference_db
     child_id = uuid4()
     root = _task(
         status=TaskStatus.ERROR,
@@ -171,9 +173,10 @@ async def test_retry_uses_delivery_only_recovery_for_failed_plan(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("blocked", [False, True])
-async def test_retry_nested_finished_plan_reopens_unfinished_leaf_without_replaying_success(db, monkeypatch, blocked):
+async def test_retry_nested_finished_plan_reopens_unfinished_leaf_without_replaying_success(inference_db, monkeypatch, blocked):
     from app.agent import planner_service
 
+    db = inference_db
     status = TaskStatus.SUCCESS if blocked else TaskStatus.ERROR
     marker = {"objective_blocker": "Input file unavailable"} if blocked else {}
     root = _task(status=status, data=marker, plan={"steps": [{}, {}], "cursor": 2})
@@ -207,7 +210,8 @@ async def test_retry_nested_finished_plan_reopens_unfinished_leaf_without_replay
 
 
 @pytest.mark.asyncio
-async def test_retry_plan_keeps_unmaterialized_work_and_completed_group_reports(db, monkeypatch):
+async def test_retry_plan_keeps_unmaterialized_work_and_completed_group_reports(inference_db, monkeypatch):
+    db = inference_db
     root = _task(status=TaskStatus.ERROR, plan={"steps": [{}, {}], "cursor": 2})
     done_group = _task(parent_id=root.id, status=TaskStatus.SUCCESS, data={"plan_step": 0},
                        plan={"steps": [{"run_after_failure": True}], "cursor": 1})
@@ -228,10 +232,11 @@ async def test_retry_plan_keeps_unmaterialized_work_and_completed_group_reports(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["UnsafeCheckpointError", "ReasoningDegenerationError"])
 async def test_retry_preserves_uncertain_effects_and_durable_working_set(
-    db: AsyncSession,
+    inference_db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
     failure: str,
 ) -> None:
+    db = inference_db
     task = _task(
         status=TaskStatus.ERROR,
         data={
@@ -289,9 +294,10 @@ async def test_retry_preserves_uncertain_effects_and_durable_working_set(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("planned", [False, True])
 @pytest.mark.parametrize("status", ["completed", "failed", "outcome_unknown", "cancelled", "running", "waiting_for_authorization"])
-async def test_retry_starts_fresh_managed_operation_on_same_task_and_keeps_evidence(db, monkeypatch, planned, status):
+async def test_retry_starts_fresh_managed_operation_on_same_task_and_keeps_evidence(inference_db, monkeypatch, planned, status):
     from copy import deepcopy
 
+    db = inference_db
     checkpoint = {"request_run_id": str(uuid4()), "driver_code": "openai_messages", "runtime_run_id": "a" * 64,
         "status": status, "data": {"version": 1, "run_context": "synthetic-authority"}}
     failed = _task(status=TaskStatus.ERROR, data={"_agent_run_checkpoint": checkpoint},
@@ -329,10 +335,12 @@ async def test_retry_starts_fresh_managed_operation_on_same_task_and_keeps_evide
 @pytest.mark.asyncio
 @pytest.mark.parametrize("planned", [False, True])
 @pytest.mark.parametrize("driver", ["internal", "hermes", "openai_messages"])
-async def test_retry_preserves_driver_recovery_and_remote_effect_receipts(db, monkeypatch, planned, driver):
+async def test_retry_preserves_driver_recovery_and_remote_effect_receipts(inference_db, monkeypatch, planned, driver):
     from copy import deepcopy
     from app.agent import has_resumable_run_checkpoint
+    from app.task import native_tree
 
+    db = inference_db
     remote = driver != "internal"
     payload = {
         "internal": {"version": 5, "resume_safe": True,
@@ -361,6 +369,9 @@ async def test_retry_preserves_driver_recovery_and_remote_effect_receipts(db, mo
     db.add(failed)
     await db.commit()
     monkeypatch.setattr(task_service.websocket, "emit", AsyncMock())
+    monkeypatch.setattr(native_tree, "_prepare_checkpoint", AsyncMock(
+        side_effect=AssertionError("A standard driver retry must not call Python's checkpoint policy."),
+    ))
 
     await task_service.retry(root.id, root.revision)
     await db.refresh(failed)
@@ -967,9 +978,13 @@ async def test_pause_tree_marks_non_terminal_descendants(db: AsyncSession, monke
 
 @pytest.mark.asyncio
 async def test_resume_tree_restarts_paused_parent_when_current_child_is_done(
-    db: AsyncSession,
+    inference_db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.task import native_tree
+
+    assert native_tree.supported()
+    db = inference_db
     # A plan parent paused by a human may have its current step finish while paused. Resuming it
     # must advance the plan with paused=False and status PLAN.
     parent = _task(
@@ -980,9 +995,10 @@ async def test_resume_tree_restarts_paused_parent_when_current_child_is_done(
     )
     child = _task(parent_id=parent.id, status=TaskStatus.SUCCESS, data={"plan_step": 0})
     db.add_all([parent, child])
-    await db.flush()
+    await db.commit()
     emit = AsyncMock()
     monkeypatch.setattr(task_service.websocket, "emit", emit)
+    monkeypatch.setattr(task_service.websocket, "has_event_interest", lambda *_args: True)
 
     result = await task_service.resume_tree(parent.id)
 
@@ -1036,7 +1052,7 @@ async def test_pause_tree_interrupts_running_action_and_requeues_exec(
 async def test_preempt_running_agent_tasks_requeues_exec(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.task import scheduler
+    from app.task import native_tree, scheduler
 
     running = _task(status=TaskStatus.EXEC, agent_id=7)
     requested = _task(agent_id=7)
@@ -1048,6 +1064,7 @@ async def test_preempt_running_agent_tasks_requeues_exec(
     emit = AsyncMock()
 
     monkeypatch.setattr(task_service, "get_db", lambda: db)
+    monkeypatch.setattr(native_tree, "supported", lambda: False)
     monkeypatch.setattr(task_service, "get_by_id", AsyncMock(return_value=running))
     monkeypatch.setattr(task_service.websocket, "emit", emit)
     monkeypatch.setattr(
@@ -1071,12 +1088,14 @@ async def test_preempt_running_agent_tasks_requeues_exec(
 
 
 @pytest.mark.asyncio
-async def test_concurrent_preemption_signals_the_same_claim_only_once(committed_database, monkeypatch):
+@pytest.mark.parametrize("expires_while_waiting", [False, True])
+async def test_concurrent_preemption_signals_the_same_claim_only_once(committed_database, monkeypatch, expires_while_waiting):
     from app.agent.models import Agent, Title
-    from app.task import scheduler
+    from app.task import native_tree, scheduler
     from core.database import get_db_session
     from core.user.models import User
 
+    assert native_tree.supported()
     async with get_db_session() as db:
         owner = User(email=f"preemption-{uuid4()}@example.test", hashed_password="synthetic")
         title = Title(label="Synthetic preemption", gender="X")
@@ -1086,10 +1105,10 @@ async def test_concurrent_preemption_signals_the_same_claim_only_once(committed_
                       user_id=owner.id, title_id=title.id)
         db.add(agent)
         await db.flush()
-        running = _task(agent_id=agent.id, status=TaskStatus.EXEC, lease_token=uuid4(),
-                        lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=2))
+        deadline = datetime.now(timezone.utc) + (timedelta(seconds=5) if expires_while_waiting else timedelta(minutes=2))
+        running = _task(agent_id=agent.id, status=TaskStatus.EXEC, lease_token=uuid4(), lease_expires_at=deadline)
         db.add(running)
-        agent_id, task_id = agent.id, running.id
+        agent_id, task_id, lease = agent.id, running.id, running.lease_token
 
     cancelled = []
     emit = AsyncMock()
@@ -1099,12 +1118,12 @@ async def test_concurrent_preemption_signals_the_same_claim_only_once(committed_
         return True
 
     monkeypatch.setattr(scheduler, "cancel", cancel)
+    monkeypatch.setattr(scheduler, "_running_leases", {task_id: lease})
     monkeypatch.setattr(task_service.websocket, "emit", emit)
-    writers: set[int] = set()
+    monkeypatch.setattr(task_service.websocket, "has_event_interest", lambda *_args: True)
 
     async def preempt():
-        async with get_db_session() as writer:
-            writers.add(await writer.scalar(select(func.pg_backend_pid())))
+        async with get_db_session():
             return await task_service.preempt_running_agent_tasks(agent_id, exclude_task_id=uuid4())
 
     async with asyncio.TaskGroup() as work:
@@ -1113,17 +1132,31 @@ async def test_concurrent_preemption_signals_the_same_claim_only_once(committed_
             attempts = [work.create_task(preempt()) for _ in range(2)]
             # Both writers reach a contested row before the guard releases it.
             async with asyncio.timeout(10):
-                while len(writers) < 2 or not all([
-                    await guard.scalar(select(func.cardinality(func.pg_blocking_pids(pid)))) for pid in writers
-                ]):
-                    await asyncio.sleep(0.02)
+                async with get_db_session() as observer:
+                    while True:
+                        await observer.execute(text("SELECT pg_stat_clear_snapshot()"))
+                        if await observer.scalar(text("""
+                            SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+                            AND application_name = 'galaris-task-scheduler' AND wait_event_type = 'Lock'
+                        """)) == 2:
+                            assert (await observer.scalar(text("SELECT clock_timestamp()"))) < deadline
+                            break
+                        await asyncio.sleep(0.02)
+            if expires_while_waiting:
+                # The row does not change while held. A pre-lock deadline test alone
+                # would still update it once the owner of the blocking lock releases it.
+                await guard.execute(text("""
+                    SELECT pg_sleep(greatest(0, extract(epoch FROM CAST(:deadline AS timestamptz) - clock_timestamp())) + .02)
+                """), {"deadline": deadline})
 
-    assert sorted(attempt.result() for attempt in attempts) == [[], [task_id]]
-    assert cancelled == [task_id]
-    emit.assert_awaited_once()
+    assert sorted(attempt.result() for attempt in attempts) == [[], [] if expires_while_waiting else [task_id]]
+    assert cancelled == ([] if expires_while_waiting else [task_id])
+    assert emit.await_count == int(not expires_while_waiting)
     async with get_db_session() as db:
         current = await db.get(Task, task_id)
-        assert current is not None and current.status == TaskStatus.DISPATCH and current.cancel_requested
+        assert current is not None
+        assert current.status == (TaskStatus.EXEC if expires_while_waiting else TaskStatus.DISPATCH)
+        assert current.cancel_requested == (not expires_while_waiting)
 
 
 @pytest.mark.asyncio

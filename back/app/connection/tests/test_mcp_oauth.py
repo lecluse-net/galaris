@@ -25,11 +25,10 @@ from app.connection.oauth_runtime import mcp_oauth_auth
 from app.connection.parameter_resolution import RuntimeConnectionParams
 from pydantic import SecretStr
 from app.services.models import Service
-from app.services.mcp import build_mcp_server
 from app.services.mcp_loader import _external_transport
 from app.services.schemas import McpConfig
 from app.services.tests.test_service_admin import synthetic_mcp  # noqa: F401 - shared real HTTP/SSE server
-from app.services import service
+from app.services import build_agent_mcp, service
 from app.services.desktop_relay import Registration, register
 from core.user import UserModel
 from core.util import get_encryption_service
@@ -117,33 +116,52 @@ def callback(start):
 
 
 @pytest.mark.asyncio
-async def test_legacy_grant_selects_oauth_once_and_preserves_an_explicit_bearer_choice(db, oauth_connection):
-    from app.services.dbadmin import _mcp_auth_modes_migrated, _migrate_mcp_auth_modes
+async def test_legacy_grant_selects_oauth_once_and_preserves_an_explicit_bearer_choice(dbadmin_db, monkeypatch):
     from app.services.schemas import McpConfig, ServiceUpdate
-    from core.dbadmin import SchemaTransitionSet
+    from core.dbadmin import DbAdminActionStatus, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
+    from core.dbadmin.actions import run_actions
 
-    connection, user_id, tool, _, _ = oauth_connection
+    db = dbadmin_db
+    connection, user_id, tool, requests, _ = await prepare_connection(db, monkeypatch)
     await oauth_service.complete(connection, callback(await oauth_service.start(connection, user_id))[0], user_id)
     grant = (await db.get(ConnectionOAuth, connection.id)).grant
     url = tool.mcp_config["url"]
     bearer = {"type": "http", "url": url, "auth": {"type": "bearer", "param": "token"}}
     tool.mcp_config = bearer
     untouched = Service(code=f"bearer_{uuid4().hex}", label="Synthetic bearer", mcp_config=bearer)
-    db.add(untouched)
+    explicit_config = {**bearer, "auth_mode_explicit": True}
+    explicit = Service(code=f"explicit_{uuid4().hex}", label="Synthetic explicit bearer", mcp_config=explicit_config)
+    db.add_all([untouched, explicit])
     await db.flush()
     calendar_only = Connection(agent_id=connection.agent_id, service_id=untouched.id, active=True)
-    db.add(calendar_only)
+    explicit_connection = Connection(agent_id=connection.agent_id, service_id=explicit.id, active=True)
+    db.add_all([calendar_only, explicit_connection])
     await db.flush()
-    db.add(ConnectionOAuth(connection_id=calendar_only.id, calendar_grant=grant))
-    await db.flush()
+    db.add_all([ConnectionOAuth(connection_id=calendar_only.id, calendar_grant=grant),
+        ConnectionOAuth(connection_id=explicit_connection.id, grant=grant)])
+    await db.commit()
 
     transitions = SchemaTransitionSet()
-    assert not await _mcp_auth_modes_migrated(db, transitions)
-    await _migrate_mcp_auth_modes(db, transitions)
-    assert await _mcp_auth_modes_migrated(db, transitions)
-    assert tool.mcp_config["auth"]["type"] == "oauth"
-    assert untouched.mcp_config["auth"]["type"] == "bearer"
-    assert (await db.get(ConnectionOAuth, connection.id)).grant == grant
+    registry = DbAdminRegistry()
+    registry.register_native_actions("app.services.capabilities")
+
+    async def converge(status):
+        requests_before = len(requests)
+        results, issues = await run_actions(registry, DbAdminPhase.AFTER_EXPAND, transitions)
+        assert not issues
+        assert [(result.key, result.status) for result in results] == [("app.services.explicit_mcp_oauth", status)]
+        assert len(requests) == requests_before
+        for item in (tool, untouched, explicit):
+            await db.refresh(item)
+        assert untouched.mcp_config == bearer
+        assert explicit.mcp_config == explicit_config
+        assert (await db.get(ConnectionOAuth, explicit_connection.id, populate_existing=True)).grant == grant
+        untouched_grant = await db.get(ConnectionOAuth, calendar_only.id, populate_existing=True)
+        assert untouched_grant.grant is None and untouched_grant.calendar_grant == grant
+
+    await converge(DbAdminActionStatus.APPLIED)
+    assert tool.mcp_config == {**explicit_config, "auth": {"type": "oauth", "param": "token"}}
+    assert (await db.get(ConnectionOAuth, connection.id, populate_existing=True)).grant == grant
     assert await oauth_service.access_token(connection.id, url) == "synthetic-access-1"
 
     update = ServiceUpdate(mcp_config=McpConfig.model_validate(bearer))
@@ -154,8 +172,8 @@ async def test_legacy_grant_selects_oauth_once_and_preserves_an_explicit_bearer_
     row.calendar_grant = get_encryption_service().encrypt("synthetic-calendar-credential")
     calendar_grant = row.calendar_grant
     await service.update_service(tool.id, update.model_copy(update={"expected_mcp_auth_type": "oauth"}))
-    await _migrate_mcp_auth_modes(db, transitions)
-    assert await _mcp_auth_modes_migrated(db, transitions)
+    await db.commit()
+    await converge(DbAdminActionStatus.ALREADY_SATISFIED)
     assert tool.mcp_config["auth"]["type"] == "bearer"
     assert (await db.get(ConnectionOAuth, connection.id)).grant is None
     assert (await db.get(ConnectionOAuth, connection.id)).calendar_grant == calendar_grant
@@ -612,13 +630,12 @@ async def test_real_http_and_sse_clients_discover_and_execute_with_oauth(committ
         await oauth_service.complete(connection, data, user_id)
         current = await service.get_service_by_id(tool.id)
         _, params = await connection_service.get_params_as_dict(connection)
-    # Internal harness discovery uses Pydantic AI; the aggregate proxy uses FastMCP.
-    server = build_mcp_server(current, params, prefix_tools=False)
-    async with server:
-        assert "lookup" in {item.name for item in await server.list_tools()}
-    async with Client(_external_transport(current, params)) as client:
-        assert "lookup" in {item.name for item in await client.list_tools()}
-        await client.call_tool("lookup", {"value": "synthetic OAuth call"})
+        server = await build_agent_mcp(connection.agent_id)
+    name = f"{current.code}_lookup"
+    async with Client(server) as client:
+        assert name in {item.name for item in await client.list_tools()}
+        result = await client.call_tool(name, {"value": "synthetic OAuth call"})
+        assert not result.is_error
     assert calls == ["synthetic OAuth call"]
     assert calls.headers == ["Bearer synthetic-access-1"]
     assert provider["token_count"] == 1

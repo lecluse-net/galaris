@@ -37,9 +37,11 @@ register_incident_runtime()
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Manage application startup and shutdown."""
     from app.agent import register_dispatcher_output_contracts
+    from app.agent.planner_contracts import register_planner_output_contracts
     from core.util import prepare_contact_detection
 
     register_dispatcher_output_contracts()
+    register_planner_output_contracts()
     prepare_contact_detection()
     # Wait for database availability before the first query so a transient DNS
     # or remote startup delay cannot terminate Uvicorn permanently.
@@ -165,6 +167,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         runtime_supervisor,
     )
     from app.messenger import start_listeners, stop_listeners, listeners_running
+    from app.services import start_authorization_writer, stop_authorization_writer
+    from bridge.mail import start_inbound_receipt_worker, stop_inbound_receipt_worker
     from app.llm.facade import (
         start_inference_worker,
         stop_inference_worker,
@@ -285,12 +289,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         probes=(RuntimeProbe(name="database", check=database_ready),),
     )
 
+    start_inbound_receipt_worker()
+    start_authorization_writer()
     try:
         await runtime_supervisor.start()
         yield
     finally:
         # Shut down runtime services in reverse order.
-        await runtime_supervisor.stop()
+        try:
+            await runtime_supervisor.stop()
+        finally:
+            try:
+                await stop_authorization_writer()
+            finally:
+                await stop_inbound_receipt_worker()
         websocket.stop()
         # Dispose the pool before reload/shutdown so asyncpg connections do not
         # reach garbage collection while still open.
@@ -407,8 +419,11 @@ register_memory()
 from app.agent import register_default_agent
 register_default_agent()
 from app.browser import capture_html_page_thumbnail, capture_public_page_thumbnail
+from app.browser.facade import close_task_browser_owner, matches_task_browser_receipt
 from app.document import register_web_thumbnail_capture
+from app.harness.facade import TaskBrowserPort, register_task_browser_port
 
+register_task_browser_port(TaskBrowserPort(matches_receipt=matches_task_browser_receipt, close_owner=close_task_browser_owner))
 
 from core.user import HumanActor
 

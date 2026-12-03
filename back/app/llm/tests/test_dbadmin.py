@@ -1,17 +1,40 @@
+"""Historical costs survive real expansion, partial failure, and Atlas contraction."""
+
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import select, text
 
 from app.llm.cost_report import correlated_cost_evidence
-from app.llm.dbadmin import register_dbadmin
 from app.llm.models import LLMCall
-from core.database import engine, get_db_session
-from core.dbadmin import DbAdminRegistry, DbAdminVerdict, SchemaTransitionSet, orchestrator
+from app.task.models import Task
+from core.dbadmin import DbAdminRegistry, DbAdminVerdict, orchestrator
+from core.user import UserModel
 
 
 @pytest.mark.asyncio
-async def test_retiring_the_cost_register_preserves_paired_and_orphaned_costs(db):
+async def test_cost_register_retry_attributes_restored_calls_before_atlas_drops_its_source(dbadmin_db, monkeypatch):
+    db = dbadmin_db
+    registry = DbAdminRegistry()
+    registry.register_native_actions("app.llm.journal")
+    monkeypatch.setattr(orchestrator, "_load_contributions", lambda _: None)
+
+    requester = UserModel(email="synthetic-cost-root@example.test", hashed_password="unused")
+    operator = UserModel(email="synthetic-cost-operator@example.test", hashed_password="unused")
+    db.add_all([requester, operator])
+    await db.flush()
+    owner = requester.id
+    original = Task(label="Synthetic root task", requester_user_id=owner)
+    db.add(original)
+    await db.flush()
+    delegated = Task(label="Synthetic delegated task", source_task_id=original.id, requester_user_id=operator.id)
+    db.add(delegated)
+    await db.flush()
+    paired, orphan, contradictory = uuid4(), uuid4(), uuid4()
+    db.add(LLMCall(id=paired, task_id=delegated.id, cost=.1, usage={"token_detail": 41},
+        raw_response="Synthetic response", correlation_ref="test://cost-migration/paired", status="completed"))
+    await db.flush()
+    await db.execute(text("ALTER TABLE public.llm_calls DROP COLUMN deleted_at, DROP COLUMN user_id"))
     await db.execute(text("""
         CREATE TABLE public.llm_call_costs (
             id uuid PRIMARY KEY, call_id uuid REFERENCES public.llm_calls(id) ON DELETE SET NULL,
@@ -21,77 +44,54 @@ async def test_retiring_the_cost_register_preserves_paired_and_orphaned_costs(db
             is_subscription boolean, evidence jsonb
         )
     """))
-    paired, orphan = uuid4(), uuid4()
-    db.add(LLMCall(id=paired, cost=.1, usage={"token_detail": 41}, raw_response="Captured response",
-                   correlation_ref="test://cost-migration/paired", status="completed"))
-    await db.flush()
     await db.execute(text("""
         INSERT INTO public.llm_call_costs (
-            id, call_id, correlation_ref, purpose, status, started_at, completed_at,
+            id, call_id, task_id, correlation_ref, purpose, status, started_at, completed_at,
             cost, inference_cost, cost_estimated, is_subscription, evidence
         ) VALUES
-            (:paired, :paired, 'test://cost-migration/paired', NULL, 'completed', now(), now(),
+            (:paired, :paired, :task, 'test://cost-migration/paired', NULL, 'completed', now(), now(),
                  .25, .25, false, false, '{"_galaris_cost":{"version":"llm-cost/v1","source":"provider"}}'),
-            (:orphan, NULL, 'test://cost-migration/orphan', 'agent.exec', 'error', now(), now(),
-                 .5, .5, false, false, '{"_galaris_cost":{"version":"llm-cost/v1","source":"provider"}}')
-    """), {"paired": paired, "orphan": orphan})
+            (:orphan, NULL, :task, 'test://cost-migration/orphan', 'agent.exec', 'running', now(), NULL,
+                 .5, .5, false, false, '{"_galaris_cost":{"version":"llm-cost/v1","source":"provider"}}'),
+            (:contradictory, :paired, :task, 'test://cost-migration/mismatch', NULL, 'completed', now(), now(),
+                 .4, .4, false, false, '{}')
+    """), {"paired": paired, "orphan": orphan, "contradictory": contradictory, "task": delegated.id})
+    await db.execute(text("""
+        INSERT INTO public.dbadmin_actions (key, phase, checksum, status)
+        VALUES ('app.llm.consolidate_call_costs', 'after_expand', 'historized-physical-call-costs-v1', 'failed')
+        ON CONFLICT (key) DO UPDATE SET status = excluded.status, checksum = excluded.checksum, finished_at = NULL
+    """))
+    await db.commit()
 
-    registry = DbAdminRegistry()
-    register_dbadmin(registry)
-    action = next(action for action in registry.actions if action.key == "app.llm.consolidate_call_costs")
-    delta = SchemaTransitionSet(removed_tables=frozenset({"llm_call_costs"}))
-    assert action.predicate(delta) and not action.predicate(SchemaTransitionSet())
-    assert not await action.postcondition(db, delta)
-    await action.handler(db, delta)
-    assert await action.postcondition(db, delta)
-    await action.handler(db, delta)
-    assert await action.postcondition(db, delta)
-    await db.execute(text("DROP TABLE public.llm_call_costs"))
-    assert await action.postcondition(db, delta)
+    result = await orchestrator.synchronize_database(target_registry=registry)
+    assert result.verdict is DbAdminVerdict.FATAL
+    issues = {issue.object_name: issue.message for issue in result.issues}
+    assert "points to a different physical call" in issues["app.llm.consolidate_call_costs"]
+    assert "attribution awaits its retry" in issues["app.llm.attribute_call_users"]
+    assert await db.scalar(text("SELECT count(*) FROM public.llm_call_costs")) == 3
+    assert (await db.execute(text("""
+        SELECT id, cost, user_id FROM public.llm_calls WHERE id = ANY(:ids)
+    """), {"ids": [paired, orphan, contradictory]})).all() == [(paired, .1, None)]
+    await db.execute(text("DELETE FROM public.llm_call_costs WHERE id = :id"), {"id": contradictory})
+    await db.commit()
 
-    rows = (await db.scalars(select(LLMCall).where(LLMCall.id.in_((paired, orphan)))
+    result = await orchestrator.synchronize_database(target_registry=registry)
+    assert result.verdict is DbAdminVerdict.CONVERGED, result.issues
+    assert [action.key for action in result.action_results] == [
+        "app.llm.consolidate_call_costs", "app.llm.attribute_call_users",
+    ]
+    assert await db.scalar(text("SELECT to_regclass('public.llm_call_costs')")) is None
+    calls = (await db.scalars(select(LLMCall).where(LLMCall.id.in_((paired, orphan)))
                              .execution_options(include_historized=True, populate_existing=True))).all()
-    found = {row.id: row for row in rows}
-    assert found[paired].raw_response == "Captured response" and found[paired].usage["token_detail"] == 41
-    assert found[orphan].deleted_at is not None and found[orphan].status == "error"
+    found = {row.id: row for row in calls}
+    assert found[paired].raw_response == "Synthetic response" and found[paired].usage["token_detail"] == 41
+    assert found[orphan].deleted_at is not None and found[orphan].status == "cancelled"
+    assert found[paired].user_id == found[orphan].user_id == owner
     costs = {row.call_id: row.cost for row in await correlated_cost_evidence("test://cost-migration/")}
     assert costs == {paired: .25, orphan: .5}
 
-
-@pytest.mark.asyncio
-async def test_upgrade_converges_from_the_cost_register_and_no_history_marker():
-    """Exercise Atlas expansion, transfer, and contraction on the isolated database."""
-    registry = DbAdminRegistry()
-    identity = uuid4()
-    try:
-        async with engine.begin() as connection:
-            await connection.execute(text("ALTER TABLE public.llm_calls DROP COLUMN deleted_at"))
-            await connection.execute(text("""
-                CREATE TABLE public.llm_call_costs (
-                    id uuid PRIMARY KEY, call_id uuid REFERENCES public.llm_calls(id) ON DELETE SET NULL,
-                    task_id uuid, agent_id integer, conversation_round_id uuid, correlation_ref varchar(300),
-                    purpose varchar(120), status varchar(30), started_at timestamptz, completed_at timestamptz,
-                    cost double precision, inference_cost double precision, cost_estimated boolean,
-                    is_subscription boolean, evidence jsonb
-                )
-            """))
-            await connection.execute(text("""
-                INSERT INTO public.llm_call_costs (
-                    id, status, started_at, completed_at, cost, inference_cost, cost_estimated,
-                    is_subscription, evidence, correlation_ref
-                ) VALUES (:id, 'error', now(), now(), .5, .5, false, false,
-                    '{"_galaris_cost":{"version":"llm-cost/v1","source":"provider"}}', 'test://legacy-cost/orphan')
-            """), {"id": identity})
-        result = await orchestrator.synchronize_database(target_registry=registry)
-        assert result.verdict is DbAdminVerdict.CONVERGED, result.issues
-        async with get_db_session() as session:
-            assert await session.scalar(text("SELECT to_regclass('public.llm_call_costs')")) is None
-            assert await session.scalar(select(LLMCall.id).where(LLMCall.id == identity)) is None
-            costs = await correlated_cost_evidence("test://legacy-cost/")
-            assert len(costs) == 1 and costs[0].call_id == identity and costs[0].cost == .5
-    finally:
-        async with engine.begin() as connection:
-            await connection.execute(text("DROP TABLE IF EXISTS public.llm_call_costs"))
-            await connection.execute(text("ALTER TABLE public.llm_calls ADD COLUMN IF NOT EXISTS deleted_at timestamptz"))
-            await connection.execute(text("DELETE FROM public.llm_calls WHERE id = :id"), {"id": identity})
-            await connection.execute(text("DELETE FROM public.dbadmin_actions WHERE key = 'app.llm.consolidate_call_costs'"))
+    snapshot = text("SELECT id, xmin::text FROM public.llm_calls WHERE id = ANY(:ids) ORDER BY id")
+    before = (await db.execute(snapshot, {"ids": [paired, orphan]})).all()
+    replay = await orchestrator.synchronize_database(target_registry=registry)
+    assert replay.verdict is DbAdminVerdict.CONVERGED and not replay.action_results
+    assert (await db.execute(snapshot, {"ids": [paired, orphan]})).all() == before

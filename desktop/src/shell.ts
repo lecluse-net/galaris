@@ -21,7 +21,11 @@ export function readShellLayout(message: string): ShellLayout | undefined {
 /** Runs in an isolated world, without Node, a preload, or a privileged remote API. */
 function observeShell(height: number, prefix: string): void {
   // Quasar clears aria-modal before the backdrop finishes its closing transition.
-  const overlaySelector = '[aria-modal="true"], dialog:modal, .q-dialog__backdrop, .q-dialog__inner--maximized, .fullscreen-preview'
+  const overlaySelector = [
+    '[aria-modal="true"]', 'dialog:modal', '.q-dialog__backdrop', '.q-dialog__inner--maximized',
+    '.fullscreen-preview', '.editorial-fullscreen', '.diagram-editor.fullscreen',
+    '.memory-graph--fullscreen', '.q-editor.fullscreen',
+  ].join(', ')
   const layoutSelector = `.page-container, ${overlaySelector}`
   let container: HTMLElement | null = null
   let overlays: Element[] = []

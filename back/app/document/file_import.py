@@ -10,7 +10,7 @@ from pathlib import PurePosixPath
 from uuid import UUID
 
 from app.agent import AgentManagementScope
-from core.util import convert_to_html
+from core.util import complete_io, convert_to_html
 from core.user import HumanActor
 from .data.content import validate as validate_json
 from .formats import DocumentFormat, DocumentFormatDefinition, document_format_definition, document_formats
@@ -203,7 +203,7 @@ async def prepare_document_import(source: DocumentImportSource) -> AsyncGenerato
     if len(matches) > 1:
         raise ValueError("Ambiguous document import format")
     if matches:
-        matches[0].validate_content(source.content)
+        await complete_io(matches[0].validate_content, source.content)
         yield PreparedDocumentImport(matches[0].code, "", binary_content=source.content)
         return
     name = converted_import_name(source.name, source.media_type, source.content)

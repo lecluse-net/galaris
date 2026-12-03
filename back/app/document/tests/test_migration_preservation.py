@@ -4,16 +4,15 @@ from hashlib import sha256
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 
 from app.document import Document
 from app.document.independence import backup, backup_complete, transfer, transfer_complete
 from app.share import ShareConfig, ShareGrant
 from core.dbadmin import DbAdminRegistry, DbAdminVerdict, SchemaTransitionSet, orchestrator
-from core.dbadmin._internal import atlas
 from core import settings
 
-from .test_independence_upgrade import old_schema
+from .test_independence_upgrade import REMOVAL, TRANSFER, native_action, old_schema
 
 
 @pytest.mark.asyncio
@@ -42,8 +41,6 @@ async def test_shared_legacy_memory_keeps_its_access_and_later_document_edits_su
     from app.document.independence import register_independence
 
     engine = committed_database.kw["bind"]
-    monkeypatch.setattr(orchestrator, "engine", engine)
-    monkeypatch.setattr(atlas, "engine", engine)
     monkeypatch.setattr(settings, "POSTGRES_DB", engine.url.database)
     monkeypatch.setattr(orchestrator, "_load_contributions", lambda registry: None)
     async with committed_database() as session:
@@ -63,28 +60,13 @@ async def test_shared_legacy_memory_keeps_its_access_and_later_document_edits_su
         updated = "<p>Newly authored content after migration.</p>"
         await session.execute(text("UPDATE documents SET revision=revision+1,content=:content,content_hash=:digest,resource_id=:pointer WHERE id=:id"),
             {"id":expected["id"],"content":updated,"digest":sha256(updated.encode()).hexdigest(),"pointer":str(uuid4())})
+        await session.execute(delete(ShareGrant).where(
+            ShareGrant.share_id == converted.share_id, ShareGrant.agent_id == expected["reader"],
+        ))
         await session.commit()
         assert await transfer_complete(session, SchemaTransitionSet())
-        await transfer(session, SchemaTransitionSet())
+        assert (await native_action(TRANSFER, REMOVAL, phase="after_expand"))["status"] == "already_satisfied"
         assert await session.scalar(select(Document.content).where(Document.id==expected["id"])) == updated
-
-
-@pytest.mark.asyncio
-async def test_memory_text_rebuild_preserves_orphan_document_references(db, agents, memory_storage):
-    from app.memory.models import MemoryItem
-    from app.memory.html_migration import rebuild_html_text
-
-    common = dict(owner_agent_id=agents[0].id, memory_provider_code="native",
-        memory_content_type="text", memory_media_type="text/html", memory_content_profile_version=1,
-        memory_content_hash=sha256(b"synthetic").hexdigest(), memory_size_bytes=0, search_text="")
-    reference = MemoryItem(id=uuid4(), node_kind="document", memory_resource_id="", memory_content=None,
-        search_title="Synthetic retained reference", **common)
-    private = MemoryItem(id=uuid4(), node_kind="memory", memory_resource_id=str(uuid4()),
-        memory_content="<p>Synthetic private text</p>", search_title="Synthetic private memory", **common)
-    db.add_all([reference, private])
-    await db.flush()
-    await rebuild_html_text(db)
-    assert private.search_text == "Synthetic private text"
-    assert private.metadata_["html_text_version"] == 1
-    assert reference.memory_content is None and reference.memory_resource_id == ""
-    assert "html_text_version" not in reference.metadata_
+        assert not await session.scalar(select(ShareGrant.id).where(
+            ShareGrant.share_id == converted.share_id, ShareGrant.agent_id == expected["reader"],
+        ))

@@ -1,9 +1,9 @@
-"""Embedded Claude SDK transport for a Galaris conversation turn."""
+"""Embedded Claude transport for a Galaris Task or Deep turn."""
 
 import json
 import os
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from contextlib import AbstractContextManager, AsyncExitStack, asynccontextmanager, nullcontext
+from contextlib import AbstractAsyncContextManager, AbstractContextManager, AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic
@@ -17,8 +17,9 @@ from claude_agent_sdk.types import StreamEvent
 from cryptography.fernet import InvalidToken
 from loguru import logger
 
-from app.agent import AIMessage, AgentEvent, ExecutionResult
+from app.agent import AIMessage, AgentEvent, ExecutionResult, HarnessExecutionError
 from app.agent.contracts import HarnessFailure
+from core import settings
 from core.i18n import t
 from core.util import complete_io
 
@@ -27,7 +28,11 @@ from .claude_checkpoint import ClaudeEffectJournal
 from .claude_diagnostics import ClaudeDiagnostics
 from .claude_mcp import ClaudeMcp
 from .claude_session import ClaudeSession
+from .claude_task_client import TASK_CLAUDE_TRANSPORT, NativeResult, NativeStream, NativeTaskClient, native_task_client
 from .claude_workspace import turn_workspace
+
+
+TASK_CLAUDE_LAUNCHER = Path("/opt/galaris/galaris-claude-launch")
 
 
 async def stream_turn(
@@ -51,20 +56,23 @@ async def stream_turn(
     model_budget_available: Callable[[], Awaitable[bool]] | None = None,
     wait_for_runtime_capacity: Callable[[], AbstractContextManager[None]] | None = None,
     conversation: bool = False,
+    task: bool = False,
     language: str = "en",
 ) -> AsyncGenerator[AgentEvent, None]:
-    """Stream one SDK turn with its own workspace and inference authority."""
+    """Stream one Claude turn with its own workspace and inference authority."""
     target = urlsplit(gateway)
     if target.scheme != "http" or target.hostname not in {"127.0.0.1", "::1"}:
         raise ValueError("The embedded Claude SDK requires a local Galaris gateway.")
+    # Deep uses the same CLI and governed callbacks as Tasks. Select its pilot
+    # before resuming any tool, and never retry a failed native turn via the SDK.
+    use_native_transport = (task or (conversation and settings.is_dev)) and TASK_CLAUDE_TRANSPORT.is_file()
     binary = Path(claude_agent_sdk.__file__).resolve().parent / "_bundled" / "claude"
-    launcher = Path(__file__).resolve().with_name("claude_cli.py")
     started_at = monotonic()
     execution = ExecutionResult(prompt=prompt, system_prompt=system_prompt)
     for message in prior_tools:
         execution.add_message(message.model_copy(deep=True))
         yield AgentEvent.from_message(message)
-    terminal: ResultMessage | None = None
+    terminal: ResultMessage | NativeResult | None = None
     diagnostics = ClaudeDiagnostics(run_id, attempt_id)
     message_number = 0
     async with AsyncExitStack() as stack:
@@ -144,36 +152,37 @@ async def stream_turn(
         async def interrupt() -> None:
             await client.interrupt()
 
-        options = ClaudeAgentOptions(
-            cli_path=launcher,
-            cwd=str(workspace),
-            model=model,
-            extra_args={"system-prompt-file": str(prompt_file), "system-prompt-snapshot": "off"},
-            tools=[],
-            strict_mcp_config=True,
-            setting_sources=[],
-            allowed_tools=tools.allowed_tools if tools else [],
-            mcp_servers=tools.server_config() if tools else {},
-            hooks={"PreToolUse": [tools.hook()], "PostToolUseFailure": [tools.failure_hook(interrupt)]} if tools else None,
-            enable_file_checkpointing=False,
-            permission_mode="dontAsk",
-            include_partial_messages=True,
-            verbatim_prompts=True,
-            max_turns=max_turns if tools else 1,
-            resume=str(restored.id) if restored is not None else None,
-            stderr=diagnostics.stderr,
-            env={
-                "GALARIS_CLAUDE_BINARY": str(binary),
-                "GALARIS_CLAUDE_WORKSPACE": str(workspace),
-                "GALARIS_CLAUDE_SLOT": str(slot),
-                "GALARIS_CLAUDE_WORKER_PID": str(os.getpid()),
-                "GALARIS_CLAUDE_GATEWAY": gateway,
-                "GALARIS_CLAUDE_CREDENTIAL": credential,
-            },
-        )
+        environment = {
+            "GALARIS_CLAUDE_BINARY": str(binary), "GALARIS_CLAUDE_WORKSPACE": str(workspace),
+            "GALARIS_CLAUDE_SLOT": str(slot), "GALARIS_CLAUDE_WORKER_PID": str(os.getpid()),
+            "GALARIS_CLAUDE_GATEWAY": gateway, "GALARIS_CLAUDE_CREDENTIAL": credential,
+        }
+        turn_limit = max_turns if tools else 1
+        resume = str(restored.id) if restored is not None else None
+        transport: AbstractAsyncContextManager[ClaudeSDKClient | NativeTaskClient]
+        if use_native_transport:
+            transport = native_task_client(environment=environment, model=model, prompt_file=prompt_file,
+                                           max_turns=turn_limit, resume=resume, tools=tools, diagnostics=diagnostics)
+        else:
+            # A development source mount can precede its packaged image.
+            if task and not settings.is_dev:
+                raise HarnessExecutionError(HarnessFailure(
+                    code="unavailable", message="The packaged Claude Task transport is missing.", retry="reconcile",
+                ))
+            launcher = TASK_CLAUDE_LAUNCHER if task and TASK_CLAUDE_LAUNCHER.is_file() else Path(__file__).with_name("claude_cli.py")
+            options = ClaudeAgentOptions(
+                cli_path=launcher, cwd=str(workspace), model=model, tools=[], strict_mcp_config=True,
+                extra_args={"system-prompt-file": str(prompt_file), "system-prompt-snapshot": "off"},
+                setting_sources=[], allowed_tools=tools.allowed_tools if tools else [],
+                mcp_servers=tools.server_config() if tools else {},
+                hooks={"PreToolUse": [tools.hook()], "PostToolUseFailure": [tools.failure_hook(interrupt)]} if tools else None,
+                enable_file_checkpointing=False, permission_mode="dontAsk", include_partial_messages=True,
+                verbatim_prompts=True, max_turns=turn_limit, resume=resume, stderr=diagnostics.stderr, env=environment,
+            )
+            transport = _sdk_client(options, diagnostics)
         media_blocks = await prepare_media() if prepare_media is not None else []
         media_bytes = len(await complete_io(json.dumps, media_blocks, ensure_ascii=True)) if media_blocks else 0
-        async with _sdk_client(options, diagnostics) as client:
+        async with transport as client:
             diagnostics.phase = "query"
             if media_blocks:
                 await client.query(_media_message(query, media_blocks))
@@ -187,10 +196,10 @@ async def stream_turn(
                         yield AgentEvent.from_message(receipt)
                 if journal is not None and journal.waiting_for_console_receipt:
                     break
-                if isinstance(message, ResultMessage):
+                if isinstance(message, (ResultMessage, NativeResult)):
                     terminal = message
                     continue
-                if not isinstance(message, StreamEvent):
+                if not isinstance(message, (StreamEvent, NativeStream)):
                     continue
                 event = message.event
                 if tools is not None:

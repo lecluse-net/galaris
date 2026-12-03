@@ -1,6 +1,7 @@
 """PostgreSQL admission at the physical transport boundary."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from contextvars import Context
 from contextlib import ExitStack
 from datetime import timedelta
@@ -11,6 +12,7 @@ from loguru import logger
 from sqlalchemy import String, cast, delete, func, insert, select, update
 from sqlalchemy.sql.dml import Delete
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.engine import Engine
 from .capacity_notifications import CHANNEL, subscribe
 from .models import LLMCall, LLMProviderPermit
 from .provider_models import LLMProvider
@@ -22,36 +24,47 @@ _LEASE = timedelta(minutes=3)
 _renewal: asyncio.Task[None] | None = None
 
 
-async def lock_capacity(provider_id: int, priority: int) -> LLMProvider:
-    """Keep the provider row locked until the caller commits the call and its permit together."""
-    db = get_db()
+async def wait_for_capacity[T](engine: Engine, provider_id: int, attempt: Callable[[], Awaitable[T | None]]) -> T:
+    """Wait only after an unsuccessful attempt has released its transaction."""
     with ExitStack() as subscriptions:
         event: asyncio.Event | None = None
         while True:
             if event is not None:
                 event.clear()
-            provider = await db.scalar(select(LLMProvider).where(LLMProvider.id == provider_id, LLMProvider.deleted_at.is_(None))
-                                       .with_for_update(key_share=True).execution_options(populate_existing=True))
-            if provider is None or not provider.is_active:
-                raise LookupError("LLM provider is unavailable.")
-            limit = provider.effective_max_concurrent_calls
-            if not limit:
-                return provider
-            counts = (await db.execute(select(
-                func.count(), func.count().filter(LLMProviderPermit.priority == 2),
-                func.count().filter(LLMProviderPermit.priority == priority),
-            ).where(LLMProviderPermit.provider_id == provider_id))).one()
-            if provider_has_capacity(limit, priority, counts[0], counts[1], counts[2]):
-                return provider
-            await db.commit()
+            if (value := await attempt()) is not None:
+                return value
             if event is None:
-                event = subscriptions.enter_context(subscribe(db.get_bind().engine, provider_id))
+                event = subscriptions.enter_context(subscribe(engine, provider_id))
                 continue
             try:
                 async with asyncio.timeout(uniform(1.5, 2.5)):
                     await event.wait()
             except TimeoutError:
                 pass
+
+
+async def lock_capacity(provider_id: int, priority: int) -> LLMProvider:
+    """Keep the provider row locked until the caller commits the call and its permit together."""
+    db = get_db()
+
+    async def attempt() -> LLMProvider | None:
+        provider = await db.scalar(select(LLMProvider).where(LLMProvider.id == provider_id, LLMProvider.deleted_at.is_(None))
+                                   .with_for_update(key_share=True).execution_options(populate_existing=True))
+        if provider is None or not provider.is_active:
+            raise LookupError("LLM provider is unavailable.")
+        limit = provider.effective_max_concurrent_calls
+        if not limit:
+            return provider
+        counts = (await db.execute(select(
+            func.count(), func.count().filter(LLMProviderPermit.priority == 2),
+            func.count().filter(LLMProviderPermit.priority == priority),
+        ).where(LLMProviderPermit.provider_id == provider_id))).one()
+        if provider_has_capacity(limit, priority, counts[0], counts[1], counts[2]):
+            return provider
+        await db.commit()
+        return None
+
+    return await wait_for_capacity(db.get_bind().engine, provider_id, attempt)
 
 
 async def insert_permit(call_id: UUID, provider_id: int, priority: int) -> None:
@@ -72,6 +85,10 @@ async def _renew_while_active() -> None:
         active = active_call_ids()
         if active:
             try:
+                from .inference_lifecycle import renew_provider_permits
+
+                if await renew_provider_permits(active):
+                    continue
                 async with get_db_session() as db:
                     await db.execute(update(LLMProviderPermit).where(LLMProviderPermit.call_id.in_(active))
                                      .values(expires_at=func.clock_timestamp() + _LEASE))

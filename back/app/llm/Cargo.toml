@@ -1,0 +1,21 @@
+[package]
+name = "galaris-llm"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+sha2 = "0.10"
+base64 = "0.22"
+galaris-database = { path = "../../core/database" }
+galaris-dbadmin = { path = "../../core/dbadmin" }
+galaris-checkpoint = { path = "../harness/checkpoint" }
+galaris-runtime-protocol.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
+tokio = { workspace = true, features = ["sync"] }
+unicode-normalization = "0.1.26"

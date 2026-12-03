@@ -15,11 +15,12 @@ from .contracts import (
 from .registry import (
     DbAdminAction,
     DbAdminEnumMapping,
+    DbAdminNativeAction,
     DbAdminReconciler,
     DbAdminRegistry,
     registry,
 )
-from .datasource import DbAdminDataSource
+from .datasource import DbAdminDataSource, DbAdminNativeDataset
 from .dataset import (
     DbAdminDataset,
     DbAdminDatasetResult,
@@ -40,6 +41,8 @@ __all__ = [
     "DbAdminFatalError",
     "DbAdminIssue",
     "DbAdminMode",
+    "DbAdminNativeAction",
+    "DbAdminNativeDataset",
     "DbAdminPhase",
     "DbAdminReconciler",
     "DbAdminRegistry",

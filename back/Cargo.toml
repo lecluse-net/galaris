@@ -1,0 +1,133 @@
+[package]
+name = "galaris-runtime"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "galaris-runtime"
+path = "main.rs"
+
+[[bin]]
+name = "galaris-claude-launch"
+path = "app/harness/claude_launch.rs"
+
+[workspace]
+resolver = "3"
+members = [
+    "core",
+    "core/authorize",
+    "core/backup",
+    "core/database",
+    "core/dbadmin",
+    "core/editorial",
+    "core/http",
+    "core/i18n",
+    "core/params",
+    "core/socket",
+    "core/storage",
+    "core/team",
+    "core/user",
+    "app/agent",
+    "app/calendar",
+    "app/chat",
+    "app/connection",
+    "app/conversation",
+    "app/dashboard",
+    "app/document",
+    "app/documentation",
+    "app/dream",
+    "app/file_share",
+    "app/goal",
+    "app/harness",
+    "app/harness/checkpoint",
+    "app/harnesses",
+    "app/incident",
+    "app/llm",
+    "app/memory",
+    "app/messenger",
+    "app/plugin",
+    "app/process",
+    "app/services",
+    "app/share",
+    "app/skill",
+    "app/task",
+    "app/voice",
+    "bridge/code_server",
+    "bridge/hermes",
+    "bridge/mail",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+galaris-agent = { path = "app/agent" }
+galaris-authorize = { path = "core/authorize" }
+galaris-connection = { path = "app/connection" }
+galaris-checkpoint = { path = "app/harness/checkpoint" }
+galaris-conversation = { path = "app/conversation" }
+galaris-document = { path = "app/document" }
+galaris-file-share = { path = "app/file_share" }
+galaris-harness = { path = "app/harness" }
+galaris-llm = { path = "app/llm" }
+galaris-messenger = { path = "app/messenger" }
+galaris-params = { path = "core/params" }
+galaris-plugin = { path = "app/plugin" }
+galaris-runtime-protocol = { path = "core" }
+galaris-services = { path = "app/services" }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "time"] }
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "multipart", "tokio"] }
+galaris-agent.workspace = true
+galaris-authorize = { path = "core/authorize" }
+galaris-backup = { path = "core/backup" }
+galaris-calendar = { path = "app/calendar" }
+galaris-chat = { path = "app/chat" }
+galaris-code-server = { path = "bridge/code_server" }
+galaris-connection.workspace = true
+galaris-conversation.workspace = true
+galaris-dashboard = { path = "app/dashboard" }
+galaris-database = { path = "core/database" }
+galaris-dbadmin = { path = "core/dbadmin" }
+galaris-document.workspace = true
+galaris-documentation = { path = "app/documentation" }
+galaris-dream = { path = "app/dream" }
+galaris-editorial = { path = "core/editorial" }
+galaris-file-share.workspace = true
+galaris-goal = { path = "app/goal" }
+galaris-harness.workspace = true
+galaris-harnesses = { path = "app/harnesses" }
+galaris-http = { path = "core/http" }
+galaris-incident = { path = "app/incident" }
+galaris-llm.workspace = true
+galaris-memory = { path = "app/memory" }
+galaris-params = { path = "core/params" }
+galaris-hermes = { path = "bridge/hermes" }
+galaris-mail = { path = "bridge/mail" }
+galaris-messenger.workspace = true
+galaris-plugin.workspace = true
+galaris-process = { path = "app/process" }
+galaris-user = { path = "core/user" }
+galaris-voice = { path = "app/voice" }
+libc = "0.2"
+galaris-runtime-protocol.workspace = true
+galaris-services.workspace = true
+galaris-share = { path = "app/share" }
+galaris-skill = { path = "app/skill" }
+galaris-storage = { path = "core/storage" }
+galaris-task = { path = "app/task" }
+galaris-team = { path = "core/team" }
+http-body-util = "0.1"
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2 = "0.10"
+tempfile = "3"
+tokio = { workspace = true, features = ["fs", "io-std", "io-util", "macros", "process", "signal"] }
+tokio-util = { version = "0.7", features = ["io"] }

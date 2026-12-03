@@ -21,6 +21,20 @@ responsable du `MissingGreenlet` historique reste à identifier avec son traceba
 [Journal d’inférence](../../back/app/llm/inference_journal.py) ·
 [Suivi des flux](../../back/app/llm/stream_updates.py)
 
+Le protocole 36 a transféré la transaction des lots d’écriture des tentatives
+autonomes à SQLx sur le même schéma. Le protocole 37 a porté les lecteurs
+par curseur des tentatives, pour le flux de messages et les octets fournisseur.
+Le protocole 38 a porté les baux, les commandes, la clôture et la récupération
+du worker autonome. Le protocole 39 a porté la création, les instantanés, la
+projection de la file et l’entretien des réservations fournisseur. Les journaux
+hors de ces tentatives et l’admission physique sous autorisation et budget
+restent à porter. La validation fonctionnelle de ces tranches ne vaut pas
+mesure de débit ni
+qualification sans Greenlet du parcours complet.
+[Écrivain SQLx](../../back/app/llm/inference_journal.rs) ·
+[Lecteur SQLx](../../back/app/llm/inference_cursor.rs) ·
+[Cycle de vie SQLx](../../back/app/llm/inference_lifecycle.rs)
+
 ## Frontière cible
 
 - `app.llm` garde la responsabilité de l’admission, des appels physiques, du journal,

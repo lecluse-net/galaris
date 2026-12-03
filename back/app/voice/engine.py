@@ -14,9 +14,9 @@ from uuid import UUID, uuid4
 
 from loguru import logger
 
-from app.agent.contracts import TaskMessage as Message
+from app.agent.contracts import ResolvedModel, ScopedInferenceAdmission, TaskMessage as Message
 from app.agent import ExecutionResult
-from app.conversation import ConversationRuntimeStream, RoundCheckpointWriter, mark_effect_if_fresh
+from app.conversation import ConversationRuntimeStream, RoundCheckpointWriter, admit_round_inference, mark_effect_if_fresh
 from app.llm import tts_service
 from core.database import get_db_session
 from core.i18n import render_prompt, t
@@ -728,6 +728,14 @@ class AgentVoiceEngine:
                         and await mark_effect_if_fresh(conversation_round.id, lease_token=round_lease_token)
                         and generation == self._response_generation)
 
+            async def admit_inference(model: ResolvedModel) -> ScopedInferenceAdmission:
+                if round_lease_token is None or round_driver_code is None or generation != self._response_generation:
+                    raise PermissionError("The voice response no longer owns its turn.")
+                return await admit_round_inference(
+                    conversation_round.id, lease_token=round_lease_token, driver_code=round_driver_code,
+                    model=model, voice_session_id=self._session_id,
+                )
+
             self._pending_message_ids.add(message_id)
             await self._update_transcription_progress(transcription_id, transcript)
             await self._finish_transcription_progress(
@@ -787,6 +795,7 @@ class AgentVoiceEngine:
                                 save_checkpoint=writer.save if writer is not None else save_checkpoint,
                                 before_conversation_effect=before_effect if tool_lock is not None else None,
                                 conversation_tool_lock=tool_lock,
+                                admit_conversation_inference=admit_inference if writer is not None else None,
                             ),
                             topic_id=conversation_round.topic_id,
                             contact_memory_item_id=getattr(
@@ -795,7 +804,7 @@ class AgentVoiceEngine:
                                 None,
                             ),
                         )
-                        async with conversation_service.keep_turn_lease(conversation_round.id, round_lease_token), aclosing(events):
+                        async with aclosing(events):
                             async for event in events:
                                 if generation != self._response_generation:
                                     async with tool_lock if tool_lock is not None else nullcontext():
@@ -923,7 +932,7 @@ class AgentVoiceEngine:
                             return
                         await enqueue(frame)
 
-            async with asyncio.TaskGroup() as group:
+            async with conversation_service.keep_turn_lease(conversation_round.id, round_lease_token), asyncio.TaskGroup() as group:
                 group.create_task(produce_text(), name="voice_agent_llm")
                 group.create_task(synthesize_text(), name="voice_agent_tts")
 

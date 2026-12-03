@@ -15,22 +15,29 @@ from .models import Document
 from .revision_batching import settled_clause
 
 
-async def normalized_content(item: Document, content: bytes | None = None) -> str:
+async def normalized_content(
+    item: Document, content: bytes | None = None, *, extracted_text: str | None = None,
+) -> str:
+    if extracted_text is not None and item.document_format not in {"text", "data"}:
+        return " ".join(extracted_text.split())
     if content is None:
         content = item.content.encode("utf-8") if item.content is not None else await get_storage(item.provider_code).read(item.resource_id)
     if item.document_format in {"text", "data"}:
         return normalize_source(content.decode("utf-8"), "json" if item.document_format == "data" else "html")
     from .formats import document_format_definition
-    return " ".join(document_format_definition(item.document_format).extract_content(content).split())
+    definition = document_format_definition(item.document_format)
+    return " ".join((await definition.extract_content_async(content)).split())
 
 
-async def refresh_pending(item: Document, content: bytes | None = None) -> None:
+async def refresh_pending(
+    item: Document, content: bytes | None = None, *, extracted_text: str | None = None,
+) -> None:
     from .formats import document_format_codes
     if item.document_format not in document_format_codes():
         item.summary_pending = False
         return
     item.summary_pending = needs_summary(
-        await normalized_content(item, content),
+        await normalized_content(item, content, extracted_text=extracted_text),
         summary_present=bool(item.summary_content.strip() if item.summary_media_type == "text/plain" else normalize_source(item.summary_content, "html")) if item.summary_content is not None else bool(item.summary_size_bytes),
         generated=bool(item.summary_generated), baseline=item.summary_source_text,
         min_chars=runtime_settings.DREAM_RESOURCE_SUMMARY_MIN_CHARS,

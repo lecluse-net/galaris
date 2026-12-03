@@ -27,7 +27,14 @@ if [[ " $* " == *" --output /output "* ]]; then
 fi
 case " $* " in
     *" app.documentation revision "*) printf '%064d\n' 1 ;;
+    *" config --images backend "*)
+        cat >/dev/null
+        echo synthetic-backend
+        ;;
+    *" image inspect --format {{.Id}} -- synthetic-backend "*) printf 'sha256:%064d\n' 42 ;;
+    *' image inspect --format {{json (index .Config "Entrypoint")}} '*) echo '["/usr/local/bin/galaris-runtime","serve"]' ;;
     *" config --services "*) echo backend ;;
+    *" backend-effective-owner "*) printf '%s\n' '4242:4343' ;;
 esac
 SH
 chmod +x "$case_dir/tools/docker"
@@ -35,7 +42,7 @@ export PATH="$case_dir/tools:$PATH"
 git init --quiet --bare --initial-branch=main "$case_dir/origin.git"
 git init --quiet --initial-branch=main "$case_dir/seed"
 cp "$repo_dir/Makefile" "$case_dir/seed/"
-cp "$repo_dir/bin/"{update-source,update-runtime,update-journal,start,init-data-volume,refresh-documentation,documentation}.sh "$case_dir/seed/bin/"
+cp "$repo_dir/bin/"{update-source,update-runtime,update-editor-maintenance,update-journal,start,init-data-volume,refresh-documentation,documentation}.sh "$case_dir/seed/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$case_dir/seed/bin/"
 cp -R "$repo_dir/tooling" "$case_dir/seed/tooling"
 for script in update-secrets init-search-config finalize-internal-secrets update-release; do

@@ -567,7 +567,7 @@ cost and latency are measured in Lab: filtering followed by writing can add a ca
 Sources: [profile decisions](../../../back/app/llm/profile_decisions.py),
 [decision inference](../../../back/app/llm/decision_service.py),
 [workflow guarantees](../../../back/tests/test_decision_workflows.py),
-[initial configuration](../../../back/app/llm/initial_configuration.py).
+[initial configuration](../../../back/app/llm/profile_dbadmin.rs).
 
 ### Providers present in the repository
 
@@ -4126,7 +4126,7 @@ Sources: [dashboard](../../../back/app/dashboard/schemas.py), [calls](../../../b
 |---|---|
 | Modular architecture | Explicit backend/frontend activation; `core` owns infrastructure, `app` business domains and `bridge` external adapters. Public facades/contracts and composition ports govern dependencies, with static boundary/cycle/debt checks. |
 | APIs | FastAPI, Pydantic validation, HTTP/WebSocket contracts, OpenAPI documentation and compatible model/agent APIs; server authentication, RBAC and resource ACLs. |
-| Persistence | PostgreSQL/pgvector, async SQLAlchemy, transactions, history and optimistic locking; leases/claims distribute durable executions. DbAdmin derives schema and applies idempotent contributions. |
+| Persistence | PostgreSQL/pgvector, async SQLAlchemy and SQLx, transactions, history and optimistic locking; leases and claims distribute durable executions. DbAdmin applies the embedded SQL catalog and idempotent contributions. |
 | Orchestration | Agent owns facade, registry, resolution, dispatcher, planner and result application; Harness runs Pydantic AI or embedded Claude Agent; Task owns states, attempts and scheduling. Drivers emit exactly one terminal result after events. |
 | Messaging | Messenger owns conversations, capabilities, inbound journal and deduplication; bridges translate protocols. Attachments retain canonical URIs/provenance in chronology. |
 | Resources | Document owns typed documents, Memory personal memories, Process BPMN/runs and Storage bytes. File Sharing unifies URIs without moving authority or permissions. |
@@ -4199,7 +4199,7 @@ Under **Administer → Plugins**, choose a catalogue version or inspect a signed
   Configuration, host mounts, external resources and shared build cache remain.
 - Providers can use local/remote models; a local model does not make other tools, voice or media local.
   Durable state belongs to PostgreSQL and declared volumes/providers; external resources retain URIs.
-- DbAdmin derives SQLAlchemy schema and encapsulates Atlas: tables, constraints, indexes, privileges,
+- DbAdmin uses the SQL catalog embedded in Rust and encapsulates Atlas: tables, constraints, indexes, privileges,
   reference datasets, idempotent contributions and bounded data actions. Development `make sync-db`
   converges without restart; production `make update` rebuilds/restarts and waits for convergence/health.
 - `make update` also supports development. Only exact `APP_ENV=dev` enables development behaviour;

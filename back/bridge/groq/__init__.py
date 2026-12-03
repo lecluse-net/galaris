@@ -1,7 +1,7 @@
 """Groq provider bridge registration."""
 
-from pydantic_ai.providers.groq import GroqProvider
 from .parameters import model_parameter_policy
+from app.llm.facade import endpoint_model_profile
 from app.llm.provider_facade import register_request_parameter_policy
 
 from app.llm.provider_catalog import ProviderProfile
@@ -33,7 +33,7 @@ register_request_parameter_policy(PROFILE.code, model_parameter_policy)
 register_responses_policy(
     PROFILE.code,
     ProviderResponsesPolicy(
-        model_profile=GroqProvider.model_profile,
+        native_model_profile=lambda model: endpoint_model_profile("groq", model).wire,
         send_reasoning_ids=False,
     ),
 )

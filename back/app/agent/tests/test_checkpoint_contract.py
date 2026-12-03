@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from copy import deepcopy
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +13,12 @@ from app.agent.execution_errors import HarnessCheckpointError
 from app.harness.checkpoint_policy import InternalCheckpointPolicy
 from app.task import scheduler
 from app.task.models import TaskStatus
+from core.native_runtime import RuntimeFeature, run_core_rule
+
+
+def _native_checkpoint(envelope):
+    return json.loads(run_core_rule("checkpoint-policy", {"checkpoint": envelope},
+                                    feature=RuntimeFeature.TASK_CHECKPOINT_POLICY))
 
 
 def test_new_driver_can_own_an_unfamiliar_checkpoint_format(monkeypatch):
@@ -108,6 +115,48 @@ def test_driver_can_request_new_inference_without_losing_prior_evidence(monkeypa
 def test_internal_recovery_is_fail_closed(data, expected):
     checkpoint = AgentRunCheckpoint(driver_code="internal", runtime_run_id="r", status="interrupted", data=data)
     assert InternalCheckpointPolicy().assess(checkpoint).state == expected
+    native = _native_checkpoint({"driver_code": "internal", "runtime_run_id": "r", "status": "interrupted", "data": data})
+    assert native["assessment"]["state"] == expected
+
+
+@pytest.mark.parametrize("driver,status,data,expected", [
+    ("hermes", "running", {"execution_strategy": "direct"}, "unsafe"),  # pending id needs a Kanban receipt
+    ("hermes", "running", {"execution_strategy": "kanban", "idempotency_key": "synthetic-admission"}, "reconcile"),
+    ("openai_messages", "running", {"version": 1, "run_context": "opaque"}, "safe"),
+    ("openai_messages", "interrupted", {"version": 1, "run_context": "opaque"}, "reconcile"),
+    ("openai_messages", "failed", {"version": 1, "run_context": "opaque"}, "unsafe"),
+    ("openai_messages", "running", {"version": True, "run_context": "opaque"}, "unsafe"),
+    ("claude_embedded", "running", {"effects": [{"status": "completed", "tool_name": "file_create"}]}, "unsafe"),
+    ("claude_embedded", "running", {"effects": [{"status": "started", "effect_policy": "read"}]}, "reconcile"),
+    ("claude_embedded", "interrupted", {"effects": [{"status": "rejected"}]}, "safe"),
+    ("claude_embedded", "waiting_for_children", {"child_wait_requested": True, "effects": [{"status": "completed"}]}, "reconcile"),
+    ("claude_embedded", "waiting_for_authorization", {"effects": [{"status": "waiting_for_authorization",
+        "operation_id": "774a440d-fba4-466d-a767-ced4d8d978b0", "tool_call_id": "synthetic-call",
+        "tool_name": "file_create", "effect_policy": "non_idempotent", "arguments": {},
+        "result": {"authorization_request_id": "bad-id", "sealed_continuation": "sealed-synthetic"}}]}, "unsafe"),
+    ("claude_embedded", "waiting_for_authorization", {"effects": [{"status": "waiting_for_authorization",
+        "operation_id": "774a440d-fba4-466d-a767-ced4d8d978b0", "tool_call_id": "synthetic-call",
+        "tool_name": "file_create", "effect_policy": "non_idempotent", "arguments": {},
+        "result": {"authorization_request_id": "f57e3d95-8ea5-4db4-b744-4e18a8d1bcb1",
+                   "sealed_continuation": "sealed-synthetic"}}]}, "reconcile"),
+])
+def test_native_driver_verdict_matches_the_transition_contract(driver, status, data, expected):
+    data = {"format": "galaris.claude-effects/v1", **data} if driver == "claude_embedded" else data
+    runtime = "pending:synthetic" if driver == "hermes" else "0" * 64
+    raw = {"driver_code": driver, "runtime_run_id": runtime, "status": status, "data": data}
+    native = _native_checkpoint(raw)
+    checkpoint = AgentRunCheckpoint(driver_code=driver, runtime_run_id=runtime, status=status, data=data)
+    assert native["assessment"] == checkpoints.assess_checkpoint(checkpoint).model_dump(mode="json")
+    assert native["assessment"]["state"] == expected
+    if driver == "openai_messages":
+        assert native["retry"] == {"decision": "archive" if data["version"] == 1 and data["version"] is not True else "invalid"}
+
+
+def test_native_recovery_does_not_conflate_foreign_policy_and_invalid_envelope():
+    raw = {"driver_code": "custom-driver", "runtime_run_id": "opaque-id", "status": "running", "data": {"resume_safe": True}}
+    assert _native_checkpoint(raw) == {"assessment": None, "retry": None}
+    bad = _native_checkpoint({**raw, "schema_version": 2})
+    assert bad["assessment"]["state"] == "unsafe" and bad["retry"] == {"decision": "invalid"}
 
 
 def test_amendment_preserves_effect_evidence_but_discards_old_reasoning():

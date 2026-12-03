@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Optional, List, Tuple, cast, Mapping
-from sqlalchemy import CursorResult, Select, delete, exists, func, literal, or_, select, union_all
+from sqlalchemy import CursorResult, delete, exists, func, literal, or_, select, union_all
 from sqlalchemy.types import JSON
 from sqlalchemy.orm import joinedload
 
@@ -19,11 +19,6 @@ from core.i18n import render_prompt, tr
 
 
 _encryption = get_encryption_service()
-
-
-def services_with_mcp_oauth_grants() -> Select[tuple[int]]:
-    """Identify Services with an existing MCP authorization without reading credentials."""
-    return select(Connection.service_id).join(ConnectionOAuth).where(ConnectionOAuth.grant.is_not(None))
 
 
 async def count_connections_by_service(service_ids: Collection[int]) -> dict[int, int]:
@@ -1069,6 +1064,25 @@ def _validate_capability_name(name: str, kind: CapabilityKind) -> None:
         raise ValueError("Invalid bounded MCP capability name")
 
 
+_FUNCTION_POLICY_TRANSACTION = "connection.function_policy_transaction"
+
+
+def has_uncommitted_function_policy() -> bool:
+    """A separate SQLx snapshot cannot see edits made within this transaction."""
+    db = get_db().sync_session
+    transaction = db.get_transaction()
+    return transaction is not None and db.info.get(_FUNCTION_POLICY_TRANSACTION) is transaction
+
+
+async def _finish_function_policy_write(*, commit: bool) -> None:
+    db = get_db()
+    if not commit:
+        # Use the outer transaction identity: on rollback to a savepoint an
+        # unnecessary contextual read is safe; on outer commit it is obsolete.
+        db.info[_FUNCTION_POLICY_TRANSACTION] = db.sync_session.get_transaction()
+    await finish_write(commit=commit, db=db)
+
+
 async def set_connection_function_state(
     connection_id: int,
     function_name: str,
@@ -1095,7 +1109,7 @@ async def set_connection_function_state(
     if state == "default":
         if row:
             await db.delete(row)
-            await finish_write(commit=commit, db=get_db())
+            await _finish_function_policy_write(commit=commit)
         return
 
     enabled = state == "enabled"
@@ -1110,7 +1124,7 @@ async def set_connection_function_state(
             state=state,
             capability_kind=capability_kind,
         ))
-    await finish_write(commit=commit, db=get_db())
+    await _finish_function_policy_write(commit=commit)
 
 
 async def set_service_function_state(
@@ -1136,7 +1150,7 @@ async def set_service_function_state(
     if state == "default":
         if row:
             await db.delete(row)
-            await finish_write(commit=commit, db=get_db())
+            await _finish_function_policy_write(commit=commit)
         return
 
     enabled = state == "enabled"
@@ -1151,7 +1165,7 @@ async def set_service_function_state(
             state=state,
             capability_kind=capability_kind,
         ))
-    await finish_write(commit=commit, db=get_db())
+    await _finish_function_policy_write(commit=commit)
 
 
 async def set_global_function_state_and_inherit(

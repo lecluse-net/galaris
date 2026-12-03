@@ -561,6 +561,7 @@ async def sync_goal_source(
     action: str = "upsert",
     provider_code: str | None = None,
     recreate: bool = False,
+    prune_cycles: bool = True,
 ) -> UUID | None:
     """Synchronize one Goal and its bounded recent-cycle projection window."""
 
@@ -616,10 +617,8 @@ async def sync_goal_source(
             target_item_id=goal_item.id,
             relation_type="cycle_of",
         )
-    await _forget_goal_cycle_projections_outside(
-        goal_id,
-        frozenset(cycle.id for cycle in cycles),
-    )
+    if prune_cycles:
+        await _forget_goal_cycle_projections_outside(goal_id, frozenset(cycle.id for cycle in cycles))
     return goal_item.id
 
 
@@ -757,22 +756,26 @@ async def rebuild_source_memories(
     missing_only: bool = True,
     recreate: bool = False,
     provider_code: str | None = None,
+    reconcile_retention: bool = True,
+    reconcile_agents: bool = True,
 ) -> SourceMemoryRebuildResult:
     """Rebuild projections from canonical rows, independently of current resources."""
 
     if provider_code is not None:
         get_storage(provider_code)
     db = get_db()
-    active_goal_ids = list(
-        (await db.scalars(select(Goal.id).order_by(Goal.created_at, Goal.id))).all()
-    )
     stale_cycles_removed = 0
-    for active_goal_id in active_goal_ids:
-        stale_cycles_removed += await _forget_goal_cycle_projections_outside(
-            active_goal_id,
-            await _recent_goal_cycle_ids(active_goal_id),
+    orphans_removed = 0
+    if reconcile_retention:
+        active_goal_ids = list(
+            (await db.scalars(select(Goal.id).order_by(Goal.created_at, Goal.id))).all()
         )
-    orphans_removed = await _remove_orphaned_source_memories()
+        for active_goal_id in active_goal_ids:
+            stale_cycles_removed += await _forget_goal_cycle_projections_outside(
+                active_goal_id,
+                await _recent_goal_cycle_ids(active_goal_id),
+            )
+        orphans_removed = await _remove_orphaned_source_memories()
     agent_query = select(Agent.id).order_by(Agent.id)
     goal_query = select(Goal.id).order_by(Goal.created_at, Goal.id)
     if missing_only and not recreate:
@@ -806,7 +809,7 @@ async def rebuild_source_memories(
                 missing_cycle,
             )
         )
-    agent_ids = list((await db.scalars(agent_query)).all())
+    agent_ids = list((await db.scalars(agent_query)).all()) if reconcile_agents else []
     goal_ids = list((await db.scalars(goal_query)).all())
     agent_synced = 0
     goal_synced = 0
@@ -829,6 +832,7 @@ async def rebuild_source_memories(
                 goal_id,
                 provider_code=provider_code,
                 recreate=recreate,
+                prune_cycles=reconcile_retention,
             )
             goal_synced += 1
         except Exception:

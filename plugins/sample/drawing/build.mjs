@@ -61,15 +61,9 @@ ${result.outputFiles[0].text}
   document.head.append(stylesheet);
   return DrawingBundle.drawing;
 }\n`
-const codec = await readFile(resolve(source, '__init__.py'), 'utf8')
+const codec = await readFile(resolve(source, 'codec.json'))
 await mkdir(resolve(output, 'backend'), { recursive: true })
 await mkdir(resolve(output, 'frontend'), { recursive: true })
 await writeFile(resolve(output, 'manifest.json'), JSON.stringify(manifest))
-await writeFile(resolve(output, `backend/${code}.py`), `${codec}
-from app.plugin.contracts import PluginRuntimeContext
-
-def plugin_format(_context: PluginRuntimeContext) -> DocumentFormatDefinition:
-    from dataclasses import replace
-    return replace(definition(), code="${code}", provider="${code}")
-`)
+await writeFile(resolve(output, `backend/${code}.json`), codec)
 await writeFile(resolve(output, `frontend/${code}.mjs`), module)

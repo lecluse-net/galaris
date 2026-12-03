@@ -755,6 +755,7 @@ async def admit_process(
     wait_for_completion: bool = False,
     idempotency_key: str | None = None,
     task_id: UUID | None = None,
+    task_tool_operation: UUID | None = None,
     runtime: str = "internal",
     requester_user_id: int | None = None,
     conversation_user_id: int | None = None,
@@ -784,6 +785,8 @@ async def admit_process(
     _scheduled_by_agent: bool = False,
 ) -> ProcessStartResponse | None:
     """Admit a run, or durably receive one trigger of a pending Parallel Multiple Start."""
+    if task_tool_operation is not None and task_id is None:
+        raise ValueError("An MCP launch operation requires an owning Task")
     inherited_call = _called_process is not None and parent_run_id is not None
     if idempotency_key and idempotency_key.strip().startswith("bpmn-parallel-start:"):
         raise ValueError("This invocation identity is reserved for BPMN Parallel Multiple starts")
@@ -1132,6 +1135,8 @@ async def admit_process(
         "input": input_data,
         "files": serialized_files,
     }
+    if task_tool_operation is not None:
+        launch_snapshot["task_tool_operation"] = str(task_tool_operation)
     if _scheduled_definition_id is not None:
         launch_snapshot["calendar_trigger" if _calendar_trigger else "goal_cycle"] = True
         if _scheduled_by_agent:

@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, cast
 from uuid import UUID, uuid4
 
+from pydantic import BaseModel
 from sqlalchemy import Integer, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import defer
@@ -27,6 +28,7 @@ from .models import LLMCall, LLMCallEvent, LLMInference, LLMInferenceAttempt, LL
 from .subscription_policy import LLMExecutionAuthority
 from .inference_journal import call_usage
 from .inference_notifications import notify_after_commit
+from .inference_transcript import InferenceTranscript, decode_transcript
 
 LEASE_SECONDS = 30
 PENDING_BATCH_SIZE = 20
@@ -100,15 +102,22 @@ async def create(
             notify_after_commit("work")
         notify_after_commit("changes", key)
     else:
-        existing = await db.get(LLMInference, key)
-        if (
-            existing is None
-            or InferenceRequestAdapter.validate_python(existing.request).model_dump(mode="json") != payload
-            or existing.replay_of_id != replay_of_id
-            or existing.authority != (asdict(authority) if authority else {})
-        ):
-            raise ValueError("An inference identity cannot be reused for another request.")
+        await verify_existing_request(key, request, authority=authority, replay_of_id=replay_of_id)
     return key
+
+
+async def verify_existing_request(
+    key: UUID, request: InferenceRequest, *, authority: LLMExecutionAuthority | None, replay_of_id: UUID | None = None,
+) -> None:
+    """Compare older stored requests that may omit today's schema defaults."""
+    existing = await get_db().get(LLMInference, key)
+    if (
+        existing is None
+        or InferenceRequestAdapter.validate_python(existing.request).model_dump(mode="json") != request.model_dump(mode="json")
+        or existing.replay_of_id != replay_of_id
+        or existing.authority != (asdict(authority) if authority else {})
+    ):
+        raise ValueError("An inference identity cannot be reused for another request.")
 
 
 async def execution_authority(owner: InferenceOwner) -> LLMExecutionAuthority:
@@ -116,29 +125,53 @@ async def execution_authority(owner: InferenceOwner) -> LLMExecutionAuthority:
     return LLMExecutionAuthority(**operation.authority)
 
 
-async def execution_details(inference_id: UUID) -> tuple[list[Any], dict[UUID, float]]:
-    """Recover the last SDK transcript and project authoritative physical-call costs."""
-    snapshot = await read(inference_id)
-    call_ids = [key for attempt in snapshot.attempts for key in attempt.call_ids]
-    calls = list(await get_db().scalars(select(LLMCall).where(LLMCall.id.in_(call_ids))
-                                       .execution_options(include_historized=True)))
-    transcript: list[Any] = []
-    if call_ids:
-        rows = await get_db().scalars(
-            select(LLMCallEvent)
-            .where(
-                LLMCallEvent.call_id == call_ids[-1],
-            )
-            .order_by(LLMCallEvent.sequence)
+async def transcript(inference_id: UUID, attempt_id: UUID) -> InferenceTranscript:
+    """Read the exact attempt without the Rust cursor on older images."""
+    db = get_db()
+    row = (await db.execute(
+        select(LLMInferenceAttempt.result["metadata"]).where(
+            LLMInferenceAttempt.inference_id == inference_id, LLMInferenceAttempt.id == attempt_id,
         )
-        for row in rows:
-            if row.payload["kind"] == "request":
-                transcript = list(row.payload["request"].get("sdk_messages", []))
-            elif row.payload["kind"] == "result":
-                transcript.extend(row.payload.get("sdk_response", []))
-    if snapshot.attempts[-1].result is not None:
-        transcript = snapshot.attempts[-1].result.metadata.get("sdk_messages", transcript)
-    return transcript, {call.id: call.cost for call in calls}
+    )).one_or_none()
+    if row is None:
+        raise LookupError("Inference attempt not found.")
+    metadata = row[0]
+    if isinstance(metadata, dict):
+        stored_metadata = cast(dict[str, object], metadata)
+        for key in ("wire_messages", "sdk_messages"):
+            if key in stored_metadata:
+                return decode_transcript(stored_metadata[key])
+
+    last_call = (
+        select(LLMCall.id)
+        .where(LLMCall.inference_attempt_id == attempt_id)
+        .order_by(LLMCall.started_at.desc(), LLMCall.id.desc())
+        .limit(1)
+        .execution_options(include_historized=True)
+    )
+    rows = await db.scalars(
+        select(LLMCallEvent.payload)
+        .where(LLMCallEvent.call_id == last_call.scalar_subquery(),
+               LLMCallEvent.payload["kind"].astext.in_(("request", "result")))
+        .order_by(LLMCallEvent.sequence)
+        .execution_options(include_historized=True)
+    )
+    messages: InferenceTranscript = []
+    for payload in rows:
+        if payload["kind"] == "request":
+            messages = list(decode_transcript(payload["request"].get("sdk_messages", [])))
+        else:
+            messages.extend(decode_transcript(payload.get("sdk_response", [])))
+    return messages
+
+
+async def execution_costs(inference_id: UUID) -> dict[UUID, float]:
+    """Read call accounting without loading any archived SDK or wire messages."""
+    rows = await get_db().execute(
+        select(LLMCall.id, LLMCall.cost).join(LLMInferenceAttempt, LLMInferenceAttempt.id == LLMCall.inference_attempt_id)
+        .where(LLMInferenceAttempt.inference_id == inference_id).execution_options(include_historized=True)
+    )
+    return {call_id: cost for call_id, cost in rows.tuples()}
 
 
 async def locked(
@@ -257,6 +290,7 @@ async def finish(owner: InferenceOwner, result: AIResult, *, interrupted: bool =
         result.success = False
         result.structured_output = None
         result.metadata.pop("sdk_messages", None)
+        result.metadata.pop("wire_messages", None)
         result.metadata["inference_status"] = status
         await _close_abandoned_calls(
             operation,
@@ -401,9 +435,12 @@ async def read(inference_id: UUID) -> InferenceRead:
     )
 
 
-async def read_attempt_status(inference_id: UUID, attempt_id: UUID) -> str:
-    """Poll a selected attempt without transferring requests or call histories."""
-    status = await get_db().scalar(
+async def read_wire_batch(
+    inference_id: UUID, attempt_id: UUID, cursor: int,
+) -> tuple[str, list[tuple[int, dict[str, Any]]], AIResult | None]:
+    """Compatibility reader for development images predating the Rust cursor."""
+    db = get_db()
+    status = await db.scalar(
         select(LLMInferenceAttempt.status).where(
             LLMInferenceAttempt.id == attempt_id,
             LLMInferenceAttempt.inference_id == inference_id,
@@ -411,7 +448,18 @@ async def read_attempt_status(inference_id: UUID, attempt_id: UUID) -> str:
     )
     if status is None:
         raise LookupError("Inference attempt not found.")
-    return status
+    rows = await db.scalars(select(LLMCallEvent).join(LLMCall).where(
+        LLMCall.inference_attempt_id == attempt_id,
+        LLMCallEvent.inference_sequence > cursor,
+        LLMCallEvent.payload["kind"].astext == "wire",
+    ).order_by(LLMCallEvent.inference_sequence).limit(500).execution_options(include_historized=True))
+    events = [(row.inference_sequence or 0, row.payload["wire"]) for row in rows]
+    result = None
+    if not events and status in TERMINAL_ATTEMPTS:
+        payload = await db.scalar(select(LLMInferenceAttempt.result).where(LLMInferenceAttempt.id == attempt_id))
+        if payload is not None:
+            result = AIResult.model_validate(payload)
+    return status, events, result
 
 
 async def read_events(
@@ -492,6 +540,42 @@ class PendingAdmission:
     limit: int
     context: AdmissionContext
     deadline_at: datetime | None
+
+
+class PendingProjection(BaseModel):
+    id: UUID
+    purpose: str | None
+    task_id: UUID | None
+    round_id: UUID | None
+    run_id: UUID | None
+    process_run_id: UUID | None
+    agent_id: int | None
+    requester_user_id: int | None
+    authority: dict[str, Any]
+    deadline_at: datetime | None
+    provider_id: int | None
+    limit: int
+
+
+async def project_pending(rows: list[PendingProjection]) -> list[PendingAdmission]:
+    from app.conversation import ConversationRound
+    from app.task.facade import task_admission_roots
+    from .admission import admission_context
+
+    roots = await task_admission_roots({row.task_id for row in rows if row.task_id is not None})
+    round_ids = {row.round_id for row in rows if row.round_id is not None}
+    voice: set[UUID] = set(await get_db().scalars(select(ConversationRound.id).where(
+        ConversationRound.id.in_(round_ids), ConversationRound.voice_session_id.is_not(None),
+    ))) if round_ids else set()
+    return [PendingAdmission(
+        id=row.id, provider_id=row.provider_id, limit=row.limit, deadline_at=row.deadline_at,
+        context=admission_context(
+            row.purpose, task_id=row.task_id, task_root=roots.get(row.task_id) if row.task_id else None,
+            conversation_round_id=row.round_id, agent_run_id=row.run_id, process_run_id=row.process_run_id,
+            authority=LLMExecutionAuthority(**row.authority) if row.authority else None,
+            agent_id=row.agent_id, requester_user_id=row.requester_user_id, round_is_voice=row.round_id in voice,
+        ),
+    ) for row in rows]
 
 
 async def pending_admissions(*, exclude: Collection[UUID] = ()) -> list[PendingAdmission]:

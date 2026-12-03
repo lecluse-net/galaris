@@ -1,11 +1,9 @@
-"""
-Privileges constants for the Task module
-"""
+"""Compatibility translation labels for Python consumers."""
 
-TASK_ACCESS = "privilege.TASK_ACCESS"
-TASK_EDIT = "privilege.TASK_EDIT"
-TASK_PURGE = "privilege.TASK_PURGE"
+from core.authorize import Privileges as _Privileges
 
-TASK_CONFIG_ACCESS = "privilege.TASK_CONFIG_ACCESS"
-
-TASK_CONFIG_EDIT = "privilege.TASK_CONFIG_EDIT"
+TASK_ACCESS = f"privilege.{_Privileges.TASK_ACCESS}"
+TASK_CONFIG_ACCESS = f"privilege.{_Privileges.TASK_CONFIG_ACCESS}"
+TASK_CONFIG_EDIT = f"privilege.{_Privileges.TASK_CONFIG_EDIT}"
+TASK_EDIT = f"privilege.{_Privileges.TASK_EDIT}"
+TASK_PURGE = f"privilege.{_Privileges.TASK_PURGE}"

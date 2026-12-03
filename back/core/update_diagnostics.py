@@ -22,7 +22,7 @@ _SECRET = re.compile(
 )
 
 
-def diagnostic_text(value: str) -> str:
+def diagnostic_text(value: str, *, limit: int | None = 8_000) -> str:
     """Redact credentials before truncation, including values echoed without labels."""
     for name, secret in os.environ.items():
         if secret and re.search(r"(?i)password|secret|token|private.*key", name):
@@ -33,7 +33,8 @@ def diagnostic_text(value: str) -> str:
     value = re.sub(r"(?i)\bBearer\s+[^\s,;\"']+", "Bearer [redacted]", value)
     value = _SECRET.sub(r"\1[redacted]", value)
     value = re.sub(r"[A-Za-z0-9_+/=-]{32,}", "[redacted opaque value]", value)
-    return "".join(character for character in value if character in "\n\t" or ord(character) >= 32)[-8000:]
+    value = "".join(character for character in value if character in "\n\t" or ord(character) >= 32)
+    return value if limit is None else value[-limit:]
 
 
 def _safe_value(value: object, depth: int = 0) -> object:

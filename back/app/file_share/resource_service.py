@@ -654,17 +654,26 @@ async def list_schemes(ctx: ResourceContext) -> list[ResourceSchemeDescription]:
     return [unique[scheme] for scheme in sorted(unique)]
 
 
+async def accessible_resource_info(
+    ctx: ResourceContext, uri: object, capability: ResourceCapability, *alternatives: ResourceCapability,
+) -> ResourceDescriptor | None:
+    """Return one live descriptor only if it grants a requested capability."""
+    from app.memory import MemoryNotFoundError, MemoryPermissionError
+    from app.document import DocumentNotFoundError, DocumentPermissionError
+    try:
+        info = await resource_info(ctx, uri)
+        if capability in info.capabilities or any(other in info.capabilities for other in alternatives):
+            return info
+    except (PermissionError, FileNotFoundError, MemoryNotFoundError, MemoryPermissionError, DocumentNotFoundError, DocumentPermissionError):
+        pass
+    return None
+
+
 async def resource_accessible(
     ctx: ResourceContext, uri: object, capability: ResourceCapability, *alternatives: ResourceCapability,
 ) -> bool:
     """Check whether the current descriptor offers any requested capability."""
-    from app.memory import MemoryNotFoundError, MemoryPermissionError
-    from app.document import DocumentNotFoundError, DocumentPermissionError
-    try:
-        available = (await resource_info(ctx, uri)).capabilities
-        return capability in available or any(other in available for other in alternatives)
-    except (PermissionError, FileNotFoundError, MemoryNotFoundError, MemoryPermissionError, DocumentNotFoundError, DocumentPermissionError):
-        return False
+    return await accessible_resource_info(ctx, uri, capability, *alternatives) is not None
 
 
 async def require_document_source_scope(ctx: ResourceContext, uri: str) -> ResourceUri:
@@ -2380,20 +2389,44 @@ async def resource_copy(
         )
     if destination_ref.scheme in {"http", "https"}:
         raise PermissionError(f"{destination_ref.scheme}:// resources are read-only.")
-    if source_ref.scheme == "console":
-        source_transport, source_path = await _console_reference(ctx, source_ref)
-        source_file_transport = cast(FileTransport, source_transport)
-        source_remote, source_target = source_path, ""
-        source_uri = _console_uri(source_path)
+    source_uri = str(source_ref)
+    if source_ref.scheme == "file":
+        # Managed files are authorized by the storage facade, not by a Service connection.
+        source_name = await _transfer_source_name(ctx, source_ref)
+        source_file_transport = None
+        source_remote = source_target = ""
     else:
-        source_file_transport, _source_service, source_remote, source_target = (
-            await _connected_transport(ctx, source_ref)
+        if source_ref.scheme == "console":
+            source_transport, source_path = await _console_reference(ctx, source_ref)
+            source_file_transport = cast(FileTransport, source_transport)
+            source_remote, source_target = source_path, ""
+            source_uri = _console_uri(source_path)
+        else:
+            source_file_transport, _source_service, source_remote, source_target = (
+                await _connected_transport(ctx, source_ref)
+            )
+        source_name = reference_filename(source_remote, _resource_name(source_ref))
+        if destination_ref.is_collection:
+            source_descriptor = await resource_info(ctx, source_ref)
+            source_name = reference_filename(source_descriptor.name, source_name)
+
+    async def copy_to_transport(
+        transport: FileTransport, filename: str, *, target: str = "",
+    ) -> tuple[str, int]:
+        if source_file_transport is None:
+            from core.storage import file_path
+
+            path = file_path(UUID(source_ref.locator))
+            size = (await complete_io(path.stat)).st_size
+            location = await upload_file(
+                transport, path, filename, target=target, overwrite=overwrite,
+            )
+            return location, size
+        return await transfer(
+            source_file_transport, source_remote, transport, source_target=source_target,
+            dest_target=target, filename=filename, overwrite=overwrite,
         )
-        source_uri = str(source_ref)
-    source_name = reference_filename(source_remote, _resource_name(source_ref))
-    if destination_ref.is_collection:
-        source_descriptor = await resource_info(ctx, source_ref)
-        source_name = reference_filename(source_descriptor.name, source_name)
+
     if destination_ref.scheme == "console":
         destination_transport, destination_path = await _console_reference(ctx, destination_ref)
         if destination_ref.is_collection:
@@ -2410,12 +2443,8 @@ async def resource_copy(
                 pass
             else:
                 raise FileExistsError(str(destination_ref))
-        location, size = await transfer(
-            source_file_transport,
-            source_remote,
-            cast(FileTransport, destination_transport),
-            source_target=source_target,
-            filename=destination_path,
+        location, size = await copy_to_transport(
+            cast(FileTransport, destination_transport), destination_path,
         )
         return ResourceTransfer(
             source_uri=source_uri,
@@ -2455,14 +2484,8 @@ async def resource_copy(
                 pass
             else:
                 raise FileExistsError(str(destination_ref))
-    location, size = await transfer(
-        source_file_transport,
-        source_remote,
-        destination_transport,
-        source_target=source_target,
-        dest_target=destination_spec.target,
-        filename=destination_spec.filename,
-        overwrite=overwrite,
+    location, size = await copy_to_transport(
+        destination_transport, destination_spec.filename, target=destination_spec.target,
     )
     locator = _canonical_created_locator(
         destination_ref.scheme,
@@ -3044,6 +3067,7 @@ __all__ = [
     "resource_delete",
     "resource_info",
     "resource_accessible",
+    "accessible_resource_info",
     "resource_list",
     "resource_move",
     "resource_read",

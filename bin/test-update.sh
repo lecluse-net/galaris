@@ -6,7 +6,7 @@ case_dir=$(mktemp -d)
 trap 'status=$?; if [[ "$status" -ne 0 && -f "$case_dir/output.log" ]]; then tail -n 25 "$case_dir/output.log" >&2; fi; rm -rf "$case_dir"' EXIT
 cp "$repo_dir/Makefile" "$case_dir/Makefile"
 mkdir -p "$case_dir/bin"
-cp "$repo_dir/bin/"{start,update-source,update-runtime,update-journal,init-data-volume,uninstall,refresh-documentation,documentation}.sh "$case_dir/bin/"
+cp "$repo_dir/bin/"{start,update-source,update-runtime,update-editor-maintenance,update-journal,init-data-volume,uninstall,refresh-documentation,documentation}.sh "$case_dir/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$case_dir/bin/"
 cp -R "$repo_dir/tooling" "$case_dir/tooling"
 for script in update-secrets init-search-config update-release finalize-internal-secrets; do
@@ -20,6 +20,12 @@ printf '%s\n' "${APP_ENV-unset}" >> "$UPDATE_TEST_LOG.env"
 # Offline documentation commands must never run the application entrypoint.
 if [[ " $* " == *" run "* ]] && [[ "$*" == *project_context.py* || "$*" == *architecture_check.py* || "$*" == *"app.documentation "* ]]; then
     [[ " $* " == *" --entrypoint python "* ]] || { echo 'Documentation would start the application entrypoint' >&2; exit 1; }
+fi
+if [[ " $* " == *" run "* && " $* " == *" documentation revision "* ]]; then
+    [[ " $* " == *" --network none "* && " $* " == *" --entrypoint /usr/local/bin/galaris-runtime "* ]] || {
+        echo 'The release documentation probe must use the offline Rust entry point' >&2
+        exit 1
+    }
 fi
 # Generated files belong to the operator, not the image's runtime user.
 if [[ "$*" == *project_context.py* || "$*" == *navigation-context.mjs* ]] && [[ " $* " != *" --check "* ]]; then
@@ -61,12 +67,71 @@ case " $* " in
             fi
         fi
         ;;
+    *" release-evidence promote "*|*" documentation revision "*)
+        if [[ "${UPDATE_TEST_HISTORICAL_RELEASE:-}" == 1 || \
+            ( "${UPDATE_TEST_NATIVE_DOCS_UNSUPPORTED:-}" == 1 && " $* " == *' documentation revision '* ) ]]; then
+            echo 'unknown runtime command' >&2
+            exit 1
+        fi
+        if [[ "$*" == *' release-evidence promote '* ]]; then
+            if [[ "${UPDATE_TEST_FAILURE:-}" == promotion ]]; then
+                echo 'Upgrade evidence changed after qualification' >&2
+                exit 1
+            fi
+        else
+            [[ "${UPDATE_TEST_FAILURE:-}" != documentation_revision ]] || exit 1
+            printf '%064d\n' 1
+        fi ;;
     *" app.documentation revision "*)
         [[ "${UPDATE_TEST_FAILURE:-}" != documentation_revision ]] || exit 1
         printf '%064d\n' 1 ;;
-    *" app.documentation refresh "*) [[ "${UPDATE_TEST_FAILURE:-}" != documentation ]] ;;
+    *" /usr/local/bin/galaris-runtime documentation refresh "*) [[ "${UPDATE_TEST_FAILURE:-}" != documentation ]] ;;
     *" app.documentation check "*) [[ "${UPDATE_TEST_FAILURE:-}" != documentation_sources ]] ;;
     *" code_editor_update "*) [[ "${UPDATE_TEST_FAILURE:-}" != editors ]] ;;
+    *" code-editor-preflight --allow-pristine-database "*)
+        [[ " $* " == *' -f - run --rm --no-deps -T --interactive=false --pull never --entrypoint /usr/local/bin/galaris-runtime backend '* ]]
+        printf -v image 'sha256:%064d' 42
+        test "$(cat)" = "$(printf 'services:\n  backend:\n    image: %s\n' "$image")"
+        case ${UPDATE_TEST_FAILURE:-} in
+            configured_editors) echo 'Synthetic external editor connection 12 requires maintenance' >&2; exit 23 ;;
+            editor_database) echo 'Synthetic database catalogue failure' >&2; exit 24 ;;
+            no_editor_command) echo 'unknown runtime command' >&2; exit 1 ;;
+        esac
+        if [[ "${UPDATE_TEST_PRISTINE:-}" == 1 ]]; then
+            echo 'Pristine PostgreSQL database; Console editor configuration is not initialized.'
+        else
+            echo 'No configured external Console code editors.'
+        fi
+        ;;
+    *" code-editor-preflight "*)
+        [[ " $* " == *' exec -T backend /usr/local/bin/galaris-runtime code-editor-preflight ' ]]
+        if [[ "${UPDATE_TEST_FAILURE:-}" == editor_recheck ]]; then
+            echo 'Synthetic post-readiness editor failure' >&2
+            exit 25
+        fi
+        echo 'No configured external Console code editors.'
+        ;;
+    *" dbadmin-synchronize "*)
+        [[ " $* " == *' -f - run --rm --no-deps -T --interactive=false --pull never --entrypoint /usr/local/bin/galaris-runtime backend dbadmin-synchronize ' ]]
+        printf -v image 'sha256:%064d' 42
+        test "$(cat)" = "$(printf 'services:\n  backend:\n    image: %s\n' "$image")"
+        if [[ "${UPDATE_TEST_FAILURE:-}" == native_dbadmin ]]; then
+            echo 'Synthetic DbAdmin migration began on the inspected candidate'
+            echo 'Synthetic DbAdmin contraction failed: original database cause' >&2
+            echo 'password=synthetic-native-dbadmin-password' >&2
+            exit 47
+        fi
+        echo '{"verdict":"converged"}'
+        ;;
+    *" config --images backend "*)
+        [[ " $* " == *' -f - config --images backend '* &&
+           "$(cat)" == "$(printf 'services:\n  backend:\n    depends_on: !reset []\n')" ]]
+        if [[ " $* " == *' -f compose.dev.yaml '* ]]; then
+            echo synthetic-development-backend
+        else
+            echo synthetic-candidate-backend
+        fi
+        ;;
     *" config --services "*)
         [[ "${UPDATE_TEST_FAILURE:-}" != config ]] || exit 1
         printf '%s\n' backend frontend browser-secrets browser-executor search ssh-executor
@@ -84,6 +149,44 @@ case " $* " in
     *" ps --quiet "*)
         [[ "${UPDATE_TEST_FAILURE:-}" != port_query ]] || exit 1
         if [[ -n "${INSTALL_TEST_DOCKER_PORTS:-}" ]]; then echo port-container; fi
+        ;;
+    *" ps -q postgres "*)
+        [[ "${UPDATE_TEST_PG_DOWN:-}" != 1 ]] || exit 0
+        echo synthetic-live-postgres
+        ;;
+    *" image inspect --format {{.Id}} -- synthetic-candidate-backend "*)
+        if [[ "${UPDATE_TEST_FAILURE:-}" == changed_editor_image ]]; then
+            printf 'sha256:%064d\n' 43
+        else
+            printf 'sha256:%064d\n' 42
+        fi
+        ;;
+    *" image inspect --format {{.Id}} -- synthetic-development-backend "*)
+        printf 'sha256:%064d\n' 44
+        ;;
+    *' image inspect --format {{json (index .Config "Entrypoint")}} '*)
+        variant=${UPDATE_TEST_BACKEND_OCI:-}
+        if [[ -z "$variant" ]]; then
+            printf -v developer_image 'sha256:%064d' 44
+            if [[ "${*: -1}" == "$developer_image" ]]; then variant=development; else variant=hybrid; fi
+        fi
+        case "$variant" in
+            native) echo '["/usr/local/bin/galaris-runtime","serve-native-http"]' ;;
+            hybrid) echo '["/usr/local/bin/galaris-runtime","serve"]' ;;
+            historical) echo '["/app/entrypoint.sh"]' ;;
+            development) echo null ;;
+            unknown) echo '["/app/unknown"]' ;;
+        esac
+        ;;
+    *' image inspect --format {{json .Config.Cmd}} {{.Config.WorkingDir}} '*)
+        echo '["/bin/bash"] /app'
+        ;;
+    *' test -r /app/code_editor_update.py '*)
+        [[ "${UPDATE_TEST_FAILURE:-}" != dev_backend_package ]]
+        ;;
+    *" test -r /app/code_editor_update.py "*)
+        [[ " $* " == *' run --pull never --rm --network none --read-only --entrypoint /bin/sh '* ]]
+        [[ "${UPDATE_TEST_FAILURE:-}" != dev_backend_package ]]
         ;;
     *" inspect --format "*)
         [[ "${UPDATE_TEST_FAILURE:-}" != inspect ]] || exit 1
@@ -124,7 +227,21 @@ case " $* " in
             [[ "${UPDATE_TEST_FAILURE:-}" != build ]]
         fi ;;
     *" down "*) [[ "${UPDATE_TEST_FAILURE:-}" != down ]] ;;
-    *"chown app:app /data"*) [[ "${UPDATE_TEST_FAILURE:-}" != data_permissions ]] ;;
+    *" backend-effective-owner "*)
+        case ${UPDATE_TEST_FAILURE:-} in
+            data_owner) exit 1 ;;
+            data_owner_format) printf '%s\n' 'invalid synthetic owner' ;;
+            *) printf '%s\n' "${UPDATE_TEST_DATA_OWNER:-4242:4343}" ;;
+        esac ;;
+    *' data-volume '*)
+        [[ ${*: -1} == "${UPDATE_TEST_DATA_OWNER:-4242:4343}" ]]
+        [[ "${UPDATE_TEST_FAILURE:-}" != data_permissions ]] ;;
+    *" stop backend frontend "*)
+        if [[ "${UPDATE_TEST_FAILURE:-}" == native_dbadmin_stop ]]; then
+            echo 'Synthetic incumbent frontend did not stop' >&2
+            exit 48
+        fi
+        ;;
     *" rm --stop --force backend frontend "*) [[ "${UPDATE_TEST_FAILURE:-}" != reset ]] ;;
     *" up -d --no-build "*) [[ "${UPDATE_TEST_FAILURE:-}" != readiness && "${UPDATE_TEST_FAILURE:-}" != start ]] ;;
     *" --wait "*)
@@ -133,7 +250,12 @@ case " $* " in
             exit "${UPDATE_TEST_READINESS_EXIT:-1}"
         fi
         ;;
-    *" core.params.internal_secrets "*) [[ "${UPDATE_TEST_FAILURE:-}" != secrets ]] ;;
+    *" run --rm --no-deps -T --entrypoint /usr/local/bin/galaris-runtime backend verify-internal-secrets "*)
+        [[ "${UPDATE_TEST_FAILURE:-}" != secrets ]] || exit 1
+        if [[ "${UPDATE_TEST_FAILURE:-}" != secrets_receipt ]]; then
+            echo 'galaris-internal-secrets/verified/v1'
+        fi
+        ;;
 esac
 SH
 chmod +x "$case_dir/bin/docker"
@@ -160,6 +282,10 @@ test "$(grep -c ' up ' "$UPDATE_TEST_LOG")" -eq 1
 grep -q ' up -d --wait --wait-timeout 300$' "$UPDATE_TEST_LOG"
 if grep -Eq ' (down|restart)( |$)' "$UPDATE_TEST_LOG"; then
     echo 'FAIL: update stopped unchanged infrastructure' >&2
+    exit 1
+fi
+if grep -Eq ' stop backend frontend$|dbadmin-synchronize' "$UPDATE_TEST_LOG"; then
+    echo 'FAIL: the development builder must still converge DbAdmin during startup' >&2
     exit 1
 fi
 
@@ -204,14 +330,14 @@ for app_mode in dev prod demo pp test custom DEV ''; do
         / pull --ignore-buildable$/ { pull = NR }
         / build( --pull)?$/ { build = NR }
         / up -d --wait / { ready = NR }
-        /app.documentation refresh --expected-revision/ { refresh = NR }
+        /galaris-runtime documentation refresh --expected-revision/ { refresh = NR }
         /python -m code_editor_update/ { editors = NR }
         END { exit !(pull && build > pull && ready > build && refresh > ready && editors > refresh) }
     ' "$UPDATE_TEST_LOG"
 done
 
 for app_mode in dev prod; do
-    for failure in pull build data_permissions reset readiness documentation documentation_revision editors; do
+    for failure in pull build data_owner data_owner_format data_permissions reset readiness documentation documentation_revision editors; do
         export UPDATE_TEST_FAILURE="$failure"
         if run_update APP_ENV="$app_mode"; then
             echo "FAIL: $app_mode update hid a $failure failure" >&2
@@ -221,14 +347,14 @@ for app_mode in dev prod; do
         journal=$(sed -n 's/^Update journal: //p' "$case_dir/output.log")
         test -f "$case_dir/$journal"
         case "$failure" in
-            data_permissions) phase=data-volume ;;
+            data_owner|data_owner_format|data_permissions) phase=data-volume ;;
             reset) phase=backend-reset ;;
             documentation_revision) phase=documentation ;;
             *) phase=$failure ;;
         esac
         grep -q "stage=$phase status=failed exit_code=1$" "$case_dir/$journal"
         test "$(stat -c %a "$case_dir/$journal")" = 600
-        if [[ "$failure" == pull || "$failure" == build || "$failure" == data_permissions ]]; then
+        if [[ "$failure" == pull || "$failure" == build || "$failure" == data_* ]]; then
             # Failed image preparation must leave the running application alone.
             if grep -Eq ' (down|up|rm|stop)( |$)' "$UPDATE_TEST_LOG"; then
                 echo "FAIL: $app_mode update restarted after a $failure failure" >&2
@@ -236,6 +362,10 @@ for app_mode in dev prod; do
             fi
             if [[ "$failure" == pull ]] && grep -q ' build' "$UPDATE_TEST_LOG"; then
                 echo 'FAIL: update built images after a failed pull' >&2
+                exit 1
+            fi
+            if [[ "$failure" == data_owner* ]] && grep -q ' data-volume ' "$UPDATE_TEST_LOG"; then
+                echo 'FAIL: update changed storage after a failed ownership lookup' >&2
                 exit 1
             fi
         elif [[ "$failure" == reset ]]; then
@@ -291,7 +421,7 @@ if UPDATE_TEST_LOGS_EXIT=23 run_update APP_ENV=dev; then
 fi
 journal=$(sed -n 's/^Update journal: //p' "$case_dir/output.log")
 grep -q 'stage=readiness status=failed exit_code=23$' "$case_dir/$journal"
-if grep -q 'app.documentation refresh' "$UPDATE_TEST_LOG"; then
+if grep -q 'galaris-runtime documentation refresh' "$UPDATE_TEST_LOG"; then
     echo 'FAIL: update continued after diagnostic collection failed' >&2
     exit 1
 fi
@@ -306,7 +436,12 @@ UPDATE_TEST_REAL_AWK=$(command -v awk)
 cat > "$case_dir/bin/tee" <<'SH'
 #!/usr/bin/env bash
 if [[ "${UPDATE_TEST_WRITE_FAILURE:-}" == 1 ]]; then
-    cat
+    input=$(cat)
+    if [[ "$input" == 'Backend editor maintenance runtime: '* ]]; then
+        printf '%s\n' "$input" | "$UPDATE_TEST_REAL_TEE" "$@"
+        exit
+    fi
+    printf '%s\n' "$input"
     echo 'Synthetic diagnostic storage failure' >&2
     exit 28
 fi
@@ -315,7 +450,11 @@ SH
 cat > "$case_dir/bin/awk" <<'SH'
 #!/usr/bin/env bash
 if [[ "${UPDATE_TEST_FILTER_FAILURE:-}" == 1 && "$*" == '-f bin/redact-update-log.awk' ]]; then
-    cat >/dev/null
+    input=$(cat)
+    if [[ "$input" == 'Backend editor maintenance runtime: '* ]]; then
+        printf '%s\n' "$input" | "$UPDATE_TEST_REAL_AWK" "$@"
+        exit
+    fi
     echo 'Synthetic diagnostic redaction failure' >&2
     exit 39
 fi
@@ -363,13 +502,13 @@ mv "$case_dir/saved-artifacts" "$case_dir/artifacts"
 release_case="$case_dir/release-case"
 release_fixture="$release_case/prepared"
 mkdir -p "$release_case/bin" "$release_fixture"
-cp "$repo_dir/bin/"{update-release,update-journal}.sh "$release_case/bin/"
+cp "$repo_dir/bin/"{update-release,update-editor-maintenance,update-journal,init-data-volume}.sh "$release_case/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$release_case/bin/"
 : > "$release_case/.env"
-for script in load-release init-data-volume finalize-internal-secrets; do
+for script in load-release finalize-internal-secrets; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$release_case/bin/$script.sh"
 done
-printf 'sha256:synthetic galaris-release-back:synthetic\n' > "$release_fixture/IMAGE_IDS"
+printf 'sha256:%064d galaris-release-back:synthetic\n' 42 > "$release_fixture/IMAGE_IDS"
 cp "$release_fixture/IMAGE_IDS" "$release_fixture/TESTED_IMAGE_IDS"
 for failure in none readiness editors; do
     : > "$UPDATE_TEST_LOG"
@@ -383,6 +522,10 @@ for failure in none readiness editors; do
     grep -q 'first error: original conversion cause' "$release_case/$journal"
     grep -q 'final error: second independent action' "$release_case/$journal"
     grep -q -- "-f $release_fixture/compose.release.yaml logs --no-color --timestamps --since " "$UPDATE_TEST_LOG"
+    if grep -Eq ' stop backend frontend$|dbadmin-synchronize' "$UPDATE_TEST_LOG"; then
+        echo 'FAIL: the hybrid release must still converge DbAdmin during startup' >&2
+        exit 1
+    fi
     if [[ "$failure" == readiness ]]; then
         grep -q 'stage=readiness status=failed exit_code=1$' "$release_case/$journal"
         continue
@@ -390,18 +533,202 @@ for failure in none readiness editors; do
     grep -q -- "-f $release_fixture/compose.release.yaml exec -T backend python -m code_editor_update" "$UPDATE_TEST_LOG"
     awk '
         / up -d --no-build --pull never --wait / { ready = NR }
-        /app.documentation refresh --expected-revision/ { refresh = NR }
+        /galaris-runtime documentation refresh --expected-revision/ { refresh = NR }
         /python -m code_editor_update/ { editors = NR }
         END { exit !(ready && refresh > ready && editors > refresh) }
     ' "$UPDATE_TEST_LOG"
 done
 echo 'PASS: prepared releases maintain external editors after readiness and propagate failure'
 
+# Only a missing command in an older immutable image may use the prior interpreter.
+: > "$UPDATE_TEST_LOG"
+UPDATE_TEST_BACKEND_OCI=historical UPDATE_TEST_HISTORICAL_RELEASE=1 \
+    bash "$release_case/bin/update-release.sh" "$release_fixture" -f compose.yaml > "$case_dir/output.log" 2>&1
+grep -q '/qualification.py promote /evidence --installed' "$UPDATE_TEST_LOG"
+grep -q 'python -m app.documentation refresh --expected-revision' "$UPDATE_TEST_LOG"
+grep -q 'exec -T backend python -m code_editor_update' "$UPDATE_TEST_LOG"
+if grep -Eq ' stop backend frontend$|dbadmin-synchronize' "$UPDATE_TEST_LOG"; then
+    echo 'FAIL: the historical release must still converge DbAdmin during startup' >&2
+    exit 1
+fi
+: > "$UPDATE_TEST_LOG"
+if UPDATE_TEST_FAILURE=promotion bash "$release_case/bin/update-release.sh" "$release_fixture" -f compose.yaml > "$case_dir/output.log" 2>&1; then
+    echo 'FAIL: prepared release ignored failed native promotion evidence' >&2
+    exit 1
+fi
+grep -q 'Upgrade evidence changed after qualification' "$case_dir/output.log"
+if grep -Eq '/qualification\.py promote| (rm|up) --' "$UPDATE_TEST_LOG"; then
+    echo 'FAIL: failed native evidence triggered the historical verifier or changed the stack' >&2
+    exit 1
+fi
+
+
+# Native source and qualified-release candidates share both operator stages.
+run_native_editor_update() {
+    local route=$1
+    shift
+    : > "$UPDATE_TEST_LOG"
+    if [[ "$route" == source ]]; then
+        UPDATE_TEST_BACKEND_OCI=native run_update APP_ENV=prod "$@"
+    else
+        UPDATE_TEST_BACKEND_OCI=native bash "$release_case/bin/update-release.sh" "$release_fixture" \
+            -f compose.yaml "$@" > "$case_dir/output.log" 2>&1
+    fi
+}
+
+for route in source release; do
+    if [[ "$route" == source ]]; then journal_root=$case_dir; else journal_root=$release_case; fi
+    for failure in configured_editors editor_database; do
+        if UPDATE_TEST_FAILURE="$failure" run_native_editor_update "$route"; then
+            echo "FAIL: $route proceeded with an unqualified external editor configuration" >&2
+            exit 1
+        fi
+        journal=$(sed -n 's/^Update journal: //p' "$case_dir/output.log")
+        if [[ "$failure" == configured_editors ]]; then
+            status=23
+            grep -q 'Synthetic external editor connection 12 requires maintenance' "$journal_root/$journal"
+        else
+            status=24
+            grep -q 'Synthetic database catalogue failure' "$journal_root/$journal"
+        fi
+        grep -q "stage=editors-preflight status=command-completed exit_code=$status command=code-editor-preflight$" "$journal_root/$journal"
+        grep -q "stage=editors-preflight status=failed exit_code=$status$" "$journal_root/$journal"
+        if grep -Eq ' (down|up|rm|stop|restart)( |$)|backend-effective-owner|dbadmin-synchronize|code_editor_update' "$UPDATE_TEST_LOG"; then
+            echo "FAIL: $route mutated the deployment or fell back to Python after $failure" >&2
+            exit 1
+        fi
+    done
+    run_native_editor_update "$route"
+    if grep -q 'code_editor_update' "$UPDATE_TEST_LOG"; then
+        echo "FAIL: $route ran Python editor maintenance on a native image" >&2
+        exit 1
+    fi
+    test "$(grep -c ' up ' "$UPDATE_TEST_LOG")" -eq 1
+    test "$(grep -c ' dbadmin-synchronize$' "$UPDATE_TEST_LOG")" -eq 1
+    if [[ "$route" == release ]]; then
+        grep -Fq -- "-f $release_fixture/compose.release.yaml -f - run --rm --no-deps -T --interactive=false --pull never --entrypoint /usr/local/bin/galaris-runtime backend dbadmin-synchronize" "$UPDATE_TEST_LOG"
+    fi
+    awk '
+        /code-editor-preflight --allow-pristine-database$/ { probe = NR }
+        / data-volume [0-9]+:[0-9]+$/ { volume = NR }
+        / stop backend frontend$/ { stopped = NR }
+        / dbadmin-synchronize$/ { synced = NR }
+        /rm --stop --force backend frontend$/ { reset = NR }
+        / up -d .*--wait / { ready = NR }
+        /exec -T backend \/usr\/local\/bin\/galaris-runtime code-editor-preflight$/ { strict = NR }
+        END { exit !(probe && volume > probe && stopped > volume && synced > stopped &&
+                     reset > synced && ready > reset && strict > ready) }
+    ' "$UPDATE_TEST_LOG"
+
+    for failure in native_dbadmin_stop native_dbadmin; do
+        result=0
+        model_args=()
+        if [[ "$route" == source ]]; then model_args=(POSTGRES_MODE=external); fi
+        UPDATE_TEST_FAILURE="$failure" UPDATE_TEST_POSTGRES_CONTAINER=existing-postgres \
+            run_native_editor_update "$route" "${model_args[@]}" || result=$?
+        test "$result" -ne 0
+        journal=$(sed -n 's/^Update journal: //p' "$case_dir/output.log")
+        if [[ "$failure" == native_dbadmin ]]; then
+            expected=47
+            command=dbadmin-synchronize
+            grep -q 'Synthetic DbAdmin contraction failed: original database cause' "$journal_root/$journal"
+            grep -q 'password=\*\*\*' "$journal_root/$journal"
+            if grep -Fq 'synthetic-native-dbadmin-password' "$journal_root/$journal"; then
+                echo "FAIL: $route wrote unredacted DbAdmin diagnostics" >&2
+                exit 1
+            fi
+        else
+            expected=48
+            command=compose-database-quiesce
+            grep -q 'Synthetic incumbent frontend did not stop' "$journal_root/$journal"
+            if grep -q ' dbadmin-synchronize$' "$UPDATE_TEST_LOG"; then
+                echo "FAIL: $route started DbAdmin without stopping the incumbents" >&2
+                exit 1
+            fi
+        fi
+        if [[ "$route" == release ]]; then test "$result" -eq "$expected"; fi
+        grep -q "stage=dbadmin status=command-completed exit_code=$expected command=$command$" "$journal_root/$journal"
+        grep -q "stage=dbadmin status=failed exit_code=$expected$" "$journal_root/$journal"
+        test "$(grep -c ' stop backend frontend$' "$UPDATE_TEST_LOG")" -eq 1
+        if grep -Eq '(^| )(down|up|rm|start|restart)( |$)|^stop existing-postgres$|\bpython[0-9]?\b' "$UPDATE_TEST_LOG"; then
+            echo "FAIL: $route replaced or restarted containers, or ran Python after failed DbAdmin" >&2
+            exit 1
+        fi
+    done
+done
+echo 'PASS: native DbAdmin converges after quiescing, before removing incumbent containers, and preserves failures'
+
+# Starting PostgreSQL cannot bypass a failed catalogue probe.
+if UPDATE_TEST_FAILURE=editor_database UPDATE_TEST_PG_DOWN=1 run_native_editor_update source; then
+    echo 'FAIL: a newly started embedded PostgreSQL bypassed editor verification' >&2
+    exit 1
+fi
+test "$(grep -c ' up ' "$UPDATE_TEST_LOG")" -eq 1
+grep -q ' up -d --wait --wait-timeout 60 --no-deps --no-build --no-recreate --pull never postgres$' "$UPDATE_TEST_LOG"
+if grep -Eq ' (down|rm|stop|restart)( |$)|backend-effective-owner|code_editor_update' "$UPDATE_TEST_LOG"; then
+    echo 'FAIL: unverified embedded PostgreSQL triggered more than DB-only startup' >&2
+    exit 1
+fi
+
+UPDATE_TEST_PRISTINE=1 UPDATE_TEST_PG_DOWN=1 run_native_editor_update source
+awk '
+    / up .*--no-recreate.* postgres$/ { db = NR }
+    /code-editor-preflight --allow-pristine-database$/ { probe = NR }
+    /rm --stop --force backend frontend$/ { reset = NR }
+    END { exit !(db && probe > db && reset > probe) }
+' "$UPDATE_TEST_LOG"
+
+if UPDATE_TEST_FAILURE=editor_database UPDATE_TEST_PG_DOWN=1 run_native_editor_update source POSTGRES_MODE=external; then
+    echo 'FAIL: unverified external PostgreSQL bypassed editor verification' >&2
+    exit 1
+fi
+if grep -Eq ' ps -q postgres| (down|up|rm|stop|restart)( |$)|backend-effective-owner|code_editor_update' "$UPDATE_TEST_LOG"; then
+    echo 'FAIL: external PostgreSQL preflight touched embedded PostgreSQL or application services' >&2
+    exit 1
+fi
+if UPDATE_TEST_FAILURE=editor_recheck run_native_editor_update source; then
+    echo 'FAIL: native update ignored the strict post-readiness editor check' >&2
+    exit 1
+fi
+journal=$(sed -n 's/^Update journal: //p' "$case_dir/output.log")
+grep -q 'stage=editors status=command-completed exit_code=25 command=code-editor-preflight-strict$' "$case_dir/$journal"
+grep -q 'Synthetic post-readiness editor failure' "$case_dir/$journal"
+
+# Inspection/evidence errors are not evidence of a historical runtime.
+if UPDATE_TEST_BACKEND_OCI=unknown run_update APP_ENV=prod; then
+    echo 'FAIL: source selected an editor maintenance command for an unknown format' >&2
+    exit 1
+fi
+journal=$(sed -n 's/^Update journal: //p' "$case_dir/output.log")
+grep -q 'stage=backend-candidate status=failed exit_code=2$' "$case_dir/$journal"
+for failure in changed_editor_image evidence documentation; do
+    if UPDATE_TEST_FAILURE="$failure" \
+        UPDATE_TEST_HISTORICAL_RELEASE="$([[ "$failure" == evidence ]] && echo 1 || echo 0)" \
+        UPDATE_TEST_NATIVE_DOCS_UNSUPPORTED="$([[ "$failure" == documentation ]] && echo 1 || echo 0)" \
+        run_native_editor_update release; then
+        echo "FAIL: native release accepted $failure" >&2
+        exit 1
+    fi
+    if grep -Eq ' (up|rm|stop)( |$)|\bpython[0-9]?\b|code.editor' "$UPDATE_TEST_LOG"; then
+        echo "FAIL: native release fell back to Python or changed the stack after $failure" >&2
+        exit 1
+    fi
+done
+if UPDATE_TEST_FAILURE=dev_backend_package run_update APP_ENV=dev; then
+    echo 'FAIL: development update selected an unqualified builder package' >&2
+    exit 1
+fi
+if grep -Eq ' (up|rm|stop)( |$)|code_editor_update$' "$UPDATE_TEST_LOG"; then
+    echo 'FAIL: development update ignored its builder contract' >&2
+    exit 1
+fi
+echo 'PASS: native update gates on the exact candidate before replacing the application or converging its schema'
+
 # The documentation-only workflow never recreates services or grants new capabilities.
 : > "$UPDATE_TEST_LOG"
 env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" docs-update APP_ENV=dev \
     WEBRTC_TURN_MODE=disabled POSTGRES_MODE=embedded > "$case_dir/output.log" 2>&1
-grep -q 'app.documentation refresh --expected-revision' "$UPDATE_TEST_LOG"
+grep -q 'galaris-runtime documentation refresh --expected-revision' "$UPDATE_TEST_LOG"
 if grep -Eq ' (up|stop|rm|restart)( |$)' "$UPDATE_TEST_LOG"; then
     echo 'FAIL: documentation refresh disrupted application services' >&2
     exit 1
@@ -682,7 +1009,7 @@ echo 'PASS: optional PostgreSQL in dev/prod, default inclusion and invalid confi
 install_dir="$case_dir/install"
 mkdir -p "$install_dir/bin" "$install_dir/resources"
 cp "$repo_dir/Makefile" "$repo_dir/.env.example" "$repo_dir/compose.override.yaml.example" "$install_dir/"
-cp "$repo_dir/bin/"{install,start,update-source,update-runtime,update-journal,init-data-volume,update-secrets,init-search-config,finalize-internal-secrets,refresh-documentation,documentation}.sh "$install_dir/bin/"
+cp "$repo_dir/bin/"{install,start,update-source,update-runtime,update-editor-maintenance,update-journal,init-data-volume,update-secrets,init-search-config,finalize-internal-secrets,refresh-documentation,documentation}.sh "$install_dir/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$install_dir/bin/"
 cp -R "$repo_dir/tooling" "$install_dir/tooling"
 cp -R "$repo_dir/resources/search" "$install_dir/resources/"
@@ -789,7 +1116,13 @@ if UPDATE_TEST_FAILURE=secrets bash "$install_dir/bin/finalize-internal-secrets.
     exit 1
 fi
 cmp "$install_dir/with-legacy.env" "$install_dir/.env"
+if UPDATE_TEST_FAILURE=secrets_receipt bash "$install_dir/bin/finalize-internal-secrets.sh" -f compose.yaml; then
+    echo 'FAIL: cleanup accepted an absent native secret verification receipt' >&2
+    exit 1
+fi
+cmp "$install_dir/with-legacy.env" "$install_dir/.env"
 bash "$install_dir/bin/finalize-internal-secrets.sh" -f compose.yaml
+grep -q -- 'run --rm --no-deps -T --entrypoint /usr/local/bin/galaris-runtime backend verify-internal-secrets$' "$UPDATE_TEST_LOG"
 printf '\n' >> "$install_dir/without-legacy.env"
 cmp "$install_dir/without-legacy.env" "$install_dir/.env"
 rm "$install_dir/.env"

@@ -10,7 +10,7 @@ from html import escape, unescape
 from typing import Any, cast
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from core.params import Params, params_service, prompt_default
 from core.i18n import t
@@ -32,6 +32,10 @@ from app.llm import (
     llm_service,
     model_usages,
     run_structured,
+)
+from app.llm.facade import (
+    EmbeddedRoundInference, TaskObjectiveCandidate, TaskObjectiveEvidence,
+    run_rust_task_objective, rust_task_objective_available,
 )
 
 from .contracts import ConversationTurn
@@ -241,6 +245,25 @@ def _references(text: str) -> frozenset[str]:
     )
 
 
+def _literal_and_decoded_references(text: str) -> frozenset[str]:
+    return _references(text) | _references(unescape(text))
+
+
+def _rust_candidate(value: object) -> TaskObjectiveCandidate | None:
+    """Apply the shared editorial profile and project its exact URI tokens."""
+    try:
+        output = _GeneratedTaskFields.model_validate(value)
+    except ValidationError:
+        return None
+    decoded_refs = _references(unescape(output.objective))
+    return {
+        "output": output.model_dump(mode="json"),
+        "decoded_objective_refs": sorted(decoded_refs),
+        "objective_refs": sorted(_references(output.objective) | decoded_refs),
+        "binding_refs": [sorted(_literal_and_decoded_references(binding.context_quote)) for binding in output.write_targets],
+    }
+
+
 def _objective_linked_work(turn: ConversationTurn) -> tuple[Mapping[str, object], ...]:
     """Project reusable resources without promoting transport probes into new work."""
 
@@ -288,6 +311,7 @@ async def generate_task_fields(
     *,
     label_hint: str,
     objective_hint: str,
+    rust_origin: EmbeddedRoundInference | None = None,
 ) -> PreparedTaskFields:
     """Generate a label and supplementary context for the server-owned request."""
 
@@ -409,10 +433,25 @@ async def generate_task_fields(
     )
     # Context mixes plain-text hints and editorial HTML. Keep literal references
     # as well as decoded ones, so query parameters resembling entities stay exact.
-    allowed_references = _references(prompt) | _references(unescape(prompt))
+    allowed_references = _literal_and_decoded_references(prompt)
     # Submission hints may guide wording but cannot manufacture target provenance.
     target_context = "\n\n".join((source_request, history, memory, continuity, linked, produced_documents))
-    target_references = _references(target_context) | _references(unescape(target_context))
+    target_references = _literal_and_decoded_references(target_context)
+
+    if rust_origin is not None and rust_task_objective_available(llm):
+        if rust_origin.round_id != turn.round_id or rust_origin.agent_id != turn.agent_id or rust_origin.audio:
+            raise PermissionError("The native Task objective belongs to another conversation turn.")
+        reasoning = turn.reasoning_effort_override
+        if reasoning is None:
+            reasoning = await llm_service.get_profile_reasoning_effort(model_usages.EXECUTOR, agent=agent)
+        raw_output, cost = await run_rust_task_objective(
+            rust_origin, llm, prompt=prompt, instructions=system_prompt, reasoning_effort=reasoning,
+            schema=_GeneratedTaskFields.model_json_schema(mode="validation"),
+            evidence=TaskObjectiveEvidence(source_request, target_context, allowed_references, target_references),
+            project=_rust_candidate,
+        )
+        output = _GeneratedTaskFields.model_validate(raw_output)
+        return PreparedTaskFields(output.label, output.objective, cost, tuple(output.write_targets))
 
     def validate_references(output: _GeneratedTaskFields) -> _GeneratedTaskFields:
         # Compare the HTML's decoded references, including href attributes. In
@@ -428,9 +467,9 @@ async def generate_task_fields(
         for binding in output.write_targets:
             if (
                 binding.target not in target_references
-                or binding.target not in (_references(output.objective) | _references(unescape(output.objective)))
+                or binding.target not in _literal_and_decoded_references(output.objective)
                 or binding.request_quote not in source_request
-                or binding.target not in (_references(binding.context_quote) | _references(unescape(binding.context_quote)))
+                or binding.target not in _literal_and_decoded_references(binding.context_quote)
             ):
                 raise StructuredOutputRetry(
                     "A write target lacks exact evidence in the current source request and supplied "

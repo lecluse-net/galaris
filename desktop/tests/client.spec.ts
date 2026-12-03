@@ -11,6 +11,12 @@ let origin: string
 let profile: string
 let client: ElectronApplication | undefined
 let pageErrors: string[] = []
+const cssFullscreenViews = [
+  { name: 'editorial document', className: 'editorial-fullscreen' },
+  { name: 'process diagram', className: 'diagram-editor fullscreen' },
+  { name: 'memory graph', className: 'memory-graph--fullscreen' },
+  { name: 'Markdown editor', className: 'q-editor fullscreen' },
+]
 let screen: { room: string; key: string; requests: string[]; results: Buffer[] } | undefined
 const desktopRoute = '/api/services/desktop-mcp'
 let relay: {
@@ -95,12 +101,17 @@ test.beforeAll(async () => {
         .q-dialog__inner--maximized,.fullscreen-preview{position:fixed;inset:0;background:white;z-index:6000}
         .q-dialog__inner--maximized{z-index:6001}
         .fullscreen-preview{background:#202020;color:white;z-index:7000}
+        :is(.editorial-fullscreen,.diagram-editor.fullscreen,.memory-graph--fullscreen,.q-editor.fullscreen){position:fixed;inset:0;background:white;color:#292c30;z-index:5000;text-align:right}
         .body--dark{background:#101010;color:#eee}.body--dark aside{background:#272727}
       </style><aside><strong>Synthetic navigation</strong><p><button onclick="document.querySelector('.page-container').style.paddingLeft='80px';document.querySelector('aside').style.width='80px'">Collapse menu</button></p></aside>
       <main class="page-container"><section class="q-page"><h1>Synthetic workspace</h1><label>Workspace draft<input></label>
       <button onclick="document.body.classList.toggle('body--dark')">Toggle theme</button>
       <button onclick="document.querySelector('.q-dialog').hidden=false">Open centered dialog</button>
       <button onclick="document.querySelector('.fullscreen-preview').hidden=false">Open full screen preview</button>
+      ${cssFullscreenViews.map(({ name, className }) => `<div>
+        <button onclick="this.parentElement.className='${className}';this.hidden=true;this.nextElementSibling.hidden=false">Expand ${name}</button>
+        <button hidden onclick="this.parentElement.className='';this.hidden=true;this.previousElementSibling.hidden=false">Restore ${name}</button>
+      </div>`).join('')}
       <a href="/second">Leave shell</a></section></main>
       <div hidden class="q-dialog" role="dialog" aria-modal="true" aria-label="Synthetic centered dialog">
         <div class="q-dialog__backdrop" onclick="this.parentElement.hidden=true"></div>
@@ -698,6 +709,12 @@ test('integrated tabs keep navigation and content reachable through menu, theme,
   await expect(centered).toBeVisible()
   await expect.poll(async () => (await bounds()).chrome.visible).toBe(false)
   await dismissOverTabs()
+  for (const { name } of cssFullscreenViews) {
+    await first.getByRole('button', { name: `Expand ${name}`, exact: true }).click()
+    await expect.poll(async () => (await bounds()).chrome.visible, { message: `${name} covers the native tabs` }).toBe(false)
+    await first.getByRole('button', { name: `Restore ${name}`, exact: true }).click()
+    await expect.poll(async () => (await bounds()).chrome.visible).toBe(true)
+  }
   await chrome.screenshot({ path: '../artifacts/desktop/integrated-tabs-light.png' })
   await first.getByRole('button', { name: 'Toggle theme' }).click()
   await expect(chrome.locator('body')).toHaveClass(/body--dark/)
@@ -719,6 +736,10 @@ test('integrated tabs keep navigation and content reachable through menu, theme,
   await openCentered.click()
   await expect.poll(bounds).toMatchObject({ chrome: { visible: false }, page: { y: 0 } })
   await dismissOverTabs()
+  await expect.poll(async () => (await bounds()).page.y).toBeGreaterThan(0)
+  await first.getByRole('button', { name: 'Expand editorial document', exact: true }).click()
+  await expect.poll(bounds).toMatchObject({ chrome: { visible: false }, page: { y: 0 } })
+  await first.getByRole('button', { name: 'Restore editorial document', exact: true }).click()
   await expect.poll(async () => (await bounds()).page.y).toBeGreaterThan(0)
   await first.getByRole('button', { name: 'Open full screen preview' }).click()
   await expect.poll(bounds).toMatchObject({ chrome: { visible: false }, page: { y: 0 } })

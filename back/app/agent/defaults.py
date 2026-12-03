@@ -104,13 +104,9 @@ def default_agent_dataset() -> DbAdminDataset:
     )
 
 
-async def reconcile_default_agent(session: AsyncSession) -> None:
-    await reconcile_dataset(session, default_agent_dataset())
-
-
 async def _on_user_access_changed(_user_id: int | None) -> None:
-    # Fresh installations have no manager when DbAdmin first runs. Reuse the
-    # exact same dataset once signup has committed the administrator account.
+    # Keep the Python HTTP account observer until that runtime is retired.
+    # DbAdmin and native HTTP use the same Rust transaction instead.
     session = get_db()
     # User lifecycle observers isolate failures: never leave a partial seed for
     # another observer (or the request middleware) to accidentally commit.

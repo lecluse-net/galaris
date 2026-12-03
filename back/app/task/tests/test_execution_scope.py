@@ -612,8 +612,8 @@ async def test_native_wrapper_persists_refusal_before_any_effect(scoped_task, mo
     monkeypatch.setattr(task_port, "record_scope_preflight", SqlAlchemyAgentTaskAdapter().record_scope_preflight)
     authorize = AsyncMock(return_value=None)
     if change_after_admission:
-        async def amend_during_authorization(_ctx, _definition, _arguments, *, on_dispatch=None):
-            assert on_dispatch is None
+        async def amend_during_authorization(_ctx, _definition, _arguments, *, on_dispatch=None, enabled_only=False):
+            assert on_dispatch is None and not enabled_only
             async with get_db_session() as db:
                 task = await db.get(Task, task_id)
                 updated = amend_scope(parse_scope(task.data), "<p>Add a new requirement.</p>", "galaris://task/amendment/2")

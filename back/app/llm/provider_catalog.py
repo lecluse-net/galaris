@@ -31,7 +31,7 @@ class ProviderConfigurationField:
 
 @dataclass(frozen=True, slots=True)
 class ProviderProfile:
-    """Immutable definition of one built-in provider connection."""
+    """Immutable definition of a built-in or contributed provider connection."""
 
     code: str
     display_name: str
@@ -50,6 +50,7 @@ class ProviderProfile:
     configuration_fields: tuple[ProviderConfigurationField, ...] = ()
     supports_management_key: bool = False
     management_key_url: str | None = None
+    native_chat_completions: bool = False
 
     @property
     def api_key_required(self) -> bool:

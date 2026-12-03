@@ -1,7 +1,9 @@
-"""Privileges for the native, human-facing Chat application."""
+"""Compatibility translation labels for Python consumers."""
 
-CHAT_ACCESS = "privilege.CHAT_ACCESS"
-CHAT_SEND = "privilege.CHAT_SEND"
-CHAT_MANAGE = "privilege.CHAT_MANAGE"
-CHAT_CALL = "privilege.CHAT_CALL"
-CHAT_IMPERSONATE = "privilege.CHAT_IMPERSONATE"
+from core.authorize import Privileges as _Privileges
+
+CHAT_ACCESS = f"privilege.{_Privileges.CHAT_ACCESS}"
+CHAT_CALL = f"privilege.{_Privileges.CHAT_CALL}"
+CHAT_IMPERSONATE = f"privilege.{_Privileges.CHAT_IMPERSONATE}"
+CHAT_MANAGE = f"privilege.{_Privileges.CHAT_MANAGE}"
+CHAT_SEND = f"privilege.{_Privileges.CHAT_SEND}"

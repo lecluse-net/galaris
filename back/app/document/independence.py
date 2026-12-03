@@ -2,10 +2,14 @@
 from collections.abc import Collection
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
-from core.dbadmin import DbAdminAction, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
+from core.dbadmin import DbAdminAction, DbAdminFatalError, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
 
 _ARCHIVE = "galaris_migration.document_independence_rows"
 _MANIFEST = "galaris_migration.document_independence_manifest"
+_PREPARATION = "app.document.independence_prepare"
+_PRESERVE = "app.document.independence_preserve"
+_NULLABLE = "app.document.independence_memory_policy_nullable"
+_SOURCE_CHECKSUM = "autonomous-document-resources-and-owned-shared-summaries-v1"
 _SOURCES = ("documents", "document_revisions", "document_tags", "memory_items", "memory_revisions", "memory_summary_revisions", "memory_sources", "memory_urls", "memory_item_grants", "document_user_grants", "document_team_grants", "share_configs", "share_grants", "memory_automation_jobs")
 
 # Old shared knowledge must keep its recipients when retiring the generic
@@ -436,21 +440,43 @@ async def retire_policies(session: AsyncSession, _delta: SchemaTransitionSet) ->
 
 
 def register_independence(registry: DbAdminRegistry) -> None:
-    registry.register_action(DbAdminAction(
-        key="app.document.independence_memory_policy_nullable", phase=DbAdminPhase.BEFORE_EXPAND,
-        checksum="verified-archive-nullable-retired-memory-policy-columns-v1",
-        predicate=needs_nullable_legacy_memory_policy, handler=relax_legacy_memory_policy,
-        postcondition=legacy_memory_policy_nullable))
-    for key,phase,handler,postcondition in (
-        ("preserve",DbAdminPhase.BEFORE_EXPAND,backup,backup_complete),
-        ("transfer",DbAdminPhase.AFTER_EXPAND,transfer,transfer_complete),
-        ("retire_policies",DbAdminPhase.AFTER_CONTRACT,retire_policies,retired_policies),
-    ):
-        registry.register_action(DbAdminAction(key=f"app.document.independence_{key}",phase=phase,
-            checksum="autonomous-documents-canonical-format-column-v4" if key == "transfer" else "autonomous-document-resources-and-owned-shared-summaries-v1",
-            compatible_checksums=frozenset({"autonomous-document-resources-and-owned-shared-summaries-v1", "autonomous-documents-current-summaries-v2", "autonomous-documents-format-versions-v3"}) if key == "transfer" else frozenset(),
+    compiled = registry.native_action_keys(_PREPARATION)
+    if compiled:
+        if compiled != frozenset({_PRESERVE, _NULLABLE}):
+            raise DbAdminFatalError("Compiled Document independence archive preparation is incomplete")
+        registry.register_native_actions(_PREPARATION)
+    else:
+        registry.register_action(DbAdminAction(
+            key=_NULLABLE, phase=DbAdminPhase.BEFORE_EXPAND,
+            checksum="verified-archive-nullable-retired-memory-policy-columns-v1",
+            predicate=needs_nullable_legacy_memory_policy, handler=relax_legacy_memory_policy,
+            postcondition=legacy_memory_policy_nullable))
+        registry.register_action(DbAdminAction(key=_PRESERVE, phase=DbAdminPhase.BEFORE_EXPAND,
+            checksum=_SOURCE_CHECKSUM, predicate=needs_independence, handler=backup, postcondition=backup_complete))
+    transfer_key = "app.document.independence_transfer"
+    native_transfer = registry.native_action_keys(transfer_key)
+    if native_transfer:
+        if native_transfer != frozenset({transfer_key}):
+            raise DbAdminFatalError("Compiled Document independence transfer is incomplete")
+        registry.register_native_actions(transfer_key)
+    else:
+        registry.register_action(DbAdminAction(key=transfer_key,phase=DbAdminPhase.AFTER_EXPAND,
+            checksum="autonomous-documents-canonical-format-column-v4",
+            compatible_checksums=frozenset({"autonomous-document-resources-and-owned-shared-summaries-v1",
+                                           "autonomous-documents-current-summaries-v2", "autonomous-documents-format-versions-v3"}),
+            predicate=needs_independence,handler=transfer,postcondition=transfer_complete))
+    retirement_group = "app.document.independence_retire"
+    retirement_key = "app.document.independence_retire_policies"
+    native_retirement = registry.native_action_keys(retirement_group)
+    if native_retirement:
+        if native_retirement != frozenset({retirement_key}):
+            raise DbAdminFatalError("Compiled Document independence retirement is incomplete")
+        registry.register_native_actions(retirement_group)
+    else:
+        registry.register_action(DbAdminAction(key=retirement_key,phase=DbAdminPhase.AFTER_CONTRACT,
+            checksum=_SOURCE_CHECKSUM,
             predicate=needs_independence,
-            handler=handler,postcondition=postcondition))
+            handler=retire_policies,postcondition=retired_policies))
 
 async def preserved_resource(session: AsyncSession, provider: str, pointer: str) -> bool:
     return pointer in await preserved_resources(session, provider, (pointer,))

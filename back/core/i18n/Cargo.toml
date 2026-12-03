@@ -1,0 +1,11 @@
+[package]
+name = "galaris-i18n"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+serde_json.workspace = true

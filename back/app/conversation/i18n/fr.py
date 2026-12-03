@@ -16,6 +16,7 @@ default: dict[str, object] = {
         "round_not_found": "Tour de conversation introuvable.",
         "explicit_task_started": "C’est lancé en arrière-plan. Je te transmettrai le résultat ici dès qu’il sera prêt.",
         "direct_task_started": "J’ai créé et lancé la tâche « ${objective} ». Je publierai son résultat ici dès qu’elle sera terminée.",
+        "task_creation_denied": "L’autorisation de créer la tâche a été refusée ou n’est plus valable.",
         "task_directive_missing_objective": "Ajoute un objectif après la commande pour créer la tâche.",
         "task_directive_conflicting_route": "Choisis exactement un mode parmi @exec ou @plan pour cette tâche.",
         "task_directive_conflicting_effort": "Choisis soit @standard, soit @high, et ne combine pas @standard avec @plan.",

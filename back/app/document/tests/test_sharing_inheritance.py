@@ -177,18 +177,17 @@ async def test_recursive_sharing_preserves_own_rights_and_repairs_drift(db, agen
     await document_sharing.update_sharing(child.id, DocumentSharingUpdate(kind="user", id=max_user.id,
         can_write=None, expected_lock_version=child.lock_version), scope)
     assert (await human_document_access(child, max_user.id)).can_read
-    # Corrupt only the projection, then exercise the actual update reconciler.
+    # Corrupt only the uncommitted projection, then exercise the live transaction.
     await db.execute(delete(ShareGrant).where(ShareGrant.share_id == child.share_id, ShareGrant.user_id == max_user.id))
     assert not (await human_document_access(child, max_user.id)).can_read
-    from app.document.dbadmin import reconcile_sharing as _reconcile_sharing
-    await _reconcile_sharing(db)
+    await reconcile_sharing()
     assert (await human_document_access(child, max_user.id)).can_read
     intruder = await human(db)
     db.add(ShareGrant(share_id=child.share_id, user_id=intruder.id, can_write=True))
     child.visibility = "private"
     await db.flush()
     assert (await human_document_access(child, intruder.id)).can_read
-    await _reconcile_sharing(db)
+    await reconcile_sharing()
     assert not (await human_document_access(child, intruder.id)).can_read
     assert child.visibility == "shared"
     versions = (parent.lock_version, child.lock_version)

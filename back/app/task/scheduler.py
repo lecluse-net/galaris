@@ -15,7 +15,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID, uuid4
 
 from loguru import logger
@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from core.params import runtime_settings
-from core.database import get_db, get_db_session, watch_committed_changes
+from core.database import get_db, get_db_session, notify_committed_update, watch_committed_changes
 from core.i18n import default_language, is_supported, render_prompt, t
 from app.agent.contracts import ReasoningDegenerationError, StaleAgentRunError
 from app.task.models import Task, TaskAttempt, TaskAttemptStatus, TaskStatus
@@ -37,6 +37,9 @@ from app.task.workflow import (
     scheduler_action,
     transition,
 )
+
+if TYPE_CHECKING:
+    from .native_scheduler import Claim as NativeClaim
 
 
 _POLL_INTERVAL = 2.0
@@ -51,6 +54,7 @@ _watching_changes = False
 _work_pending = False
 _running: dict[UUID, asyncio.Task[None]] = {}
 _running_agents: dict[UUID, int] = {}  # task_id -> agent_id for running actions
+_running_leases: dict[UUID, UUID] = {}
 _activity_events: dict[UUID, asyncio.Event] = {}
 
 
@@ -95,7 +99,12 @@ def _task_language(task: Task) -> str:
 def _task_message(task: Task, key: str, **values: Any) -> str:
     """Render a scheduler message in the task's durable language."""
 
-    return render_prompt(t(f"task_scheduler.{key}", _task_language(task)), **values)
+    return scheduler_message(_task_language(task), key, **values)
+
+
+def scheduler_message(language: str | None, key: str, **values: Any) -> str:
+    language = (language or "").strip().lower()
+    return render_prompt(t(f"task_scheduler.{key}", language if is_supported(language) else default_language()), **values)
 
 
 class LeaseLostError(RuntimeError):
@@ -185,6 +194,13 @@ def start(*, maintenance_only: bool = False) -> None:
             "status", "paused", "agent_id", "next_attempt_at", "lease_token", "deleted_at",
         )}, wake)
         _watching_changes = True
+    from . import native_live, native_outcome, native_run_storage, native_scheduler, native_tree
+
+    native_run_storage.start()
+    native_live.start()
+    native_scheduler.start()
+    native_outcome.start()
+    native_tree.start()
     _scheduler_task = asyncio.create_task(
         _run_loop(maintenance_only=maintenance_only), name="task-scheduler"
     )
@@ -243,11 +259,19 @@ async def stop(*, drain_periodic: float = 0) -> None:
         await asyncio.gather(*_running.values(), return_exceptions=True)
     _running.clear()
     _running_agents.clear()
+    _running_leases.clear()
     if _periodic_running:
         await asyncio.gather(*_periodic_running.values(), return_exceptions=True)
     _periodic_running.clear()
     _fast_path.clear()
     _fast_path_ids.clear()
+    from . import native_live, native_outcome, native_run_storage, native_scheduler, native_tree
+
+    await native_scheduler.stop()
+    await native_outcome.stop()
+    await native_live.stop()
+    await native_tree.stop()
+    await native_run_storage.stop()
     logger.info("Task scheduler stopped")
 
 
@@ -303,6 +327,11 @@ def cancel(task_id: UUID | str) -> bool:
             pass
         cancelled = True
     return cancelled
+
+
+def cancel_owned(task_id: UUID, lease: UUID) -> bool:
+    """Deliver a committed interrupt to its exact local attempt."""
+    return _running_leases.get(task_id) == lease and cancel(task_id)
 
 
 def _set_wake() -> None:
@@ -465,12 +494,14 @@ def _schedule_action(
     )
     _running[task_id] = task
     _running_agents[task_id] = agent_id
+    _running_leases[task_id] = lease_token
     task.add_done_callback(lambda done, tid=task_id: _on_action_done(tid, done))
 
 
 def _on_action_done(task_id: UUID, task: asyncio.Task[None]) -> None:
     _running.pop(task_id, None)
     _running_agents.pop(task_id, None)
+    _running_leases.pop(task_id, None)
     try:
         task.result()
     except asyncio.CancelledError:
@@ -592,11 +623,21 @@ def _scheduled_background_clause() -> ColumnElement[bool]:
 async def _next_task(
     running_ids: set[UUID], busy_agents: set[int]
 ) -> ClaimedTask | None:
+    from . import native_scheduler
+
     fairness_seconds = runtime_settings.TASK_SCHEDULER_FAIRNESS_SECONDS
     if not fairness_seconds:
         fast_task = await _next_fast_path(running_ids, busy_agents)
         if fast_task is not None:
             return fast_task
+
+    capacity = _max_concurrency()
+    interactive_only = capacity > 1 and len(running_ids) >= capacity - 1
+    if native_scheduler.supported():
+        claim, _ = await native_scheduler.claim(
+            _WORKER_ID, fairness=fairness_seconds, interactive_only=interactive_only, running=running_ids,
+        )
+        return claim.as_claim() if claim is not None else None
 
     async with get_db_session() as db:
         now = datetime.now(timezone.utc)
@@ -621,8 +662,6 @@ async def _next_task(
             else_=priority,
         )
         blocked_agents: set[int] = set()
-        capacity = _max_concurrency()
-        interactive_only = capacity > 1 and len(running_ids) >= capacity - 1
         while True:
             query = (
                 select(
@@ -643,7 +682,8 @@ async def _next_task(
                 .where(Task.paused.is_(False))
                 .where(Task.data.contains({"workflow_operation": True}).is_not(True))
                 .where(Task.agent_id.is_not(None))
-                .where(or_(Task.lease_token.is_(None), Task.lease_expires_at <= now))
+                # The recovery pass must settle expired claims before a new attempt.
+                .where(Task.lease_token.is_(None))
                 .where(or_(Task.next_attempt_at.is_(None), Task.next_attempt_at <= now))
                 .order_by(priority.asc(), Task.updated_at.asc(), Task.created_at.asc())
                 .limit(1)
@@ -677,6 +717,8 @@ async def _next_task(
 async def _next_fast_path(
     running_ids: set[UUID], busy_agents: set[int]
 ) -> ClaimedTask | None:
+    from . import native_scheduler
+
     del busy_agents
     deferred: list[UUID] = []  # Fast tasks to requeue while their agent is busy.
     result: ClaimedTask | None = None
@@ -684,6 +726,14 @@ async def _next_fast_path(
         task_id = _fast_path.popleft()
         _fast_path_ids.discard(task_id)
         if task_id in running_ids:
+            continue
+        if native_scheduler.supported():
+            native, requeue = await native_scheduler.claim(_WORKER_ID, specific=task_id, priority=-1, fast=True)
+            if native is not None:
+                result = native.as_claim()
+                break
+            if requeue:
+                deferred.append(task_id)
             continue
         async with get_db_session() as db:
             query = (
@@ -720,6 +770,12 @@ async def _next_fast_path(
 
 
 async def _claim_specific(task_id: UUID, *, priority: int) -> ClaimedTask | None:
+    from . import native_scheduler
+
+    if native_scheduler.supported():
+        native, _ = await native_scheduler.claim(_WORKER_ID, specific=task_id, priority=priority)
+        return native.as_claim() if native is not None else None
+
     async with get_db_session() as db:
         now = datetime.now(timezone.utc)
         query = (
@@ -737,7 +793,7 @@ async def _claim_specific(task_id: UUID, *, priority: int) -> ClaimedTask | None
             .where(Task.paused.is_(False))
             .where(Task.data.contains({"workflow_operation": True}).is_not(True))
             .where(Task.agent_id.is_not(None))
-            .where(or_(Task.lease_token.is_(None), Task.lease_expires_at <= now))
+            .where(Task.lease_token.is_(None))
             .where(or_(Task.next_attempt_at.is_(None), Task.next_attempt_at <= now))
             .limit(1)
             .with_for_update(skip_locked=True)
@@ -764,6 +820,7 @@ async def _claim_locked_task(
     agent_id: int,
     priority: int,
     now: datetime,
+    inline: bool = False,
 ) -> ClaimedTask | None:
     """Claim a locked row after enforcing the selected Harness limit."""
     if not await try_lock_agent(db, agent_id):
@@ -808,14 +865,8 @@ async def _claim_locked_task(
         return None
     claimed_at = datetime.now(timezone.utc)
     if task.attempt_count == 0:
-        timing = startup_timing(task.id, task.label, (task.data or {}).get(STARTUP_TIMING_DATA_KEY), claimed_at, task.lifecycle_timing)
-        for metric, duration in (
-            (_queue_wait, timing.queue_wait_upper_bound_seconds),
-            (_preparation_duration, timing.preparation_seconds),
-            (_admission_duration, timing.admission_seconds),
-        ):
-            if duration is not None:
-                metric.record(duration, {"phase": status.value})
+        _record_first_claim(task.id, task.label, status, (task.data or {}).get(STARTUP_TIMING_DATA_KEY),
+                            claimed_at, task.lifecycle_timing)
     token = uuid4()
     task.attempt_count += 1
     task.lease_token = token
@@ -833,11 +884,64 @@ async def _claim_locked_task(
             worker_id=_WORKER_ID,
             lease_token=token,
             data={"base_cost": float(task.cost or 0.0), "priority": priority,
-                  CLAIMED_AT_DATA_KEY: claimed_at.isoformat()},
+                  CLAIMED_AT_DATA_KEY: claimed_at.isoformat(),
+                  **({"inline_execution": True} if inline else {})},
         )
     )
     await db.flush()
     return task.id, status, priority, agent_id, token
+
+
+def _record_first_claim(
+    task_id: UUID, label: str, phase: TaskStatus, admission: object, claimed_at: datetime, lifecycle: object,
+) -> None:
+    timing = startup_timing(task_id, label, admission, claimed_at, lifecycle)
+    for metric, duration in (
+        (_queue_wait, timing.queue_wait_upper_bound_seconds),
+        (_preparation_duration, timing.preparation_seconds),
+        (_admission_duration, timing.admission_seconds),
+    ):
+        if duration is not None:
+            metric.record(duration, {"phase": phase.value})
+
+
+def notify_native_claim(claim: NativeClaim | None, *, inline: bool = False) -> None:
+    """Reproduce the local wakeups only after the native commit is acknowledged."""
+    if claim is None:
+        notify_committed_update(Task, ("next_attempt_at",))
+        return  # A postponed Task changed a queue deadline, but has no new attempt.
+    fields = ("lease_token", "attempt_count", "next_attempt_at")
+    notify_committed_update(Task, fields + ("status", "paused") if inline else fields)
+    if (timing := claim.first_timing) is not None:
+        _record_first_claim(claim.task_id, timing.label, claim.phase, timing.admission,
+                            timing.claimed_at, timing.lifecycle)
+
+
+async def return_unstarted_native_claim(claim: NativeClaim) -> None:
+    await _release_cancelled_claim(claim.task_id, claim.lease)
+
+
+async def claim_native_inline_execution(task_id: UUID, *, workflow: bool = False) -> UUID:
+    """Release the caller's staging writes before the Rust Task transaction."""
+    from core import websocket
+    from core.database import committed_native_write
+    from . import native_scheduler, task_service
+
+    db = get_db()
+    await db.commit()
+    claim, _ = await native_scheduler.claim(
+        _WORKER_ID, specific=task_id, inline="workflow" if workflow else "interactive",
+    )
+    if claim is None:
+        raise InlineClaimUnavailable(f"Task {task_id} cannot be admitted for inline execution.")
+    try:
+        task = await db.get(Task, task_id, populate_existing=True)
+        if workflow and task is not None and websocket.has_event_interest("task", "update"):
+            await task_service.publish_updated(task)
+    except BaseException:
+        await committed_native_write(lambda: return_unstarted_native_claim(claim))
+        raise
+    return claim.lease
 
 
 async def claim_inline_execution(task_id: UUID) -> UUID:
@@ -849,7 +953,10 @@ async def claim_inline_execution(task_id: UUID) -> UUID:
     driver. The task is unpaused and claimed in one transaction, so no scheduler
     worker can observe an unclaimed runnable row in between.
     """
-    from app.task import task_service
+    from . import native_scheduler, task_service
+
+    if native_scheduler.inline_supported():
+        return await claim_native_inline_execution(task_id)
 
     db = get_db()
     now = datetime.now(timezone.utc)
@@ -864,10 +971,10 @@ async def claim_inline_execution(task_id: UUID) -> UUID:
         )
     if task.agent_id is None:
         raise InlineClaimUnavailable(f"Task {task_id} has no assigned agent.")
-    if task.lease_token is not None and (
-        task.lease_expires_at is None or task.lease_expires_at > now
-    ):
+    if task.lease_token is not None:
         raise InlineClaimUnavailable(f"Task {task_id} is already leased.")
+    if task_service.is_held_by_user(task):
+        raise InlineClaimUnavailable(f"Task {task_id} is held by its user.")
 
     claimed = await _claim_locked_task(
         db,
@@ -876,6 +983,7 @@ async def claim_inline_execution(task_id: UUID) -> UUID:
         agent_id=int(task.agent_id),
         priority=0,
         now=now,
+        inline=True,
     )
     if claimed is None:
         raise InlineClaimUnavailable(
@@ -904,6 +1012,12 @@ async def finish_inline_execution(
     failed. The durable task and attempt retain that outcome, but unlike a normal
     background action the scheduler must never replay the utterance later.
     """
+    from . import native_outcome
+
+    if native_outcome.supported():
+        await native_outcome.finish_inline(task_id, lease_token, error, cancelled)
+        return
+
     from app.task import task_service
 
     async with get_db_session() as db:
@@ -973,6 +1087,11 @@ async def _heartbeat_lease(task_id: UUID, lease_token: UUID) -> None:
 
 async def _renew_lease(task_id: UUID, lease_token: UUID) -> bool:
     """Renew a live owner without changing the Task's definition or JSON state."""
+    from . import native_scheduler
+
+    if native_scheduler.renewal_supported():
+        return await native_scheduler.renew(task_id, lease_token)
+
     now = datetime.now(timezone.utc)
     renewed = await get_db().scalar(
         update(Task).where(
@@ -1049,6 +1168,12 @@ async def _complete_claim(
     lease_token: UUID,
 ) -> None:
     """Finish an attempt as successful, waiting for children, failed, or retryable."""
+    from . import native_outcome
+
+    if native_outcome.supported():
+        await native_outcome.complete(task_id, phase, lease_token)
+        return
+
     from app.agent import HarnessExecutionError
 
     outcome_error: Exception | None = None
@@ -1120,6 +1245,12 @@ def _retry_is_safe(task: Task, phase: TaskStatus) -> bool:
 
 
 async def _release_cancelled_claim(task_id: UUID, lease_token: UUID) -> None:
+    from . import native_outcome
+
+    if native_outcome.supported():
+        await native_outcome.cancel(task_id, lease_token)
+        return
+
     async with get_db_session() as db:
         task = await db.scalar(
             select(Task).where(Task.id == task_id).with_for_update()
@@ -1152,6 +1283,12 @@ async def _fail_claim(
     exc: BaseException,
 ) -> None:
     """Persist a failure and schedule a bounded retry, or terminate the task as ERROR."""
+    from . import native_outcome
+
+    if native_outcome.supported():
+        await native_outcome.fail(task_id, phase, lease_token, exc)
+        return
+
     from app.task import task_service
     from app.agent.contracts import ExecutionResult
     from app.agent import HarnessExecutionError, classify_execution_error
@@ -1178,7 +1315,8 @@ async def _fail_claim(
             _finalize_claim_outcome(task, attempt)
             return
         task.consecutive_failures += 1
-        safe_to_retry = _retry_is_safe(task, phase)
+        inline = attempt is not None and (attempt.data or {}).get("inline_execution") is True
+        safe_to_retry = not inline and _retry_is_safe(task, phase)
         if isinstance(exc, HarnessExecutionError) and exc.failure.retry == "reconcile":
             from app.agent import has_resumable_run_checkpoint
 
@@ -1287,6 +1425,12 @@ async def _recover_expired_leases() -> None:
     if now_mono - _last_lease_recovery < _RECONCILE_INTERVAL:
         return
     _last_lease_recovery = now_mono
+    from . import native_outcome
+
+    if native_outcome.supported():
+        await native_outcome.recover()
+        return
+
     now = datetime.now(timezone.utc)
     orphaned_exec_ids: list[UUID] = []
     unsafe_orphan_ids: list[UUID] = []
@@ -1326,7 +1470,7 @@ async def _recover_expired_leases() -> None:
         rows = (
             await db.execute(
                 select(Task.id, Task.lease_token, TaskAttempt.phase)
-                .join(TaskAttempt, TaskAttempt.lease_token == Task.lease_token)
+                .outerjoin(TaskAttempt, (TaskAttempt.lease_token == Task.lease_token) & (TaskAttempt.task_id == Task.id))
                 .where(
                     Task.lease_token.is_not(None),
                     Task.lease_expires_at <= now,
@@ -1369,6 +1513,11 @@ async def _resume_after_terminal_failure(task_id: UUID) -> None:
         if failed is None:
             return
         await handle_terminal_task(as_agent_task(failed))
+
+
+async def resume_after_terminal_failure(task_id: UUID) -> None:
+    """Run the host projection for a committed native terminal outcome."""
+    await _resume_after_terminal_failure(task_id)
 
 
 def running_task_ids_for_agent(

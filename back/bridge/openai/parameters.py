@@ -1,38 +1,36 @@
-"""OpenAI endpoint controls projected from Pydantic AI capabilities."""
+"""OpenAI endpoint controls projected from the native wire capabilities."""
 
 from dataclasses import replace
-
-from pydantic_ai.profiles.openai import openai_model_profile
 
 from app.llm import (
     CHAT_PARAMETERS, RESPONSES_PARAMETERS, SAMPLING_PARAMETERS, RequestParameterPolicy,
 )
+from app.llm.facade import openai_wire_profile
 
 from .codex_models import base_model_name
 
 
 def model_parameter_policy(model: str) -> RequestParameterPolicy:
-    profile = openai_model_profile(model)
-    reasoning = bool(profile.get("openai_supports_reasoning"))
-    # Explicit efforts are left to the SDK/provider; no local table by model version.
+    profile = openai_wire_profile(model)
+    # Keep explicit effort bounds at the provider, as before.
     efforts = ("low", "medium", "high", "xhigh", "max")
-    if profile.get("openai_supports_reasoning_effort_none"):
+    if profile.reasoning_can_be_disabled:
         efforts = ("none", *efforts)
     chat = CHAT_PARAMETERS | frozenset({"metadata", "store", "service_tier", "prediction", "safety_identifier"})
-    if reasoning:
+    if profile.supports_reasoning:
         chat = chat - {"stop", "prediction"}
     responses = RESPONSES_PARAMETERS | frozenset({
         "service_tier", "prompt_cache_key", "prompt_cache_retention", "background", "safety_identifier",
     })
     fields = {"effort", "summary"}
-    if profile.get("openai_responses_supports_reasoning_context"):
+    if profile.supports_reasoning_context:
         fields.add("context")
-    if profile.get("openai_responses_supports_reasoning_mode"):
+    if profile.supports_reasoning_mode:
         fields.add("mode")
     return RequestParameterPolicy(
-        chat=chat, responses=responses, efforts=efforts if reasoning else (),
+        chat=chat, responses=responses, efforts=efforts if profile.supports_reasoning else (),
         reasoning_fields=frozenset(fields),
-        reasoning_default=bool(profile.get("thinking_enabled_by_default")),
+        reasoning_default=profile.reasoning_default,
         drop_when_reasoning=SAMPLING_PARAMETERS,
         chat_token_limit="max_completion_tokens", verbosity=True,
     )

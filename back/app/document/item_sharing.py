@@ -145,14 +145,20 @@ async def _require_agent_sharing(item: Document, agent_id: int, *, enforce_tool_
     await service.assert_item_access(item, agent_id, write=True)
 
 
-async def agent_sharing(item_id: UUID, *, agent_id: int, enforce_tool_scope: bool = False) -> DocumentSharing:
-    """Read recipients as the owner or a scoped agent with document write access."""
+async def require_agent_sharing_target(item_id: UUID, *, agent_id: int, enforce_tool_scope: bool = False) -> Document:
+    """Resolve the target and current authorization, without reading its sharing view."""
     item = await service.item_record(item_id, revisions=False, contents=False)
     if item is None:
         raise service.DocumentNotFoundError("Memory not found")
     if item.node_kind != "document":
         raise service.DocumentPermissionError("Memories are private; sharing belongs to documents")
     await _require_agent_sharing(item, agent_id, enforce_tool_scope=enforce_tool_scope)
+    return item
+
+
+async def agent_sharing(item_id: UUID, *, agent_id: int, enforce_tool_scope: bool = False) -> DocumentSharing:
+    """Read recipients as the owner or a scoped agent with document write access."""
+    item = await require_agent_sharing_target(item_id, agent_id=agent_id, enforce_tool_scope=enforce_tool_scope)
     return await _sharing_state(item, manage=not item.read_only and not item.source_managed)
 
 

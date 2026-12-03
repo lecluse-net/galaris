@@ -22,8 +22,18 @@ from app.task.models import Task, TaskAttempt, TaskAttemptStatus, TaskStatus
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("local_changes", [False, True])
-@pytest.mark.parametrize("held", [False, True])
-async def test_run_admission_preserves_input_committed_while_context_was_prepared(committed_database, local_changes, held):
+@pytest.mark.parametrize("changed", [None, "paused", "amended"])
+async def test_run_admission_preserves_input_committed_while_context_was_prepared(
+    committed_database, monkeypatch, local_changes, changed,
+):
+    from app.task import native_run_storage, task_service
+
+    assert native_run_storage.control_supported()
+
+    async def no_contextual_activation(*_args):
+        pytest.fail("A read-only Task caller must activate the run in Rust.")
+
+    monkeypatch.setattr(task_service, "save", no_contextual_activation)
     token = uuid4()
     async with get_db_session() as db:
         task = Task(label="Synthetic concurrent admission", status=TaskStatus.EXEC,
@@ -42,10 +52,11 @@ async def test_run_admission_preserves_input_committed_while_context_was_prepare
             receiving = await reply_db.get(Task, identity)
             receiving.data = {**receiving.data, "input_context": "Synthetic received answer",
                 "input_request": {"key": "synthetic", "status": "answered", "response": "Synthetic received answer"}}
-            if held:
-                from app.task import task_service
+            if changed == "paused":
                 task_service.suspend(receiving, task_service.PAUSE_USER)
-        if held:
+            elif changed == "amended":
+                receiving.objective = "<p>A concurrent synthetic amendment</p>"
+        if changed:
             with pytest.raises(StaleAgentRunError):
                 await SqlAlchemyAgentTaskAdapter().activate_agent_run(preparing,
                     {"request_run_id": str(uuid4()), "driver_code": "internal"})
@@ -59,11 +70,52 @@ async def test_run_admission_preserves_input_committed_while_context_was_prepare
         assert persisted.data["input_context"] == "Synthetic received answer"
         assert persisted.data["input_request"]["status"] == "answered"
         assert persisted.data["existing"] == "keep"
-        if held:
-            assert persisted.paused and persisted.data["pause_reasons"] == ["user"]
+        if changed:
+            if changed == "paused":
+                assert persisted.paused and persisted.data["pause_reasons"] == ["user"]
+            else:
+                assert persisted.objective == "<p>A concurrent synthetic amendment</p>"
             assert "_agent_run_identity" not in persisted.data
         elif local_changes:
             assert persisted.data["prepared"] == "keep" and "obsolete" not in persisted.data
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller_write", ["flushed", "row_lock"])
+async def test_activation_preserves_a_caller_write_transaction(committed_database, monkeypatch, caller_write):
+    from app.task import native_run_storage
+
+    assert native_run_storage.control_supported()
+    async with get_db_session() as db:
+        token = uuid4()
+        task = Task(label="Synthetic before local edit", status=TaskStatus.EXEC, lease_token=token)
+        db.add(task)
+        await db.flush()
+        attempt = TaskAttempt(task_id=task.id, attempt_number=1, phase="DISPATCH", worker_id="synthetic",
+                              status="CLAIMED", lease_token=token)
+        db.add(attempt)
+    task_id, attempt_id = task.id, attempt.id
+
+    async def no_transaction_split(*_args):
+        pytest.fail("Activation cannot use another PostgreSQL session while the caller has a write lock.")
+
+    monkeypatch.setattr(native_run_storage, "activate", no_transaction_split)
+    run = str(uuid4())
+    async with get_db_session() as db:
+        if caller_write == "row_lock":
+            task = await db.scalar(select(Task).where(Task.id == task_id).with_for_update(key_share=True))
+        else:
+            task = await db.get(Task, task_id)
+            task.label = "Synthetic caller edit"
+            await db.flush()
+        assert await SqlAlchemyAgentTaskAdapter().activate_agent_run(task, {
+            "request_run_id": run, "driver_code": "internal",
+        }) == attempt_id
+    async with get_db_session() as db:
+        task, attempt = await db.get(Task, task_id), await db.get(TaskAttempt, attempt_id)
+        assert task.label == ("Synthetic caller edit" if caller_write == "flushed" else "Synthetic before local edit")
+        assert task.data["_agent_run_identity"] == attempt.data["agent_run"]
+        assert attempt.data["agent_run"]["request_run_id"] == run
 
 
 @pytest.mark.asyncio

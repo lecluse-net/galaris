@@ -36,7 +36,6 @@ from uuid import UUID, uuid4
 import anyio
 import httpx
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic_ai.exceptions import ModelHTTPError
 
 from app.agent import conversation_reply_text
 from core.i18n import tr
@@ -59,6 +58,7 @@ from .protocol_inference import proxy_chat_completion
 from .correlation import deep_inference_scope
 from .embedded_runtime import EmbeddedInferenceOrigin, embedded_lineage
 from .provider_facade import ReasoningEffort
+from .provider_errors import ProviderHTTPError
 from .proxy_service import provider_stream_error_status
 from .request_parameters import EFFORT_ORDER
 from .trace import usage_counters
@@ -781,8 +781,8 @@ async def translate_proxy_stream(
             raise RuntimeError("The provider stream ended with an incomplete SSE line.")
         for event in translator.finish():
             yield event
-    except (httpx.TimeoutException, ModelHTTPError) as exc:
-        status = exc.status_code if isinstance(exc, ModelHTTPError) else 504
+    except (httpx.TimeoutException, ProviderHTTPError) as exc:
+        status = exc.status_code if isinstance(exc, ProviderHTTPError) else 504
         yield error_event(await tr("anthropic_api.errors.stream_interrupted"), error_status_type(status))
     except Exception:
         # Upstream failed mid-generation: emit the only legal non-success

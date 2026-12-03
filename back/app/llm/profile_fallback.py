@@ -1,16 +1,12 @@
 """Bounded provider failover for one model request; never replay the tool loop."""
 
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Generator
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
-from contextvars import ContextVar
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime
 from typing import Any, cast
 from types import TracebackType
 
-import httpx
-import httpx2
-from openai import APIError
-from pydantic import BaseModel
+from openai import APIStatusError
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, ModelResponseStreamEvent
@@ -18,77 +14,18 @@ from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
-from .provider_facade import ProviderAuthenticationError, ProviderUnavailableError
-from .subscription_policy import SubscriptionAccessError
-
-
-class ProfileFallbackRoute(BaseModel):
-    profile_id: int
-    from_llm_id: int | None = None
-    reason: str | None = None
-
-
-profile_fallback_route: ContextVar[ProfileFallbackRoute | None] = ContextVar(
-    "profile_fallback_route", default=None,
+from .profile_route import (
+    ProfileFallbackRoute, fallback_route_scope, profile_fallback_reason,
+    provider_failure_allows_fallback as _classify_provider_failure,
 )
 
 
-@contextmanager
-def fallback_route_scope(route: ProfileFallbackRoute | None) -> Generator[None]:
-    token = profile_fallback_route.set(route)
-    try:
-        yield
-    finally:
-        profile_fallback_route.reset(token)
-
-
 def provider_failure_allows_fallback(exc: Exception, *, allow_subscription_fallback: bool = False) -> bool:
-    """Route provider failures and subscription refusals with an eligible secondary."""
-    if isinstance(exc, ExceptionGroup):
-        group = cast(ExceptionGroup[Exception], exc)
-        return all(
-            provider_failure_allows_fallback(item, allow_subscription_fallback=allow_subscription_fallback)
-            for item in group.exceptions
-        )
-    if isinstance(exc, SubscriptionAccessError):
-        return allow_subscription_fallback
-    if isinstance(exc.__cause__, SubscriptionAccessError):
-        return allow_subscription_fallback
-    if isinstance(exc, (httpx.TransportError, httpx2.TransportError)):
-        return True
-    if isinstance(exc, (ProviderAuthenticationError, ProviderUnavailableError)):
-        return True
-    if isinstance(exc, (PermissionError, ValueError)):
-        return False
-    if isinstance(exc, ModelHTTPError):
-        return exc.status_code in {401, 403, 404, 408, 429, 500, 502, 503, 504, 529}
-    if isinstance(exc, APIError):
-        status = getattr(exc, "status_code", None)
-        if status is not None:
-            return status in {401, 403, 404, 408, 429, 500, 502, 503, 504, 529}
-    if isinstance(exc.__cause__, Exception) and provider_failure_allows_fallback(
-        exc.__cause__, allow_subscription_fallback=allow_subscription_fallback,
-    ):
-        return True
-    # Some SSE adapters/SDKs discard the HTTP code. Keep this boundary narrow.
-    return provider_reports_overload(str(exc))
-
-
-def provider_reports_overload(message: str) -> bool:
-    message = message.lower()
-    return any(marker in message for marker in (
-        "servers are currently overloaded", "overloaded_error", "provider_overloaded",
-    ))
-
-
-def profile_fallback_reason(exc: Exception) -> str:
-    """Keep the subscription policy reason when an SDK wraps the local refusal."""
-    current: BaseException | None = exc
-    while current is not None:
-        if isinstance(current, SubscriptionAccessError):
-            return f"{type(current).__name__}: {current}"[:2000]
-        current = current.__cause__
-    return f"{type(exc).__name__}: {exc}"[:2000]
+    """Translate SDK HTTP errors at the legacy compatibility boundary."""
+    return _classify_provider_failure(
+        exc, allow_subscription_fallback=allow_subscription_fallback,
+        compatibility_status=lambda error: error.status_code if isinstance(error, (ModelHTTPError, APIStatusError)) else None,
+    )
 
 
 class _FallbackStream(StreamedResponse):
@@ -199,7 +136,8 @@ class ProfileFallbackModel(WrapperModel):
 
     async def _record_failed_call(self, exc: Exception, response: ModelResponse | None = None) -> None:
         from .call_capture import text_call_capture
-        from .text_inference import persist_events, message_for_part
+        from .inference_journal import persist_events
+        from .text_inference import message_for_part
         from app.agent.contracts import AIResult
 
         capture = text_call_capture.get()

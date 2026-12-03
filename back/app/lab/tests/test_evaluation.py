@@ -64,6 +64,7 @@ from app.lab.schemas import (
 )
 from app.llm import LLM, LLMCallPurpose, LLMProvider, model_usages
 from app.llm.models import LLMCall
+from tests.conftest import responses_sse as responses_sse
 from app.messenger import Message
 from app.task import TaskMessage
 from app.task.models import Task, TaskAttempt, TaskStatus
@@ -2016,6 +2017,40 @@ async def test_live_evidence_contains_attempts_llm_calls_and_related_tasks(
 
 
 @pytest.mark.asyncio
+async def test_task_analysis_uses_durable_native_output_without_starting_a_task(
+    inference_db, monkeypatch, responses_sse,
+):
+    from app.llm import legacy_inference
+    from app.llm.facade import read_inference
+    from app.llm.models import LLMInference
+    from tests.test_text_inference import configure_provider
+
+    db = inference_db
+    task = Task(label="Native diagnosis", objective="Return a sourced answer", status=TaskStatus.SUCCESS,
+                execution_result={"success": True, "result": "Answer without source"})
+    db.add(task)
+    await db.commit()
+    await evaluation_service.add_task(task.id)
+    model, requests, mode = await configure_provider(db, monkeypatch, responses_sse)
+    content = TaskAnalysisContent(verdict="partial", confidence=0.8, summary="Missing source.",
+                                  goal_assessment="Partially met", observed_outcome="No citation")
+    mode.update(structured=True, concurrent=True, outputs=[content.model_dump_json()])
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Native Lab analysis must not construct a Pydantic AI model")
+
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", unexpected)
+    analysis = await analysis_service.analyze_task(task_id=task.id, language="en", user_context="", llm_id=model.id)
+
+    assert analysis.summary == "Missing source." and len(requests) == 1
+    snapshot = await read_inference(await db.scalar(select(LLMInference.id)))
+    assert snapshot.request.rust_structured_turn and snapshot.status == "completed"
+    [call] = (await db.scalars(select(LLMCall))).all()
+    assert call.purpose == LLMCallPurpose.LAB_TASK_ANALYSIS and call.task_id is None
+    assert analysis.cost == call.cost and call.cost > 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reasoning_effort", [None, "low", "high"])
 async def test_analysis_is_a_direct_structured_llm_call_without_task_pipeline(
     db: AsyncSession,
@@ -2036,37 +2071,22 @@ async def test_analysis_is_a_direct_structured_llm_call_without_task_pipeline(
     await evaluation_service.add_task(task.id)
 
     fake_llm = SimpleNamespace(label="Lab analyzer")
-    build_model = AsyncMock(return_value=object())
-    captured: dict[str, Any] = {}
-
-    class FakeAgent:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            captured["agent_args"] = args
-            captured["agent_kwargs"] = kwargs
-
-        async def run(self, prompt: str) -> SimpleNamespace:
-            captured["prompt"] = prompt
-            return SimpleNamespace(
-                output=TaskAnalysisContent(
-                    verdict="partial",
-                    confidence=0.86,
-                    summary="The answer omitted the requested source.",
-                    goal_assessment="Only part of the functional objective was met.",
-                    observed_outcome="A usable answer was produced without a citation.",
-                    findings=[],
-                    root_causes=[],
-                    recommendations=[],
-                )
-            )
+    infer = AsyncMock(return_value=SimpleNamespace(
+        output=TaskAnalysisContent(
+            verdict="partial", confidence=0.86, summary="The answer omitted the requested source.",
+            goal_assessment="Only part of the functional objective was met.",
+            observed_outcome="A usable answer was produced without a citation.",
+            findings=[], root_causes=[], recommendations=[],
+        ),
+        cost=0.02,
+    ))
 
     monkeypatch.setattr(
         analysis_service.llm_service,
         "get_profile_llm",
         AsyncMock(return_value=fake_llm),
     )
-    monkeypatch.setattr(analysis_service, "build_model_for_llm", build_model)
-    monkeypatch.setattr(analysis_service, "PydanticAgent", cast(Any, FakeAgent))
-    monkeypatch.setattr(analysis_service, "estimate_cost_from_usage", lambda *_args: 0.02)
+    monkeypatch.setattr(analysis_service, "run_structured", infer)
 
     analysis = await analysis_service.analyze_task(
         task_id=task.id,
@@ -2074,12 +2094,12 @@ async def test_analysis_is_a_direct_structured_llm_call_without_task_pipeline(
         user_context="I expected a verifiable source.",
     )
 
-    build_model.assert_awaited_once_with(
-        fake_llm,
-        purpose=LLMCallPurpose.LAB_TASK_ANALYSIS,
-        reasoning_effort=reasoning_effort,
-    )
-    assert captured["agent_kwargs"]["system_prompt"] == ANALYST_SYSTEM_PROMPT
+    infer.assert_awaited_once()
+    captured = infer.await_args.kwargs
+    assert captured["llm"] is fake_llm and captured["task_id"] is None
+    assert captured["purpose"] == LLMCallPurpose.LAB_TASK_ANALYSIS
+    assert captured["reasoning_effort_override"] == reasoning_effort
+    assert captured["system_prompt"] == ANALYST_SYSTEM_PROMPT
     assert "SELECTED_TASK" in str(captured["prompt"])
     assert "I expected a verifiable source." in str(captured["prompt"])
     assert str(task.id) in str(captured["prompt"])

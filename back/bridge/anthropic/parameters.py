@@ -1,13 +1,11 @@
-"""SDK capabilities on Anthropic's OpenAI-compatible endpoint."""
-
-from pydantic_ai.profiles.anthropic import anthropic_model_profile
+"""Capabilities on Anthropic's OpenAI-compatible endpoint."""
 
 from app.llm import CHAT_PARAMETERS, RESPONSES_PARAMETERS, RequestParameterPolicy
+from app.llm.facade import endpoint_model_profile
 
 
 def model_parameter_policy(model: str) -> RequestParameterPolicy:
-    profile = anthropic_model_profile(model) or {}
-    rejects_sampling = bool(profile.get("anthropic_disallows_sampling_settings"))
+    rejects_sampling = endpoint_model_profile("anthropic", model).rejects_sampling
     unsupported = {"temperature", "top_p"} if rejects_sampling else set[str]()
     return RequestParameterPolicy(
         chat=(CHAT_PARAMETERS | {"thinking"}) - {"seed", "user", "logit_bias", "logprobs", "top_logprobs", "presence_penalty", "frequency_penalty"} - unsupported,

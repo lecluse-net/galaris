@@ -7,13 +7,19 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import select
 
 from app.agent import AgentManagementScope
-from app.document import resource_service as service, router
+from app.connection import Connection
+from app.connection.facade import set_management_scope
+from app.document import mcp, resource_service as service, router
 from app.document import document_service
+from app.document.data import mcp as dataset_mcp, service as dataset_service
+from app.document.data.query import DatasetQuery
 from app.document.document_apps import AppDatasetRequest, AppGrantUpdate, document_apps
 from app.document.document_app_service import app_dataset, app_permissions, set_app_permission
 from app.document.schemas import DocumentGrantUpdate, DocumentUpdate, DocumentPayload
+from app.services import McpToolContext, ServiceModel
 from core.user import UserModel
 
 
@@ -485,3 +491,67 @@ async def test_concurrent_workers_share_the_same_durable_write_budget(committed_
         assert budget.writes == 2
         stored, content, *_ = await service.get_item(dataset_id, agent_id=owner_id)
         assert stored.revision == 1 and content == b"[]"
+
+
+async def _recheck(tool, ctx, arguments, saved):
+    callback = tool.__galaris_mcp_tool__.task_read_reuse
+    assert callback is not None
+    return await callback(ctx, arguments, saved)
+
+
+@pytest.mark.asyncio
+async def test_saved_document_reads_require_live_document_access(document_tool_agents, memory_storage, db):
+    owner, peer = document_tool_agents
+    owner_ctx = McpToolContext(agent_id=owner.id, runtime="internal")
+    peer_ctx = McpToolContext(agent_id=peer.id, runtime="internal")
+    peer_connection = await db.scalar(select(Connection.id).join(ServiceModel).where(
+        Connection.agent_id == peer.id, ServiceModel.code == "document",
+    ))
+    await set_management_scope(peer_connection, "all", authorized=True)
+    item = await document_service.create_document(
+        owner_agent_id=owner.id, title="Synthetic revision proof", content="<p>Read once.</p>", task_id=None,
+    )
+    uri = f"document://{item.id}"
+    initial = json.loads(await mcp.document_sharing(owner_ctx, uri))
+    granted = json.loads(await mcp.document_share(
+        owner_ctx, uri, agent_id=peer.id, access="edit", expected_lock_version=initial["lock_version"],
+    ))
+    candidate = UserModel(email="synthetic-task-receipt-candidate@example.test", hashed_password="unused", is_active=True)
+    db.add(candidate)
+    await db.flush()
+    historical = {"document_id": uri}
+    comparison = {**historical, "before_revision": 1, "after_revision": 1}
+    sharing = {**historical, "limit": 500}
+    receipts = [
+        (mcp.document_revision_list, historical, json.loads(await mcp.document_revision_list(peer_ctx, **historical))),
+        (mcp.document_revision_compare, comparison, json.loads(await mcp.document_revision_compare(peer_ctx, **comparison))),
+        (mcp.document_sharing, sharing, json.loads(await mcp.document_sharing(peer_ctx, **sharing))),
+    ]
+    assert receipts[0][2]["items"][0]["revision"] == 1
+    assert any(option["kind"] == "user" and option["id"] == candidate.id for option in receipts[2][2]["options"])
+    assert all([await _recheck(tool, peer_ctx, args, saved) for tool, args, saved in receipts])
+    candidate.is_active = False
+    await db.flush()
+    assert [await _recheck(tool, peer_ctx, args, saved) for tool, args, saved in receipts] == [True, True, False]
+    await mcp.document_share(owner_ctx, uri, agent_id=peer.id, access="none", expected_lock_version=granted["lock_version"])
+    assert not any([await _recheck(tool, peer_ctx, args, saved) for tool, args, saved in receipts])
+
+
+@pytest.mark.asyncio
+async def test_saved_dataset_query_uses_original_uri_and_live_grant(db, agents):
+    owner, peer = agents
+    ctx = McpToolContext(agent_id=peer.id, runtime="internal")
+    item = await dataset_service.create(owner.id, title="Synthetic query proof", content='[{"units":3}]')
+    granted = await dataset_service.set_grant(
+        item.id, owner.id, kind="agent", principal=peer.id, can_write=False, expected_lock_version=item.lock_version,
+    )
+    uri = f"data://{item.id}"
+    query = DatasetQuery(expected_revision=item.revision)
+    arguments = {"uri": uri, "query": query.model_dump(mode="json", exclude_none=True)}
+    saved = json.loads(await dataset_mcp.dataset_query(ctx, uri, query))
+    assert saved["matched_rows"] == 1 and await _recheck(dataset_mcp.dataset_query, ctx, arguments, saved)
+    assert not await _recheck(dataset_mcp.dataset_query, ctx, arguments, {**saved, "revision": 0})
+    await dataset_service.set_grant(
+        item.id, owner.id, kind="agent", principal=peer.id, can_write=None, expected_lock_version=granted.lock_version,
+    )
+    assert not await _recheck(dataset_mcp.dataset_query, ctx, arguments, saved)

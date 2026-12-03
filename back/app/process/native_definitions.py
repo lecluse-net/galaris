@@ -579,11 +579,38 @@ async def archive(code: str, actor: int | AgentManagementScope, value: bool, *, 
 
 async def history(code: str, actor: int | AgentManagementScope, *, limit: int = 50, offset: int = 0, exclude_current: bool = False) -> dict[str, Any]:
     record, _ = await get(code, actor, content=False)
+    return await _history_page(record.id, limit, offset, through=record.revision - 1 if exclude_current else None)
+
+
+async def editor_history_before_update(code: str, actor: int, *, revision: int, head: int,
+                                       limit: int, offset: int) -> dict[str, Any]:
+    """Re-read the original page under the current Process authority and a known head."""
+    record, _ = await get(code, actor, write=True, content=False)
+    if not 1 <= revision < head or record.revision != head:
+        raise DefinitionConflictError("The Process head no longer matches the editor's saved updates")
+    return await _history_page(record.id, limit, offset, through=revision)
+
+
+async def editor_revision_matches(code: str, actor: int, receipt: Mapping[str, object], *,
+                                  head_revision: int, head_lock_version: int) -> bool:
+    """Prove the BPMN and imported sources of an older save without restoring it."""
+    record, _ = await get(code, actor, write=True, content=False)
+    revision = receipt.get("revision")
+    if (record.id != receipt.get("id") or code != receipt.get("code") or record.archived
+            or record.revision != head_revision or record.lock_version != head_lock_version
+            or type(revision) is not int or not 1 <= revision <= head_revision):
+        return False
+    entry = await _revision(record.id, revision)
+    sources = ({key: receipt[key] for key in ("imports", "location") if key in receipt} or None)
+    return entry.bpmn_xml == receipt.get("xml") and entry.bpmn_sources == sources
+
+
+async def _history_page(definition_id: int, limit: int, offset: int, *, through: int | None) -> dict[str, Any]:
     if not 1 <= limit <= 500 or offset < 0:
         raise ValueError("Invalid revision pagination")
-    query = select(ProcessDefinitionRevision).where(ProcessDefinitionRevision.process_id == record.id)
-    if exclude_current:
-        query = query.where(ProcessDefinitionRevision.revision < record.revision)
+    query = select(ProcessDefinitionRevision).where(ProcessDefinitionRevision.process_id == definition_id)
+    if through is not None:
+        query = query.where(ProcessDefinitionRevision.revision <= through)
     total = int(await get_db().scalar(select(func.count()).select_from(query.subquery())) or 0)
     rows = await get_db().scalars(query.order_by(ProcessDefinitionRevision.revision.desc()).offset(offset).limit(limit))
     return {"items": [_revision_metadata(entry) for entry in rows], "total": total,

@@ -19,6 +19,7 @@ from app.file_share import (
     resource_create,
     resource_write,
 )
+from app.services.contracts import ToolCallRejectedError
 from app.services.mcp_loader import McpToolContext, context_language, mcp_tool
 from core.i18n import render_prompt, t
 from core.params import runtime_settings
@@ -230,10 +231,11 @@ async def _action(
     **values: Any,
 ) -> str | ToolResult:
     from app.services.facade import current_prepared_authorization, claim_prepared_action, AuthorizationRequired, AuthorizationClosed
+    prepared = current_prepared_authorization()
     try:
         _track_owner_cleanup(ctx)
         resolved = await _resolve_output(ctx, output)
-        if current_prepared_authorization() is not None:
+        if prepared is not None:
             snapshot = await browser_executor.inspect_action(agent_id=ctx.agent_id, task_id=ctx.task_id,
                 session_id=session_id, ref=values.get("ref"))
             await claim_prepared_action(snapshot=snapshot)
@@ -250,8 +252,17 @@ async def _action(
     except (AuthorizationRequired, AuthorizationClosed):
         raise
     except BrowserExecutorError as exc:
+        if prepared is not None and prepared.on_dispatch is not None:
+            if prepared.claimed:
+                # A failed response is not a receipt for a dispatched action.
+                raise
+            raise ToolCallRejectedError(await _safe_error(ctx, exc)) from exc
         return await _safe_error(ctx, exc)
     except Exception as exc:
+        if prepared is not None and prepared.on_dispatch is not None:
+            # Keep scope, lease and continuation refusals visible to the
+            # tracked boundary rather than returning them as successful text.
+            raise
         logger.exception(
             "Browser MCP action failed (action={}, error_type={})",
             action,

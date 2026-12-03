@@ -549,8 +549,8 @@ make logs-back
 
 L’entrypoint du backend est idempotent. Avant de lancer l’API, il :
 
-- compare les modèles SQLAlchemy au schéma PostgreSQL avec Atlas ;
-- applique l’évolution déclarative ;
+- compare le schéma PostgreSQL au catalogue embarqué dans le backend Rust ;
+- applique l’évolution déclarative avec Atlas ;
 - synchronise les privilèges, paramètres et outils système ;
 - synchronise les données de référence et les projections réparables.
 

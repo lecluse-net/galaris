@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from dataclasses import replace
 from html import escape
@@ -9,20 +10,62 @@ import pytest
 from app.agent import AgentRunContext
 from app.conversation import ConversationTurn
 from app.conversation import task_objective
+from app.conversation.tests.test_process_admission import conversation
 from app.llm import LLMCallPurpose, StructuredOutputRetry, model_usages
+from app.process.tests.test_native_bpmn import committed_native as committed_native
 from core.params import Params
 from core.util import visible_text
+from tests.conftest import responses_sse as responses_sse
 
+
+@pytest.mark.asyncio
+async def test_native_task_objective_corrects_a_reference_not_in_the_current_request(
+    inference_db, committed_native, monkeypatch, responses_sse,
+):
+    from sqlalchemy import select
+
+    from app.llm import legacy_inference
+    from app.llm.facade import read_inference
+    from app.llm.models import LLMInference
+    from tests.test_text_inference import configure_provider
+
+    db = inference_db
+    agent, _ = committed_native
+    source = "https://example.test/actual-report"
+    made_up = "https://example.test/not-in-scope"
+    turn, _ = await conversation(db, agent, f"Use the existing report at {source}.")
+    llm, requests, mode = await configure_provider(db, monkeypatch, responses_sse)
+    monkeypatch.setattr(task_objective.llm_service, "get_profile_llm", AsyncMock(return_value=llm))
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Native Task objective must not construct a Pydantic AI model")
+
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", unexpected)
+    mode.update(structured=True, concurrent=True, outputs=[
+        json.dumps({"label": "Synthetic report", "objective": f"<p>Use {reference}.</p>"})
+        for reference in (made_up, source)
+    ])
+    prepared = await task_objective.generate_task_fields(turn, label_hint="Report", objective_hint="")
+    objective = task_objective.compose_task_objective(turn, prepared.objective)
+    assert source in visible_text(objective) and made_up not in visible_text(objective)
+    assert len(requests) == 2 and "references absent from the supplied context" in json.dumps(requests[1])
+    keys = list(await db.scalars(select(LLMInference.id)))
+    assert len(keys) == 2
+    for key in keys:
+        exchange = await read_inference(key)
+        assert exchange.status == "completed" and exchange.request.rust_structured_turn
+        assert exchange.request.conversation_round_id == turn.round_id
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("invalid_html", [
     "<unsupported>Keep the request</unsupported>",
     "<p><strong>Keep the request</p>",
 ])
+@pytest.mark.usefixtures("legacy_structured_output")
 async def test_generated_task_html_is_corrected_before_admission(monkeypatch, invalid_html):
     from pydantic_ai.messages import ModelResponse, ToolCallPart
     from pydantic_ai.models.function import FunctionModel
-    from app.llm import structured_service
+    from app.llm import legacy_inference, structured_service
 
     requests = 0
     valid_html = "<p>Preserve <strong>all requirements</strong> &amp; the source.</p>"
@@ -35,9 +78,9 @@ async def test_generated_task_html_is_corrected_before_admission(monkeypatch, in
             "objective": invalid_html if requests == 1 else valid_html,
         })])
 
-    monkeypatch.setattr(structured_service, "build_model_for_llm",
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm",
                         AsyncMock(return_value=FunctionModel(respond)))
-    monkeypatch.setattr(structured_service, "estimate_cost_from_usage", lambda *_: 0.0)
+    monkeypatch.setattr(legacy_inference, "estimate_cost_from_usage", lambda *_: 0.0)
     result = await structured_service.run_structured(
         llm=SimpleNamespace(), output_type=task_objective._GeneratedTaskFields,
         prompt="Prepare the report.", system_prompt="Return editorial HTML.",
@@ -229,13 +272,14 @@ async def test_task_fields_use_standard_model_and_complete_conversation_context(
     "https://example.test/report?year=2030&not=archived",
     "https://example.test/report?year=2030&copy;=literal",
 ])
+@pytest.mark.usefixtures("legacy_structured_output")
 async def test_task_reference_html_encoding_does_not_exhaust_output_retries(
     monkeypatch, reference, source_is_html,
 ):
     from pydantic_ai.messages import ModelResponse, ToolCallPart
     from pydantic_ai.models.function import FunctionModel
     from pydantic_ai.usage import RequestUsage
-    from app.llm import structured_service
+    from app.llm import legacy_inference
 
     source = f"<code>{escape(reference)}</code>" if source_is_html else reference
     turn = replace(_turn(), objective=f"Use this reference or URI format: {source}")
@@ -266,9 +310,9 @@ async def test_task_reference_html_encoding_does_not_exhaust_output_retries(
 
     model = FunctionModel(respond)
     monkeypatch.setattr(model, "count_tokens", AsyncMock(return_value=RequestUsage()))
-    monkeypatch.setattr(structured_service, "build_model_for_llm",
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm",
                         AsyncMock(return_value=model))
-    monkeypatch.setattr(structured_service, "estimate_cost_from_usage", lambda *_: 0.0)
+    monkeypatch.setattr(legacy_inference, "estimate_cost_from_usage", lambda *_: 0.0)
 
     prepared = await task_objective.generate_task_fields(
         turn, label_hint="Synthetic import", objective_hint=turn.objective,

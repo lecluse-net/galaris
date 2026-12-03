@@ -29,6 +29,7 @@
           "back/app/agent/model_resolver.py",
           "back/app/agent/models.py",
           "back/app/agent/openai_router.py",
+          "back/app/agent/planner_contracts.py",
           "back/app/agent/planner_service.py",
           "back/app/agent/realtime.py",
           "back/app/agent/router.py",
@@ -62,7 +63,8 @@
           "back/app/agent/facade.py",
           "back/app/agent/mcp.py",
           "back/app/agent/planner_service.py",
-          "back/app/agent/realtime.py"
+          "back/app/agent/realtime.py",
+          "back/app/agent/task_read_receipts.py"
         ],
         "source": "app.agent",
         "target": "app.services"
@@ -113,6 +115,8 @@
           "back/app/agent/avatars.py",
           "back/app/agent/defaults.py",
           "back/app/agent/dialogue_service.py",
+          "back/app/agent/facade.py",
+          "back/app/agent/html_migration.py",
           "back/app/agent/janus.py",
           "back/app/agent/management_scope.py",
           "back/app/agent/mcp.py",
@@ -123,6 +127,7 @@
           "back/app/agent/router.py",
           "back/app/agent/selection.py",
           "back/app/agent/share_directory.py",
+          "back/app/agent/task_read_receipts.py",
           "back/app/agent/team_directory.py",
           "back/app/agent/team_router.py",
           "back/app/agent/title_service.py"
@@ -168,6 +173,16 @@
       },
       {
         "files": [
+          "back/app/agent/dispatcher_service.py",
+          "back/app/agent/facade.py",
+          "back/app/agent/html_migration.py",
+          "back/app/agent/planner_state.py"
+        ],
+        "source": "app.agent",
+        "target": "core.native_runtime"
+      },
+      {
+        "files": [
           "back/app/agent/defaults.py",
           "back/app/agent/dialogue_service.py",
           "back/app/agent/dispatcher.py",
@@ -186,6 +201,13 @@
       },
       {
         "files": [
+          "back/app/agent/html_migration.py"
+        ],
+        "source": "app.agent",
+        "target": "core.settings"
+      },
+      {
+        "files": [
           "back/app/agent/admin_authorization.py",
           "back/app/agent/admin_service.py",
           "back/app/agent/agent_group_service.py",
@@ -196,6 +218,7 @@
           "back/app/agent/models.py",
           "back/app/agent/selection.py",
           "back/app/agent/share_directory.py",
+          "back/app/agent/task_read_receipts.py",
           "back/app/agent/team_directory.py",
           "back/app/agent/team_router.py"
         ],
@@ -208,7 +231,6 @@
           "back/app/agent/admin_service.py",
           "back/app/agent/agent_service.py",
           "back/app/agent/avatar_generation.py",
-          "back/app/agent/dbadmin.py",
           "back/app/agent/defaults.py",
           "back/app/agent/dialogue_service.py",
           "back/app/agent/janus.py",
@@ -217,6 +239,7 @@
           "back/app/agent/openai_service.py",
           "back/app/agent/router.py",
           "back/app/agent/share_directory.py",
+          "back/app/agent/task_read_receipts.py",
           "back/app/agent/team_directory.py"
         ],
         "source": "app.agent",
@@ -401,7 +424,6 @@
           "back/app/calendar/__init__.py",
           "back/app/calendar/awareness.py",
           "back/app/calendar/connection_diagnostics.py",
-          "back/app/calendar/dbadmin.py",
           "back/app/calendar/dispatch.py",
           "back/app/calendar/resources.py",
           "back/app/calendar/router.py",
@@ -451,7 +473,6 @@
         "files": [
           "back/app/calendar/__init__.py",
           "back/app/calendar/connection_diagnostics.py",
-          "back/app/calendar/dbadmin.py",
           "back/app/calendar/mcp.py",
           "back/app/calendar/resources.py",
           "back/app/calendar/service.py",
@@ -613,9 +634,10 @@
       },
       {
         "files": [
+          "back/app/chat/_dbadmin_legacy.py",
           "back/app/chat/assertions.py",
-          "back/app/chat/dbadmin.py",
           "back/app/chat/events.py",
+          "back/app/chat/privileges.py",
           "back/app/chat/router.py",
           "back/app/chat/webrtc.py"
         ],
@@ -642,6 +664,7 @@
       },
       {
         "files": [
+          "back/app/chat/_dbadmin_legacy.py",
           "back/app/chat/dbadmin.py"
         ],
         "source": "app.chat",
@@ -656,7 +679,6 @@
       },
       {
         "files": [
-          "back/app/chat/dbadmin.py",
           "back/app/chat/push_service.py",
           "back/app/chat/router.py",
           "back/app/chat/storage.py",
@@ -1027,6 +1049,8 @@
           "back/app/conversation/inspection_service.py",
           "back/app/conversation/mcp.py",
           "back/app/conversation/monitoring_service.py",
+          "back/app/conversation/native_scheduler.py",
+          "back/app/conversation/native_turn_admission.py",
           "back/app/conversation/process_admission.py",
           "back/app/conversation/process_inputs.py",
           "back/app/conversation/router.py",
@@ -1081,6 +1105,7 @@
           "back/app/conversation/facade.py",
           "back/app/conversation/inspection_service.py",
           "back/app/conversation/management_service.py",
+          "back/app/conversation/mcp.py",
           "back/app/conversation/monitoring_service.py",
           "back/app/conversation/process_admission.py",
           "back/app/conversation/process_inputs.py",
@@ -1101,6 +1126,7 @@
           "back/app/conversation/inspection_service.py",
           "back/app/conversation/mcp.py",
           "back/app/conversation/monitoring_service.py",
+          "back/app/conversation/native_scheduler.py",
           "back/app/conversation/process_admission.py",
           "back/app/conversation/process_editor_context.py",
           "back/app/conversation/process_inputs.py",
@@ -1169,7 +1195,8 @@
       },
       {
         "files": [
-          "back/app/conversation/router.py"
+          "back/app/conversation/router.py",
+          "back/app/conversation/service.py"
         ],
         "source": "app.conversation",
         "target": "core.authorize"
@@ -1188,6 +1215,8 @@
           "back/app/conversation/mcp.py",
           "back/app/conversation/models.py",
           "back/app/conversation/monitoring_service.py",
+          "back/app/conversation/native_scheduler.py",
+          "back/app/conversation/native_turn_admission.py",
           "back/app/conversation/preparation.py",
           "back/app/conversation/process_admission.py",
           "back/app/conversation/process_inputs.py",
@@ -1228,6 +1257,15 @@
       },
       {
         "files": [
+          "back/app/conversation/checkpoint_journal.py",
+          "back/app/conversation/native_scheduler.py",
+          "back/app/conversation/native_turn_admission.py"
+        ],
+        "source": "app.conversation",
+        "target": "core.native_runtime"
+      },
+      {
+        "files": [
           "back/app/conversation/deep.py",
           "back/app/conversation/service.py",
           "back/app/conversation/task_objective.py"
@@ -1254,7 +1292,7 @@
         "files": [
           "back/app/conversation/checkpoint_journal.py",
           "back/app/conversation/deep.py",
-          "back/app/conversation/service.py",
+          "back/app/conversation/native_scheduler.py",
           "back/app/conversation/task_objective.py"
         ],
         "source": "app.conversation",
@@ -1360,7 +1398,6 @@
           "back/app/document/dataset_port.py",
           "back/app/document/dataset_references.py",
           "back/app/document/dataset_usage.py",
-          "back/app/document/dbadmin.py",
           "back/app/document/document_app_service.py",
           "back/app/document/document_icons.py",
           "back/app/document/document_nesting.py",
@@ -1382,6 +1419,7 @@
           "back/app/document/resource_service.py",
           "back/app/document/router.py",
           "back/app/document/sharing_inheritance.py",
+          "back/app/document/task_read_receipts.py",
           "back/app/document/topic_assignment.py",
           "back/app/document/topic_library.py",
           "back/app/document/workflow_documents.py"
@@ -1449,6 +1487,7 @@
           "back/app/document/data/mcp.py",
           "back/app/document/item_sharing.py",
           "back/app/document/mcp.py",
+          "back/app/document/task_read_receipts.py",
           "back/app/document/tool_access.py"
         ],
         "source": "app.document",
@@ -1501,6 +1540,7 @@
           "back/app/document/bulk_moves.py",
           "back/app/document/data/access.py",
           "back/app/document/data/bootstrap.py",
+          "back/app/document/data/privileges.py",
           "back/app/document/data/router.py",
           "back/app/document/dataset_usage.py",
           "back/app/document/document_policy.py",
@@ -1525,6 +1565,7 @@
           "back/app/document/data/bootstrap.py",
           "back/app/document/data/compatibility.py",
           "back/app/document/data/library.py",
+          "back/app/document/data/mcp.py",
           "back/app/document/data/migration.py",
           "back/app/document/data/models.py",
           "back/app/document/data/organization.py",
@@ -1544,6 +1585,7 @@
           "back/app/document/dataset_port.py",
           "back/app/document/dataset_references.py",
           "back/app/document/dataset_usage.py",
+          "back/app/document/dbadmin.py",
           "back/app/document/document_app_security.py",
           "back/app/document/document_app_service.py",
           "back/app/document/document_attachment_service.py",
@@ -1577,6 +1619,7 @@
           "back/app/document/revision_queries.py",
           "back/app/document/router.py",
           "back/app/document/sharing_inheritance.py",
+          "back/app/document/task_read_receipts.py",
           "back/app/document/tool_access.py",
           "back/app/document/topic_assignment.py",
           "back/app/document/topic_library.py",
@@ -1589,10 +1632,7 @@
         "files": [
           "back/app/document/data/dbadmin.py",
           "back/app/document/dbadmin.py",
-          "back/app/document/document_backup.py",
-          "back/app/document/format_migration.py",
           "back/app/document/independence.py",
-          "back/app/document/privilege_migration.py",
           "back/app/document/summary_retirement.py",
           "back/app/document/tool_migration.py",
           "back/app/document/unification.py"
@@ -1614,6 +1654,16 @@
         ],
         "source": "app.document",
         "target": "core.i18n"
+      },
+      {
+        "files": [
+          "back/app/document/dbadmin.py",
+          "back/app/document/native_codecs.py",
+          "back/app/document/task_read_receipts.py",
+          "back/app/document/wasm_codec.py"
+        ],
+        "source": "app.document",
+        "target": "core.native_runtime"
       },
       {
         "files": [
@@ -1677,7 +1727,8 @@
           "back/app/document/bootstrap.py",
           "back/app/document/data/service.py",
           "back/app/document/effective_sharing.py",
-          "back/app/document/sharing_inheritance.py"
+          "back/app/document/sharing_inheritance.py",
+          "back/app/document/task_read_receipts.py"
         ],
         "source": "app.document",
         "target": "core.team"
@@ -1720,6 +1771,7 @@
           "back/app/document/router.py",
           "back/app/document/sharing_inheritance.py",
           "back/app/document/summary_service.py",
+          "back/app/document/task_read_receipts.py",
           "back/app/document/workflow_documents.py"
         ],
         "source": "app.document",
@@ -1774,7 +1826,6 @@
       },
       {
         "files": [
-          "back/app/dream/dbadmin.py",
           "back/app/dream/evidence_access.py",
           "back/app/dream/mechanisms/conversation_memory.py",
           "back/app/dream/mechanisms/sequential_topic_classification.py",
@@ -1884,7 +1935,6 @@
       },
       {
         "files": [
-          "back/app/dream/dbadmin.py",
           "back/app/dream/evidence_access.py",
           "back/app/dream/live_topics.py",
           "back/app/dream/mechanisms/conversation_memory.py",
@@ -1904,7 +1954,6 @@
       },
       {
         "files": [
-          "back/app/dream/dbadmin.py",
           "back/app/dream/mechanisms/conversation_memory.py",
           "back/app/dream/mechanisms/sequential_topic_classification.py",
           "back/app/dream/mechanisms/task_memory.py",
@@ -1919,7 +1968,6 @@
       },
       {
         "files": [
-          "back/app/dream/dbadmin.py",
           "back/app/dream/mechanisms/conversation_memory.py",
           "back/app/dream/mechanisms/resource_topic_classification.py",
           "back/app/dream/mechanisms/sequential_topic_classification.py",
@@ -2107,6 +2155,7 @@
           "back/app/file_share/catalogue_resources.py",
           "back/app/file_share/document_folders.py",
           "back/app/file_share/document_import.py",
+          "back/app/file_share/facade.py",
           "back/app/file_share/managed_files.py",
           "back/app/file_share/mcp.py",
           "back/app/file_share/resource_index.py",
@@ -2297,6 +2346,13 @@
       },
       {
         "files": [
+          "back/app/file_share/native_http_files.py"
+        ],
+        "source": "app.file_share",
+        "target": "core.native_runtime"
+      },
+      {
+        "files": [
           "back/app/file_share/document_import.py",
           "back/app/file_share/indexing.py",
           "back/app/file_share/managed_files.py",
@@ -2373,6 +2429,7 @@
           "back/app/file_share/mcp.py",
           "back/app/file_share/media_router.py",
           "back/app/file_share/messenger_transport.py",
+          "back/app/file_share/native_http_files.py",
           "back/app/file_share/operation_memos.py",
           "back/app/file_share/process_provider.py",
           "back/app/file_share/resource_index.py",
@@ -2461,6 +2518,7 @@
       },
       {
         "files": [
+          "back/app/goal/privileges.py",
           "back/app/goal/router.py"
         ],
         "source": "app.goal",
@@ -2486,7 +2544,6 @@
       },
       {
         "files": [
-          "back/app/goal/agenda_upgrade.py",
           "back/app/goal/dbadmin.py"
         ],
         "source": "app.goal",
@@ -2517,13 +2574,6 @@
         ],
         "source": "app.goal",
         "target": "core.scheduling"
-      },
-      {
-        "files": [
-          "back/app/goal/dbadmin.py"
-        ],
-        "source": "app.goal",
-        "target": "core.storage"
       },
       {
         "files": [
@@ -2562,12 +2612,31 @@
           "back/app/harness/driver.py",
           "back/app/harness/executor.py",
           "back/app/harness/facade.py",
+          "back/app/harness/legacy_chat_resume.py",
+          "back/app/harness/legacy_task_completion.py",
+          "back/app/harness/mcp_legacy.py",
           "back/app/harness/mcp_toolset.py",
           "back/app/harness/media.py",
+          "back/app/harness/native_checkpoint_policy.py",
           "back/app/harness/prompt.py",
           "back/app/harness/router.py",
           "back/app/harness/run_control.py",
           "back/app/harness/runtime.py",
+          "back/app/harness/rust_call_recovery.py",
+          "back/app/harness/rust_chat_attachments.py",
+          "back/app/harness/rust_conversation.py",
+          "back/app/harness/rust_driver.py",
+          "back/app/harness/rust_effect_wire.py",
+          "back/app/harness/rust_loop_replay.py",
+          "back/app/harness/rust_profile.py",
+          "back/app/harness/rust_reply.py",
+          "back/app/harness/rust_skills.py",
+          "back/app/harness/rust_task_admission.py",
+          "back/app/harness/rust_task_attachments.py",
+          "back/app/harness/rust_task_creation.py",
+          "back/app/harness/rust_task_effects.py",
+          "back/app/harness/rust_task_loop.py",
+          "back/app/harness/rust_tool_turn.py",
           "back/app/harness/task_tool_scope.py"
         ],
         "source": "app.harness",
@@ -2577,6 +2646,8 @@
         "files": [
           "back/app/harness/claude_driver.py",
           "back/app/harness/executor.py",
+          "back/app/harness/rust_task_admission.py",
+          "back/app/harness/rust_task_attachments.py",
           "back/app/harness/task_tool_scope.py"
         ],
         "source": "app.harness",
@@ -2584,7 +2655,13 @@
       },
       {
         "files": [
-          "back/app/harness/conversation.py"
+          "back/app/harness/conversation.py",
+          "back/app/harness/legacy_chat_resume.py",
+          "back/app/harness/mcp_toolset.py",
+          "back/app/harness/rust_conversation.py",
+          "back/app/harness/rust_reply.py",
+          "back/app/harness/rust_task_creation.py",
+          "back/app/harness/rust_tool_turn.py"
         ],
         "source": "app.harness",
         "target": "app.conversation"
@@ -2594,8 +2671,14 @@
           "back/app/harness/claude_driver.py",
           "back/app/harness/claude_media.py",
           "back/app/harness/executor.py",
+          "back/app/harness/legacy_task_completion.py",
           "back/app/harness/media.py",
           "back/app/harness/runtime.py",
+          "back/app/harness/rust_chat_attachments.py",
+          "back/app/harness/rust_task_admission.py",
+          "back/app/harness/rust_task_attachments.py",
+          "back/app/harness/rust_task_loop.py",
+          "back/app/harness/rust_tool_turn.py",
           "back/app/harness/task_tool_scope.py"
         ],
         "source": "app.harness",
@@ -2607,9 +2690,23 @@
           "back/app/harness/claude_media.py",
           "back/app/harness/conversation.py",
           "back/app/harness/executor.py",
+          "back/app/harness/legacy_chat_resume.py",
+          "back/app/harness/legacy_task_completion.py",
           "back/app/harness/mcp_toolset.py",
           "back/app/harness/media.py",
-          "back/app/harness/runtime.py"
+          "back/app/harness/runtime.py",
+          "back/app/harness/rust_call_recovery.py",
+          "back/app/harness/rust_chat_attachments.py",
+          "back/app/harness/rust_conversation.py",
+          "back/app/harness/rust_driver.py",
+          "back/app/harness/rust_profile.py",
+          "back/app/harness/rust_reply.py",
+          "back/app/harness/rust_task_admission.py",
+          "back/app/harness/rust_task_attachments.py",
+          "back/app/harness/rust_task_creation.py",
+          "back/app/harness/rust_task_effects.py",
+          "back/app/harness/rust_task_loop.py",
+          "back/app/harness/rust_tool_turn.py"
         ],
         "source": "app.harness",
         "target": "app.llm"
@@ -2625,7 +2722,10 @@
       {
         "files": [
           "back/app/harness/conversation.py",
-          "back/app/harness/executor.py"
+          "back/app/harness/executor.py",
+          "back/app/harness/rust_task_effects.py",
+          "back/app/harness/rust_task_loop.py",
+          "back/app/harness/rust_tool_turn.py"
         ],
         "source": "app.harness",
         "target": "app.process"
@@ -2639,8 +2739,17 @@
           "back/app/harness/claude_tool_discovery.py",
           "back/app/harness/conversation.py",
           "back/app/harness/executor.py",
+          "back/app/harness/legacy_task_completion.py",
+          "back/app/harness/mcp_legacy.py",
           "back/app/harness/mcp_toolset.py",
           "back/app/harness/runtime.py",
+          "back/app/harness/rust_conversation.py",
+          "back/app/harness/rust_driver.py",
+          "back/app/harness/rust_task_admission.py",
+          "back/app/harness/rust_task_creation.py",
+          "back/app/harness/rust_task_effects.py",
+          "back/app/harness/rust_task_loop.py",
+          "back/app/harness/rust_tool_turn.py",
           "back/app/harness/task_tool_scope.py"
         ],
         "source": "app.harness",
@@ -2650,6 +2759,7 @@
         "files": [
           "back/app/harness/__init__.py",
           "back/app/harness/claude_skills.py",
+          "back/app/harness/rust_skills.py",
           "back/app/harness/skills.py"
         ],
         "source": "app.harness",
@@ -2669,8 +2779,20 @@
           "back/app/harness/claude_tool_discovery.py",
           "back/app/harness/conversation.py",
           "back/app/harness/executor.py",
+          "back/app/harness/legacy_task_completion.py",
           "back/app/harness/mcp_toolset.py",
           "back/app/harness/runtime.py",
+          "back/app/harness/rust_call_recovery.py",
+          "back/app/harness/rust_chat_attachments.py",
+          "back/app/harness/rust_conversation.py",
+          "back/app/harness/rust_driver.py",
+          "back/app/harness/rust_reply.py",
+          "back/app/harness/rust_skills.py",
+          "back/app/harness/rust_task_attachments.py",
+          "back/app/harness/rust_task_creation.py",
+          "back/app/harness/rust_task_effects.py",
+          "back/app/harness/rust_task_loop.py",
+          "back/app/harness/rust_tool_turn.py",
           "back/app/harness/task_tool_scope.py"
         ],
         "source": "app.harness",
@@ -2696,10 +2818,32 @@
           "back/app/harness/conversation.py",
           "back/app/harness/executor.py",
           "back/app/harness/media.py",
-          "back/app/harness/runtime.py"
+          "back/app/harness/runtime.py",
+          "back/app/harness/rust_task_creation.py",
+          "back/app/harness/rust_task_loop.py"
         ],
         "source": "app.harness",
         "target": "core.i18n"
+      },
+      {
+        "files": [
+          "back/app/harness/checkpoint_policy.py",
+          "back/app/harness/legacy_task_completion.py",
+          "back/app/harness/native_checkpoint_policy.py",
+          "back/app/harness/rust_conversation.py",
+          "back/app/harness/rust_driver.py",
+          "back/app/harness/rust_effect_wire.py",
+          "back/app/harness/rust_loop_replay.py",
+          "back/app/harness/rust_profile.py",
+          "back/app/harness/rust_reply.py",
+          "back/app/harness/rust_skills.py",
+          "back/app/harness/rust_task_admission.py",
+          "back/app/harness/rust_task_effects.py",
+          "back/app/harness/rust_task_loop.py",
+          "back/app/harness/rust_tool_turn.py"
+        ],
+        "source": "app.harness",
+        "target": "core.native_runtime"
       },
       {
         "files": [
@@ -2707,7 +2851,11 @@
           "back/app/harness/conversation.py",
           "back/app/harness/executor.py",
           "back/app/harness/media.py",
-          "back/app/harness/runtime.py"
+          "back/app/harness/runtime.py",
+          "back/app/harness/rust_chat_attachments.py",
+          "back/app/harness/rust_conversation.py",
+          "back/app/harness/rust_task_attachments.py",
+          "back/app/harness/rust_task_loop.py"
         ],
         "source": "app.harness",
         "target": "core.params"
@@ -2717,6 +2865,12 @@
           "back/app/harness/claude_checkpoint.py",
           "back/app/harness/claude_mcp.py",
           "back/app/harness/claude_runtime.py",
+          "back/app/harness/native_checkpoint_policy.py",
+          "back/app/harness/rust_chat_attachments.py",
+          "back/app/harness/rust_conversation.py",
+          "back/app/harness/rust_driver.py",
+          "back/app/harness/rust_task_loop.py",
+          "back/app/harness/rust_tool_turn.py",
           "back/app/harness/tool_results.py"
         ],
         "source": "app.harness",
@@ -2729,7 +2883,6 @@
           "back/app/harnesses/checkpoint_policy.py",
           "back/app/harnesses/configuration.py",
           "back/app/harnesses/contracts.py",
-          "back/app/harnesses/dbadmin.py",
           "back/app/harnesses/driver.py",
           "back/app/harnesses/facade.py",
           "back/app/harnesses/mcp.py",
@@ -2857,6 +3010,7 @@
       {
         "files": [
           "back/app/incident/models.py",
+          "back/app/incident/native_storage.py",
           "back/app/incident/retention.py",
           "back/app/incident/service.py"
         ],
@@ -2874,10 +3028,24 @@
       },
       {
         "files": [
+          "back/app/incident/native_storage.py"
+        ],
+        "source": "app.incident",
+        "target": "core.native_runtime"
+      },
+      {
+        "files": [
           "back/app/incident/retention.py"
         ],
         "source": "app.incident",
         "target": "core.params"
+      },
+      {
+        "files": [
+          "back/app/incident/native_storage.py"
+        ],
+        "source": "app.incident",
+        "target": "core.util"
       },
       {
         "files": [
@@ -3140,6 +3308,7 @@
         "files": [
           "back/app/llm/anthropic_router.py",
           "back/app/llm/anthropic_service.py",
+          "back/app/llm/call_admission.py",
           "back/app/llm/call_router.py",
           "back/app/llm/contracts.py",
           "back/app/llm/dataset_usage.py",
@@ -3149,7 +3318,11 @@
           "back/app/llm/inference_execution.py",
           "back/app/llm/inference_facade.py",
           "back/app/llm/inference_journal.py",
+          "back/app/llm/inference_lifecycle.py",
+          "back/app/llm/inference_reader.py",
           "back/app/llm/inference_store.py",
+          "back/app/llm/legacy_chat_reply.py",
+          "back/app/llm/legacy_protocol_decoder.py",
           "back/app/llm/llm_call_service.py",
           "back/app/llm/llm_service.py",
           "back/app/llm/mcp.py",
@@ -3157,6 +3330,12 @@
           "back/app/llm/protocol_inference.py",
           "back/app/llm/proxy_service.py",
           "back/app/llm/runtime_correlation.py",
+          "back/app/llm/rust_chat.py",
+          "back/app/llm/rust_conversation.py",
+          "back/app/llm/rust_recording_tools.py",
+          "back/app/llm/rust_responses.py",
+          "back/app/llm/rust_structured_provider.py",
+          "back/app/llm/rust_wire.py",
           "back/app/llm/text_inference.py",
           "back/app/llm/tts_service.py"
         ],
@@ -3174,6 +3353,7 @@
       {
         "files": [
           "back/app/llm/budget.py",
+          "back/app/llm/call_admission.py",
           "back/app/llm/cost_report.py",
           "back/app/llm/embedded_runtime.py",
           "back/app/llm/events.py",
@@ -3206,6 +3386,7 @@
       {
         "files": [
           "back/app/llm/budget.py",
+          "back/app/llm/call_admission.py",
           "back/app/llm/events.py",
           "back/app/llm/llm_call_service.py",
           "back/app/llm/subscription_policy.py"
@@ -3272,7 +3453,10 @@
           "back/app/llm/budget.py",
           "back/app/llm/budget_models.py",
           "back/app/llm/budget_router.py",
+          "back/app/llm/call_admission.py",
+          "back/app/llm/call_lifecycle.py",
           "back/app/llm/call_router.py",
+          "back/app/llm/capacity_notifications.py",
           "back/app/llm/cost_report.py",
           "back/app/llm/dataset_usage.py",
           "back/app/llm/document_evidence.py",
@@ -3282,8 +3466,13 @@
           "back/app/llm/facade.py",
           "back/app/llm/inference_execution.py",
           "back/app/llm/inference_journal.py",
+          "back/app/llm/inference_lifecycle.py",
           "back/app/llm/inference_notifications.py",
+          "back/app/llm/inference_reader.py",
           "back/app/llm/inference_store.py",
+          "back/app/llm/inference_transport.py",
+          "back/app/llm/legacy_chat_reply.py",
+          "back/app/llm/legacy_inference.py",
           "back/app/llm/llm_call_service.py",
           "back/app/llm/llm_provider_service.py",
           "back/app/llm/llm_service.py",
@@ -3299,17 +3488,21 @@
           "back/app/llm/provider_permits.py",
           "back/app/llm/proxy_service.py",
           "back/app/llm/retention.py",
-          "back/app/llm/structured_service.py",
+          "back/app/llm/rust_chat.py",
+          "back/app/llm/rust_conversation.py",
+          "back/app/llm/rust_responses.py",
+          "back/app/llm/rust_structured.py",
+          "back/app/llm/rust_structured_provider.py",
+          "back/app/llm/rust_text.py",
           "back/app/llm/subscription_policy.py",
-          "back/app/llm/text_inference.py"
+          "back/app/llm/task_fallback.py"
         ],
         "source": "app.llm",
         "target": "core.database"
       },
       {
         "files": [
-          "back/app/llm/dbadmin.py",
-          "back/app/llm/initial_configuration.py"
+          "back/app/llm/dbadmin.py"
         ],
         "source": "app.llm",
         "target": "core.dbadmin"
@@ -3326,6 +3519,7 @@
       },
       {
         "files": [
+          "back/app/llm/call_lifecycle.py",
           "back/app/llm/llm_call_service.py"
         ],
         "source": "app.llm",
@@ -3336,6 +3530,7 @@
           "back/app/llm/anthropic_router.py",
           "back/app/llm/anthropic_service.py",
           "back/app/llm/budget_router.py",
+          "back/app/llm/call_admission.py",
           "back/app/llm/call_router.py",
           "back/app/llm/llm_call_service.py",
           "back/app/llm/llm_provider_service.py",
@@ -3356,11 +3551,41 @@
       },
       {
         "files": [
+          "back/app/llm/call_admission.py",
+          "back/app/llm/call_lifecycle.py",
+          "back/app/llm/facade.py",
+          "back/app/llm/inference_compatibility.py",
+          "back/app/llm/inference_journal.py",
+          "back/app/llm/inference_lifecycle.py",
+          "back/app/llm/inference_reader.py",
+          "back/app/llm/legacy_inference.py",
+          "back/app/llm/native_provider_profile.py",
+          "back/app/llm/openai_profile.py",
+          "back/app/llm/protocol_inference.py",
+          "back/app/llm/provider_wire_profile.py",
+          "back/app/llm/rust_chat.py",
+          "back/app/llm/rust_conversation.py",
+          "back/app/llm/rust_recording_tools.py",
+          "back/app/llm/rust_responses.py",
+          "back/app/llm/rust_structured.py",
+          "back/app/llm/rust_structured_provider.py",
+          "back/app/llm/rust_task_objective.py",
+          "back/app/llm/rust_text.py",
+          "back/app/llm/rust_wire.py"
+        ],
+        "source": "app.llm",
+        "target": "core.native_runtime"
+      },
+      {
+        "files": [
+          "back/app/llm/call_admission.py",
           "back/app/llm/call_deadline.py",
           "back/app/llm/dbadmin.py",
           "back/app/llm/llm_call_service.py",
           "back/app/llm/profile_service.py",
-          "back/app/llm/retention.py"
+          "back/app/llm/retention.py",
+          "back/app/llm/rust_chat.py",
+          "back/app/llm/rust_structured.py"
         ],
         "source": "app.llm",
         "target": "core.params"
@@ -3399,6 +3624,8 @@
       },
       {
         "files": [
+          "back/app/llm/call_admission.py",
+          "back/app/llm/call_lifecycle.py",
           "back/app/llm/document_analysis.py",
           "back/app/llm/document_input.py",
           "back/app/llm/document_rag.py",
@@ -3410,19 +3637,34 @@
           "back/app/llm/image_generation_service.py",
           "back/app/llm/image_trace.py",
           "back/app/llm/inference_execution.py",
+          "back/app/llm/inference_journal.py",
+          "back/app/llm/inference_lifecycle.py",
+          "back/app/llm/inference_reader.py",
+          "back/app/llm/legacy_chat_reply.py",
           "back/app/llm/llm_call_service.py",
           "back/app/llm/llm_provider_service.py",
           "back/app/llm/media_facade.py",
           "back/app/llm/media_transport.py",
           "back/app/llm/message_cleanup.py",
+          "back/app/llm/native_responses_route.py",
           "back/app/llm/personal_service.py",
           "back/app/llm/pricing_sync.py",
           "back/app/llm/protocol_inference.py",
           "back/app/llm/provider_quota.py",
+          "back/app/llm/provider_wire_profile.py",
           "back/app/llm/proxy_service.py",
           "back/app/llm/responses_stream.py",
           "back/app/llm/responses_trace.py",
+          "back/app/llm/round_attachment_contract.py",
           "back/app/llm/runtime_correlation.py",
+          "back/app/llm/rust_chat.py",
+          "back/app/llm/rust_conversation.py",
+          "back/app/llm/rust_recording_tools.py",
+          "back/app/llm/rust_structured.py",
+          "back/app/llm/rust_structured_provider.py",
+          "back/app/llm/rust_text.py",
+          "back/app/llm/rust_wire.py",
+          "back/app/llm/task_attachment_contract.py",
           "back/app/llm/trace.py",
           "back/app/llm/transcription_service.py",
           "back/app/llm/tts_service.py"
@@ -3646,11 +3888,8 @@
       },
       {
         "files": [
-          "back/app/memory/content_migration.py",
           "back/app/memory/dbadmin.py",
-          "back/app/memory/file_attributes_migration.py",
-          "back/app/memory/html_migration.py",
-          "back/app/memory/url_migration.py"
+          "back/app/memory/html_migration.py"
         ],
         "source": "app.memory",
         "target": "core.dbadmin"
@@ -3687,7 +3926,6 @@
           "back/app/memory/attachment_description.py",
           "back/app/memory/automation.py",
           "back/app/memory/catalogue_projection.py",
-          "back/app/memory/content_migration.py",
           "back/app/memory/contracts.py",
           "back/app/memory/document_structure.py",
           "back/app/memory/html_migration.py",
@@ -3728,7 +3966,6 @@
           "back/app/memory/attachment_description.py",
           "back/app/memory/catalogue_projection.py",
           "back/app/memory/contact_policy.py",
-          "back/app/memory/content_migration.py",
           "back/app/memory/context.py",
           "back/app/memory/document_structure.py",
           "back/app/memory/file_facade.py",
@@ -3865,6 +4102,7 @@
           "back/app/messenger/configuration.py",
           "back/app/messenger/contact_access.py",
           "back/app/messenger/contact_memory.py",
+          "back/app/messenger/dbadmin.py",
           "back/app/messenger/events.py",
           "back/app/messenger/facade.py",
           "back/app/messenger/inbound.py",
@@ -3888,7 +4126,8 @@
       },
       {
         "files": [
-          "back/app/messenger/dbadmin.py"
+          "back/app/messenger/dbadmin.py",
+          "back/app/messenger/legacy_admission.py"
         ],
         "source": "app.messenger",
         "target": "core.dbadmin"
@@ -3912,6 +4151,13 @@
         ],
         "source": "app.messenger",
         "target": "core.i18n"
+      },
+      {
+        "files": [
+          "back/app/messenger/dbadmin.py"
+        ],
+        "source": "app.messenger",
+        "target": "core.native_runtime"
       },
       {
         "files": [
@@ -4141,10 +4387,28 @@
       {
         "files": [
           "back/app/plugin/models.py",
-          "back/app/plugin/service.py"
+          "back/app/plugin/native_registry.py"
         ],
         "source": "app.plugin",
         "target": "core.database"
+      },
+      {
+        "files": [
+          "back/app/plugin/native_preview.py",
+          "back/app/plugin/native_registry.py",
+          "back/app/plugin/native_verification.py",
+          "back/app/plugin/publication.py",
+          "back/app/plugin/remote_catalog.py"
+        ],
+        "source": "app.plugin",
+        "target": "core.native_runtime"
+      },
+      {
+        "files": [
+          "back/app/plugin/native_preview.py"
+        ],
+        "source": "app.plugin",
+        "target": "core.preview"
       },
       {
         "files": [
@@ -4162,7 +4426,7 @@
       },
       {
         "files": [
-          "back/app/plugin/service.py"
+          "back/app/plugin/native_registry.py"
         ],
         "source": "app.plugin",
         "target": "core.user"
@@ -4304,11 +4568,13 @@
           "back/app/process/activity_controls.py",
           "back/app/process/activity_jobs.py",
           "back/app/process/code_broker.py",
+          "back/app/process/document_analysis_migration.py",
           "back/app/process/native_engine.py",
           "back/app/process/process_service.py",
           "back/app/process/retention.py",
           "back/app/process/run_observation.py",
-          "back/app/process/run_resources.py"
+          "back/app/process/run_resources.py",
+          "back/app/process/technical_retirement.py"
         ],
         "source": "app.process",
         "target": "app.task"
@@ -4332,6 +4598,8 @@
           "back/app/process/catalogue.py",
           "back/app/process/code_broker.py",
           "back/app/process/dataset_usage.py",
+          "back/app/process/definition_migration.py",
+          "back/app/process/document_analysis_migration.py",
           "back/app/process/events.py",
           "back/app/process/export.py",
           "back/app/process/facade.py",
@@ -4362,6 +4630,7 @@
           "back/app/process/run_observation.py",
           "back/app/process/run_resources.py",
           "back/app/process/signal_dispatch.py",
+          "back/app/process/technical_retirement.py",
           "back/app/process/wait_events.py",
           "back/app/process/workers.py"
         ],
@@ -4388,6 +4657,16 @@
         ],
         "source": "app.process",
         "target": "core.i18n"
+      },
+      {
+        "files": [
+          "back/app/process/bpmn_convergence.py",
+          "back/app/process/definition_migration.py",
+          "back/app/process/document_analysis_migration.py",
+          "back/app/process/technical_retirement.py"
+        ],
+        "source": "app.process",
+        "target": "core.native_runtime"
       },
       {
         "files": [
@@ -4468,6 +4747,7 @@
           "back/app/services/connection_functions.py",
           "back/app/services/conversation_catalog.py",
           "back/app/services/dbadmin.py",
+          "back/app/services/facade.py",
           "back/app/services/management_scope.py",
           "back/app/services/mcp_loader.py",
           "back/app/services/permission_catalog.py",
@@ -4497,8 +4777,8 @@
           "back/app/services/facade.py",
           "back/app/services/management_scope.py",
           "back/app/services/mandatory_services.py",
-          "back/app/services/mcp.py",
           "back/app/services/mcp_authorization.py",
+          "back/app/services/mcp_client.py",
           "back/app/services/mcp_loader.py",
           "back/app/services/permission_catalog.py",
           "back/app/services/protocols.py",
@@ -4559,6 +4839,7 @@
       },
       {
         "files": [
+          "back/app/services/facade.py",
           "back/app/services/mcp_loader.py",
           "back/app/services/resource_effects.py"
         ],
@@ -4602,10 +4883,13 @@
           "back/app/services/desktop_relay.py",
           "back/app/services/desktop_relay_models.py",
           "back/app/services/documentation_service.py",
+          "back/app/services/external_authorization.py",
           "back/app/services/facade.py",
           "back/app/services/mandatory_services.py",
           "back/app/services/mcp_loader.py",
           "back/app/services/models.py",
+          "back/app/services/native_authorization_storage.py",
+          "back/app/services/native_task_effect_evidence.py",
           "back/app/services/resource_effects.py",
           "back/app/services/runtime_authorization.py",
           "back/app/services/runtime_authorization_router.py",
@@ -4620,11 +4904,9 @@
       },
       {
         "files": [
-          "back/app/services/capability_migration.py",
           "back/app/services/dbadmin.py",
           "back/app/services/mandatory_services.py",
-          "back/app/services/naming_migration.py",
-          "back/app/services/protocol_migration.py"
+          "back/app/services/naming_migration.py"
         ],
         "source": "app.services",
         "target": "core.dbadmin"
@@ -4645,6 +4927,7 @@
           "back/app/services/connection_diagnostics.py",
           "back/app/services/connection_functions.py",
           "back/app/services/mcp.py",
+          "back/app/services/mcp_client.py",
           "back/app/services/mcp_diagnostics.py",
           "back/app/services/mcp_loader.py",
           "back/app/services/router.py",
@@ -4658,7 +4941,29 @@
       },
       {
         "files": [
+          "back/app/services/native_mcp_http.py"
+        ],
+        "source": "app.services",
+        "target": "core.native_http"
+      },
+      {
+        "files": [
+          "back/app/services/dbadmin.py",
+          "back/app/services/mcp_loader.py",
+          "back/app/services/naming_migration.py",
+          "back/app/services/native_authorization_storage.py",
+          "back/app/services/native_mcp_http.py",
+          "back/app/services/native_mcp_stdio.py",
+          "back/app/services/native_task_effect_evidence.py",
+          "back/app/services/service_catalog.py"
+        ],
+        "source": "app.services",
+        "target": "core.native_runtime"
+      },
+      {
+        "files": [
           "back/app/services/builtin_merge.py",
+          "back/app/services/builtin_seed.py",
           "back/app/services/mandatory_services.py",
           "back/app/services/mcp_loader.py"
         ],
@@ -4696,10 +5001,10 @@
           "back/app/services/authorization_notifications.py",
           "back/app/services/authorization_presentation.py",
           "back/app/services/authorization_router.py",
-          "back/app/services/authorization_views.py",
           "back/app/services/catalog.py",
           "back/app/services/desktop_relay.py",
           "back/app/services/mcp_authentication.py",
+          "back/app/services/native_authorization_storage.py",
           "back/app/services/rest_uploads.py",
           "back/app/services/runtime_authorization.py",
           "back/app/services/secrets.py",
@@ -4730,6 +5035,7 @@
           "back/app/skill/interface.py",
           "back/app/skill/learning_service.py",
           "back/app/skill/models.py",
+          "back/app/skill/native_catalogue.py",
           "back/app/skill/ownership_recovery.py",
           "back/app/skill/personal_catalogue.py",
           "back/app/skill/router.py",
@@ -4767,6 +5073,7 @@
           "back/app/skill/interface.py",
           "back/app/skill/learning_policy.py",
           "back/app/skill/learning_service.py",
+          "back/app/skill/learning_upgrade.py",
           "back/app/skill/models.py",
           "back/app/skill/personal_catalogue.py",
           "back/app/skill/router.py",
@@ -4787,7 +5094,16 @@
       {
         "files": [
           "back/app/skill/dbadmin.py",
-          "back/app/skill/learning_policy.py"
+          "back/app/skill/learning_upgrade.py"
+        ],
+        "source": "app.skill",
+        "target": "core.native_runtime"
+      },
+      {
+        "files": [
+          "back/app/skill/dbadmin.py",
+          "back/app/skill/learning_policy.py",
+          "back/app/skill/native_catalogue.py"
         ],
         "source": "app.skill",
         "target": "core.params"
@@ -4826,6 +5142,11 @@
           "back/app/task/live_checkpoint.py",
           "back/app/task/mcp.py",
           "back/app/task/models.py",
+          "back/app/task/native_live.py",
+          "back/app/task/native_outcome.py",
+          "back/app/task/native_run_storage.py",
+          "back/app/task/native_scheduler.py",
+          "back/app/task/native_tree.py",
           "back/app/task/operational_state.py",
           "back/app/task/outcome.py",
           "back/app/task/replacement.py",
@@ -4856,6 +5177,7 @@
           "back/app/task/budget.py",
           "back/app/task/cost_report.py",
           "back/app/task/mcp.py",
+          "back/app/task/native_scheduler.py",
           "back/app/task/scheduler.py",
           "back/app/task/startup_timing.py",
           "back/app/task/task_service.py"
@@ -4887,6 +5209,7 @@
       },
       {
         "files": [
+          "back/app/task/privileges.py",
           "back/app/task/router.py",
           "back/app/task/run_events.py"
         ],
@@ -4908,10 +5231,17 @@
           "back/app/task/execution_scope.py",
           "back/app/task/facade.py",
           "back/app/task/file_links.py",
+          "back/app/task/html_migration.py",
           "back/app/task/input_requests.py",
           "back/app/task/live_checkpoint.py",
           "back/app/task/mcp.py",
           "back/app/task/models.py",
+          "back/app/task/native_live.py",
+          "back/app/task/native_outcome.py",
+          "back/app/task/native_plan.py",
+          "back/app/task/native_run_storage.py",
+          "back/app/task/native_scheduler.py",
+          "back/app/task/native_tree.py",
           "back/app/task/outcome.py",
           "back/app/task/progress.py",
           "back/app/task/replacement.py",
@@ -4944,6 +5274,7 @@
           "back/app/task/collab.py",
           "back/app/task/facade.py",
           "back/app/task/mcp.py",
+          "back/app/task/native_tree.py",
           "back/app/task/router.py",
           "back/app/task/scheduler.py",
           "back/app/task/task_service.py"
@@ -4953,9 +5284,24 @@
       },
       {
         "files": [
+          "back/app/task/html_migration.py",
+          "back/app/task/native_live.py",
+          "back/app/task/native_outcome.py",
+          "back/app/task/native_plan.py",
+          "back/app/task/native_run_storage.py",
+          "back/app/task/native_scheduler.py",
+          "back/app/task/native_tree.py"
+        ],
+        "source": "app.task",
+        "target": "core.native_runtime"
+      },
+      {
+        "files": [
           "back/app/task/budget.py",
           "back/app/task/collab.py",
           "back/app/task/mcp.py",
+          "back/app/task/native_outcome.py",
+          "back/app/task/native_scheduler.py",
           "back/app/task/scheduler.py",
           "back/app/task/settings_service.py"
         ],
@@ -4964,7 +5310,20 @@
       },
       {
         "files": [
+          "back/app/task/html_migration.py"
+        ],
+        "source": "app.task",
+        "target": "core.settings"
+      },
+      {
+        "files": [
+          "back/app/task/html_migration.py",
           "back/app/task/mcp.py",
+          "back/app/task/native_outcome.py",
+          "back/app/task/native_plan.py",
+          "back/app/task/native_run_storage.py",
+          "back/app/task/native_scheduler.py",
+          "back/app/task/native_tree.py",
           "back/app/task/run_events.py",
           "back/app/task/task_service.py"
         ],
@@ -4978,6 +5337,8 @@
           "back/app/task/html_migration.py",
           "back/app/task/mcp.py",
           "back/app/task/models.py",
+          "back/app/task/native_outcome.py",
+          "back/app/task/native_run_storage.py",
           "back/app/task/operational_state.py",
           "back/app/task/router.py",
           "back/app/task/schemas.py"
@@ -5076,6 +5437,7 @@
       },
       {
         "files": [
+          "back/app/topic/privileges.py",
           "back/app/topic/router.py"
         ],
         "source": "app.topic",
@@ -5877,8 +6239,7 @@
         "files": [
           "back/bridge/hermes/executor.py",
           "back/bridge/hermes/harness_provider.py",
-          "back/bridge/hermes/manager.py",
-          "back/bridge/hermes/session_binding.py"
+          "back/bridge/hermes/manager.py"
         ],
         "source": "bridge.hermes",
         "target": "core.params"
@@ -5887,7 +6248,6 @@
         "files": [
           "back/bridge/hermes/client.py",
           "back/bridge/hermes/config_service.py",
-          "back/bridge/hermes/dbadmin.py",
           "back/bridge/hermes/driver.py",
           "back/bridge/hermes/executor.py",
           "back/bridge/hermes/harness_provider.py",
@@ -5920,7 +6280,6 @@
           "back/bridge/mail/approvals.py",
           "back/bridge/mail/browser_service.py",
           "back/bridge/mail/connection_service.py",
-          "back/bridge/mail/dbadmin.py",
           "back/bridge/mail/router.py",
           "back/bridge/mail/service.py"
         ],
@@ -5930,7 +6289,6 @@
       {
         "files": [
           "back/bridge/mail/connection_service.py",
-          "back/bridge/mail/dbadmin.py",
           "back/bridge/mail/inbound.py",
           "back/bridge/mail/messenger.py",
           "back/bridge/mail/router.py",
@@ -5974,7 +6332,6 @@
           "back/bridge/mail/browser_service.py",
           "back/bridge/mail/connection_service.py",
           "back/bridge/mail/contracts.py",
-          "back/bridge/mail/dbadmin.py",
           "back/bridge/mail/file_transport.py",
           "back/bridge/mail/inbound.py",
           "back/bridge/mail/mcp.py",
@@ -6002,6 +6359,7 @@
           "back/bridge/mail/inbound.py",
           "back/bridge/mail/messenger.py",
           "back/bridge/mail/models.py",
+          "back/bridge/mail/native_inbound.py",
           "back/bridge/mail/router.py",
           "back/bridge/mail/search_index.py",
           "back/bridge/mail/service.py"
@@ -6023,6 +6381,13 @@
         ],
         "source": "bridge.mail",
         "target": "core.i18n"
+      },
+      {
+        "files": [
+          "back/bridge/mail/native_inbound.py"
+        ],
+        "source": "bridge.mail",
+        "target": "core.native_runtime"
       },
       {
         "files": [
@@ -6374,6 +6739,7 @@
         "files": [
           "back/bridge/openai/__init__.py",
           "back/bridge/openai/codex.py",
+          "back/bridge/openai/codex_models.py",
           "back/bridge/openai/codex_oauth.py",
           "back/bridge/openai/codex_quota.py",
           "back/bridge/openai/image.py",
@@ -6638,22 +7004,19 @@
         "files": [
           "back/core/authorize/admin_guard.py",
           "back/core/authorize/assignment_service.py",
+          "back/core/authorize/assignment_storage.py",
           "back/core/authorize/guard_provider.py",
           "back/core/authorize/model_scanner.py",
           "back/core/authorize/models.py",
-          "back/core/authorize/router.py",
-          "back/core/authorize/update_admin_role.py"
+          "back/core/authorize/role_privileges.py",
+          "back/core/authorize/router.py"
         ],
         "source": "core.authorize",
         "target": "core.database"
       },
       {
         "files": [
-          "back/core/authorize/dbadmin.py",
-          "back/core/authorize/default_lists.py",
-          "back/core/authorize/domain_projection.py",
-          "back/core/authorize/functional_projection.py",
-          "back/core/authorize/update_admin_role.py"
+          "back/core/authorize/dbadmin.py"
         ],
         "source": "core.authorize",
         "target": "core.dbadmin"
@@ -6670,8 +7033,17 @@
       },
       {
         "files": [
-          "back/core/authorize/functional_projection.py",
-          "back/core/authorize/privilege_service.py"
+          "back/core/authorize/admin_guard.py",
+          "back/core/authorize/assignment_service.py",
+          "back/core/authorize/assignment_storage.py",
+          "back/core/authorize/role_privileges.py"
+        ],
+        "source": "core.authorize",
+        "target": "core.native_runtime"
+      },
+      {
+        "files": [
+          "back/core/authorize/generate_accessors.py"
         ],
         "source": "core.authorize",
         "target": "core.params"
@@ -6681,15 +7053,26 @@
           "back/core/authorize/admin_guard.py",
           "back/core/authorize/assertions.py",
           "back/core/authorize/assignment_service.py",
+          "back/core/authorize/assignment_storage.py",
           "back/core/authorize/authorize_service.py",
           "back/core/authorize/guard_provider.py",
           "back/core/authorize/logic.py",
           "back/core/authorize/models.py",
+          "back/core/authorize/role_privileges.py",
           "back/core/authorize/router.py",
           "back/core/authorize/schemas.py"
         ],
         "source": "core.authorize",
         "target": "core.user"
+      },
+      {
+        "files": [
+          "back/core/database/native.py",
+          "back/core/database/native_notifications.py",
+          "back/core/database/native_transport.py"
+        ],
+        "source": "core.database",
+        "target": "core.native_runtime"
       },
       {
         "files": [
@@ -6707,20 +7090,36 @@
       },
       {
         "files": [
-          "back/core/dbadmin/_internal/atlas.py",
-          "back/core/dbadmin/_internal/target.py",
+          "back/core/dbadmin/_internal/dataset_merge.py",
+          "back/core/dbadmin/_internal/native_postgres.py",
+          "back/core/dbadmin/_internal/orchestration.py",
+          "back/core/dbadmin/_internal/sync_lock.py",
           "back/core/dbadmin/actions.py",
-          "back/core/dbadmin/journal.py",
           "back/core/dbadmin/models.py",
-          "back/core/dbadmin/orchestrator.py",
-          "back/core/dbadmin/snapshot.py"
+          "back/core/dbadmin/orchestrator.py"
         ],
         "source": "core.dbadmin",
         "target": "core.database"
       },
       {
         "files": [
-          "back/core/dbadmin/actions.py"
+          "back/core/dbadmin/_internal/action_journal.py",
+          "back/core/dbadmin/_internal/native_postgres.py",
+          "back/core/dbadmin/_internal/orchestration.py",
+          "back/core/dbadmin/_internal/sync_lock.py"
+        ],
+        "source": "core.dbadmin",
+        "target": "core.native_runtime"
+      },
+      {
+        "files": [
+          "back/core/dbadmin/__main__.py",
+          "back/core/dbadmin/_internal/atlas.py",
+          "back/core/dbadmin/_internal/dataset_merge.py",
+          "back/core/dbadmin/_internal/native_control.py",
+          "back/core/dbadmin/_internal/orchestration.py",
+          "back/core/dbadmin/actions.py",
+          "back/core/dbadmin/orchestrator.py"
         ],
         "source": "core.dbadmin",
         "target": "core.update_diagnostics"
@@ -6770,6 +7169,13 @@
       },
       {
         "files": [
+          "back/core/native_runtime.py"
+        ],
+        "source": "core.native_runtime",
+        "target": "core.util"
+      },
+      {
+        "files": [
           "back/core/observability.py"
         ],
         "source": "core.observability",
@@ -6800,6 +7206,7 @@
         "files": [
           "back/core/params/internal_secrets.py",
           "back/core/params/models.py",
+          "back/core/params/native_listing.py",
           "back/core/params/params_service.py",
           "back/core/params/router.py"
         ],
@@ -6820,6 +7227,14 @@
         ],
         "source": "core.params",
         "target": "core.i18n"
+      },
+      {
+        "files": [
+          "back/core/params/dbadmin.py",
+          "back/core/params/native_listing.py"
+        ],
+        "source": "core.params",
+        "target": "core.native_runtime"
       },
       {
         "files": [
@@ -6847,6 +7262,7 @@
       {
         "files": [
           "back/core/params/dbadmin.py",
+          "back/core/params/native_listing.py",
           "back/core/params/params_service.py"
         ],
         "source": "core.params",
@@ -6911,6 +7327,13 @@
         ],
         "source": "core.storage",
         "target": "core.dbadmin"
+      },
+      {
+        "files": [
+          "back/core/storage/derivatives.py"
+        ],
+        "source": "core.storage",
+        "target": "core.native_runtime"
       },
       {
         "files": [
@@ -6986,6 +7409,7 @@
       {
         "files": [
           "back/core/user/auth_service.py",
+          "back/core/user/browser_session_transport.py",
           "back/core/user/help_service.py",
           "back/core/user/invitation_service.py",
           "back/core/user/mfa_service.py",
@@ -7012,6 +7436,16 @@
       },
       {
         "files": [
+          "back/core/user/auth_service.py",
+          "back/core/user/browser_session_transport.py",
+          "back/core/user/mfa_service.py",
+          "back/core/user/refresh_session_service.py"
+        ],
+        "source": "core.user",
+        "target": "core.native_runtime"
+      },
+      {
+        "files": [
           "back/core/user/platform_mail.py",
           "back/core/user/user_service.py"
         ],
@@ -7029,6 +7463,7 @@
         "files": [
           "back/core/user/authContextMiddleware.py",
           "back/core/user/auth_service.py",
+          "back/core/user/browser_session_transport.py",
           "back/core/user/mfa_service.py",
           "back/core/user/refresh_session_service.py",
           "back/core/user/router.py"
@@ -8499,7 +8934,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "agent_avatar_delete",
-        "line": 162,
+        "line": 175,
         "module": "app.agent",
         "name": "agent_avatar_delete",
         "namespace": "agent"
@@ -8507,7 +8942,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "agent_avatar_generate",
-        "line": 277,
+        "line": 290,
         "module": "app.agent",
         "name": "agent_avatar_generate",
         "namespace": "agent"
@@ -8515,7 +8950,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "agent_avatar_set",
-        "line": 252,
+        "line": 265,
         "module": "app.agent",
         "name": "agent_avatar_set",
         "namespace": "agent"
@@ -8595,7 +9030,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "agent_create",
-        "line": 111,
+        "line": 115,
         "module": "app.agent",
         "name": "agent_create",
         "namespace": "agent"
@@ -8603,7 +9038,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "agent_delete",
-        "line": 145,
+        "line": 158,
         "module": "app.agent",
         "name": "agent_delete",
         "namespace": "agent"
@@ -8611,7 +9046,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "get_agent",
-        "line": 52,
+        "line": 56,
         "module": "app.agent",
         "name": "agent_get",
         "namespace": "agent"
@@ -8619,7 +9054,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "agent_group_create",
-        "line": 224,
+        "line": 237,
         "module": "app.agent",
         "name": "agent_group_create",
         "namespace": "agent"
@@ -8627,7 +9062,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "agent_group_delete",
-        "line": 242,
+        "line": 255,
         "module": "app.agent",
         "name": "agent_group_delete",
         "namespace": "agent"
@@ -8635,7 +9070,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "agent_group_list",
-        "line": 218,
+        "line": 231,
         "module": "app.agent",
         "name": "agent_group_list",
         "namespace": "agent"
@@ -8643,7 +9078,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "agent_group_update",
-        "line": 230,
+        "line": 243,
         "module": "app.agent",
         "name": "agent_group_update",
         "namespace": "agent"
@@ -8707,7 +9142,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "list_agents",
-        "line": 26,
+        "line": 29,
         "module": "app.agent",
         "name": "agent_list",
         "namespace": "agent"
@@ -8715,7 +9150,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "agent_options",
-        "line": 156,
+        "line": 169,
         "module": "app.agent",
         "name": "agent_options",
         "namespace": "agent"
@@ -8731,7 +9166,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "agent_team_list",
-        "line": 170,
+        "line": 183,
         "module": "app.agent",
         "name": "agent_team_list",
         "namespace": "agent"
@@ -8739,7 +9174,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "agent_team_set",
-        "line": 177,
+        "line": 190,
         "module": "app.agent",
         "name": "agent_team_set",
         "namespace": "agent"
@@ -8747,7 +9182,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "agent_title_create",
-        "line": 191,
+        "line": 204,
         "module": "app.agent",
         "name": "agent_title_create",
         "namespace": "agent"
@@ -8755,7 +9190,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "agent_title_delete",
-        "line": 209,
+        "line": 222,
         "module": "app.agent",
         "name": "agent_title_delete",
         "namespace": "agent"
@@ -8763,7 +9198,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "agent_title_list",
-        "line": 185,
+        "line": 198,
         "module": "app.agent",
         "name": "agent_title_list",
         "namespace": "agent"
@@ -8771,7 +9206,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "agent_title_update",
-        "line": 197,
+        "line": 210,
         "module": "app.agent",
         "name": "agent_title_update",
         "namespace": "agent"
@@ -8779,7 +9214,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "agent_update",
-        "line": 124,
+        "line": 137,
         "module": "app.agent",
         "name": "agent_update",
         "namespace": "agent"
@@ -8787,7 +9222,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "team_list",
-        "line": 68,
+        "line": 72,
         "module": "app.agent",
         "name": "team_list",
         "namespace": "agent"
@@ -8795,7 +9230,7 @@
       {
         "file": "back/app/agent/mcp.py",
         "handler": "team_members",
-        "line": 86,
+        "line": 90,
         "module": "app.agent",
         "name": "team_members",
         "namespace": "agent"
@@ -8803,7 +9238,7 @@
       {
         "file": "back/app/browser/mcp.py",
         "handler": "browser_back",
-        "line": 478,
+        "line": 489,
         "module": "app.browser",
         "name": "browser_back",
         "namespace": "browser"
@@ -8811,7 +9246,7 @@
       {
         "file": "back/app/browser/mcp.py",
         "handler": "browser_click",
-        "line": 408,
+        "line": 419,
         "module": "app.browser",
         "name": "browser_click",
         "namespace": "browser"
@@ -8819,7 +9254,7 @@
       {
         "file": "back/app/browser/mcp.py",
         "handler": "browser_close",
-        "line": 491,
+        "line": 502,
         "module": "app.browser",
         "name": "browser_close",
         "namespace": "browser"
@@ -8827,7 +9262,7 @@
       {
         "file": "back/app/browser/mcp.py",
         "handler": "browser_content",
-        "line": 328,
+        "line": 339,
         "module": "app.browser",
         "name": "browser_content",
         "namespace": "browser"
@@ -8835,7 +9270,7 @@
       {
         "file": "back/app/browser/mcp.py",
         "handler": "browser_navigate",
-        "line": 312,
+        "line": 323,
         "module": "app.browser",
         "name": "browser_navigate",
         "namespace": "browser"
@@ -8843,7 +9278,7 @@
       {
         "file": "back/app/browser/mcp.py",
         "handler": "browser_open",
-        "line": 278,
+        "line": 289,
         "module": "app.browser",
         "name": "browser_open",
         "namespace": "browser"
@@ -8851,7 +9286,7 @@
       {
         "file": "back/app/browser/mcp.py",
         "handler": "browser_press",
-        "line": 448,
+        "line": 459,
         "module": "app.browser",
         "name": "browser_press",
         "namespace": "browser"
@@ -8859,7 +9294,7 @@
       {
         "file": "back/app/browser/mcp.py",
         "handler": "browser_screenshot",
-        "line": 373,
+        "line": 384,
         "module": "app.browser",
         "name": "browser_screenshot",
         "namespace": "browser"
@@ -8867,7 +9302,7 @@
       {
         "file": "back/app/browser/mcp.py",
         "handler": "browser_scroll",
-        "line": 463,
+        "line": 474,
         "module": "app.browser",
         "name": "browser_scroll",
         "namespace": "browser"
@@ -8875,7 +9310,7 @@
       {
         "file": "back/app/browser/mcp.py",
         "handler": "browser_type",
-        "line": 423,
+        "line": 434,
         "module": "app.browser",
         "name": "browser_type",
         "namespace": "browser"
@@ -8883,7 +9318,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "search_web",
-        "line": 100,
+        "line": 82,
         "module": "app.services",
         "name": "search_web",
         "namespace": "browser"
@@ -8891,7 +9326,7 @@
       {
         "file": "back/app/calendar/mcp.py",
         "handler": "calendar_action_set",
-        "line": 328,
+        "line": 329,
         "module": "app.calendar",
         "name": "calendar_action_set",
         "namespace": "calendar"
@@ -8899,7 +9334,7 @@
       {
         "file": "back/app/calendar/mcp.py",
         "handler": "calendar_actions",
-        "line": 320,
+        "line": 321,
         "module": "app.calendar",
         "name": "calendar_actions",
         "namespace": "calendar"
@@ -8907,7 +9342,7 @@
       {
         "file": "back/app/calendar/mcp.py",
         "handler": "calendar_create_event",
-        "line": 179,
+        "line": 180,
         "module": "app.calendar",
         "name": "calendar_create_event",
         "namespace": "calendar"
@@ -8915,7 +9350,7 @@
       {
         "file": "back/app/calendar/mcp.py",
         "handler": "calendar_delete_event",
-        "line": 287,
+        "line": 288,
         "module": "app.calendar",
         "name": "calendar_delete_event",
         "namespace": "calendar"
@@ -8923,7 +9358,7 @@
       {
         "file": "back/app/calendar/mcp.py",
         "handler": "calendar_event_get",
-        "line": 311,
+        "line": 312,
         "module": "app.calendar",
         "name": "calendar_event_get",
         "namespace": "calendar"
@@ -8931,7 +9366,7 @@
       {
         "file": "back/app/calendar/mcp.py",
         "handler": "calendar_events",
-        "line": 76,
+        "line": 77,
         "module": "app.calendar",
         "name": "calendar_events",
         "namespace": "calendar"
@@ -8939,7 +9374,7 @@
       {
         "file": "back/app/calendar/mcp.py",
         "handler": "calendar_find_free_slots",
-        "line": 137,
+        "line": 138,
         "module": "app.calendar",
         "name": "calendar_find_free_slots",
         "namespace": "calendar"
@@ -8947,7 +9382,7 @@
       {
         "file": "back/app/calendar/mcp.py",
         "handler": "calendar_is_available",
-        "line": 111,
+        "line": 112,
         "module": "app.calendar",
         "name": "calendar_is_available",
         "namespace": "calendar"
@@ -8963,7 +9398,7 @@
       {
         "file": "back/app/calendar/mcp.py",
         "handler": "calendar_update_event",
-        "line": 229,
+        "line": 230,
         "module": "app.calendar",
         "name": "calendar_update_event",
         "namespace": "calendar"
@@ -8971,7 +9406,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "chat_choice_resolve",
-        "line": 938,
+        "line": 966,
         "module": "app.conversation",
         "name": "chat_choice_resolve",
         "namespace": "chat"
@@ -8979,7 +9414,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "chat_repository_show",
-        "line": 129,
+        "line": 130,
         "module": "app.conversation",
         "name": "chat_repository_show",
         "namespace": "chat"
@@ -8987,7 +9422,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "chat_round_get",
-        "line": 254,
+        "line": 255,
         "module": "app.conversation",
         "name": "chat_round_get",
         "namespace": "chat"
@@ -9147,7 +9582,7 @@
       {
         "file": "back/app/document/mcp.py",
         "handler": "document_revision_compare",
-        "line": 77,
+        "line": 79,
         "module": "app.document",
         "name": "document_revision_compare",
         "namespace": "document"
@@ -9155,7 +9590,7 @@
       {
         "file": "back/app/document/mcp.py",
         "handler": "document_revision_list",
-        "line": 61,
+        "line": 62,
         "module": "app.document",
         "name": "document_revision_list",
         "namespace": "document"
@@ -9163,7 +9598,7 @@
       {
         "file": "back/app/document/mcp.py",
         "handler": "document_share",
-        "line": 157,
+        "line": 159,
         "module": "app.document",
         "name": "document_share",
         "namespace": "document"
@@ -9171,7 +9606,7 @@
       {
         "file": "back/app/document/mcp.py",
         "handler": "document_sharing",
-        "line": 90,
+        "line": 92,
         "module": "app.document",
         "name": "document_sharing",
         "namespace": "document"
@@ -9179,7 +9614,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "document_show",
-        "line": 114,
+        "line": 115,
         "module": "app.conversation",
         "name": "document_show",
         "namespace": "document"
@@ -9187,7 +9622,7 @@
       {
         "file": "back/app/document/data/mcp.py",
         "handler": "dataset_query",
-        "line": 23,
+        "line": 49,
         "module": "app.document",
         "name": "dataset_query",
         "namespace": "file_sharing"
@@ -9195,7 +9630,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "append_file",
-        "line": 545,
+        "line": 549,
         "module": "app.file_share",
         "name": "file_append",
         "namespace": "file_sharing"
@@ -9203,7 +9638,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "copy_file",
-        "line": 640,
+        "line": 660,
         "module": "app.file_share",
         "name": "file_copy",
         "namespace": "file_sharing"
@@ -9211,7 +9646,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "create_file",
-        "line": 455,
+        "line": 459,
         "module": "app.file_share",
         "name": "file_create",
         "namespace": "file_sharing"
@@ -9219,7 +9654,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "delete_file",
-        "line": 722,
+        "line": 742,
         "module": "app.file_share",
         "name": "file_delete",
         "namespace": "file_sharing"
@@ -9227,7 +9662,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "edit_file",
-        "line": 583,
+        "line": 592,
         "module": "app.file_share",
         "name": "file_edit",
         "namespace": "file_sharing"
@@ -9235,7 +9670,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "file_info",
-        "line": 191,
+        "line": 195,
         "module": "app.file_share",
         "name": "file_info",
         "namespace": "file_sharing"
@@ -9243,7 +9678,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "list_files",
-        "line": 163,
+        "line": 167,
         "module": "app.file_share",
         "name": "file_list",
         "namespace": "file_sharing"
@@ -9251,7 +9686,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "move_file",
-        "line": 692,
+        "line": 712,
         "module": "app.file_share",
         "name": "file_move",
         "namespace": "file_sharing"
@@ -9259,7 +9694,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "read_file",
-        "line": 310,
+        "line": 314,
         "module": "app.file_share",
         "name": "file_read",
         "namespace": "file_sharing"
@@ -9267,7 +9702,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "rename_file",
-        "line": 671,
+        "line": 691,
         "module": "app.file_share",
         "name": "file_rename",
         "namespace": "file_sharing"
@@ -9275,7 +9710,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "file_schemes",
-        "line": 138,
+        "line": 142,
         "module": "app.file_share",
         "name": "file_schemes",
         "namespace": "file_sharing"
@@ -9283,7 +9718,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "search_files",
-        "line": 239,
+        "line": 243,
         "module": "app.file_share",
         "name": "file_search",
         "namespace": "file_sharing"
@@ -9291,7 +9726,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "file_to_pdf",
-        "line": 344,
+        "line": 348,
         "module": "app.file_share",
         "name": "file_to_pdf",
         "namespace": "file_sharing"
@@ -9299,7 +9734,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "write_file",
-        "line": 508,
+        "line": 512,
         "module": "app.file_share",
         "name": "file_write",
         "namespace": "file_sharing"
@@ -9307,7 +9742,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "documentation_catalog",
-        "line": 63,
+        "line": 49,
         "module": "app.services",
         "name": "documentation_catalog",
         "namespace": "galaris"
@@ -9315,7 +9750,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "documentation_search",
-        "line": 76,
+        "line": 62,
         "module": "app.services",
         "name": "documentation_search",
         "namespace": "galaris"
@@ -9355,7 +9790,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_ask_referrer",
-        "line": 168,
+        "line": 184,
         "module": "app.goal",
         "name": "goal_ask_referrer",
         "namespace": "goal"
@@ -9363,7 +9798,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_complete",
-        "line": 505,
+        "line": 526,
         "module": "app.goal",
         "name": "goal_complete",
         "namespace": "goal"
@@ -9371,7 +9806,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_create",
-        "line": 221,
+        "line": 237,
         "module": "app.goal",
         "name": "goal_create",
         "namespace": "goal"
@@ -9379,7 +9814,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_delete",
-        "line": 559,
+        "line": 580,
         "module": "app.goal",
         "name": "goal_delete",
         "namespace": "goal"
@@ -9387,7 +9822,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_pause",
-        "line": 457,
+        "line": 478,
         "module": "app.goal",
         "name": "goal_pause",
         "namespace": "goal"
@@ -9395,7 +9830,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_resume",
-        "line": 481,
+        "line": 502,
         "module": "app.goal",
         "name": "goal_resume",
         "namespace": "goal"
@@ -9403,7 +9838,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "goal_retrospective_evidence",
-        "line": 41,
+        "line": 47,
         "module": "app.goal",
         "name": "goal_retrospective_evidence",
         "namespace": "goal"
@@ -9411,7 +9846,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "goal_retrospective_learn",
-        "line": 57,
+        "line": 68,
         "module": "app.goal",
         "name": "goal_retrospective_learn",
         "namespace": "goal"
@@ -9419,7 +9854,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "goal_retrospective_record",
-        "line": 68,
+        "line": 84,
         "module": "app.goal",
         "name": "goal_retrospective_record",
         "namespace": "goal"
@@ -9427,7 +9862,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_run_now",
-        "line": 531,
+        "line": 552,
         "module": "app.goal",
         "name": "goal_run_now",
         "namespace": "goal"
@@ -9435,7 +9870,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_update",
-        "line": 378,
+        "line": 399,
         "module": "app.goal",
         "name": "goal_update",
         "namespace": "goal"
@@ -9443,7 +9878,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_update_suivi",
-        "line": 340,
+        "line": 356,
         "module": "app.goal",
         "name": "goal_update_suivi",
         "namespace": "goal"
@@ -10091,7 +10526,7 @@
       {
         "file": "back/app/image/mcp.py",
         "handler": "image_from_pdf",
-        "line": 140,
+        "line": 146,
         "module": "app.image",
         "name": "image_from_pdf",
         "namespace": "multimedia"
@@ -10099,7 +10534,7 @@
       {
         "file": "back/app/image/mcp.py",
         "handler": "generate_image",
-        "line": 194,
+        "line": 200,
         "module": "app.image",
         "name": "image_generate",
         "namespace": "multimedia"
@@ -10107,7 +10542,7 @@
       {
         "file": "back/app/image/mcp.py",
         "handler": "describe_image",
-        "line": 278,
+        "line": 284,
         "module": "app.image",
         "name": "image_read",
         "namespace": "multimedia"
@@ -10155,7 +10590,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_activity_complete",
-        "line": 92,
+        "line": 93,
         "module": "app.process",
         "name": "process_activity_complete",
         "namespace": "process"
@@ -10163,7 +10598,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_activity_question",
-        "line": 107,
+        "line": 108,
         "module": "app.process",
         "name": "process_activity_question",
         "namespace": "process"
@@ -10171,7 +10606,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_analyze_run",
-        "line": 627,
+        "line": 632,
         "module": "app.process",
         "name": "process_admin_analyze_run",
         "namespace": "process"
@@ -10179,7 +10614,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_cancel_run",
-        "line": 599,
+        "line": 604,
         "module": "app.process",
         "name": "process_admin_cancel_run",
         "namespace": "process"
@@ -10187,7 +10622,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_create",
-        "line": 386,
+        "line": 391,
         "module": "app.process",
         "name": "process_admin_create",
         "namespace": "process"
@@ -10195,7 +10630,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_delete",
-        "line": 469,
+        "line": 474,
         "module": "app.process",
         "name": "process_admin_delete",
         "namespace": "process"
@@ -10203,7 +10638,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_delete_run",
-        "line": 641,
+        "line": 646,
         "module": "app.process",
         "name": "process_admin_delete_run",
         "namespace": "process"
@@ -10211,7 +10646,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_engines",
-        "line": 298,
+        "line": 303,
         "module": "app.process",
         "name": "process_admin_engines",
         "namespace": "process"
@@ -10219,7 +10654,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_get",
-        "line": 366,
+        "line": 371,
         "module": "app.process",
         "name": "process_admin_get",
         "namespace": "process"
@@ -10227,7 +10662,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_get_run",
-        "line": 565,
+        "line": 570,
         "module": "app.process",
         "name": "process_admin_get_run",
         "namespace": "process"
@@ -10235,7 +10670,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_list",
-        "line": 335,
+        "line": 340,
         "module": "app.process",
         "name": "process_admin_list",
         "namespace": "process"
@@ -10243,7 +10678,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_list_runs",
-        "line": 534,
+        "line": 539,
         "module": "app.process",
         "name": "process_admin_list_runs",
         "namespace": "process"
@@ -10251,7 +10686,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_refresh_run",
-        "line": 585,
+        "line": 590,
         "module": "app.process",
         "name": "process_admin_refresh_run",
         "namespace": "process"
@@ -10259,7 +10694,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_retry_run",
-        "line": 613,
+        "line": 618,
         "module": "app.process",
         "name": "process_admin_retry_run",
         "namespace": "process"
@@ -10267,7 +10702,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_start",
-        "line": 491,
+        "line": 496,
         "module": "app.process",
         "name": "process_admin_start",
         "namespace": "process"
@@ -10275,7 +10710,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_sync",
-        "line": 318,
+        "line": 323,
         "module": "app.process",
         "name": "process_admin_sync",
         "namespace": "process"
@@ -10283,7 +10718,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_admin_update",
-        "line": 417,
+        "line": 422,
         "module": "app.process",
         "name": "process_admin_update",
         "namespace": "process"
@@ -10291,7 +10726,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_analyze_run",
-        "line": 284,
+        "line": 289,
         "module": "app.process",
         "name": "process_analyze_run",
         "namespace": "process"
@@ -10299,7 +10734,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_archive",
-        "line": 157,
+        "line": 158,
         "module": "app.process",
         "name": "process_archive",
         "namespace": "process"
@@ -10307,7 +10742,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_create",
-        "line": 115,
+        "line": 116,
         "module": "app.process",
         "name": "process_create",
         "namespace": "process"
@@ -10315,7 +10750,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_history",
-        "line": 143,
+        "line": 144,
         "module": "app.process",
         "name": "process_history",
         "namespace": "process"
@@ -10323,7 +10758,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_pending",
-        "line": 997,
+        "line": 1025,
         "module": "app.conversation",
         "name": "process_pending",
         "namespace": "process"
@@ -10331,7 +10766,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_prepare",
-        "line": 1087,
+        "line": 1127,
         "module": "app.conversation",
         "name": "process_prepare",
         "namespace": "process"
@@ -10339,7 +10774,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_respond",
-        "line": 988,
+        "line": 1016,
         "module": "app.conversation",
         "name": "process_respond",
         "namespace": "process"
@@ -10347,7 +10782,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_restore",
-        "line": 151,
+        "line": 152,
         "module": "app.process",
         "name": "process_restore",
         "namespace": "process"
@@ -10355,7 +10790,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_cancel",
-        "line": 201,
+        "line": 202,
         "module": "app.process",
         "name": "process_run_cancel",
         "namespace": "process"
@@ -10363,7 +10798,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_children",
-        "line": 172,
+        "line": 173,
         "module": "app.process",
         "name": "process_run_children",
         "namespace": "process"
@@ -10371,7 +10806,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_control",
-        "line": 192,
+        "line": 193,
         "module": "app.process",
         "name": "process_run_control",
         "namespace": "process"
@@ -10379,7 +10814,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_metrics",
-        "line": 186,
+        "line": 187,
         "module": "app.process",
         "name": "process_run_metrics",
         "namespace": "process"
@@ -10387,7 +10822,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_occurrence",
-        "line": 180,
+        "line": 181,
         "module": "app.process",
         "name": "process_run_occurrence",
         "namespace": "process"
@@ -10395,7 +10830,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_retry",
-        "line": 218,
+        "line": 219,
         "module": "app.process",
         "name": "process_run_retry",
         "namespace": "process"
@@ -10403,7 +10838,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_run_signal",
-        "line": 209,
+        "line": 210,
         "module": "app.process",
         "name": "process_run_signal",
         "namespace": "process"
@@ -10411,7 +10846,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_share",
-        "line": 163,
+        "line": 164,
         "module": "app.process",
         "name": "process_share",
         "namespace": "process"
@@ -10419,7 +10854,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_start",
-        "line": 242,
+        "line": 243,
         "module": "app.process",
         "name": "process_start",
         "namespace": "process"
@@ -10427,7 +10862,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_start_conversation",
-        "line": 1120,
+        "line": 1160,
         "module": "app.conversation",
         "name": "process_start_conversation",
         "namespace": "process"
@@ -10435,7 +10870,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_update",
-        "line": 124,
+        "line": 125,
         "module": "app.process",
         "name": "process_update",
         "namespace": "process"
@@ -10443,7 +10878,7 @@
       {
         "file": "back/app/process/mcp.py",
         "handler": "process_validate",
-        "line": 134,
+        "line": 135,
         "module": "app.process",
         "name": "process_validate",
         "namespace": "process"
@@ -10451,7 +10886,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "rest_request",
-        "line": 43,
+        "line": 29,
         "module": "app.services",
         "name": "rest_request",
         "namespace": "rest"
@@ -10459,7 +10894,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_catalog_refresh",
-        "line": 420,
+        "line": 215,
         "module": "app.services",
         "name": "service_catalog_refresh",
         "namespace": "service"
@@ -10547,7 +10982,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_create",
-        "line": 366,
+        "line": 161,
         "module": "app.services",
         "name": "service_create",
         "namespace": "service"
@@ -10555,7 +10990,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_delete",
-        "line": 384,
+        "line": 179,
         "module": "app.services",
         "name": "service_delete",
         "namespace": "service"
@@ -10563,7 +10998,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_function_get",
-        "line": 408,
+        "line": 203,
         "module": "app.services",
         "name": "service_function_get",
         "namespace": "service"
@@ -10571,7 +11006,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_function_list",
-        "line": 402,
+        "line": 197,
         "module": "app.services",
         "name": "service_function_list",
         "namespace": "service"
@@ -10579,7 +11014,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_function_set",
-        "line": 414,
+        "line": 209,
         "module": "app.services",
         "name": "service_function_set",
         "namespace": "service"
@@ -10587,7 +11022,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_get",
-        "line": 360,
+        "line": 155,
         "module": "app.services",
         "name": "service_get",
         "namespace": "service"
@@ -10595,7 +11030,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_global_params_set",
-        "line": 390,
+        "line": 185,
         "module": "app.services",
         "name": "service_global_params_set",
         "namespace": "service"
@@ -10603,7 +11038,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_impact",
-        "line": 378,
+        "line": 173,
         "module": "app.services",
         "name": "service_impact",
         "namespace": "service"
@@ -10611,7 +11046,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_list",
-        "line": 354,
+        "line": 149,
         "module": "app.services",
         "name": "service_list",
         "namespace": "service"
@@ -10619,7 +11054,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_mcp_test",
-        "line": 396,
+        "line": 191,
         "module": "app.services",
         "name": "service_mcp_test",
         "namespace": "service"
@@ -10627,7 +11062,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_update",
-        "line": 372,
+        "line": 167,
         "module": "app.services",
         "name": "service_update",
         "namespace": "service"
@@ -10635,7 +11070,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "list_mcp_tools",
-        "line": 116,
+        "line": 100,
         "module": "app.services",
         "name": "services_list",
         "namespace": "service"
@@ -10643,7 +11078,7 @@
       {
         "file": "back/app/skill/mcp.py",
         "handler": "mcp_skill_delete",
-        "line": 62,
+        "line": 64,
         "module": "app.skill",
         "name": "skill_delete",
         "namespace": "skills"
@@ -10651,7 +11086,7 @@
       {
         "file": "back/app/skill/mcp.py",
         "handler": "mcp_skill_read",
-        "line": 29,
+        "line": 31,
         "module": "app.skill",
         "name": "skill_read",
         "namespace": "skills"
@@ -10659,7 +11094,7 @@
       {
         "file": "back/app/skill/mcp.py",
         "handler": "mcp_skill_release_ownership",
-        "line": 88,
+        "line": 90,
         "module": "app.skill",
         "name": "skill_release_ownership",
         "namespace": "skills"
@@ -10667,7 +11102,7 @@
       {
         "file": "back/app/skill/mcp.py",
         "handler": "mcp_skill_set_authorization",
-        "line": 70,
+        "line": 72,
         "module": "app.skill",
         "name": "skill_set_authorization",
         "namespace": "skills"
@@ -10675,7 +11110,7 @@
       {
         "file": "back/app/skill/mcp.py",
         "handler": "mcp_skill_set_category_authorization",
-        "line": 79,
+        "line": 81,
         "module": "app.skill",
         "name": "skill_set_category_authorization",
         "namespace": "skills"
@@ -10683,7 +11118,7 @@
       {
         "file": "back/app/skill/mcp.py",
         "handler": "mcp_skill_set_enabled",
-        "line": 54,
+        "line": 56,
         "module": "app.skill",
         "name": "skill_set_enabled",
         "namespace": "skills"
@@ -10691,7 +11126,7 @@
       {
         "file": "back/app/skill/mcp.py",
         "handler": "mcp_skill_update",
-        "line": 46,
+        "line": 48,
         "module": "app.skill",
         "name": "skill_update",
         "namespace": "skills"
@@ -10699,7 +11134,7 @@
       {
         "file": "back/app/skill/mcp.py",
         "handler": "mcp_skills_list",
-        "line": 13,
+        "line": 14,
         "module": "app.skill",
         "name": "skills_list",
         "namespace": "skills"
@@ -10707,7 +11142,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "task_cancel",
-        "line": 1070,
+        "line": 1110,
         "module": "app.conversation",
         "name": "task_cancel",
         "namespace": "task"
@@ -10715,7 +11150,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "task_get",
-        "line": 916,
+        "line": 944,
         "module": "app.conversation",
         "name": "task_get",
         "namespace": "task"
@@ -10723,7 +11158,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "task_list",
-        "line": 871,
+        "line": 899,
         "module": "app.conversation",
         "name": "task_list",
         "namespace": "task"
@@ -10731,7 +11166,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "task_pause",
-        "line": 1027,
+        "line": 1055,
         "module": "app.conversation",
         "name": "task_pause",
         "namespace": "task"
@@ -10739,7 +11174,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "task_resume",
-        "line": 1045,
+        "line": 1073,
         "module": "app.conversation",
         "name": "task_resume",
         "namespace": "task"
@@ -10747,7 +11182,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "task_run",
-        "line": 594,
+        "line": 620,
         "module": "app.conversation",
         "name": "task_run",
         "namespace": "task"
@@ -13414,7 +13849,7 @@
         "capabilities": [
           "i18n/",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13429,7 +13864,7 @@
         "capabilities": [
           "contracts.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "tests/"
         ],
@@ -13443,7 +13878,7 @@
         "capabilities": [
           "i18n/",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13458,7 +13893,7 @@
         "capabilities": [
           "i18n/",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13497,7 +13932,7 @@
           "contracts.py",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13515,7 +13950,7 @@
           "i18n/",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13531,7 +13966,7 @@
           "contracts.py",
           "facade.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "tests/"
         ],
@@ -13561,7 +13996,7 @@
           "i18n/",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13604,7 +14039,7 @@
           "facade.py",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13621,7 +14056,7 @@
           "i18n/",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13638,7 +14073,7 @@
           "facade.py",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13656,7 +14091,7 @@
           "interface.py",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13687,7 +14122,7 @@
           "i18n/",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13703,7 +14138,7 @@
           "i18n/",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13722,7 +14157,7 @@
           "interface.py",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13740,7 +14175,7 @@
           "i18n/",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13757,7 +14192,7 @@
           "facade.py",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13774,7 +14209,7 @@
           "i18n/",
           "interface.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13791,7 +14226,7 @@
           "i18n/",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13808,7 +14243,7 @@
           "i18n/",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13821,7 +14256,7 @@
       },
       {
         "capabilities": [
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13838,7 +14273,7 @@
           "i18n/",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13857,7 +14292,7 @@
           "interface.py",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13872,7 +14307,7 @@
         "capabilities": [
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13890,7 +14325,7 @@
           "i18n/",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13903,9 +14338,10 @@
       },
       {
         "capabilities": [
+          "facade.py",
           "i18n/",
           "mcp.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13934,7 +14370,7 @@
         "capabilities": [
           "i18n/",
           "mcp.py",
-          "privileges.py",
+          "privileges.catalog",
           "tests/"
         ],
         "conditional": false,
@@ -13945,7 +14381,6 @@
       },
       {
         "capabilities": [
-          "privileges.py",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13963,7 +14398,7 @@
           "interface.py",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -13981,7 +14416,7 @@
           "interface.py",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "tests/"
         ],
@@ -13997,7 +14432,7 @@
           "facade.py",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "tests/"
         ],
@@ -14012,7 +14447,7 @@
           "contracts.py",
           "i18n/",
           "mcp.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -14027,7 +14462,7 @@
         "capabilities": [
           "contracts.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -14045,7 +14480,7 @@
           "interface.py",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -14073,7 +14508,7 @@
         "capabilities": [
           "i18n/",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -14153,7 +14588,7 @@
           "i18n/",
           "mcp.py",
           "models.py",
-          "privileges.py",
+          "privileges.catalog",
           "router.py",
           "schemas.py",
           "tests/"
@@ -14439,1009 +14874,1009 @@
     "privileges": [
       {
         "constant": "AGENT_ACCESS",
-        "file": "back/app/agent/privileges.py",
-        "line": 5,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 3,
         "module": "app.agent",
         "value": "privilege.AGENT_ACCESS"
       },
       {
         "constant": "AGENT_API_ACCESS",
-        "file": "back/app/agent/privileges.py",
-        "line": 7,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 4,
         "module": "app.agent",
         "value": "privilege.AGENT_API_ACCESS"
       },
       {
         "constant": "AGENT_EDIT",
-        "file": "back/app/agent/privileges.py",
-        "line": 6,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 5,
         "module": "app.agent",
         "value": "privilege.AGENT_EDIT"
       },
       {
         "constant": "AGENT_MANAGE_ALL",
-        "file": "back/app/agent/privileges.py",
-        "line": 8,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 6,
         "module": "app.agent",
         "value": "privilege.AGENT_MANAGE_ALL"
       },
       {
         "constant": "JANUS_CONFIG_ACCESS",
-        "file": "back/app/agent/privileges.py",
-        "line": 10,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 7,
         "module": "app.agent",
         "value": "privilege.JANUS_CONFIG_ACCESS"
       },
       {
         "constant": "JANUS_CONFIG_EDIT",
-        "file": "back/app/agent/privileges.py",
-        "line": 12,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 8,
         "module": "app.agent",
         "value": "privilege.JANUS_CONFIG_EDIT"
       },
       {
         "constant": "AUDIO_CONFIG_ACCESS",
-        "file": "back/app/audio/privileges.py",
-        "line": 2,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 9,
         "module": "app.audio",
         "value": "privilege.AUDIO_CONFIG_ACCESS"
       },
       {
         "constant": "AUDIO_CONFIG_EDIT",
-        "file": "back/app/audio/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 10,
         "module": "app.audio",
         "value": "privilege.AUDIO_CONFIG_EDIT"
       },
       {
         "constant": "BROWSER_CONFIG_ACCESS",
-        "file": "back/app/browser/privileges.py",
-        "line": 2,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 11,
         "module": "app.browser",
         "value": "privilege.BROWSER_CONFIG_ACCESS"
       },
       {
         "constant": "BROWSER_CONFIG_EDIT",
-        "file": "back/app/browser/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 12,
         "module": "app.browser",
         "value": "privilege.BROWSER_CONFIG_EDIT"
       },
       {
         "constant": "CALENDAR_ACCESS",
-        "file": "back/app/calendar/privileges.py",
-        "line": 2,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 13,
         "module": "app.calendar",
         "value": "privilege.CALENDAR_ACCESS"
       },
       {
         "constant": "CALENDAR_EDIT",
-        "file": "back/app/calendar/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 14,
         "module": "app.calendar",
         "value": "privilege.CALENDAR_EDIT"
       },
       {
         "constant": "CHAT_ACCESS",
-        "file": "back/app/chat/privileges.py",
-        "line": 3,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 15,
         "module": "app.chat",
         "value": "privilege.CHAT_ACCESS"
       },
       {
         "constant": "CHAT_CALL",
-        "file": "back/app/chat/privileges.py",
-        "line": 6,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 16,
         "module": "app.chat",
         "value": "privilege.CHAT_CALL"
       },
       {
         "constant": "CHAT_IMPERSONATE",
-        "file": "back/app/chat/privileges.py",
-        "line": 7,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 17,
         "module": "app.chat",
         "value": "privilege.CHAT_IMPERSONATE"
       },
       {
         "constant": "CHAT_MANAGE",
-        "file": "back/app/chat/privileges.py",
-        "line": 5,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 18,
         "module": "app.chat",
         "value": "privilege.CHAT_MANAGE"
       },
       {
         "constant": "CHAT_SEND",
-        "file": "back/app/chat/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 19,
         "module": "app.chat",
         "value": "privilege.CHAT_SEND"
       },
       {
         "constant": "CODE_ACCESS",
-        "file": "back/app/code/privileges.py",
-        "line": 1,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 20,
         "module": "app.code",
         "value": "privilege.CODE_ACCESS"
       },
       {
         "constant": "CONNECTION_ACCESS",
-        "file": "back/app/connection/privileges.py",
-        "line": 5,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 21,
         "module": "app.connection",
         "value": "privilege.CONNECTION_ACCESS"
       },
       {
         "constant": "CONNECTION_EDIT",
-        "file": "back/app/connection/privileges.py",
-        "line": 6,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 22,
         "module": "app.connection",
         "value": "privilege.CONNECTION_EDIT"
       },
       {
         "constant": "CONSOLE_ACCESS",
-        "file": "back/app/console/privileges.py",
-        "line": 3,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 23,
         "module": "app.console",
         "value": "privilege.CONSOLE_ACCESS"
       },
       {
         "constant": "CONSOLE_ADMIN",
-        "file": "back/app/console/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 24,
         "module": "app.console",
         "value": "privilege.CONSOLE_ADMIN"
       },
       {
         "constant": "CONTACT_ACCESS",
-        "file": "back/app/contact/privileges.py",
-        "line": 1,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 25,
         "module": "app.contact",
         "value": "privilege.CONTACT_ACCESS"
       },
       {
         "constant": "CONTACT_EDIT",
-        "file": "back/app/contact/privileges.py",
-        "line": 2,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 26,
         "module": "app.contact",
         "value": "privilege.CONTACT_EDIT"
       },
       {
         "constant": "CONVERSATION_ACCESS",
-        "file": "back/app/conversation/privileges.py",
-        "line": 1,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 27,
         "module": "app.conversation",
         "value": "privilege.CONVERSATION_ACCESS"
       },
       {
         "constant": "CONVERSATION_CONTROL",
-        "file": "back/app/conversation/privileges.py",
-        "line": 2,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 28,
         "module": "app.conversation",
         "value": "privilege.CONVERSATION_CONTROL"
       },
       {
         "constant": "DASHBOARD_ACCESS",
-        "file": "back/app/dashboard/privileges.py",
-        "line": 1,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 29,
         "module": "app.dashboard",
         "value": "privilege.DASHBOARD_ACCESS"
       },
       {
         "constant": "DATASET_ADMIN",
-        "file": "back/app/document/data/privileges.py",
-        "line": 3,
-        "module": "app.document",
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 30,
+        "module": "app.dataset",
         "value": "privilege.DATASET_ADMIN"
       },
       {
         "constant": "DATASET_EDIT",
-        "file": "back/app/document/data/privileges.py",
-        "line": 2,
-        "module": "app.document",
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 31,
+        "module": "app.dataset",
         "value": "privilege.DATASET_EDIT"
       },
       {
         "constant": "DATASET_READ",
-        "file": "back/app/document/data/privileges.py",
-        "line": 1,
-        "module": "app.document",
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 32,
+        "module": "app.dataset",
         "value": "privilege.DATASET_READ"
       },
       {
         "constant": "DOCUMENT_ACCESS",
-        "file": "back/app/document/privileges.py",
-        "line": 3,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 33,
         "module": "app.document",
         "value": "privilege.DOCUMENT_ACCESS"
       },
       {
         "constant": "DOCUMENT_ADMIN",
-        "file": "back/app/document/privileges.py",
-        "line": 5,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 34,
         "module": "app.document",
         "value": "privilege.DOCUMENT_ADMIN"
       },
       {
         "constant": "DOCUMENT_ASSIGN_ALL_USERS",
-        "file": "back/app/document/privileges.py",
-        "line": 6,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 35,
         "module": "app.document",
         "value": "privilege.DOCUMENT_ASSIGN_ALL_USERS"
       },
       {
         "constant": "DOCUMENT_EDIT",
-        "file": "back/app/document/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 36,
         "module": "app.document",
         "value": "privilege.DOCUMENT_EDIT"
       },
       {
         "constant": "DREAM_ACCESS",
-        "file": "back/app/dream/privileges.py",
-        "line": 1,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 37,
         "module": "app.dream",
         "value": "privilege.DREAM_ACCESS"
       },
       {
         "constant": "DREAM_CONFIG_ACCESS",
-        "file": "back/app/dream/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 38,
         "module": "app.dream",
         "value": "privilege.DREAM_CONFIG_ACCESS"
       },
       {
         "constant": "DREAM_EDIT",
-        "file": "back/app/dream/privileges.py",
-        "line": 2,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 39,
         "module": "app.dream",
         "value": "privilege.DREAM_EDIT"
       },
       {
         "constant": "FILE_ACCESS",
-        "file": "back/app/file_share/privileges.py",
-        "line": 1,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 40,
         "module": "app.file_share",
         "value": "privilege.FILE_ACCESS"
       },
       {
         "constant": "FILE_EDIT",
-        "file": "back/app/file_share/privileges.py",
-        "line": 2,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 41,
         "module": "app.file_share",
         "value": "privilege.FILE_EDIT"
       },
       {
         "constant": "FILE_INDEX_ACCESS",
-        "file": "back/app/file_share/privileges.py",
-        "line": 3,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 42,
         "module": "app.file_share",
         "value": "privilege.FILE_INDEX_ACCESS"
       },
       {
         "constant": "FILE_INDEX_RUN",
-        "file": "back/app/file_share/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 43,
         "module": "app.file_share",
         "value": "privilege.FILE_INDEX_RUN"
       },
       {
         "constant": "GOAL_ACCESS",
-        "file": "back/app/goal/privileges.py",
-        "line": 3,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 44,
         "module": "app.goal",
         "value": "privilege.GOAL_ACCESS"
       },
       {
         "constant": "GOAL_CONFIG_ACCESS",
-        "file": "back/app/goal/privileges.py",
-        "line": 6,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 45,
         "module": "app.goal",
         "value": "privilege.GOAL_CONFIG_ACCESS"
       },
       {
         "constant": "GOAL_CONFIG_EDIT",
-        "file": "back/app/goal/privileges.py",
-        "line": 8,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 46,
         "module": "app.goal",
         "value": "privilege.GOAL_CONFIG_EDIT"
       },
       {
         "constant": "GOAL_EDIT",
-        "file": "back/app/goal/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 47,
         "module": "app.goal",
         "value": "privilege.GOAL_EDIT"
       },
       {
         "constant": "HARNESS_CONFIG_ACCESS",
-        "file": "back/app/harnesses/privileges.py",
-        "line": 1,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 48,
         "module": "app.harnesses",
         "value": "privilege.HARNESS_CONFIG_ACCESS"
       },
       {
         "constant": "HARNESS_CONFIG_EDIT",
-        "file": "back/app/harnesses/privileges.py",
-        "line": 2,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 49,
         "module": "app.harnesses",
         "value": "privilege.HARNESS_CONFIG_EDIT"
       },
       {
         "constant": "INCIDENT_ACCESS",
-        "file": "back/app/incident/privileges.py",
-        "line": 3,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 50,
         "module": "app.incident",
         "value": "privilege.INCIDENT_ACCESS"
       },
       {
         "constant": "INCIDENT_EDIT",
-        "file": "back/app/incident/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 51,
         "module": "app.incident",
         "value": "privilege.INCIDENT_EDIT"
       },
       {
         "constant": "INCIDENT_PURGE",
-        "file": "back/app/incident/privileges.py",
-        "line": 5,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 52,
         "module": "app.incident",
         "value": "privilege.INCIDENT_PURGE"
       },
       {
         "constant": "CONVERSATION_EXECUTOR_EVALUATION_ACCESS",
-        "file": "back/app/lab/privileges.py",
-        "line": 30,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 53,
         "module": "app.lab",
         "value": "privilege.CONVERSATION_EXECUTOR_EVALUATION_ACCESS"
       },
       {
         "constant": "CONVERSATION_EXECUTOR_EVALUATION_EDIT",
-        "file": "back/app/lab/privileges.py",
-        "line": 31,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 54,
         "module": "app.lab",
         "value": "privilege.CONVERSATION_EXECUTOR_EVALUATION_EDIT"
       },
       {
         "constant": "DISPATCHER_EVALUATION_ACCESS",
-        "file": "back/app/lab/privileges.py",
-        "line": 8,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 55,
         "module": "app.lab",
         "value": "privilege.DISPATCHER_EVALUATION_ACCESS"
       },
       {
         "constant": "DISPATCHER_EVALUATION_EDIT",
-        "file": "back/app/lab/privileges.py",
-        "line": 9,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 56,
         "module": "app.lab",
         "value": "privilege.DISPATCHER_EVALUATION_EDIT"
       },
       {
         "constant": "EVALUATION_ACCESS",
-        "file": "back/app/lab/privileges.py",
-        "line": 3,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 57,
         "module": "app.lab",
         "value": "privilege.EVALUATION_ACCESS"
       },
       {
         "constant": "EVALUATION_EDIT",
-        "file": "back/app/lab/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 58,
         "module": "app.lab",
         "value": "privilege.EVALUATION_EDIT"
       },
       {
         "constant": "GOAL_TRACKING_EVALUATION_ACCESS",
-        "file": "back/app/lab/privileges.py",
-        "line": 24,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 59,
         "module": "app.lab",
         "value": "privilege.GOAL_TRACKING_EVALUATION_ACCESS"
       },
       {
         "constant": "GOAL_TRACKING_EVALUATION_EDIT",
-        "file": "back/app/lab/privileges.py",
-        "line": 25,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 60,
         "module": "app.lab",
         "value": "privilege.GOAL_TRACKING_EVALUATION_EDIT"
       },
       {
         "constant": "MEMORY_EXTRACTION_EVALUATION_ACCESS",
-        "file": "back/app/lab/privileges.py",
-        "line": 18,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 61,
         "module": "app.lab",
         "value": "privilege.MEMORY_EXTRACTION_EVALUATION_ACCESS"
       },
       {
         "constant": "MEMORY_EXTRACTION_EVALUATION_EDIT",
-        "file": "back/app/lab/privileges.py",
-        "line": 19,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 62,
         "module": "app.lab",
         "value": "privilege.MEMORY_EXTRACTION_EVALUATION_EDIT"
       },
       {
         "constant": "OUTCOME_REFLECTION_EVALUATION_ACCESS",
-        "file": "back/app/lab/privileges.py",
-        "line": 21,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 63,
         "module": "app.lab",
         "value": "privilege.OUTCOME_REFLECTION_EVALUATION_ACCESS"
       },
       {
         "constant": "OUTCOME_REFLECTION_EVALUATION_EDIT",
-        "file": "back/app/lab/privileges.py",
-        "line": 22,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 64,
         "module": "app.lab",
         "value": "privilege.OUTCOME_REFLECTION_EVALUATION_EDIT"
       },
       {
         "constant": "PLANNER_EVALUATION_ACCESS",
-        "file": "back/app/lab/privileges.py",
-        "line": 12,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 65,
         "module": "app.lab",
         "value": "privilege.PLANNER_EVALUATION_ACCESS"
       },
       {
         "constant": "PLANNER_EVALUATION_EDIT",
-        "file": "back/app/lab/privileges.py",
-        "line": 13,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 66,
         "module": "app.lab",
         "value": "privilege.PLANNER_EVALUATION_EDIT"
       },
       {
         "constant": "PROCESS_EVALUATION_ACCESS",
-        "file": "back/app/lab/privileges.py",
-        "line": 5,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 67,
         "module": "app.lab",
         "value": "privilege.PROCESS_EVALUATION_ACCESS"
       },
       {
         "constant": "PROCESS_EVALUATION_EDIT",
-        "file": "back/app/lab/privileges.py",
-        "line": 6,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 68,
         "module": "app.lab",
         "value": "privilege.PROCESS_EVALUATION_EDIT"
       },
       {
         "constant": "TASK_EXECUTOR_EVALUATION_ACCESS",
-        "file": "back/app/lab/privileges.py",
-        "line": 27,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 69,
         "module": "app.lab",
         "value": "privilege.TASK_EXECUTOR_EVALUATION_ACCESS"
       },
       {
         "constant": "TASK_EXECUTOR_EVALUATION_EDIT",
-        "file": "back/app/lab/privileges.py",
-        "line": 28,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 70,
         "module": "app.lab",
         "value": "privilege.TASK_EXECUTOR_EVALUATION_EDIT"
       },
       {
         "constant": "TOPIC_CLASSIFICATION_EVALUATION_ACCESS",
-        "file": "back/app/lab/privileges.py",
-        "line": 15,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 71,
         "module": "app.lab",
         "value": "privilege.TOPIC_CLASSIFICATION_EVALUATION_ACCESS"
       },
       {
         "constant": "TOPIC_CLASSIFICATION_EVALUATION_EDIT",
-        "file": "back/app/lab/privileges.py",
-        "line": 16,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 72,
         "module": "app.lab",
         "value": "privilege.TOPIC_CLASSIFICATION_EVALUATION_EDIT"
       },
       {
         "constant": "VOICE_EXECUTOR_EVALUATION_ACCESS",
-        "file": "back/app/lab/privileges.py",
-        "line": 33,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 73,
         "module": "app.lab",
         "value": "privilege.VOICE_EXECUTOR_EVALUATION_ACCESS"
       },
       {
         "constant": "VOICE_EXECUTOR_EVALUATION_EDIT",
-        "file": "back/app/lab/privileges.py",
-        "line": 34,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 74,
         "module": "app.lab",
         "value": "privilege.VOICE_EXECUTOR_EVALUATION_EDIT"
       },
       {
         "constant": "LLM_API_ACCESS",
-        "file": "back/app/llm/privileges.py",
-        "line": 5,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 75,
         "module": "app.llm",
         "value": "privilege.LLM_API_ACCESS"
       },
       {
         "constant": "LLM_BUDGET_ADMIN",
-        "file": "back/app/llm/privileges.py",
-        "line": 13,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 76,
         "module": "app.llm",
         "value": "privilege.LLM_BUDGET_ADMIN"
       },
       {
         "constant": "LLM_BUDGET_EDIT_OWN",
-        "file": "back/app/llm/privileges.py",
-        "line": 14,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 77,
         "module": "app.llm",
         "value": "privilege.LLM_BUDGET_EDIT_OWN"
       },
       {
         "constant": "LLM_CALL_ACCESS",
-        "file": "back/app/llm/privileges.py",
-        "line": 11,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 78,
         "module": "app.llm",
         "value": "privilege.LLM_CALL_ACCESS"
       },
       {
         "constant": "LLM_CALL_CONTROL",
-        "file": "back/app/llm/privileges.py",
-        "line": 12,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 79,
         "module": "app.llm",
         "value": "privilege.LLM_CALL_CONTROL"
       },
       {
         "constant": "LLM_CALL_PURGE",
-        "file": "back/app/llm/privileges.py",
-        "line": 6,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 80,
         "module": "app.llm",
         "value": "privilege.LLM_CALL_PURGE"
       },
       {
         "constant": "LLM_MODEL_ACCESS",
-        "file": "back/app/llm/privileges.py",
-        "line": 7,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 81,
         "module": "app.llm",
         "value": "privilege.LLM_MODEL_ACCESS"
       },
       {
         "constant": "LLM_MODEL_EDIT",
-        "file": "back/app/llm/privileges.py",
-        "line": 8,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 82,
         "module": "app.llm",
         "value": "privilege.LLM_MODEL_EDIT"
       },
       {
         "constant": "LLM_PROFILE_ACCESS",
-        "file": "back/app/llm/privileges.py",
-        "line": 9,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 83,
         "module": "app.llm",
         "value": "privilege.LLM_PROFILE_ACCESS"
       },
       {
         "constant": "LLM_PROFILE_EDIT",
-        "file": "back/app/llm/privileges.py",
-        "line": 10,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 84,
         "module": "app.llm",
         "value": "privilege.LLM_PROFILE_EDIT"
       },
       {
         "constant": "LLM_PROVIDER_ACCESS",
-        "file": "back/app/llm/privileges.py",
-        "line": 3,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 85,
         "module": "app.llm",
         "value": "privilege.LLM_PROVIDER_ACCESS"
       },
       {
         "constant": "LLM_PROVIDER_EDIT",
-        "file": "back/app/llm/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 86,
         "module": "app.llm",
         "value": "privilege.LLM_PROVIDER_EDIT"
       },
       {
         "constant": "MCP_API_ACCESS",
-        "file": "back/app/mcp/privileges.py",
-        "line": 3,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 87,
         "module": "app.mcp",
         "value": "privilege.MCP_API_ACCESS"
       },
       {
         "constant": "MEMORY_ACCESS",
-        "file": "back/app/memory/privileges.py",
-        "line": 3,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 88,
         "module": "app.memory",
         "value": "privilege.MEMORY_ACCESS"
       },
       {
         "constant": "MEMORY_ADMIN",
-        "file": "back/app/memory/privileges.py",
-        "line": 5,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 89,
         "module": "app.memory",
         "value": "privilege.MEMORY_ADMIN"
       },
       {
         "constant": "MEMORY_CONFIG_ACCESS",
-        "file": "back/app/memory/privileges.py",
-        "line": 7,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 90,
         "module": "app.memory",
         "value": "privilege.MEMORY_CONFIG_ACCESS"
       },
       {
         "constant": "MEMORY_CONFIG_EDIT",
-        "file": "back/app/memory/privileges.py",
-        "line": 9,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 91,
         "module": "app.memory",
         "value": "privilege.MEMORY_CONFIG_EDIT"
       },
       {
         "constant": "MEMORY_EDIT",
-        "file": "back/app/memory/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 92,
         "module": "app.memory",
         "value": "privilege.MEMORY_EDIT"
       },
       {
         "constant": "MESSAGING_CONFIG_ACCESS",
-        "file": "back/app/messenger/privileges.py",
-        "line": 2,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 93,
         "module": "app.messenger",
         "value": "privilege.MESSAGING_CONFIG_ACCESS"
       },
       {
         "constant": "MESSAGING_CONFIG_EDIT",
-        "file": "back/app/messenger/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 94,
         "module": "app.messenger",
         "value": "privilege.MESSAGING_CONFIG_EDIT"
       },
       {
         "constant": "PLUGIN_ACCESS",
-        "file": "back/app/plugin/privileges.py",
-        "line": 3,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 95,
         "module": "app.plugin",
         "value": "privilege.PLUGIN_ACCESS"
       },
       {
         "constant": "PLUGIN_EDIT",
-        "file": "back/app/plugin/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 96,
         "module": "app.plugin",
         "value": "privilege.PLUGIN_EDIT"
       },
       {
         "constant": "PROCESS_ADMIN",
-        "file": "back/app/process/privileges.py",
-        "line": 6,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 97,
         "module": "app.process",
         "value": "privilege.PROCESS_ADMIN"
       },
       {
         "constant": "PROCESS_CONFIG_ACCESS",
-        "file": "back/app/process/privileges.py",
-        "line": 8,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 98,
         "module": "app.process",
         "value": "privilege.PROCESS_CONFIG_ACCESS"
       },
       {
         "constant": "PROCESS_CONFIG_EDIT",
-        "file": "back/app/process/privileges.py",
-        "line": 10,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 99,
         "module": "app.process",
         "value": "privilege.PROCESS_CONFIG_EDIT"
       },
       {
         "constant": "PROCESS_EDIT",
-        "file": "back/app/process/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 100,
         "module": "app.process",
         "value": "privilege.PROCESS_EDIT"
       },
       {
         "constant": "PROCESS_LAUNCH",
-        "file": "back/app/process/privileges.py",
-        "line": 5,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 101,
         "module": "app.process",
         "value": "privilege.PROCESS_LAUNCH"
       },
       {
         "constant": "PROCESS_READ",
-        "file": "back/app/process/privileges.py",
-        "line": 3,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 102,
         "module": "app.process",
         "value": "privilege.PROCESS_READ"
       },
       {
         "constant": "PERMISSION_ACCESS",
-        "file": "back/app/services/privileges.py",
-        "line": 7,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 103,
         "module": "app.services",
         "value": "privilege.PERMISSION_ACCESS"
       },
       {
         "constant": "PERMISSION_DECIDE",
-        "file": "back/app/services/privileges.py",
-        "line": 8,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 104,
         "module": "app.services",
         "value": "privilege.PERMISSION_DECIDE"
       },
       {
         "constant": "PERMISSION_REVOKE",
-        "file": "back/app/services/privileges.py",
-        "line": 9,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 105,
         "module": "app.services",
         "value": "privilege.PERMISSION_REVOKE"
       },
       {
         "constant": "SERVICE_ACCESS",
-        "file": "back/app/services/privileges.py",
-        "line": 5,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 106,
         "module": "app.services",
         "value": "privilege.SERVICE_ACCESS"
       },
       {
         "constant": "SERVICE_EDIT",
-        "file": "back/app/services/privileges.py",
-        "line": 6,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 107,
         "module": "app.services",
         "value": "privilege.SERVICE_EDIT"
       },
       {
         "constant": "SKILL_ACCESS",
-        "file": "back/app/skill/privileges.py",
-        "line": 3,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 108,
         "module": "app.skill",
         "value": "privilege.SKILL_ACCESS"
       },
       {
         "constant": "SKILL_ASSIGN",
-        "file": "back/app/skill/privileges.py",
-        "line": 5,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 109,
         "module": "app.skill",
         "value": "privilege.SKILL_ASSIGN"
       },
       {
         "constant": "SKILL_EDIT",
-        "file": "back/app/skill/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 110,
         "module": "app.skill",
         "value": "privilege.SKILL_EDIT"
       },
       {
         "constant": "TASK_ACCESS",
-        "file": "back/app/task/privileges.py",
-        "line": 5,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 111,
         "module": "app.task",
         "value": "privilege.TASK_ACCESS"
       },
       {
         "constant": "TASK_CONFIG_ACCESS",
-        "file": "back/app/task/privileges.py",
-        "line": 9,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 112,
         "module": "app.task",
         "value": "privilege.TASK_CONFIG_ACCESS"
       },
       {
         "constant": "TASK_CONFIG_EDIT",
-        "file": "back/app/task/privileges.py",
-        "line": 11,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 113,
         "module": "app.task",
         "value": "privilege.TASK_CONFIG_EDIT"
       },
       {
         "constant": "TASK_EDIT",
-        "file": "back/app/task/privileges.py",
-        "line": 6,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 114,
         "module": "app.task",
         "value": "privilege.TASK_EDIT"
       },
       {
         "constant": "TASK_PURGE",
-        "file": "back/app/task/privileges.py",
-        "line": 7,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 115,
         "module": "app.task",
         "value": "privilege.TASK_PURGE"
       },
       {
         "constant": "TOPIC_ACCESS",
-        "file": "back/app/topic/privileges.py",
-        "line": 3,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 116,
         "module": "app.topic",
         "value": "privilege.TOPIC_ACCESS"
       },
       {
         "constant": "TOPIC_EDIT",
-        "file": "back/app/topic/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 117,
         "module": "app.topic",
         "value": "privilege.TOPIC_EDIT"
       },
       {
         "constant": "VOICE_CONFIG_ACCESS",
-        "file": "back/app/voice/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 118,
         "module": "app.voice",
         "value": "privilege.VOICE_CONFIG_ACCESS"
       },
       {
         "constant": "VOICE_CONFIG_EDIT",
-        "file": "back/app/voice/privileges.py",
-        "line": 6,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 119,
         "module": "app.voice",
         "value": "privilege.VOICE_CONFIG_EDIT"
       },
       {
         "constant": "VOICE_HISTORY_ACCESS",
-        "file": "back/app/voice/privileges.py",
-        "line": 1,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 120,
         "module": "app.voice",
         "value": "privilege.VOICE_HISTORY_ACCESS"
       },
       {
         "constant": "VOICE_HISTORY_CONTROL",
-        "file": "back/app/voice/privileges.py",
-        "line": 2,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 121,
         "module": "app.voice",
         "value": "privilege.VOICE_HISTORY_CONTROL"
       },
       {
         "constant": "MAIL_ACCESS",
-        "file": "back/bridge/mail/privileges.py",
-        "line": 2,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 122,
         "module": "bridge.mail",
         "value": "privilege.MAIL_ACCESS"
       },
       {
         "constant": "MAIL_EDIT",
-        "file": "back/bridge/mail/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 123,
         "module": "bridge.mail",
         "value": "privilege.MAIL_EDIT"
       },
       {
         "constant": "MANAGE_ASSIGNMENT",
-        "file": "back/core/authorize/privileges.py",
-        "line": 15,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 124,
         "module": "core.authorize",
         "value": "privilege.MANAGE_ASSIGNMENT"
       },
       {
         "constant": "MANAGE_PRIVILEGE",
-        "file": "back/core/authorize/privileges.py",
-        "line": 7,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 125,
         "module": "core.authorize",
         "value": "privilege.MANAGE_PRIVILEGE"
       },
       {
         "constant": "MANAGE_ROLE",
-        "file": "back/core/authorize/privileges.py",
-        "line": 11,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 126,
         "module": "core.authorize",
         "value": "privilege.MANAGE_ROLE"
       },
       {
         "constant": "READ_ASSIGNMENT",
-        "file": "back/core/authorize/privileges.py",
-        "line": 14,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 127,
         "module": "core.authorize",
         "value": "privilege.READ_ASSIGNMENT"
       },
       {
         "constant": "READ_PRIVILEGE",
-        "file": "back/core/authorize/privileges.py",
-        "line": 6,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 128,
         "module": "core.authorize",
         "value": "privilege.READ_PRIVILEGE"
       },
       {
         "constant": "READ_ROLE",
-        "file": "back/core/authorize/privileges.py",
-        "line": 10,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 129,
         "module": "core.authorize",
         "value": "privilege.READ_ROLE"
       },
       {
         "constant": "INSTRUCTION_CONFIG_ACCESS",
-        "file": "back/core/params/privileges.py",
-        "line": 14,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 130,
         "module": "core.params",
         "value": "privilege.INSTRUCTION_CONFIG_ACCESS"
       },
       {
         "constant": "INSTRUCTION_CONFIG_EDIT",
-        "file": "back/core/params/privileges.py",
-        "line": 16,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 131,
         "module": "core.params",
         "value": "privilege.INSTRUCTION_CONFIG_EDIT"
       },
       {
         "constant": "LANGUAGE_CONFIG_ACCESS",
-        "file": "back/core/params/privileges.py",
-        "line": 6,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 132,
         "module": "core.params",
         "value": "privilege.LANGUAGE_CONFIG_ACCESS"
       },
       {
         "constant": "LANGUAGE_CONFIG_EDIT",
-        "file": "back/core/params/privileges.py",
-        "line": 8,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 133,
         "module": "core.params",
         "value": "privilege.LANGUAGE_CONFIG_EDIT"
       },
       {
         "constant": "LOG_CONFIG_ACCESS",
-        "file": "back/core/params/privileges.py",
-        "line": 18,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 134,
         "module": "core.params",
         "value": "privilege.LOG_CONFIG_ACCESS"
       },
       {
         "constant": "LOG_CONFIG_EDIT",
-        "file": "back/core/params/privileges.py",
-        "line": 20,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 135,
         "module": "core.params",
         "value": "privilege.LOG_CONFIG_EDIT"
       },
       {
         "constant": "PARAMS_ACCESS",
-        "file": "back/core/params/privileges.py",
-        "line": 3,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 136,
         "module": "core.params",
         "value": "privilege.PARAMS_ACCESS"
       },
       {
         "constant": "PARAMS_EDIT",
-        "file": "back/core/params/privileges.py",
-        "line": 4,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 137,
         "module": "core.params",
         "value": "privilege.PARAMS_EDIT"
       },
       {
         "constant": "SEARCH_CONFIG_ACCESS",
-        "file": "back/core/params/privileges.py",
-        "line": 10,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 138,
         "module": "core.params",
         "value": "privilege.SEARCH_CONFIG_ACCESS"
       },
       {
         "constant": "SEARCH_CONFIG_EDIT",
-        "file": "back/core/params/privileges.py",
-        "line": 12,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 139,
         "module": "core.params",
         "value": "privilege.SEARCH_CONFIG_EDIT"
       },
       {
         "constant": "TEAM_ACCESS",
-        "file": "back/core/team/privileges.py",
-        "line": 1,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 140,
         "module": "core.team",
         "value": "privilege.TEAM_ACCESS"
       },
       {
         "constant": "TEAM_EDIT",
-        "file": "back/core/team/privileges.py",
-        "line": 2,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 141,
         "module": "core.team",
         "value": "privilege.TEAM_EDIT"
       },
       {
         "constant": "TEAM_MEMBERS_EDIT",
-        "file": "back/core/team/privileges.py",
-        "line": 3,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 142,
         "module": "core.team",
         "value": "privilege.TEAM_MEMBERS_EDIT"
       },
       {
         "constant": "CREATE_USER",
-        "file": "back/core/user/privileges.py",
-        "line": 6,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 143,
         "module": "core.user",
         "value": "privilege.CREATE_USER"
       },
       {
         "constant": "DELETE_USER",
-        "file": "back/core/user/privileges.py",
-        "line": 8,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 144,
         "module": "core.user",
         "value": "privilege.DELETE_USER"
       },
       {
         "constant": "READ_USER",
-        "file": "back/core/user/privileges.py",
-        "line": 5,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 145,
         "module": "core.user",
         "value": "privilege.READ_USER"
       },
       {
         "constant": "UPDATE_USER",
-        "file": "back/core/user/privileges.py",
-        "line": 7,
+        "file": "back/core/authorize/privileges.catalog",
+        "line": 146,
         "module": "core.user",
         "value": "privilege.UPDATE_USER"
       }
@@ -15848,7 +16283,7 @@
         "declared_path": "/auth/avatars/{avatar_key}",
         "file": "back/core/user/router.py",
         "handler": "read_user_avatar",
-        "line": 418,
+        "line": 420,
         "method": "GET",
         "module": "core.user"
       },
@@ -15857,7 +16292,7 @@
         "declared_path": "/auth/invitations/accept",
         "file": "back/core/user/router.py",
         "handler": "accept_user_invitation",
-        "line": 650,
+        "line": 652,
         "method": "POST",
         "module": "core.user"
       },
@@ -15866,7 +16301,7 @@
         "declared_path": "/auth/keep-alive",
         "file": "back/core/user/router.py",
         "handler": "keep_alive",
-        "line": 391,
+        "line": 393,
         "method": "POST",
         "module": "core.user"
       },
@@ -15875,7 +16310,7 @@
         "declared_path": "/auth/login",
         "file": "back/core/user/router.py",
         "handler": "login",
-        "line": 216,
+        "line": 217,
         "method": "POST",
         "module": "core.user"
       },
@@ -15884,7 +16319,7 @@
         "declared_path": "/auth/login-json",
         "file": "back/core/user/router.py",
         "handler": "login_json",
-        "line": 240,
+        "line": 241,
         "method": "POST",
         "module": "core.user"
       },
@@ -15893,7 +16328,7 @@
         "declared_path": "/auth/logout",
         "file": "back/core/user/router.py",
         "handler": "logout",
-        "line": 333,
+        "line": 334,
         "method": "POST",
         "module": "core.user"
       },
@@ -15902,7 +16337,7 @@
         "declared_path": "/auth/me",
         "file": "back/core/user/router.py",
         "handler": "delete_user_me",
-        "line": 484,
+        "line": 486,
         "method": "DELETE",
         "module": "core.user"
       },
@@ -15911,7 +16346,7 @@
         "declared_path": "/auth/me",
         "file": "back/core/user/router.py",
         "handler": "read_users_me",
-        "line": 410,
+        "line": 412,
         "method": "GET",
         "module": "core.user"
       },
@@ -15920,7 +16355,7 @@
         "declared_path": "/auth/me",
         "file": "back/core/user/router.py",
         "handler": "update_user_me",
-        "line": 528,
+        "line": 530,
         "method": "PUT",
         "module": "core.user"
       },
@@ -15929,7 +16364,7 @@
         "declared_path": "/auth/me/avatar",
         "file": "back/core/user/router.py",
         "handler": "delete_user_avatar",
-        "line": 472,
+        "line": 474,
         "method": "DELETE",
         "module": "core.user"
       },
@@ -15938,7 +16373,7 @@
         "declared_path": "/auth/me/avatar",
         "file": "back/core/user/router.py",
         "handler": "upload_user_avatar",
-        "line": 435,
+        "line": 437,
         "method": "POST",
         "module": "core.user"
       },
@@ -15947,7 +16382,7 @@
         "declared_path": "/auth/me/help-dismissals",
         "file": "back/core/user/router.py",
         "handler": "list_help_dismissals",
-        "line": 504,
+        "line": 506,
         "method": "GET",
         "module": "core.user"
       },
@@ -15956,7 +16391,7 @@
         "declared_path": "/auth/me/help-dismissals/{help_key}",
         "file": "back/core/user/router.py",
         "handler": "dismiss_help",
-        "line": 517,
+        "line": 519,
         "method": "PUT",
         "module": "core.user"
       },
@@ -15965,7 +16400,7 @@
         "declared_path": "/auth/me/tokens",
         "file": "back/core/user/router.py",
         "handler": "list_my_tokens",
-        "line": 712,
+        "line": 714,
         "method": "GET",
         "module": "core.user"
       },
@@ -15974,7 +16409,7 @@
         "declared_path": "/auth/me/tokens",
         "file": "back/core/user/router.py",
         "handler": "create_my_token",
-        "line": 728,
+        "line": 730,
         "method": "POST",
         "module": "core.user"
       },
@@ -15983,7 +16418,7 @@
         "declared_path": "/auth/me/tokens/{token_id}",
         "file": "back/core/user/router.py",
         "handler": "delete_my_token",
-        "line": 771,
+        "line": 773,
         "method": "DELETE",
         "module": "core.user"
       },
@@ -15992,7 +16427,7 @@
         "declared_path": "/auth/me/tokens/{token_id}",
         "file": "back/core/user/router.py",
         "handler": "update_my_token",
-        "line": 749,
+        "line": 751,
         "method": "PUT",
         "module": "core.user"
       },
@@ -16001,7 +16436,7 @@
         "declared_path": "/auth/mfa/confirm",
         "file": "back/core/user/router.py",
         "handler": "confirm_mfa",
-        "line": 294,
+        "line": 295,
         "method": "POST",
         "module": "core.user"
       },
@@ -16010,7 +16445,7 @@
         "declared_path": "/auth/mfa/disable",
         "file": "back/core/user/router.py",
         "handler": "disable_mfa",
-        "line": 307,
+        "line": 308,
         "method": "POST",
         "module": "core.user"
       },
@@ -16019,7 +16454,7 @@
         "declared_path": "/auth/mfa/recovery-codes",
         "file": "back/core/user/router.py",
         "handler": "regenerate_mfa_recovery_codes",
-        "line": 320,
+        "line": 321,
         "method": "POST",
         "module": "core.user"
       },
@@ -16028,7 +16463,7 @@
         "declared_path": "/auth/mfa/setup",
         "file": "back/core/user/router.py",
         "handler": "setup_mfa",
-        "line": 282,
+        "line": 283,
         "method": "POST",
         "module": "core.user"
       },
@@ -16037,7 +16472,7 @@
         "declared_path": "/auth/mfa/status",
         "file": "back/core/user/router.py",
         "handler": "read_mfa_status",
-        "line": 269,
+        "line": 270,
         "method": "GET",
         "module": "core.user"
       },
@@ -16046,7 +16481,7 @@
         "declared_path": "/auth/platform-smtp/test",
         "file": "back/core/user/router.py",
         "handler": "send_platform_smtp_test",
-        "line": 657,
+        "line": 659,
         "method": "POST",
         "module": "core.user"
       },
@@ -16055,7 +16490,7 @@
         "declared_path": "/auth/refresh",
         "file": "back/core/user/router.py",
         "handler": "refresh_session",
-        "line": 351,
+        "line": 352,
         "method": "POST",
         "module": "core.user"
       },
@@ -16064,7 +16499,7 @@
         "declared_path": "/auth/register",
         "file": "back/core/user/router.py",
         "handler": "register",
-        "line": 141,
+        "line": 142,
         "method": "POST",
         "module": "core.user"
       },
@@ -16073,7 +16508,7 @@
         "declared_path": "/auth/registration-status",
         "file": "back/core/user/router.py",
         "handler": "registration_status",
-        "line": 129,
+        "line": 130,
         "method": "GET",
         "module": "core.user"
       },
@@ -16082,7 +16517,7 @@
         "declared_path": "/auth/users",
         "file": "back/core/user/router.py",
         "handler": "list_users",
-        "line": 558,
+        "line": 560,
         "method": "GET",
         "module": "core.user"
       },
@@ -16091,7 +16526,7 @@
         "declared_path": "/auth/users",
         "file": "back/core/user/router.py",
         "handler": "create_user_endpoint",
-        "line": 595,
+        "line": 597,
         "method": "POST",
         "module": "core.user"
       },
@@ -16100,7 +16535,7 @@
         "declared_path": "/auth/users/{user_id}",
         "file": "back/core/user/router.py",
         "handler": "delete_user_endpoint",
-        "line": 696,
+        "line": 698,
         "method": "DELETE",
         "module": "core.user"
       },
@@ -16109,7 +16544,7 @@
         "declared_path": "/auth/users/{user_id}",
         "file": "back/core/user/router.py",
         "handler": "read_user",
-        "line": 670,
+        "line": 672,
         "method": "GET",
         "module": "core.user"
       },
@@ -16118,7 +16553,7 @@
         "declared_path": "/auth/users/{user_id}",
         "file": "back/core/user/router.py",
         "handler": "update_user_endpoint",
-        "line": 679,
+        "line": 681,
         "method": "PUT",
         "module": "core.user"
       },
@@ -16127,7 +16562,7 @@
         "declared_path": "/auth/users/{user_id}/invitation",
         "file": "back/core/user/router.py",
         "handler": "resend_user_invitation",
-        "line": 636,
+        "line": 638,
         "method": "POST",
         "module": "core.user"
       },
@@ -16136,7 +16571,7 @@
         "declared_path": "/authorize/assignment-user-options",
         "file": "back/core/authorize/router.py",
         "handler": "assignment_user_options",
-        "line": 141,
+        "line": 127,
         "method": "GET",
         "module": "core.authorize"
       },
@@ -16145,7 +16580,7 @@
         "declared_path": "/authorize/assignments",
         "file": "back/core/authorize/router.py",
         "handler": "list_assignments",
-        "line": 287,
+        "line": 273,
         "method": "GET",
         "module": "core.authorize"
       },
@@ -16154,7 +16589,7 @@
         "declared_path": "/authorize/assignments",
         "file": "back/core/authorize/router.py",
         "handler": "create_assignment",
-        "line": 339,
+        "line": 325,
         "method": "POST",
         "module": "core.authorize"
       },
@@ -16163,7 +16598,7 @@
         "declared_path": "/authorize/assignments/{id}",
         "file": "back/core/authorize/router.py",
         "handler": "delete_assignment",
-        "line": 365,
+        "line": 351,
         "method": "DELETE",
         "module": "core.authorize"
       },
@@ -16172,7 +16607,7 @@
         "declared_path": "/authorize/assignments/{id}/default",
         "file": "back/core/authorize/router.py",
         "handler": "set_default_assignment",
-        "line": 422,
+        "line": 411,
         "method": "PUT",
         "module": "core.authorize"
       },
@@ -16181,7 +16616,7 @@
         "declared_path": "/authorize/my-privileges",
         "file": "back/core/authorize/router.py",
         "handler": "get_my_privileges",
-        "line": 70,
+        "line": 68,
         "method": "GET",
         "module": "core.authorize"
       },
@@ -16190,7 +16625,7 @@
         "declared_path": "/authorize/privilege-lists",
         "file": "back/core/authorize/router.py",
         "handler": "list_privilege_lists",
-        "line": 459,
+        "line": 448,
         "method": "GET",
         "module": "core.authorize"
       },
@@ -16199,7 +16634,7 @@
         "declared_path": "/authorize/privilege-lists",
         "file": "back/core/authorize/router.py",
         "handler": "create_privilege_list",
-        "line": 470,
+        "line": 459,
         "method": "POST",
         "module": "core.authorize"
       },
@@ -16208,7 +16643,7 @@
         "declared_path": "/authorize/privilege-lists/{id}",
         "file": "back/core/authorize/router.py",
         "handler": "delete_privilege_list",
-        "line": 518,
+        "line": 507,
         "method": "DELETE",
         "module": "core.authorize"
       },
@@ -16217,7 +16652,7 @@
         "declared_path": "/authorize/privilege-lists/{id}",
         "file": "back/core/authorize/router.py",
         "handler": "update_privilege_list",
-        "line": 495,
+        "line": 484,
         "method": "PUT",
         "module": "core.authorize"
       },
@@ -16226,7 +16661,7 @@
         "declared_path": "/authorize/privilege-lists/{id}/privileges",
         "file": "back/core/authorize/router.py",
         "handler": "remove_privileges_from_list",
-        "line": 570,
+        "line": 559,
         "method": "DELETE",
         "module": "core.authorize"
       },
@@ -16235,7 +16670,7 @@
         "declared_path": "/authorize/privilege-lists/{id}/privileges",
         "file": "back/core/authorize/router.py",
         "handler": "add_privileges_to_list",
-        "line": 539,
+        "line": 528,
         "method": "POST",
         "module": "core.authorize"
       },
@@ -16244,7 +16679,7 @@
         "declared_path": "/authorize/privileges",
         "file": "back/core/authorize/router.py",
         "handler": "list_privileges",
-        "line": 63,
+        "line": 61,
         "method": "GET",
         "module": "core.authorize"
       },
@@ -16253,7 +16688,7 @@
         "declared_path": "/authorize/privileges",
         "file": "back/core/authorize/router.py",
         "handler": "create_privilege",
-        "line": 93,
+        "line": 79,
         "method": "POST",
         "module": "core.authorize"
       },
@@ -16262,7 +16697,7 @@
         "declared_path": "/authorize/privileges/{id}",
         "file": "back/core/authorize/router.py",
         "handler": "delete_privilege",
-        "line": 111,
+        "line": 97,
         "method": "DELETE",
         "module": "core.authorize"
       },
@@ -16271,7 +16706,7 @@
         "declared_path": "/authorize/role-options",
         "file": "back/core/authorize/router.py",
         "handler": "assignment_role_options",
-        "line": 135,
+        "line": 121,
         "method": "GET",
         "module": "core.authorize"
       },
@@ -16280,7 +16715,7 @@
         "declared_path": "/authorize/roles",
         "file": "back/core/authorize/router.py",
         "handler": "list_roles",
-        "line": 149,
+        "line": 135,
         "method": "GET",
         "module": "core.authorize"
       },
@@ -16289,7 +16724,7 @@
         "declared_path": "/authorize/roles",
         "file": "back/core/authorize/router.py",
         "handler": "create_role",
-        "line": 168,
+        "line": 154,
         "method": "POST",
         "module": "core.authorize"
       },
@@ -16298,7 +16733,7 @@
         "declared_path": "/authorize/roles/{id}",
         "file": "back/core/authorize/router.py",
         "handler": "delete_role",
-        "line": 209,
+        "line": 195,
         "method": "DELETE",
         "module": "core.authorize"
       },
@@ -16307,7 +16742,7 @@
         "declared_path": "/authorize/roles/{id}",
         "file": "back/core/authorize/router.py",
         "handler": "get_role",
-        "line": 156,
+        "line": 142,
         "method": "GET",
         "module": "core.authorize"
       },
@@ -16316,7 +16751,7 @@
         "declared_path": "/authorize/roles/{id}",
         "file": "back/core/authorize/router.py",
         "handler": "update_role",
-        "line": 186,
+        "line": 172,
         "method": "PUT",
         "module": "core.authorize"
       },
@@ -16325,7 +16760,7 @@
         "declared_path": "/authorize/roles/{role_id}/privileges",
         "file": "back/core/authorize/router.py",
         "handler": "remove_privileges_from_role",
-        "line": 260,
+        "line": 246,
         "method": "DELETE",
         "module": "core.authorize"
       },
@@ -16334,7 +16769,7 @@
         "declared_path": "/authorize/roles/{role_id}/privileges",
         "file": "back/core/authorize/router.py",
         "handler": "add_privileges_to_role",
-        "line": 229,
+        "line": 215,
         "method": "POST",
         "module": "core.authorize"
       },
@@ -16343,7 +16778,7 @@
         "declared_path": "/authorize/switch-role",
         "file": "back/core/authorize/router.py",
         "handler": "switch_role",
-        "line": 386,
+        "line": 375,
         "method": "POST",
         "module": "core.authorize"
       },
@@ -16352,7 +16787,7 @@
         "declared_path": "/authorize/users/{user_id}/assignments",
         "file": "back/core/authorize/router.py",
         "handler": "get_user_assignments",
-        "line": 325,
+        "line": 311,
         "method": "GET",
         "module": "core.authorize"
       },
@@ -17477,7 +17912,7 @@
         "declared_path": "/connections/{connection_id}/capabilities",
         "file": "back/app/connection/router.py",
         "handler": "set_capability_policy",
-        "line": 817,
+        "line": 808,
         "method": "PUT",
         "module": "app.connection"
       },
@@ -17486,7 +17921,7 @@
         "declared_path": "/connections/{connection_id}/functions",
         "file": "back/app/connection/router.py",
         "handler": "list_connection_functions",
-        "line": 756,
+        "line": 747,
         "method": "GET",
         "module": "app.connection"
       },
@@ -17495,7 +17930,7 @@
         "declared_path": "/connections/{connection_id}/functions/{function_name}",
         "file": "back/app/connection/router.py",
         "handler": "set_connection_function",
-        "line": 765,
+        "line": 756,
         "method": "PUT",
         "module": "app.connection"
       },
@@ -17504,7 +17939,7 @@
         "declared_path": "/connections/{connection_id}/functions/{function_name}/global",
         "file": "back/app/connection/router.py",
         "handler": "set_connection_function_global",
-        "line": 779,
+        "line": 770,
         "method": "PUT",
         "module": "app.connection"
       },
@@ -17621,7 +18056,7 @@
         "declared_path": "/connections/{connection_id}/test",
         "file": "back/app/connection/router.py",
         "handler": "test_connection",
-        "line": 746,
+        "line": 737,
         "method": "POST",
         "module": "app.connection"
       },
@@ -21707,7 +22142,7 @@
         "declared_path": "/params",
         "file": "back/core/params/router.py",
         "handler": "read_params",
-        "line": 49,
+        "line": 48,
         "method": "GET",
         "module": "core.params"
       },
@@ -21716,7 +22151,7 @@
         "declared_path": "/params/{name}",
         "file": "back/core/params/router.py",
         "handler": "update_param",
-        "line": 94,
+        "line": 105,
         "method": "PUT",
         "module": "core.params"
       },
@@ -22697,7 +23132,7 @@
         "declared_path": "/tasks/cleanup",
         "file": "back/app/task/router.py",
         "handler": "cleanup_tasks",
-        "line": 295,
+        "line": 294,
         "method": "DELETE",
         "module": "app.task"
       },
@@ -22715,7 +23150,7 @@
         "declared_path": "/tasks/{task_id}",
         "file": "back/app/task/router.py",
         "handler": "delete_task",
-        "line": 305,
+        "line": 304,
         "method": "DELETE",
         "module": "app.task"
       },
@@ -22751,7 +23186,7 @@
         "declared_path": "/tasks/{task_id}/cancel",
         "file": "back/app/task/router.py",
         "handler": "cancel_task",
-        "line": 263,
+        "line": 262,
         "method": "POST",
         "module": "app.task"
       },
@@ -22760,7 +23195,7 @@
         "declared_path": "/tasks/{task_id}/children",
         "file": "back/app/task/router.py",
         "handler": "read_task_children",
-        "line": 379,
+        "line": 378,
         "method": "GET",
         "module": "app.task"
       },
@@ -22778,7 +23213,7 @@
         "declared_path": "/tasks/{task_id}/force-terminate",
         "file": "back/app/task/router.py",
         "handler": "force_terminate_task",
-        "line": 278,
+        "line": 277,
         "method": "POST",
         "module": "app.task"
       },
@@ -22787,7 +23222,7 @@
         "declared_path": "/tasks/{task_id}/full",
         "file": "back/app/task/router.py",
         "handler": "read_task_full",
-        "line": 369,
+        "line": 368,
         "method": "GET",
         "module": "app.task"
       },
@@ -22796,7 +23231,7 @@
         "declared_path": "/tasks/{task_id}/pause",
         "file": "back/app/task/router.py",
         "handler": "pause_task",
-        "line": 336,
+        "line": 335,
         "method": "POST",
         "module": "app.task"
       },
@@ -22814,7 +23249,7 @@
         "declared_path": "/tasks/{task_id}/restore",
         "file": "back/app/task/router.py",
         "handler": "restore_task",
-        "line": 322,
+        "line": 321,
         "method": "POST",
         "module": "app.task"
       },
@@ -22823,7 +23258,7 @@
         "declared_path": "/tasks/{task_id}/resume",
         "file": "back/app/task/router.py",
         "handler": "resume_task",
-        "line": 350,
+        "line": 349,
         "method": "POST",
         "module": "app.task"
       },
@@ -22841,7 +23276,7 @@
         "declared_path": "/tasks/{task_id}/run",
         "file": "back/app/task/router.py",
         "handler": "run_task",
-        "line": 402,
+        "line": 401,
         "method": "POST",
         "module": "app.task"
       },
@@ -23285,16 +23720,13 @@
         "files": [
           "front/app/agent/components/AgentAvatar.vue",
           "front/app/agent/components/AgentSelect.vue",
-          "front/app/agent/composables/useAgentChoices.ts",
           "front/app/agent/composables/useAgentMcp.ts",
-          "front/app/agent/composables/useAgentTeamMetadata.ts",
           "front/app/agent/composables/useHarnessLogs.ts",
           "front/app/agent/services/agentDialogueService.ts",
           "front/app/agent/services/agentSelectionService.ts",
           "front/app/agent/services/agentService.ts",
           "front/app/agent/services/mcpTokenService.ts",
           "front/app/agent/services/teamService.ts",
-          "front/app/agent/stores/agentSelectionStore.ts",
           "front/app/agent/stores/agentStore.ts"
         ],
         "source": "app/agent",
@@ -23302,7 +23734,6 @@
       },
       {
         "files": [
-          "front/app/agent/components/AgentSelect.vue",
           "front/app/agent/components/AgentTitlesPanel.vue",
           "front/app/agent/navigation.ts"
         ],
@@ -23319,6 +23750,7 @@
       {
         "files": [
           "front/app/agent/components/TeamAgentMembers.vue",
+          "front/app/agent/stores/agentStore.ts",
           "front/app/agent/team.ts"
         ],
         "source": "app/agent",
@@ -23337,7 +23769,6 @@
           "front/app/agent/richContent.ts",
           "front/app/agent/services/agentDialogueService.ts",
           "front/app/agent/services/agentOptionGroups.ts",
-          "front/app/agent/services/agentSelectionService.ts",
           "front/app/agent/services/agentService.ts",
           "front/app/agent/services/teamService.ts",
           "front/app/agent/stores/agentStore.ts"
@@ -23431,7 +23862,8 @@
           "front/app/calendar/components/CalendarSettings.vue",
           "front/app/calendar/components/CalendarSyncMonitor.vue",
           "front/app/calendar/components/CalendarWorkspace.vue",
-          "front/app/calendar/services/calendarService.ts"
+          "front/app/calendar/services/calendarService.ts",
+          "front/app/calendar/stores/calendarCatalogueStore.ts"
         ],
         "source": "app/calendar",
         "target": "core/api"
@@ -23476,7 +23908,8 @@
           "front/app/calendar/components/CalendarSettings.vue",
           "front/app/calendar/components/CalendarWorkspace.vue",
           "front/app/calendar/presentation.ts",
-          "front/app/calendar/richContent.ts"
+          "front/app/calendar/richContent.ts",
+          "front/app/calendar/stores/calendarCatalogueStore.ts"
         ],
         "source": "app/calendar",
         "target": "core/util"
@@ -23580,6 +24013,7 @@
           "front/app/chat/code/components/CodeEditorHost.vue",
           "front/app/chat/components/ChatProfilePreferences.vue",
           "front/app/chat/components/MessageResourcePreviews.vue",
+          "front/app/chat/components/RoomList.vue",
           "front/app/chat/useComposerDraft.ts"
         ],
         "source": "app/chat",
@@ -23601,6 +24035,7 @@
           "front/app/chat/components/ConversationProcessesPanel.vue",
           "front/app/chat/components/DocumentConversationPanel.vue",
           "front/app/chat/components/InteractionChoice.vue",
+          "front/app/chat/components/InternalParticipantAvatar.vue",
           "front/app/chat/components/MarkdownAttachmentPreview.vue",
           "front/app/chat/components/MessageResourcePreviews.vue",
           "front/app/chat/components/MessageTimeline.vue",
@@ -23733,6 +24168,7 @@
           "front/app/connection/pages/mail.vue",
           "front/app/connection/pages/permissions.vue",
           "front/app/connection/permissionPresentation.ts",
+          "front/app/connection/services/connectionService.ts",
           "front/app/connection/stores/connectionStore.ts"
         ],
         "source": "app/connection",
@@ -24017,6 +24453,7 @@
           "front/app/document/pluginHost.ts",
           "front/app/document/richContent.ts",
           "front/app/document/services/documentService.ts",
+          "front/app/document/stores/documentFormatStore.ts",
           "front/app/document/tagEmojiCatalog.ts",
           "front/app/document/tagIcon.ts",
           "front/app/document/text/index.ts",
@@ -24132,7 +24569,9 @@
           "front/app/file_share/pages/index.vue",
           "front/app/file_share/pages/settings.vue",
           "front/app/file_share/presentation.ts",
-          "front/app/file_share/richContent.ts"
+          "front/app/file_share/richContent.ts",
+          "front/app/file_share/services/fileBrowserService.ts",
+          "front/app/file_share/stores/fileSchemeStore.ts"
         ],
         "source": "app/file_share",
         "target": "core/util"
@@ -24151,6 +24590,7 @@
           "front/app/goal/pages/index.vue",
           "front/app/goal/services/categoryService.ts",
           "front/app/goal/services/goalService.ts",
+          "front/app/goal/stores/goalCategoryStore.ts",
           "front/app/goal/stores/goalStore.ts"
         ],
         "source": "app/goal",
@@ -24192,7 +24632,8 @@
           "front/app/goal/components/GoalRecurrenceEditor.vue",
           "front/app/goal/pages/index.vue",
           "front/app/goal/presentation.ts",
-          "front/app/goal/richContent.ts"
+          "front/app/goal/richContent.ts",
+          "front/app/goal/stores/goalCategoryStore.ts"
         ],
         "source": "app/goal",
         "target": "core/util"
@@ -24207,7 +24648,8 @@
       {
         "files": [
           "front/app/harnesses/services/harnessService.ts",
-          "front/app/harnesses/services/managerService.ts"
+          "front/app/harnesses/services/managerService.ts",
+          "front/app/harnesses/stores/harnessCatalogueStore.ts"
         ],
         "source": "app/harnesses",
         "target": "core/api"
@@ -24246,7 +24688,8 @@
           "front/app/harnesses/components/HarnessManagerConfiguration.vue",
           "front/app/harnesses/components/HarnessManagerHelp.vue",
           "front/app/harnesses/components/HarnessManagerRelease.vue",
-          "front/app/harnesses/settings.ts"
+          "front/app/harnesses/settings.ts",
+          "front/app/harnesses/stores/harnessCatalogueStore.ts"
         ],
         "source": "app/harnesses",
         "target": "core/util"
@@ -24579,6 +25022,7 @@
           "front/app/llm/services/llmProviderService.ts",
           "front/app/llm/services/personalLlmService.ts",
           "front/app/llm/services/profileCatalogService.ts",
+          "front/app/llm/stores/llmProviderStore.ts",
           "front/app/llm/useLlmCallProgress.ts"
         ],
         "source": "app/llm",
@@ -24663,7 +25107,8 @@
       {
         "files": [
           "front/app/memory/pages/contacts.vue",
-          "front/app/memory/pages/index.vue"
+          "front/app/memory/pages/index.vue",
+          "front/app/memory/richContent.ts"
         ],
         "source": "app/memory",
         "target": "app/agent"
@@ -24704,7 +25149,6 @@
           "front/app/memory/components/MemoryItemThumbnail.vue",
           "front/app/memory/pages/contacts.vue",
           "front/app/memory/pages/index.vue",
-          "front/app/memory/richContent.ts",
           "front/app/memory/services/contactService.ts",
           "front/app/memory/services/memoryService.ts",
           "front/app/memory/useContactResource.ts"
@@ -24806,7 +25250,8 @@
       },
       {
         "files": [
-          "front/app/plugin/services/pluginApi.ts"
+          "front/app/plugin/services/pluginApi.ts",
+          "front/app/plugin/stores/pluginStore.ts"
         ],
         "source": "app/plugin",
         "target": "core/api"
@@ -24831,7 +25276,8 @@
         "files": [
           "front/app/plugin/components/PluginCard.vue",
           "front/app/plugin/components/PluginImportDialog.vue",
-          "front/app/plugin/pages/index.vue"
+          "front/app/plugin/pages/index.vue",
+          "front/app/plugin/stores/pluginStore.ts"
         ],
         "source": "app/plugin",
         "target": "core/util"
@@ -25026,7 +25472,8 @@
         "files": [
           "front/app/skill/components/PersonalSkillManager.vue",
           "front/app/skill/components/SkillAuthorizationManager.vue",
-          "front/app/skill/components/SkillOwnershipDialog.vue"
+          "front/app/skill/components/SkillOwnershipDialog.vue",
+          "front/app/skill/stores/skillStore.ts"
         ],
         "source": "app/skill",
         "target": "app/agent"
@@ -25310,7 +25757,8 @@
       },
       {
         "files": [
-          "front/bridge/hermes/services/hermesService.ts"
+          "front/bridge/hermes/services/hermesService.ts",
+          "front/bridge/hermes/stores/hermesCatalogueStore.ts"
         ],
         "source": "bridge/hermes",
         "target": "core/api"
@@ -25331,7 +25779,8 @@
       },
       {
         "files": [
-          "front/bridge/hermes/components/HermesAgentConfiguration.vue"
+          "front/bridge/hermes/components/HermesAgentConfiguration.vue",
+          "front/bridge/hermes/stores/hermesCatalogueStore.ts"
         ],
         "source": "bridge/hermes",
         "target": "core/util"
@@ -25447,6 +25896,7 @@
           "front/core/authorize/components/RoleManager.vue",
           "front/core/authorize/services/authorize.service.ts",
           "front/core/authorize/services/privilege.service.ts",
+          "front/core/authorize/stores/authorizeCatalogueStore.ts",
           "front/core/authorize/stores/authorizeStore.ts"
         ],
         "source": "core/authorize",
@@ -25494,7 +25944,8 @@
           "front/core/authorize/components/RoleManager.vue",
           "front/core/authorize/components/UserPreferencesMenu.vue",
           "front/core/authorize/index.ts",
-          "front/core/authorize/pages/profile.vue"
+          "front/core/authorize/pages/profile.vue",
+          "front/core/authorize/stores/authorizeCatalogueStore.ts"
         ],
         "source": "core/authorize",
         "target": "core/util"
@@ -25540,7 +25991,8 @@
           "front/core/params/components/PreferencesSectionPage.vue",
           "front/core/params/services/configurationService.ts",
           "front/core/params/services/paramsService.ts",
-          "front/core/params/stores/paramsStore.ts"
+          "front/core/params/stores/paramsStore.ts",
+          "front/core/params/useSettingDraft.ts"
         ],
         "source": "core/params",
         "target": "core/api"
@@ -25579,7 +26031,6 @@
           "front/core/params/components/SettingFieldControl.vue",
           "front/core/params/pages/harnesses/[provider].vue",
           "front/core/params/pages/index.vue",
-          "front/core/params/services/paramsService.ts",
           "front/core/params/settingsTypes.ts",
           "front/core/params/stores/paramsStore.ts"
         ],
@@ -25589,7 +26040,8 @@
       {
         "files": [
           "front/core/team/components/TeamEditor.vue",
-          "front/core/team/services/teamService.ts"
+          "front/core/team/services/teamService.ts",
+          "front/core/team/stores/teamStore.ts"
         ],
         "source": "core/team",
         "target": "core/api"
@@ -25616,7 +26068,9 @@
         "files": [
           "front/core/team/components/TeamEditor.vue",
           "front/core/team/components/TeamManager.vue",
-          "front/core/team/components/TeamMembersDialog.vue"
+          "front/core/team/components/TeamMembersDialog.vue",
+          "front/core/team/services/teamService.ts",
+          "front/core/team/stores/teamStore.ts"
         ],
         "source": "core/team",
         "target": "core/util"
@@ -25685,6 +26139,8 @@
           "front/core/user/index.ts",
           "front/core/user/pages/tokens.vue",
           "front/core/user/pages/users.vue",
+          "front/core/user/services/authService.ts",
+          "front/core/user/signedInAvatar.ts",
           "front/core/user/stores/tokenStore.ts"
         ],
         "source": "core/user",
@@ -26117,7 +26573,8 @@
           "components",
           "i18n.ts",
           "pages",
-          "services"
+          "services",
+          "stores"
         ],
         "exists": true,
         "layer": "core",
@@ -26280,7 +26737,8 @@
           "components",
           "i18n.ts",
           "pages",
-          "services"
+          "services",
+          "stores"
         ],
         "exists": true,
         "layer": "app",
@@ -26323,7 +26781,8 @@
           "navigation.ts",
           "pages",
           "presentation.ts",
-          "services"
+          "services",
+          "stores"
         ],
         "exists": true,
         "layer": "app",
@@ -26405,7 +26864,8 @@
           "navigation.ts",
           "pages",
           "presentation.ts",
-          "services"
+          "services",
+          "stores"
         ],
         "exists": true,
         "layer": "app",
@@ -26671,7 +27131,8 @@
           "navigation.ts",
           "pages",
           "presentation.ts",
-          "services"
+          "services",
+          "stores"
         ],
         "exists": true,
         "layer": "app",
@@ -26922,7 +27383,8 @@
         "capabilities": [
           "components",
           "i18n.ts",
-          "services"
+          "services",
+          "stores"
         ],
         "exists": true,
         "layer": "bridge",
@@ -27275,7 +27737,6 @@
       "PLUGIN_CATALOG_REMOTE_PUBLIC_KEY",
       "PLUGIN_CATALOG_REMOTE_URL",
       "PLUGIN_EXECUTABLE_PUBLISHERS",
-      "PLUGIN_RUNTIME_BINDINGS",
       "PLUGIN_TRUSTED_PUBLISHERS",
       "POSTGRES_DB",
       "POSTGRES_HOST",
@@ -27320,7 +27781,6 @@
       "PLUGIN_CATALOG_REMOTE_PUBLIC_KEY",
       "PLUGIN_CATALOG_REMOTE_URL",
       "PLUGIN_EXECUTABLE_PUBLISHERS",
-      "PLUGIN_RUNTIME_BINDINGS",
       "PLUGIN_TRUSTED_PUBLISHERS",
       "POSTGRES_DB",
       "POSTGRES_HOST",

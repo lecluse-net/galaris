@@ -53,7 +53,8 @@ These projections do not grant the neighbouring domain's administration rights.
 `roles.functional_isolation_initialized_at` follows the same nullable-column, Python
 default and transactional one-time projection pattern as decision 0233. The new action
 first completes that earlier projection when an upgrade crosses both versions, then
-projects the explicit capabilities in `core.authorize.functional_projection`:
+projects the explicit capabilities in the Rust Authorize
+[`privilege_projection`](../../back/core/authorize/privilege_projection.rs) module:
 
 - Former `PARAMS_ACCESS`/`PARAMS_EDIT` receive the corresponding settings capabilities.
 - Former `DREAM_ACCESS` receives configuration read access only.

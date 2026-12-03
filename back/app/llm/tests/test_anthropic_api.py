@@ -630,6 +630,7 @@ async def test_upstream_error_becomes_anthropic_envelope(
     ("ProviderUnavailableError", 503, "api_error"),
     ("ReadTimeout", 504, "timeout_error"),
     ("ModelHTTPError", 529, "overloaded_error"),
+    ("ProviderHTTPError", 429, "rate_limit_error"),
 ])
 async def test_provider_errors_keep_their_status_after_durable_relay(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch, failure_type: str, status: int, error_type: str,
@@ -652,17 +653,25 @@ async def test_provider_errors_keep_their_status_after_durable_relay(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("timeout", "error_type"), [(True, "timeout_error"), (False, "overloaded_error")])
+@pytest.mark.parametrize(("failure_type", "error_type"), [
+    ("timeout", "timeout_error"),
+    ("sse", "overloaded_error"),
+    ("ProviderHTTPError", "overloaded_error"),
+])
 async def test_provider_stream_failure_has_one_error_and_no_success_event(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, timeout: bool, error_type: str,
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, failure_type: str, error_type: str,
 ) -> None:
     _patch_auth(monkeypatch)
 
     async def upstream() -> AsyncIterator[bytes]:
         yield b'data: {"choices": [{"delta": {"content": "R\xc3'
         yield b'\xa9ponse partielle"}}]}\n\n'
-        if timeout:
+        if failure_type == "timeout":
             raise ReadTimeout("private provider detail")
+        if failure_type == "ProviderHTTPError":
+            _raise_failure(AIResult(prompt="", success=False, metadata={
+                "error_type": failure_type, "error_status": 529, "error": "private provider detail",
+            }))
         yield b'data: {"error": {"code": 5'
         yield b'29, "message": "private provider detail"}}\n\n'
         yield b'data: [DONE]\n\n'

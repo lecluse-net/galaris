@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from typing import Annotated, Any, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, RootModel, ValidationInfo, WithJsonSchema, field_validator, model_validator
 from core.params import runtime_settings
 
 MAX_MECHANICAL_BATCH_ITEMS = 5
@@ -34,6 +34,11 @@ _DELIVERY_TOOLS = FILE_DELIVERY_TOOLS | frozenset(
         "messenger_send_message_to_user",
     }
 )
+
+
+def _rust_validates_tree(info: ValidationInfo) -> bool:
+    """The native Planner checks the normalized tree before accepting an output."""
+    return info.context == {"rust_planner": True}
 
 
 class PlanBrief(BaseModel):
@@ -100,8 +105,8 @@ class PlanCollection(BaseModel):
     )
 
     @model_validator(mode="after")
-    def requires_inventory_storage(self) -> "PlanCollection":
-        if not {"file_create", "file_read"}.issubset(self.inventory_tools):
+    def requires_inventory_storage(self, info: ValidationInfo) -> "PlanCollection":
+        if not _rust_validates_tree(info) and not {"file_create", "file_read"}.issubset(self.inventory_tools):
             raise ValueError("Collection discovery requires file_create and file_read")
         return self
 
@@ -230,9 +235,9 @@ class PlanStep(BaseModel):
     )
 
     @model_validator(mode="after")
-    def normalize_effect_policies(self) -> "PlanStep":
-        """Derive safe policies from the exact tools selected by the planner."""
-
+    def validate_work_unit(self, info: ValidationInfo) -> "PlanStep":
+        if _rust_validates_tree(info):
+            return self
         if self.collection is not None and self.steps:
             raise ValueError("A collection cannot also contain static substeps")
         if self.run_after_failure and (self.collection is not None or self.steps):
@@ -254,7 +259,11 @@ class PlanStep(BaseModel):
             and not small_mechanical_batch
         ):
             raise ValueError("Repeated or unbounded work needs substeps or a collection")
+        return self
 
+    @model_validator(mode="after")
+    def normalize_effect_policies(self) -> "PlanStep":
+        """Derive safe policies from the exact tools selected by the planner."""
         selected = frozenset(self.tools)
         delivery_tools = selected & _DELIVERY_TOOLS
         file_delivery_tools = selected & FILE_DELIVERY_TOOLS
@@ -316,9 +325,9 @@ class Plan(BaseModel):
             return value
 
     @model_validator(mode="after")
-    def bounded_tree(self) -> "Plan":
+    def bounded_tree(self, info: ValidationInfo) -> "Plan":
         """Reject a tree that could materialize an unreasonable number of tasks."""
-        if self.clarification_questions:
+        if self.clarification_questions or _rust_validates_tree(info):
             return self
         closing_seen = False
         for step in self.steps:
@@ -363,7 +372,9 @@ class BlockedPlanRecovery(BaseModel):
     )
 
     @model_validator(mode="after")
-    def valid_outcome(self) -> "BlockedPlanRecovery":
+    def valid_outcome(self, info: ValidationInfo) -> "BlockedPlanRecovery":
+        if _rust_validates_tree(info):
+            return self
         if self.outcome == "REPLAN" and not self.steps:
             raise ValueError("REPLAN requires at least one recovery step.")
         if self.outcome == "FAIL" and self.steps:
@@ -371,6 +382,18 @@ class BlockedPlanRecovery(BaseModel):
         # Reuse the normal tree bounds for the proposed recovery fragment.
         Plan(steps=self.steps)
         return self
+
+
+class PlannerSynthesis(RootModel[str]):
+    """The final text produced from a completed plan's step results."""
+
+
+def register_planner_output_contracts() -> None:
+    from app.llm.facade import register_inference_output
+
+    register_inference_output("galaris.planner.plan/v1", Plan)
+    register_inference_output("galaris.planner.recovery/v1", BlockedPlanRecovery)
+    register_inference_output("galaris.planner.synthesis/v1", PlannerSynthesis)
 
 
 PlanStep.model_rebuild()

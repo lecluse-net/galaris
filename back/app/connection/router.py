@@ -53,7 +53,7 @@ from app.services import (
     test_saved_connection,
     ConnectionTestResult,
 )
-from app.services.mcp import build_mcp_server
+from app.services.facade import list_external_mcp_functions
 
 from loguru import logger
 
@@ -708,21 +708,12 @@ async def test_mcp_tools(data: TestMcpToolsRequest):
             local_params,
             decrypt_passwords=True,
         )
-        server = build_mcp_server(tool_schema, connection_params, prefix_tools=False)
-        if not server:
-            return TestMcpToolsResponse(
-                success=False,
-                message=await _message("errors.server_creation_failed"),
-                tools=[],
-            )
-
-        async with server:
-            tools = await server.list_tools()
+        tools = await list_external_mcp_functions(tool_schema, connection_params)
 
         return TestMcpToolsResponse(
             success=True,
             message=await _message("tools_available", count=len(tools)),
-            tools=[McpToolInfo(name=t.name, description=t.description or "") for t in tools]
+            tools=[McpToolInfo(name=name, description=description) for name, description in tools]
         )
     except Exception as exc:
         logger.error(

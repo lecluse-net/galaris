@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from app.goal import calendar, goal_service, runner
 from app.goal.models import Goal, GoalCalendarPlan, GoalCycle, GoalCycleStatus, GoalOccurrence, GoalVerdict
@@ -36,8 +36,9 @@ def clock(monkeypatch):
     return state
 
 
-async def create_goal(db):
-    agent, referrer = await _new_agent(db), await _new_agent(db)
+async def create_goal(db, *, user_id: int | None = None):
+    agent = await _new_agent(db, user_id=user_id)
+    referrer = await _new_agent(db, user_id=user_id)
     return await goal_service.create(GoalCreate(title="Synthetic daily objective",
         description="<p>Advance a synthetic dossier until its acceptance criteria are met.</p>",
         agent_id=agent.id, referrer=GoalAgentReferrerInput(type="AGENT", agent_id=referrer.id),
@@ -114,31 +115,46 @@ async def test_recurring_agenda_projects_future_months_without_materializing(db,
 
 
 @pytest.mark.asyncio
-async def test_legacy_cycle_snapshots_are_transactional_idempotent_and_survive_renaming(db, clock):
-    from core.dbadmin import SchemaTransitionSet
-    from app.goal.agenda_upgrade import backfill_snapshots, needs_agenda_snapshots, snapshots_complete
+async def test_legacy_cycle_snapshots_are_transactional_idempotent_and_survive_renaming(dbadmin_db, clock):
+    from core.dbadmin import DbAdminActionStatus, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
+    from core.dbadmin.actions import run_actions, stage_actions
+    from core.user import UserModel
+    from app.goal.dbadmin import register_dbadmin
 
-    goal = await create_goal(db)
+    db = dbadmin_db
+    owner = UserModel(email="synthetic-agenda-upgrade@example.test", hashed_password="unused", is_active=True)
+    db.add(owner)
+    await db.flush()
+    goal = await create_goal(db, user_id=owner.id)
     task = Task(agent_id=goal.agent_id, goal_id=goal.id, label="Synthetic previous work", status=TaskStatus.SUCCESS)
     cycle = GoalCycle(goal_id=goal.id, sequence=1, task=task, created_at=START - timedelta(days=3),
         status=GoalCycleStatus.DECIDED, verdict=GoalVerdict.CONTINUE)
     db.add_all([task, cycle])
     await db.commit()
+    registry = DbAdminRegistry()
+    register_dbadmin(registry)
     delta = SchemaTransitionSet(added_tables=frozenset({"goal_occurrences"}))
-    assert needs_agenda_snapshots(delta)
-    assert not needs_agenda_snapshots(SchemaTransitionSet())
-    assert not await snapshots_complete(db, delta)
-    with pytest.raises(OSError):
-        async with db.begin_nested():
-            await backfill_snapshots(db, delta)
-            raise OSError("Synthetic snapshot transaction failure")
-    assert not await snapshots_complete(db, delta)
-    await backfill_snapshots(db, delta)
+    phase = DbAdminPhase.AFTER_EXPAND
+    key = "app.goal.agenda_cycle_snapshots"
+    no_delta = SchemaTransitionSet()
+    assert await run_actions(registry, phase, no_delta) == ((), ())
+    await stage_actions(registry, delta)
+    await db.execute(text("""ALTER TABLE public.goal_occurrences
+        ADD CONSTRAINT synthetic_block_cycle_snapshot CHECK (state <> 'linked') NOT VALID"""))
     await db.commit()
-    assert await snapshots_complete(db, delta)
+    failed, issues = await run_actions(registry, phase, no_delta)
+    assert [(result.key, result.status) for result in failed] == [(key, DbAdminActionStatus.FAILED)]
+    assert issues[0].fatal and "synthetic_block_cycle_snapshot" in issues[0].message
+    assert not await db.scalar(select(GoalOccurrence.id).where(GoalOccurrence.cycle_id == cycle.id))
+    await db.execute(text("ALTER TABLE public.goal_occurrences DROP CONSTRAINT synthetic_block_cycle_snapshot"))
+    await db.commit()
+    applied, issues = await run_actions(registry, phase, no_delta)
+    assert not issues and [(result.key, result.status) for result in applied] == [(key, DbAdminActionStatus.APPLIED)]
+    assert await db.scalar(select(GoalOccurrence.id).where(GoalOccurrence.cycle_id == cycle.id)) == cycle.id
     await goal_service.update(goal.id, GoalUpdate(expected_revision=goal.revision, title="Synthetic future title"))
-    await backfill_snapshots(db, delta)
     await db.commit()
+    repeated, issues = await run_actions(registry, phase, delta)
+    assert not issues and [(result.key, result.status) for result in repeated] == [(key, DbAdminActionStatus.ALREADY_SATISFIED)]
     rows = (await calendar.agenda_window(goal.agent_id, START - timedelta(days=4), START)).items
     assert len(rows) == 1 and rows[0].title == "Synthetic daily objective"
     assert rows[0].id == cycle.id and rows[0].task_uri == f"galaris://task/{task.id}"

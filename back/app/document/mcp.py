@@ -12,7 +12,7 @@ from app.agent import EffectDescriptorV1
 from app.services import McpToolContext, mcp_tool
 from app.services.contracts import ToolArgumentsRejectedError, ToolCallRejectedError
 
-from . import item_sharing, resource_service
+from . import item_sharing, resource_service, task_read_receipts
 from .formats import DocumentRevisionRegion
 from .tool_access import require_document_tool_scope
 
@@ -31,7 +31,7 @@ class ChartRow(BaseModel):
 @mcp_tool("document", name="document_chart", approval="enabled", conversation_policy="short",
     approval_reason="Prepare an editable chart from supplied values",
     description="Use this for charts in Text documents and mind map nodes. Pass chart_type (bar, line or pie), an optional title, and 1–20 rows with a label and numeric value. The returned html is a native editable chart rendered by Galaris with ECharts. Insert it verbatim via the existing document or mind map writing tool. This call does not save anything.",
-    effect_policy="read", concurrency_policy="safe")
+    effect_policy="read", concurrency_policy="safe", task_read_reuse=task_read_receipts.chart)
 async def document_chart(ctx: McpToolContext, chart_type: ChartKind,
     rows: Annotated[list[ChartRow], Field(min_length=1, max_length=20)],
     title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] = "") -> str:
@@ -57,7 +57,8 @@ def _identity(value: str) -> UUID:
     approval_reason="Read saved content revision history for an accessible document",
     description="List saved document content versions, newest first. Use their exact revision numbers with file_read or document_revision_compare.",
     effect_descriptor=EffectDescriptorV1(capability="file.read", kind="read", target_arguments=("document_id",),
-        idempotence="read_only", receipt="resource"), effect_policy="read", concurrency_policy="safe")
+        idempotence="read_only", receipt="resource"), effect_policy="read", concurrency_policy="safe",
+    task_read_reuse=task_read_receipts.revision_list)
 async def document_revision_list(ctx: McpToolContext, document_id: DocumentUri,
     offset: Annotated[int, Field(ge=0)] = 0, limit: Annotated[int, Field(ge=1, le=50)] = 20) -> str:
     identity = _identity(document_id)
@@ -73,7 +74,8 @@ async def document_revision_list(ctx: McpToolContext, document_id: DocumentUri,
     approval_reason="Read and compare two saved content revisions of an accessible document",
     description="Compare two saved document revisions. Supported drawing formats report pixel changes, optionally restricted to a rectangle in source pixels. A content_hash comparison only reports that bytes differ.",
     effect_descriptor=EffectDescriptorV1(capability="file.read", kind="read", target_arguments=("document_id",),
-        idempotence="read_only", receipt="resource"), effect_policy="read", concurrency_policy="safe")
+        idempotence="read_only", receipt="resource"), effect_policy="read", concurrency_policy="safe",
+    task_read_reuse=task_read_receipts.revision_compare)
 async def document_revision_compare(ctx: McpToolContext, document_id: DocumentUri,
     before_revision: RevisionNumber, after_revision: RevisionNumber, region: DocumentRevisionRegion | None = None) -> str:
     identity = _identity(document_id)
@@ -86,7 +88,7 @@ async def document_revision_compare(ctx: McpToolContext, document_id: DocumentUr
 @mcp_tool("document", name="document_sharing", approval="enabled",
     approval_reason="Read the current permissions of an accessible document",
     description="Inspect a Document's grants, recipient options and lock_version. Requires ownership or write access and a delegated Document scope. Pass its document:// URI or UUID. Use the returned recipient IDs and lock_version with document_share. Paginate options with offset/limit (50 by default, maximum 500).",
-    effect_policy="read", concurrency_policy="safe")
+    effect_policy="read", concurrency_policy="safe", task_read_reuse=task_read_receipts.sharing)
 async def document_sharing(ctx: McpToolContext, document_id: str, search: str = "",
     kind: Literal["agent", "user", "team"] | None = None, offset: int = 0, limit: int = 50) -> str:
     if offset < 0 or not 1 <= limit <= 500:

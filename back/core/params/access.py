@@ -80,12 +80,16 @@ PARAMETER_READ_PRIVILEGES = tuple(dict.fromkeys(code for pair in PARAMETER_DOMAI
 PARAMETER_WRITE_PRIVILEGES = tuple(pair[1] for pair in PARAMETER_DOMAINS.values())
 
 
-def generate_parameter_access_file(names: Iterable[str], path: Path) -> None:
+def render_parameter_access(names: Iterable[str]) -> str:
     """Keep all UI fields on the same fail-closed policy as the API."""
     policies = {name: parameter_privileges(name) for name in sorted(set(names))}
     public = {name: pair for name, pair in policies.items() if pair}
     content = "// Generated from core.params.access. Do not edit manually.\n"
     content += "export const parameterAccess: Record<string, readonly string[]> = "
     content += json.dumps(public, ensure_ascii=False, indent=2) + "\n"
+    return content
+
+
+def generate_parameter_access_file(names: Iterable[str], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+    path.write_text(render_parameter_access(names), encoding="utf-8")

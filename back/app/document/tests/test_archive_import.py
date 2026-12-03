@@ -66,6 +66,19 @@ def test_archive_rejects_symlinks_corruption_and_expansion_bombs(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_archive_http_expansion_is_authorized_and_does_not_create_resources(client):
+    from sqlalchemy import func, select
+
+    from app.document.models import Document
+    from core.database import get_db_session
+    from core.storage import StoredFile
+
+    async def resource_counts():
+        async with get_db_session() as db:
+            return (
+                await db.scalar(select(func.count()).select_from(Document)),
+                await db.scalar(select(func.count()).select_from(StoredFile)),
+            )
+
     source = archive_bytes([("nested/report.md", b"# Synthetic report"), ("empty/", b"")])
     upload = {"file": ("Synthetic archive.zip", source, "application/zip")}
     data = {"data": "{}"}
@@ -75,6 +88,7 @@ async def test_archive_http_expansion_is_authorized_and_does_not_create_resource
     assert (await client.post("/api/auth/register", json=credentials)).status_code == 201
     login = await client.post("/api/auth/login-json", json=credentials)
     headers = {"Authorization": "Bearer " + login.json()["access_token"], "X-Editorial-Profile-Version": "1"}
+    before = await resource_counts()
     result = await client.post(path, data=data, files=upload, headers=headers)
     assert result.status_code == 200, result.text
     parts = multipart(result.headers["content-type"], result.content)
@@ -83,5 +97,4 @@ async def test_archive_http_expansion_is_authorized_and_does_not_create_resource
     assert parts[manifest["files"][0]["key"]] == b"# Synthetic report"
     tags = await client.get("/api/documents/tags", headers=headers)
     assert tags.json()["tags"] == []
-    library = await client.post("/api/documents/library", headers=headers, json={"classification": "all"})
-    assert library.json()["total"] == 0
+    assert await resource_counts() == before

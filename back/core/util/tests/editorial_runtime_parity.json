@@ -1,0 +1,252 @@
+{
+  "contract": "galaris.editorial-parity/1",
+  "reference": {
+    "markdown-it-py": "4.2.0",
+    "nh3": "0.3.7"
+  },
+  "cases": [
+    {
+      "id": "literal-and-breaks",
+      "operation": "convert",
+      "media_type": "text/plain",
+      "profile": "rich-text",
+      "source": "Crème & café\n\nligne <p>littérale</p>",
+      "expected": {
+        "html": "<p>Crème &amp; café</p><p></p><p>ligne &lt;p&gt;littérale&lt;/p&gt;</p>",
+        "text": "Crème & café\n\nligne <p>littérale</p>",
+        "text_with_links": "Crème & café\n\nligne <p>littérale</p>",
+        "warnings": []
+      }
+    },
+    {
+      "id": "markdown-commonmark-no-html",
+      "operation": "convert",
+      "media_type": "text/markdown",
+      "profile": "rich-text",
+      "source": "# Profil synthétique — Été\n\n> Source de vérité.\n\n- **Nom :** Chloé & Zoë\n- `<b>opaque</b>` et <b>littéral</b>\n\nUn mot *accentué*.",
+      "expected": {
+        "html": "<h1>Profil synthétique — Été</h1><blockquote>\n<p>Source de vérité.</p>\n</blockquote><ul><li><strong>Nom :</strong> Chloé &amp; Zoë</li><li><code>&lt;b&gt;opaque&lt;/b&gt;</code> et &lt;b&gt;littéral&lt;/b&gt;</li></ul><p>Un mot <em>accentué</em>.</p>",
+        "text": "Profil synthétique — Été\n Source de vérité.\n \n• Nom : Chloé & Zoë\n• <b>opaque</b> et <b>littéral</b>\n\nUn mot accentué.",
+        "text_with_links": "Profil synthétique — Été\n Source de vérité.\n \n• Nom : Chloé & Zoë\n• <b>opaque</b> et <b>littéral</b>\n\nUn mot accentué.",
+        "warnings": []
+      }
+    },
+    {
+      "id": "markdown-table-alignment",
+      "operation": "convert",
+      "media_type": "text/markdown",
+      "profile": "rich-text",
+      "source": "| En-tête | Compte |\n| :-- | --: |\n| Café | **2** |",
+      "expected": {
+        "html": "<table><thead><tr><th style=\"text-align: left\">En-tête</th><th style=\"text-align: right\">Compte</th></tr></thead><tbody><tr><td style=\"text-align: left\">Café</td><td style=\"text-align: right\"><strong>2</strong></td></tr></tbody></table>",
+        "text": "En-tête\tCompte\t\nCafé\t2",
+        "text_with_links": "En-tête\tCompte\t\nCafé\t2",
+        "warnings": []
+      }
+    },
+    {
+      "id": "markdown-linked-audit",
+      "operation": "legacy_markdown",
+      "source": "Compte rendu [audit](console://work/retention/evidence.txt) et [Task](galaris://task/00000000-0000-4000-8000-000000000001)",
+      "expected": {
+        "html": "<p>Compte rendu <a href=\"console://work/retention/evidence.txt\">audit</a> et <a href=\"galaris://task/00000000-0000-4000-8000-000000000001\">Task</a></p>",
+        "text": "Compte rendu audit et Task",
+        "text_with_links": "Compte rendu audit (console://work/retention/evidence.txt) et Task (galaris://task/00000000-0000-4000-8000-000000000001)",
+        "warnings": []
+      }
+    },
+    {
+      "id": "legacy-relative-removed-custom-resource-preserved",
+      "operation": "legacy_markdown",
+      "source": "[Relatif *important*](/synthetic/path) puis [Autre](private-test://fixture/a).",
+      "expected": {
+        "html": "<p><span>Relatif <em>important</em></span> puis <a href=\"private-test://fixture/a\">Autre</a>.</p>",
+        "text": "Relatif important puis Autre.",
+        "text_with_links": "Relatif important puis Autre (private-test://fixture/a).",
+        "warnings": [
+          "Invalid link retained as text; original destination preserved in the source revision."
+        ]
+      }
+    },
+    {
+      "id": "strict-links-reject-noncanon-source",
+      "operation": "normalize",
+      "profile": "rich-text",
+      "source": "<p><a href=\"console://work/unsafe/../history.txt\">Ne pas réinterpréter un chemin</a></p>",
+      "expected": {
+        "error": "RichTextError",
+        "message": "Invalid link reference. Use an HTTP(S) or mailto link, or the exact canonical resource URI returned by File Sharing. Resource links are opened inside Galaris with the reader's current permissions."
+      }
+    },
+    {
+      "id": "strict-links-reject-relative-source",
+      "operation": "convert",
+      "media_type": "text/markdown",
+      "profile": "rich-text",
+      "source": "[Ancien document](/synthetic/path)",
+      "expected": {
+        "error": "RichTextError",
+        "message": "Invalid link reference. Use an HTTP(S) or mailto link, or the exact canonical resource URI returned by File Sharing. Resource links are opened inside Galaris with the reader's current permissions."
+      }
+    },
+    {
+      "id": "canonical-link-preserves-resource-identity",
+      "operation": "normalize",
+      "profile": "rich-text",
+      "source": "<p><a href=\"galaris://agent/7\">Profil</a> et <a href=\"https://example.test/guide?a=1&amp;b=2\">Guide</a></p>",
+      "expected": {
+        "html": "<p><a href=\"galaris://agent/7\">Profil</a> et <a href=\"https://example.test/guide?a=1&amp;b=2\">Guide</a></p>",
+        "text": "Profil et Guide",
+        "text_with_links": "Profil (galaris://agent/7) et Guide (https://example.test/guide?a=1&b=2)",
+        "warnings": []
+      }
+    },
+    {
+      "id": "structural-whitespace-and-entities",
+      "operation": "normalize",
+      "profile": "rich-text",
+      "source": "Texte &amp; crème&#160; fraîche.<p> Après <br>nouvelle ligne</p>\n<ol start=\"4\"><li>Quatre</li><li>Cinq &lt; six</li></ol>",
+      "expected": {
+        "html": "<p>Texte &amp; crème  fraîche.</p><p> Après <br>nouvelle ligne</p><ol start=\"4\"><li>Quatre</li><li>Cinq &lt; six</li></ol>",
+        "text": "Texte & crème fraîche.\n Après \nnouvelle ligne\n4. Quatre\n5. Cinq < six",
+        "text_with_links": "Texte & crème fraîche.\n Après \nnouvelle ligne\n4. Quatre\n5. Cinq < six",
+        "warnings": []
+      }
+    },
+    {
+      "id": "strict-unclosed-element",
+      "operation": "normalize",
+      "profile": "rich-text",
+      "source": "<p><strong>Inachevé</strong>",
+      "expected": {
+        "error": "RichTextError",
+        "message": "HTML contains an unclosed element."
+      }
+    },
+    {
+      "id": "strict-misnested-elements",
+      "operation": "normalize",
+      "profile": "rich-text",
+      "source": "<p><strong>Exemple</p></strong>",
+      "expected": {
+        "error": "RichTextError",
+        "message": "HTML must contain complete, correctly nested blocks."
+      }
+    },
+    {
+      "id": "strict-reject-duplicate-attribute",
+      "operation": "normalize",
+      "profile": "rich-text",
+      "source": "<p class=\"galaris-checklist\" class=\"galaris-checklist\">Ancien fragment</p>",
+      "expected": {
+        "error": "RichTextError",
+        "message": "Attribute 'class' is not allowed."
+      }
+    },
+    {
+      "id": "canonical-editorial-code-math-and-checklist",
+      "operation": "normalize",
+      "profile": "rich-text",
+      "source": "<p>Equation <span data-math=\"inline\">x^2</span></p><ul class=\"galaris-checklist\"><li data-checked=\"true\">Vérifié</li></ul><pre><code class=\"language-text\"> a  b\n c </code></pre>",
+      "expected": {
+        "html": "<p>Equation <span data-math=\"inline\">x^2</span></p><ul class=\"galaris-checklist\"><li data-checked=\"true\">Vérifié</li></ul><pre><code class=\"language-text\"> a  b\n c </code></pre>",
+        "text": "Equation x^2\n• Vérifié\n\n a  b\n c",
+        "text_with_links": "Equation x^2\n• Vérifié\n\n a  b\n c",
+        "warnings": []
+      }
+    },
+    {
+      "id": "rich-text-rejects-document-script",
+      "operation": "normalize",
+      "profile": "rich-text",
+      "source": "<p>Libellé</p><script>console.log('fixture');</script>",
+      "expected": {
+        "error": "RichTextError",
+        "message": "Element 'script' is not allowed in this content profile."
+      }
+    },
+    {
+      "id": "document-script-does-not-enter-search-text",
+      "operation": "normalize",
+      "profile": "document",
+      "source": "<p>Libellé</p><script>console.log('fixture');</script><style>p { color: black; }</style>",
+      "expected": {
+        "html": "<p>Libellé</p><script>console.log('fixture');</script><style>p { color: black; }</style>",
+        "text": "Libellé",
+        "text_with_links": "Libellé",
+        "warnings": []
+      }
+    },
+    {
+      "id": "rich-text-rejects-document-image",
+      "operation": "normalize",
+      "profile": "rich-text",
+      "source": "<p><img src=\"document://00000000-0000-4000-8000-000000000001/attachments/00000000-0000-4000-8000-000000000002\" alt=\"Pièce jointe\"></p>",
+      "expected": {
+        "error": "RichTextError",
+        "message": "Element 'img' is not allowed in this content profile."
+      }
+    },
+    {
+      "id": "document-image-contributes-alt-not-uri",
+      "operation": "normalize",
+      "profile": "document",
+      "source": "<p><img src=\"document://00000000-0000-4000-8000-000000000001/attachments/00000000-0000-4000-8000-000000000002\" alt=\"Pièce jointe\"></p>",
+      "expected": {
+        "html": "<p><img alt=\"Pièce jointe\" src=\"document://00000000-0000-4000-8000-000000000001/attachments/00000000-0000-4000-8000-000000000002\"></p>",
+        "text": "Pièce jointe",
+        "text_with_links": "Pièce jointe",
+        "warnings": []
+      }
+    },
+    {
+      "id": "archived-html-page-visible-not-executed",
+      "operation": "visible",
+      "source": "<pre data-html-page=\"true\"><code class=\"language-html\">&lt;p&gt;Ancienne page&lt;/p&gt;</code></pre>",
+      "expected": {
+        "text": "<p>Ancienne page</p>",
+        "text_with_links": "<p>Ancienne page</p>"
+      }
+    },
+    {
+      "id": "redact-config-labels-and-bearer",
+      "operation": "redact",
+      "source": "TOKEN : synthetic-value\npasswd=<redacted>\nBearer SyntheticBearerFixture000",
+      "expected": {
+        "text": "TOKEN : [redacted]\npasswd=<redacted>\nBearer [redacted]"
+      }
+    },
+    {
+      "id": "redact-secret-label-not-prose",
+      "operation": "redact",
+      "source": "secret : valeur-factice\nUn secret : texte ordinaire.\nUn secret=valeur-factice",
+      "expected": {
+        "text": "secret : [redacted]\nUn secret : texte ordinaire.\nUn secret=[redacted]"
+      }
+    },
+    {
+      "id": "redact-unicode-label-boundary",
+      "operation": "redact",
+      "source": "étoken=ordinary-text\ntoken\u001c=\u001csimulated-value",
+      "expected": {
+        "text": "étoken=ordinary-text\ntoken\u001c=\u001c[redacted]"
+      }
+    },
+    {
+      "id": "discard-key-material-marker",
+      "operation": "redact",
+      "source": "Profil synthétique\n-----BEGIN OPENSSH PRIVATE KEY-----\nFixture sans clé.",
+      "expected": {
+        "text": null
+      }
+    },
+    {
+      "id": "redaction-preserves-placeholders",
+      "operation": "redact",
+      "source": "token: [redacted]\npassword = ***\nAPI_KEY=example",
+      "expected": {
+        "text": "token: [redacted]\npassword = ***\nAPI_KEY=example"
+      }
+    }
+  ]
+}

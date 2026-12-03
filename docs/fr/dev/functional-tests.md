@@ -87,6 +87,10 @@ et rafraîchissements distants, historique, fusion/oubli, découpage des récurr
 de la Task à l’échéance sans extension de ses droits. Le scénario de création de
 `front/browser-tests/calendar.spec.mjs` conserve aussi le contact choisi après un échec de sauvegarde.
 
+`app/calendar/tests/test_dbadmin.py` vérifie que le dataset Rust complète les
+réglages manquants, sans réécrire des refus ou demandes d’accord existants.
+Le test de démarrage natif sur une base vide vérifie leur création après le Service Agenda.
+
 `app/calendar/tests/test_context.py` protège le résumé automatique borné des agendas et
 l’accès aux fonctions de l’agenda personnel depuis les tâches et les conversations, avec
 application des permissions courantes. La projection conversationnelle expose seulement
@@ -159,7 +163,33 @@ sans données historiques à migrer. La qualification d'un serveur Nextcloud ré
 
 `app/services/tests/test_capabilities.py` vérifie l'unicité du protocole par capacité,
 la cohérence avec les configurations, les identifiants personnalisés conservés lors des
-modifications et exports/imports, et la migration idempotente de la liste des sélections.
+modifications et exports/imports, et la reprise de la migration Rust avec Atlas après un
+réglage historique invalide, sans écrasement des choix existants ni réécriture au rejeu.
+`app/connection/tests/test_mcp_oauth.py` vérifie que la migration Rust rétablit le mode
+OAuth sans refaire la demande au fournisseur, sans modifier les autorisations chiffrées
+et sans écraser un choix Bearer explicite.
+`app/services/tests/test_protocols.py` vérifie la reprise Atlas de la migration Rust
+Mail/Agenda, y compris les identifiants de connexion, paramètres chiffrés, réglages
+personnalisés, politiques et historiques. Un réglage de protocole enregistré avant la
+reprise est préservé.
+`app/services/tests/test_file_indexing.py` vérifie la réconciliation Rust des
+paramètres Services, la conservation des valeurs forcées et des références aux
+secrets, la reprise après une configuration invalide et le refus d’écraser une
+édition concurrente.
+`app/services/tests/test_builtin_merge.py` vérifie le transfert Rust des droits
+et de l’historique des anciens outils. Un conflit ou une autorisation encore
+ouverte annule le transfert, une connexion recréée pour un agent archivé reste
+inactive, et les politiques de ressources étrangères au transfert sont conservées.
+La fusion Audio, Image et Recherche y couvre aussi un lien composite avec
+suppression en cascade absent du modèle ORM, la reprise après retrait explicite
+du lien et la conservation des accès propres à chaque agent.
+La fusion Administration et Voix y couvre les conflits de délégation,
+d’activation et de réponse automatique, les autorisations réaffectées et
+les connexions archivées. `core/dbadmin/tests/test_fresh_schema.py` vérifie
+l’ordre des fusions et renommages Services avant la proposition de l’assistant
+au démarrage Rust. `app/agent/tests/test_native_default_agent.py` couvre la
+reprise de cette proposition depuis DbAdmin et l’inscription après une
+annulation transactionnelle, sans accorder de droits sur les documents privés.
 `system-services.spec.mjs` couvre aussi le sélecteur avec bouton « + », le refus des doublons,
 la reprise après échec du catalogue et la réouverture d'une entrée de plugin issue du catalogue.
 
@@ -958,8 +988,10 @@ l'échec explicite du nettoyage après une suppression externe confirmée. Les a
 reprenables, les changements de lecteur et les changements de source restent couverts par
 `tests/test_document_analysis.py`. `tests/test_document_rag_qualification.py` vérifie que
 le contrôle de qualification refuse faits/citations fabriqués et affirmations de lecture
-complète fondées sur du base64. `make qualify-document-rag` exécute les cas avec un vrai
-modèle sur des sources synthétiques, sans entrer dans le scheduler ni créer de souvenir.
+complète fondées sur du base64. Avec un fournisseur synthétique et PostgreSQL, il vérifie
+aussi la lecture d'un PDF, la correction du résultat structuré dans Rust et l'usage
+journalisé, sans Pydantic AI. `make qualify-document-rag` exécute les cas avec un vrai
+modèle sur des sources synthétiques, sans entrer dans le scheduler des Tasks ni créer de souvenir.
 Les scénarios Dream de `app/memory/tests/test_dream_attachments.py` refusent une analyse
 native interrompue (`length`, `content_filter`) : la description partielle n'est pas
 persistée, le reçu reste à reprendre et la pièce jointe suivante peut être traitée.
@@ -1078,7 +1110,9 @@ vérifie le démarrage après attribution de Chat et l'arrêt après retrait.
 `test_functional_settings.py` vérifie toutes les clés déclarées et chaque paire de réglages :
 lecture limitée au domaine, écriture réservée à son opérateur, clés inconnues ou internes
 refusées, contrat TypeScript généré identique. `test_functional_projection.py` vérifie aussi
-la composition des deux générations de reprise, avec rollback et révocations conservées.
+la reprise directe des deux générations avec Atlas et le rejeu sans delta. Il vérifie
+aussi le rollback des deux projections si un droit cible manque, puis la reprise avec
+le journal et la conservation des révocations entre les deux générations.
 `test_source_domain_boundaries.py` couvre les cinq reproductions HTTP de l'audit, les
 lectures positives et étrangères, les calendriers et les métadonnées sans secrets.
 Les choix de permissions vérifient aussi les boutons, réponses textuelles et reprises après
@@ -1463,6 +1497,13 @@ pendant cette période, ainsi que le diagnostic précis d'un profil historique r
 Il retire aussi une appartenance après transfert et vérifie qu'elle reste révoquée
 après reprise et contraction. `app/agent/tests/test_dbadmin.py` couvre le premier import
 et celui déjà terminé par un binaire publié, même après remise en attente du journal.
+La qualification Agent vérifie aussi le transfert Hermes après le rejet d'une
+configuration historique invalide, les réglages plus récents et les identifiants chiffrés. Le test
+`bridge/hermes/tests/test_dbadmin.py` vérifie le chiffrement des anciennes
+variables, l’annulation du lot invalide et le rejeu sans réécriture.
+Il vérifie aussi la résolution des liaisons de session par connexion, l'isolement
+des agents, les routes ambiguës et le refus d'une empreinte incohérente sans fusion
+de deux historiques.
 `app/document/tests/test_goal_folders.py` remplace les anciennes garanties de classement
 automatique par la présence en liste non classée, l'absence de placement dans l'arbre,
 le respect du classement manuel et la neutralisation des anciens jobs.
@@ -1769,6 +1810,39 @@ préservent contenus, révisions, auteurs, partage et résumés ; le rejeu ne r�
 droit révoqué et un ancien classement de projection ne doit pas élargir les accès.
 Les collisions avec un document Texte indépendant sont refusées sans perte de contenu.
 
+`core/dbadmin/tests/test_actions.py` utilise le binaire Rust et PostgreSQL pour vérifier
+l’enregistrement atomique des obligations, les prérequis de schéma, la reprise sans delta,
+la criticité des révisions et la conservation des causes d’échec sans leurs secrets.
+`core/dbadmin/tests/test_operator_guarantees.py` vérifie l’annulation de la phase active
+si le pilote Rust ou le verrou disparaît. `test_postgresql_transitions.py` vérifie avec le
+vrai Atlas les décisions de préservation des sources et le refus d’un verdict de succès
+quand le dernier diff n’a pas convergé.
+`core/dbadmin/tests/test_dataset_guarantees.py` teste les clés typées, la restauration,
+le rollback et le rejeu sans écriture sur PostgreSQL. Le scénario du coordinateur vérifie
+aussi l’ordre d’un graphe mixte, le passage des réglages protégés et le rafraîchissement
+après commit avant les traitements Python dépendants. `core/authorize/tests/test_dbadmin.py`
+vérifie que la convergence restaure les droits administrateur sans modifier les rôles
+personnalisés.
+`core/dbadmin/tests/test_registry.py` vérifie que tous les jeux de données permanents
+du registre courant sont compilés. `app/services/tests/test_system_services.py` vérifie
+la reprise des descriptions standard, la conservation de la prose personnalisée et le
+rejeu sans écriture.
+`app/agent/tests/test_dbadmin.py` et `app/document/tests/test_format_migration.py`
+exercent les actions natives. Ils vérifient la reprise avec un delta disparu, le
+rollback lorsque le reçu ne peut être écrit, le maintien des révocations et la
+conservation des documents et de leurs révisions.
+`app/llm/tests/test_dbadmin.py` vérifie le refus d'un coût contradictoire, la
+reprise de l'attribution après transfert des coûts et la conservation des traces.
+`app/llm/tests/test_user_attribution.py` vérifie plusieurs lots, les attributions
+figées et les appels système laissés sans utilisateur.
+`app/llm/tests/test_initial_configuration.py` vérifie l'installation des modèles
+sans identifiant secret, l'annulation en cas d'échec tardif et la reprise
+sans écraser un profil personnalisé. `app/llm/tests/test_llm_profiles.py`
+vérifie la reprise des codes historiques et la conservation des codes déjà attribués.
+`app/document/tests/test_native_sharing_inheritance.py` vérifie les accès hérités
+et effectifs après les deux réconciliations Rust de DbAdmin.
+`app/process/tests/test_dbadmin_participants.py` exerce la reprise après une page
+invalide et préserve le graphe gelé, les listes déjà calculées et les exécutions externes.
 `test_typed_document_upgrade.py` reconstruit un ancien schéma PostgreSQL puis exécute le
 vrai pipeline Atlas/DbAdmin, avec interruption entre expansion et finalisation, reprise
 et rejeu. Les lignes d'un document Texte sont comparées intégralement avant et après,
@@ -2027,7 +2101,10 @@ et une activité déléguée qui continue d'échanger dans la conversation de la
 `app/process/tests/test_decisions.py` exerce les deux branches des IF IA/code/humain,
 et `app/process/tests/test_llm_decisions.py` les deux sous-modes IA : appels LLM directs
 texte/décisionnels sans tâche, résultat réutilisé après reprise, annulation et erreurs sans
-branche implicite. Ce dernier fichier protège aussi les tâches LLM à appel unique : sorties
+branche implicite. Un IF texte préparé avant le rendu Rust reprend sans Pydantic AI
+si son premier appel n'a jamais été soumis. Le test vérifie l'identité de la demande,
+la tentative unique et l'absence de nouvelle branche après relecture.
+Ce dernier fichier protège aussi les tâches LLM à appel unique : sorties
 sélectionnées, acteur délégué ou ligne humaine, absence de Task, reprise, annulation et
 refus des sorties invalides. `graphEditing.test.mjs` protège la création des quatre types
 et la conservation du traitement lors d'un changement d'acteur.
@@ -2355,8 +2432,11 @@ le périmètre du responsable, les services système et la délégation réserv�
 les 34 fonctions et leur révocation sur un serveur MCP monté. Les appels directs sans Process
 vérifient l’image valide, le fournisseur incertain, la révocation, le profil modifié,
 l’avatar tardif, la suppression et le rejeu d'une autorisation sans nouvelle soumission.
-`back/app/process/tests/test_dbadmin.py` vérifie la purge ciblée des anciens workflows avatar,
-y compris leurs jobs et événements, sans supprimer les processus métier ni bloquer leurs tâches d'attente.
+`back/app/process/tests/test_dbadmin.py` vérifie la purge ciblée des anciens workflows
+d’avatar et d’actualisation de catalogue. Les processus métier restent intacts et
+les tâches d’attente reprennent. Sans tâche à réveiller, Rust règle les
+autorisations dans la transaction de suppression, conserve les reçus existants
+et vérifie l’état courant après une mise à jour concurrente.
 `e2e/specs/agent-admin.spec.mjs` vérifie la création et deux portraits successifs réellement
 affichés après navigation Vue sans rechargement, une civilité renommée et le refus après
 révocation, avec un fournisseur synthétique.
@@ -2631,8 +2711,13 @@ Le choix permanent refuse une configuration MCP changée, y compris si le change
 survient entre la préparation de l'appel et la création de sa question.
 Les routes HTTP réelles refusent le jeton système d'un runtime sans son contexte,
 acceptent un contexte valide, refusent un contexte révoqué et conservent les clients MCP indépendants.
-`app/connection/tests/test_function_modes_migration.py` prouve sur PostgreSQL la conversion
-des anciens booléens, le rollback et le rejeu après un choix humain ultérieur.
+`app/connection/tests/test_function_modes_migration.py` exerce le parcours DbAdmin
+Rust avec PostgreSQL et Atlas à partir d’une structure ancienne ou déjà étendue.
+Il vérifie le rollback de l’archive Mail, la reprise des reçus et la préservation des
+refus comme des choix humains ultérieurs.
+`bridge/mail/tests/test_dbadmin.py` vérifie la reprise d’un ancien journal Mail
+après l’échec d’une page de reçus chiffrés. Le parcours conserve les envois terminés,
+refuse le rattachement depuis une autre connexion et préserve une autorisation plus récente.
 `front/browser-tests/system-services.spec.mjs` vérifie les trois choix à chaque niveau :
 une exception locale décoche le groupe global sans le bloquer ; un choix global remet
 cette connexion en héritage, y compris après réouverture sur desktop et mobile.
@@ -2713,6 +2798,10 @@ avec un seul effet après la continuation et aucun après refus.
 Les diagnostics Services utilisent des serveurs HTTP/SSE synthétiques successifs et vérifient
 les bornes du catalogue sans exécuter ses fonctions. Chaque serveur repart avec son indicateur
 d'arrêt SSE réinitialisé, car la bibliothèque le conserve au niveau du processus de test.
+Les parcours Rust de Chat et de Deep interdisent les imports Pydantic AI pendant
+l’accord et la reprise. La qualification vérifie le reçu, la livraison et
+l’absence de double effet. La relecture d’une transcription historique conserve
+les champs opaques de la tentative exacte sans renvoyer d’appel fournisseur.
 `e2e/specs/tool-authorizations.spec.mjs` vérifie dans l’application assemblée l’accord et le
 refus, la réouverture, le clavier, les accords explicites et les fonctions bloquées à 390 et 1440 pixels.
 `e2e/specs/document-authorization.spec.mjs` traverse le vrai contrôleur Chat, le harnais interne,

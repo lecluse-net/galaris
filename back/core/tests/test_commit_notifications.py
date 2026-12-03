@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from core.database import after_commit, get_db_session
+from core.database import Base, after_commit, get_db_session, notify_committed_update, watch_committed_changes
 
 
 @pytest.mark.asyncio
@@ -68,3 +68,20 @@ async def test_failed_wakeup_does_not_turn_a_commit_into_failure(committed_datab
         after_commit(broken, key="broken")
         after_commit(lambda: received.append("healthy"), key="healthy")
     assert received == ["healthy"]
+
+
+def test_native_commit_notifies_only_consumers_of_changed_columns(monkeypatch):
+    from core.database import notifications
+
+    received = []
+    monkeypatch.setattr(notifications, "_change_watchers", [])
+
+    def matching():
+        received.append("matching")
+
+    watch_committed_changes({Base: ("lease",)}, matching)
+    watch_committed_changes({Base: ("attempt",)}, matching)
+    watch_committed_changes({Base: ("status",)}, lambda: received.append("unexpected"))
+    assert received == []
+    notify_committed_update(Base, ("attempt", "lease"))
+    assert received == ["matching"]

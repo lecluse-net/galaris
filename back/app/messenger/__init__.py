@@ -37,6 +37,7 @@ from .contact_access import (
     can_request_external_contact as can_request_external_contact,
     external_contact_permission_key as external_contact_permission_key,
     has_external_contact_permission as has_external_contact_permission,
+    native_contact_catalog as native_contact_catalog,
     require_incoming_contact as require_incoming_contact,
 )
 from .facade import (

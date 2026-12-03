@@ -1,0 +1,38 @@
+{
+  "multimedia": {
+    "sources": {
+      "audio": ["audio_transcribe"],
+      "image": ["image_generate", "image_read", "image_from_pdf"]
+    },
+    "current": {
+      "audio_read": "enabled",
+      "audio_transcribe": "enabled",
+      "image_from_pdf": "ask",
+      "image_generate": "ask",
+      "image_read": "enabled",
+      "multimedia_get_run": "ask",
+      "music_generate": "ask",
+      "sound_generate": "ask",
+      "video_generate": "ask",
+      "video_read": "enabled"
+    },
+    "older": {"audio_transcribe": "ask", "image_read": "ask"}
+  },
+  "browser": {
+    "sources": {"search": ["search_web"]},
+    "current": {
+      "browser_back": "enabled",
+      "browser_click": "ask",
+      "browser_close": "enabled",
+      "browser_content": "enabled",
+      "browser_navigate": "ask",
+      "browser_open": "ask",
+      "browser_press": "ask",
+      "browser_screenshot": "enabled",
+      "browser_scroll": "enabled",
+      "browser_type": "ask",
+      "search_web": "ask"
+    },
+    "older": {}
+  }
+}

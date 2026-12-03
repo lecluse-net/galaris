@@ -8,9 +8,9 @@ from fastmcp import Client
 import pytest
 from sqlalchemy import delete, select
 
-from app.agent import list_team_directory, list_team_members
+from app.agent import list_team_directory, list_team_members, mcp as directory_mcp
 from app.agent.models import Agent, AgentTeam, Title
-from app.services import mandatory_services, mcp_loader
+from app.services import McpToolContext, mandatory_services, mcp_loader
 from core.team import TeamModel, TeamUserModel
 from core.user import UserModel
 
@@ -46,6 +46,32 @@ async def directory(db):
     await db.flush()
     return SimpleNamespace(caller=caller, peer=peer, human=human, unnamed=unnamed, team=team,
                            duplicate=duplicate, empty=empty, literal=literal, retired=retired)
+
+
+@pytest.mark.asyncio
+async def test_saved_directories_recheck_memberships_and_active_identities(db):
+    data = await directory(db)
+    ctx = McpToolContext(agent_id=data.caller.id, runtime="internal")
+    profile, membership, search = {"agent_id": data.peer.id}, {"team_id": data.team.id}, {"search": data.team.name}
+    calls = [
+        (directory_mcp.get_agent, profile),
+        (directory_mcp.list_agents, membership),
+        (directory_mcp.team_list, search),
+        (directory_mcp.team_members, membership),
+    ]
+    receipts = [(tool.__galaris_mcp_tool__.task_read_reuse, args, json.loads(await tool(ctx, **args)))
+                for tool, args in calls]
+    assert all(probe is not None for probe, _, _ in receipts)
+
+    async def current():
+        return [await probe(ctx, args, saved) for probe, args, saved in receipts]
+
+    assert await current() == [True, True, True, True]
+    await db.execute(delete(AgentTeam).where(AgentTeam.agent_id == data.peer.id, AgentTeam.team_id == data.team.id))
+    assert await current() == [True, False, True, False]
+    data.peer.deleted_at = data.team.deleted_at = datetime.now(timezone.utc)
+    await db.flush()
+    assert await current() == [False, False, False, False]
 
 
 @pytest.mark.asyncio

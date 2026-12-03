@@ -31,6 +31,8 @@ from app.memory.models import (
 from app.memory.schemas import MemoryItemCreate, MemoryItemUpdate, MemoryPayload, MemorySearchRequest
 from app.messenger import observe_contact
 from core.database import get_db, get_db_session
+from core.dbadmin._internal.dataset_merge import run_native_reconciler
+from core.dbadmin.datasource import DbAdminNativeReconciler
 from core.user import UserModel
 
 
@@ -236,24 +238,32 @@ async def test_contact_content_is_live_json_without_stored_payload(db, agents, m
 
 
 @pytest.mark.asyncio
-async def test_contact_cleanup_is_idempotent_and_inline_migration_does_not_restore_bodies(db, agents, memory_storage):
-    from core.dbadmin import SchemaTransitionSet
+@pytest.mark.parametrize("native", [False, True], ids=["legacy", "compiled"])
+async def test_contact_cleanup_is_idempotent_and_inline_migration_does_not_restore_bodies(
+    dbadmin_db, committed_agents, memory_storage, native,
+):
     from core.storage import get_storage
     from app.memory.dbadmin import _reconcile_live_contacts
-    from app.memory.content_migration import inline_content_complete, migrate_inline_content
+    from .test_inline_content import run_inline_text_action
 
-    owner_id = agents[0].id
+    db = dbadmin_db
+    owner_id = committed_agents[0].id
     contact_id = await observe_messenger_contact(_observation(owner_id))
+    archived_id = await observe_messenger_contact(_observation(owner_id, user_id="synthetic-archived-contact"))
+    retired_bodies = (contact_id, archived_id)
     ordinary, _ = await service.create_item(MemoryItemCreate(owner_agent_id=owner_id,
         title="Synthetic retained note", media_type="text/html", payload=MemoryPayload(text="<p>Retained ordinary memory.</p>")))
     ordinary_id = ordinary.id
     legacy = "<p>Synthetic obsolete contact body.</p>"
-    await db.execute(update(MemoryItem).where(MemoryItem.id == contact_id).values(
-        memory_content=legacy, memory_content_type="text", memory_media_type="text/html"))
+    await db.execute(update(MemoryItem).where(MemoryItem.id.in_(retired_bodies)).values(
+        memory_content=legacy, memory_content_type="text", memory_media_type="text/html", memory_content_profile_version=1))
     old_pointer = str(uuid4())
     await db.execute(update(MemoryRevision).where(MemoryRevision.item_id == contact_id).values(content=legacy, resource_id=old_pointer))
+    archived = await db.get(MemoryItem, archived_id)
+    assert archived is not None
+    archived.soft_delete()
     await db.commit()
-    await migrate_inline_content(db, SchemaTransitionSet())
+    assert (await run_inline_text_action())["status"] in {"applied", "already_satisfied"}
     # A retained migration backup must not require these generated bodies to
     # reappear after cleanup, or overwrite their canonical metadata/identities.
     await db.execute(text(
@@ -266,12 +276,17 @@ async def test_contact_cleanup_is_idempotent_and_inline_migration_does_not_resto
     await db.commit()
     updated_at = await db.scalar(select(MemoryItem.updated_at).where(MemoryItem.id == contact_id))
     for _ in range(2):
-        await _reconcile_live_contacts(db)
+        if native:
+            await run_native_reconciler(DbAdminNativeReconciler("app.memory.live_contacts"))
+            db.expire_all()
+        else:
+            await _reconcile_live_contacts(db)
         await db.commit()
-        await migrate_inline_content(db, SchemaTransitionSet())
-        await db.commit()
-        assert await inline_content_complete(db, SchemaTransitionSet())
-        assert await db.scalar(select(MemoryItem.memory_content).where(MemoryItem.id == contact_id)) is None
+        assert (await run_inline_text_action())["status"] == "already_satisfied"
+        body_state = (await db.execute(select(MemoryItem.memory_content, MemoryItem.memory_media_type,
+                                             MemoryItem.memory_content_profile_version)
+                      .where(MemoryItem.id.in_(retired_bodies)).execution_options(include_historized=True))).all()
+        assert body_state == [(None, "application/json", None)] * 2
         assert not await db.scalar(select(func.count()).select_from(MemoryRevision).where(
             MemoryRevision.item_id == contact_id, MemoryRevision.content.is_not(None)))
         assert await db.scalar(select(MemoryItem.updated_at).where(MemoryItem.id == contact_id)) == updated_at
@@ -284,8 +299,9 @@ async def test_contact_cleanup_is_idempotent_and_inline_migration_does_not_resto
         "UPDATE galaris_migration.memory_text_contents SET sha256=repeat('0', 64) "
         "WHERE table_name='memory_items' AND row_key=:id"
     ), {"id": contact_id})
-    assert not await inline_content_complete(db, SchemaTransitionSet())
-    await db.rollback()
+    await db.commit()
+    receipt = await run_inline_text_action()
+    assert receipt["status"] == "failed" and "verification failed" in receipt["message"]
 
 
 @pytest.mark.asyncio
@@ -619,16 +635,21 @@ async def test_internal_chat_uses_only_galaris_contact_identity(db, agents, memo
 
 
 @pytest.mark.asyncio
-async def test_native_alias_cleanup_preserves_contacts_references_and_unmatched_addresses(db, agents, memory_storage):
+@pytest.mark.parametrize("native", [False, True], ids=["legacy", "compiled"])
+async def test_native_alias_cleanup_preserves_contacts_references_and_unmatched_addresses(
+    dbadmin_db, committed_agents, memory_storage, native,
+):
     from app.memory.dbadmin import _reconcile_internal_user_identities
     from app.memory.models import MemoryContactItem
 
-    owner, peer = agents
+    db = dbadmin_db
+    owner, peer = committed_agents
     human = UserModel(email=f"native-cleanup-{uuid4()}@example.test", hashed_password="unused", is_active=True)
     db.add(human)
     await db.flush()
     contact_id = await observe_messenger_contact(MessengerContactObservation(owner.id, "internal", f"user:{human.id}", "Human", human.id))
     other_id = await observe_messenger_contact(MessengerContactObservation(peer.id, "internal", f"user:{human.id}", "Human", human.id))
+    independent_id = await observe_messenger_contact(_observation(peer.id, user_id="synthetic-separate-contact"))
     memory, _ = await service.create_item(MemoryItemCreate(owner_agent_id=owner.id, title="Synthetic contact note", payload=MemoryPayload(text="A preserved synthetic note.")))
     await service.ensure_contact_memory_scope(owner_agent_id=owner.id, contact_item_id=contact_id,
         memory_item_id=memory.id, source_kind="synthetic", source_ref="native-cleanup-note")
@@ -638,25 +659,35 @@ async def test_native_alias_cleanup_preserves_contacts_references_and_unmatched_
     aliases = [MemoryContactIdentity(owner_agent_id=owner.id, contact_item_id=contact_id,
         identity_kind="messenger", namespace=namespace, external_id=address)
         for namespace, address in [("internal", f"user:{human.id}"), ("internal", "unmapped-legacy"), ("matrix", f"user:{human.id}")]]
-    db.add_all(aliases)
+    independent_alias = MemoryContactIdentity(owner_agent_id=peer.id, contact_item_id=independent_id,
+        identity_kind="messenger", namespace="internal", external_id=f"user:{human.id}")
+    db.add_all([*aliases, independent_alias])
     await db.commit()
+    memory_id, independent_alias_id = memory.id, independent_alias.id
     duplicate_id = aliases[0].id
     keep_ids = {alias.id for alias in aliases[1:]}
     original_user_id = next(i.id for i in (await get_messenger_contact(contact_id)).identities if i.kind == "galaris_user")
-    nested = await db.begin_nested()
-    await _reconcile_internal_user_identities(db)
-    assert await db.get(MemoryContactIdentity, duplicate_id) is None
-    await nested.rollback()
-    assert await db.get(MemoryContactIdentity, duplicate_id) is not None
-    for _ in range(2):
+    if not native:
+        nested = await db.begin_nested()
         await _reconcile_internal_user_identities(db)
+        assert await db.get(MemoryContactIdentity, duplicate_id) is None
+        await nested.rollback()
+        assert await db.get(MemoryContactIdentity, duplicate_id) is not None
+    for _ in range(2):
+        if native:
+            await run_native_reconciler(DbAdminNativeReconciler("app.memory.internal_user_identities"))
+            db.expire_all()
+        else:
+            await _reconcile_internal_user_identities(db)
         await db.commit()
     after = await get_messenger_contact(contact_id)
     assert {i.id for i in after.identities} == keep_ids | {original_user_id}
     assert after.linked_memory_count == 1
     assert (await db.get(MemoryItem, contact_id)).metadata_["identities_managed"] is True
-    assert await db.scalar(select(MemoryContactItem.item_id).where(MemoryContactItem.contact_item_id == contact_id)) == memory.id
+    assert await db.scalar(select(MemoryContactItem.item_id).where(MemoryContactItem.contact_item_id == contact_id)) == memory_id
     assert (await get_messenger_contact(other_id)).memory_item_id == other_id
+    independent_after = await get_messenger_contact(independent_id)
+    assert independent_alias_id in {identity.id for identity in independent_after.identities}
 
 
 @pytest.mark.asyncio

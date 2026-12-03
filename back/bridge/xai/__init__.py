@@ -1,9 +1,6 @@
 """xAI provider bridge registration."""
 
-from pydantic_ai.profiles import ModelProfile, merge_profile
-from pydantic_ai.profiles.grok import grok_model_profile
-from pydantic_ai.profiles.openai import OpenAIModelProfile
-
+from app.llm.facade import endpoint_model_profile
 from app.llm.provider_catalog import ProviderProfile
 from app.llm.provider_facade import (
     ProviderResponsesPolicy,
@@ -15,19 +12,6 @@ from app.llm.provider_facade import (
 from .responses import XAIResponsesTransport
 from .parameters import model_parameter_policy
 from app.llm.provider_facade import register_request_parameter_policy
-
-
-def _responses_model_profile(model_name: str) -> ModelProfile:
-    """Add the REST Responses reasoning envelope to the native Grok profile."""
-
-    return merge_profile(
-        grok_model_profile(model_name),
-        OpenAIModelProfile(
-            openai_supports_encrypted_reasoning_content=True,
-            # This OpenAI-specific flag also disables sampling in Pydantic AI.
-            # Grok accepts temperature with reasoning; the gateway owns its controls.
-        ),
-    )
 
 
 PROFILE = ProviderProfile(
@@ -49,7 +33,7 @@ register_request_parameter_policy(PROFILE.code, model_parameter_policy)
 register_responses_policy(
     PROFILE.code,
     ProviderResponsesPolicy(
-        model_profile=_responses_model_profile,
+        native_model_profile=lambda model: endpoint_model_profile("xai", model).wire,
         supports_compaction=True,
         store=False,
         send_reasoning_ids=True,

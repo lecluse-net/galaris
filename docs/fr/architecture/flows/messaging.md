@@ -21,6 +21,18 @@ réponse. L'accord s'applique à la personne sur cette connexion, reste révocab
 ni compte Galaris ni partage de ressource. Les pauses manuelles, le Chat interne et le
 consentement Mail gardent leurs règles distinctes.
 
+À la prise en charge d’un tour soumis à accord puis à la réservation
+d’un appel LLM, Messenger peut vérifier ce droit en Rust depuis le
+journal. La preuve lie les entrées au salon et à la connexion active.
+Un changement de manager invalide un ancien consentement. Les humains
+associés et les agents suivent leurs règles de dialogue respectives.
+La résolution d’une identité héritée d’un paramètre global est aussi
+native. Une valeur locale non vide prévaut, sauf si le Service impose
+la valeur globale. Rust compare les valeurs chiffrées sans les renvoyer
+et n’attribue une identité d’agent que si elle est sans ambiguïté.
+Le bridge Mail conserve sa propre façade de consentement et délègue à Rust
+les contrôles de ses reçus persistés.
+
 Galaris expose le provider natif dans `app.chat`, identifié par le Service système `chat`. Il
 réutilise le journal et les rooms canoniques, sans listener réseau ni secret. L’application
 utilisateur `/chat` est aussi la vue unifiée en lecture seule des rooms issues des bridges
@@ -436,7 +448,10 @@ Mail déclare une politique d’admission `task` propre au transport. Chaque nou
 autorisé pour réception crée une tâche qui reçoit sa référence `mail_get` et sa connexion exactes,
 y compris si la prélecture IMAP a échoué. L’expéditeur reste l’auteur du message et le contact
 observé. La façade LLM reconnaît la provenance Mail depuis le journal et la lignée des tâches.
-Messenger confirme l'admission après création de la tâche.
+Rust acquitte le reçu après avoir retrouvé la tâche du bon agent dans le journal
+Messenger, avec la connexion et les identifiants IMAP exacts. Il vérifie la
+génération et l’empreinte du reçu. L’hôte résout la politique effective,
+obtient le premier accord et relit les en-têtes IMAP après un changement.
 La reprise répare un reçu autorisé sans tâche durable et reconnaît une tâche déjà créée, y compris
 après sa suppression logique. Le journal projette le lien depuis le message canonique pour les
 utilisateurs habilités à lire les tâches de cet agent. Une réponse SMTP passe par un effet explicite

@@ -147,7 +147,7 @@ unassignments and deleted categories: initialization is recorded once per catego
 The split from former broad privileges includes a one-time preservation step for existing
 roles, described in [decision 0233](../../../project/decisions/0233-functional-domain-privileges.md)
 and implemented in
-[`domain_projection.py`](../../../back/core/authorize/domain_projection.py).
+[`privilege_projection.rs`](../../../back/core/authorize/privilege_projection.rs).
 It is not a permanent equivalence between old and new privileges. New roles require
 explicit grants; later synchronization does not restore a revoked domain grant. Check
 additional settings privileges in every custom role. Administrators retain all declared

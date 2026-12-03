@@ -24,7 +24,7 @@ test('a broken signed update preserves the browser editor and its saved bytes', 
     const preview = await request.post('/api/plugins/preview', { headers, multipart: { file } })
     expect(preview.ok(), await preview.text()).toBeTruthy()
     const { digest, host_identity } = await preview.json()
-    if (version === '1.0.0') expect(digest).toBe('bf6ff313c02ae50fc26d7956ab8e6c5404062b0f48540c66f015977a8ebfd516')
+    if (version === '1.0.0') expect(digest).toBe('d891d13ebb4f7b8e7956c93cda00d11175c738848a787a56f4722df6dd5c809c')
     const stored = await request.post('/api/plugins/install', { headers, multipart: { file, digest, host_identity } })
     expect(stored.ok(), await stored.text()).toBeTruthy()
     expect((await stored.json()).active).toBe(false)

@@ -14,8 +14,8 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.conversation import (
-    LEASE_SECONDS, ConversationLeaseLostError, ConversationRound, ConversationRoundMessage,
-    release_round_attempt, renew_round_lease,
+    LEASE_SECONDS, VOICE_LEASE_PREFIX, ConversationLeaseLostError, ConversationRound, ConversationRoundMessage,
+    open_round_attempt, release_round_attempt, renew_round_lease,
 )
 from core import websocket
 from core.database import get_db
@@ -556,6 +556,21 @@ async def start_turn(
     if not normalized:
         raise ValueError("voice transcript must not be empty")
 
+    from app.agent import conversation_driver_for_agent, prepare_voice_mcp_admission
+    from app.services.facade import invalidate_authorization_context
+    from core.database import get_db_session
+
+    # Discovery is read-only and optional, but can wait on a remote catalogue.
+    # Take and release the probe snapshot before locking the live Voice session.
+    async with get_db_session() as probe:
+        provisional = await probe.get(VoiceConversationSession, session_id)
+        if provisional is None:
+            raise LookupError(f"Voice session {session_id} not found.")
+        if provisional.status != VoiceConversationStatus.ACTIVE.value:
+            raise RuntimeError(f"Voice session {session_id} is not active.")
+        _, provisional_agent, _ = await message_context(provisional)
+    voice_catalogue = await prepare_voice_mcp_admission(provisional_agent)
+
     db = get_db()
     session = await db.scalar(
         select(VoiceConversationSession)
@@ -568,13 +583,10 @@ async def start_turn(
     if session.status != VoiceConversationStatus.ACTIVE.value:
         raise RuntimeError(f"Voice session {session_id} is not active.")
 
-    from app.agent import conversation_driver_for_agent
-    from app.services.facade import invalidate_authorization_context
-
     _, owner_agent, _ = await message_context(session)
-    driver_code = await conversation_driver_for_agent(owner_agent)
+    driver_code = await conversation_driver_for_agent(owner_agent, voice=True, voice_mcp_admission=voice_catalogue)
     previous_status = or_(ConversationRound.status == "WAITING_APPROVAL", and_(
-        ConversationRound.driver_code == "claude_embedded",
+        ConversationRound.driver_code != "internal",
         ConversationRound.status.in_(("RUNNING", "CLAIMED", "FROZEN")),
     ))
     waiting = list(
@@ -620,6 +632,8 @@ async def start_turn(
     session.next_sequence += 1
     db.add(round_)
     await db.flush()
+    if driver_code != "internal":
+        open_round_attempt(round_, f"{VOICE_LEASE_PREFIX}{session.id}")
     if source is not None:
         source.resolved_by_round_id = round_.id
 

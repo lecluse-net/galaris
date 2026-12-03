@@ -12,6 +12,7 @@ default: dict[str, object] = {
         ),
         "generation_unavailable": "L’image n’a pas pu être générée ou enregistrée.",
         "description_failed": "Échec de la description d’image : ${error}",
+        "source_http_failed": "La source de l’image a renvoyé HTTP ${status} avant l’analyse. Vérifiez la référence exacte du fichier ou choisissez une autre source autorisée.",
         "pdf_conversion_failed": "La page PDF n’a pas pu être convertie ou l’image n’a pas pu être enregistrée. Aucune URI d’image n’est disponible.",
         "default_description": (
             "Décrivez cette image en détail, notamment son contenu, le texte visible et les "

@@ -49,17 +49,9 @@ if [[ -n "${RELEASE_HARNESS_IMAGES_FILE:-}" ]]; then
 else
   printf '%s\n' '# Managed agent harnesses are external to this bundle. Their deployment requires its own tested image manifest.' > "$release_output/MANAGED_HARNESSES"
 fi
-# A production import catches accidental dependence on dev-only packages.
-docker run --rm --network none --entrypoint python \
-  -e APP_ENV=test -e AUTH_SECRET_KEY=release-smoke-auth-secret-000000001 \
-  -e BROWSER_EXECUTOR_TOKEN=release-smoke-browser-token-000001 \
-  -e ENCRYPTION_MASTER_KEY=release-smoke-encryption-key-00001 \
-  "galaris-release-back:$release_ref" -c 'import importlib.util; import main; assert importlib.util.find_spec("pytest") is None'
 # Never regenerate after freezing sources: reject stale maps or incomplete packaged docs.
-docker run --rm --network none --read-only --cap-drop=ALL \
-  --security-opt no-new-privileges:true --pids-limit 128 --memory 1g \
-  --tmpfs /tmp:size=128m,mode=1777 --user "$(id -u):$(id -g)" \
-  --entrypoint python "galaris-release-back:$release_ref" -m app.documentation check
+backend_image=$(awk -v tag="galaris-release-back:$release_ref" '$2 == tag { print $1 }' "$release_output/IMAGE_IDS")
+bash bin/release-backend-smoke.sh "$backend_image" "$release_ref"
 bash "$release_source/bin/documentation.sh" check
 docker save "${images[@]}" | gzip > "$release_output/images.tar.gz"
 (

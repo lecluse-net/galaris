@@ -75,6 +75,10 @@ class GoalConflictError(RuntimeError):
 class GoalRevisionConflict(GoalConflictError):
     """The Goal changed since the client last loaded it."""
 
+    def __init__(self, message: str, *, before_edit: bool = False) -> None:
+        super().__init__(message)
+        self.before_edit = before_edit
+
 
 class GoalProcessLaunchDenied(PermissionError):
     """The editor cannot configure a Process launch."""
@@ -972,7 +976,8 @@ def _assert_revision(goal: Goal, command: GoalCommand | GoalUpdate) -> None:
     if goal.revision != command.expected_revision:
         raise GoalRevisionConflict(
             f"Goal revision conflict: expected {command.expected_revision}, "
-            f"current {goal.revision}."
+            f"current {goal.revision}.",
+            before_edit=True,
         )
 
 

@@ -2,11 +2,14 @@
 
 from uuid import UUID
 
+from pydantic import ValidationError
+
 from app.agent import register_agent_creation_initializer, register_agent_profile_observer
 from app.document import redact_secrets
 from app.dream import build_task_outcome_evidence, significance_reason
 from app.goal import (
-    RetrospectiveLearning, ensure_weekly_retrospective, register_retrospective_learning,
+    RetrospectiveLearning, RetrospectiveProposalRejected, RetrospectiveSourceDenied,
+    ensure_weekly_retrospective, register_retrospective_learning,
     weekly_retrospective_created,
 )
 from app.skill import (
@@ -34,20 +37,26 @@ async def read_evidence(agent_id: int, source_id: UUID) -> dict[str, object] | N
 async def apply_evidence(
     agent_id: int, source_id: UUID, proposal: dict[str, object],
 ) -> dict[str, object]:
-    operation = LearnedSkillOperation.model_validate(proposal)
+    try:
+        operation = LearnedSkillOperation.model_validate(proposal)
+    except ValidationError as exc:
+        raise RetrospectiveProposalRejected(
+            "Provide a valid learning operation with action, rationale, confidence and non-empty evidence_refs "
+            "returned by goal_retrospective_evidence."
+        ) from exc
     for value in (operation.markdown, operation.rationale, operation.label):
         if redact_secrets(value) != value:
-            raise ValueError("Redact sensitive information from the proposed skill change.")
+            raise RetrospectiveProposalRejected("Redact sensitive information from the proposed skill change.")
 
     evidence = await build_task_outcome_evidence(source_id)
     if evidence is None or evidence.owner_agent_id != agent_id:
-        raise PermissionError("The source Task evidence is unavailable.")
+        raise RetrospectiveSourceDenied("The source Task evidence is unavailable.")
     eligible, reason = significance_reason(evidence)
     if not eligible:
-        raise ValueError("The source Task has no verified learning signal.")
+        raise RetrospectiveProposalRejected("The source Task has no verified learning signal.")
     observations = {item.reference: item for item in evidence.observations}
     if any(reference not in observations for reference in operation.evidence_refs):
-        raise ValueError("Cite only references returned for the source Task.")
+        raise RetrospectiveProposalRejected("Cite only references returned for the source Task.")
     cited = [observations[reference] for reference in operation.evidence_refs]
     if operation.action in {"CREATE", "REINFORCE"} and not any(
         (item.kind == "tool_result" and item.status == "success" and item.detail)
@@ -55,7 +64,7 @@ async def apply_evidence(
         or (item.kind == "goal_judgement" and reason == "goal_validation")
         for item in cited
     ):
-        raise ValueError("Creation or reinforcement requires a cited observed success or validation.")
+        raise RetrospectiveProposalRejected("Creation or reinforcement requires a cited observed success or validation.")
     if operation.action == "WEAKEN" and not any(
         (item.kind == "human_followup" and reason == "explicit_human_correction")
         or (item.kind == "goal_judgement" and reason == "goal_refutation")
@@ -64,9 +73,9 @@ async def apply_evidence(
             and reason in {"definitive_failure", "repeated_failure", "recovered_after_failure", "mixed_plan"})
         for item in cited
     ):
-        raise ValueError("Weakening requires a cited observation that contradicts the procedure.")
+        raise RetrospectiveProposalRejected("Weakening requires a cited observation that contradicts the procedure.")
     if operation.action == "REVISE" and operation.expected_revision is None:
-        raise ValueError("Revising a skill requires the observed package revision.")
+        raise RetrospectiveProposalRejected("Revising a skill requires the observed package revision.")
 
     weight = {
         "explicit_human_correction": 1.2, "explicit_human_validation": 1.0,

@@ -8,6 +8,7 @@ from .dependencies import require_active_web_session, require_web_session
 from .lifecycle import (
     notify_user_access_changed,
     register_user_access_observer,
+    register_user_avatar_observer,
     register_user_activation_projection,
     register_admin_user_settings,
     unregister_user_access_observer,
@@ -49,6 +50,7 @@ async def list_user_records(
 __all__ = [
     "notify_user_access_changed",
     "register_user_access_observer",
+    "register_user_avatar_observer",
     "register_user_activation_projection",
     "register_admin_user_settings",
     "unregister_user_access_observer",

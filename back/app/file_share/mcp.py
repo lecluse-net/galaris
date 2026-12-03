@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from app.services import RecoverableToolError
-from app.services.contracts import ToolArgumentsRejectedError, ToolCallRejectedError, current_tool_execution
+from app.services.contracts import ToolArgumentsRejectedError, ToolCallRejectedError, ToolPermissionRejectedError, current_tool_execution
 from app.services.mcp_loader import McpToolContext, context_language, mcp_tool
 from core.document import MAX_PDF_EXPORT_BYTES, convert_to_pdf
 from core.util import RichTextError, complete_io
@@ -110,6 +110,10 @@ async def _file_preflight(ctx: McpToolContext, arguments: dict[str, Any]) -> dic
 
 class FileEditRejected(RecoverableToolError, ToolCallRejectedError):
     """The edit was refused before any replacement took effect."""
+
+
+class FileAppendRejected(RecoverableToolError, ToolCallRejectedError):
+    """A revision precondition refused the append before any write."""
 
 
 def _decode_content(
@@ -545,9 +549,14 @@ async def write_file(
 async def append_file(ctx: McpToolContext, uri: str, content: str, expected_revision: int | None = None, expected_etag: str | None = None) -> str:
     """Append text through a provider adapter."""
 
-    return _json_model(
-        await resource_append(await _resource_context(ctx), uri, content, expected_revision=expected_revision, expected_etag=expected_etag)
-    )
+    from app.document import DocumentConflictError
+
+    try:
+        return _json_model(
+            await resource_append(await _resource_context(ctx), uri, content, expected_revision=expected_revision, expected_etag=expected_etag)
+        )
+    except (DocumentConflictError, ResourceRevisionConflict) as exc:
+        raise FileAppendRejected(f"{exc} Use file_read before retrying the append.") from exc
 
 
 @mcp_tool("file_sharing", approval="ask", approval_reason="Mutation, disclosure, paid processing or execution requires one-action approval",
@@ -592,7 +601,7 @@ async def edit_file(
 ) -> str:
     """Edit a line range or a format-defined selection."""
 
-    from app.document import DocumentConflictError
+    from app.document import DocumentConflictError, DocumentPermissionError
 
     if content is None:
         raise ToolArgumentsRejectedError("content is required for file_edit.")
@@ -609,6 +618,8 @@ async def edit_file(
         )
     except IncompleteResourceContent as exc:
         raise ToolArgumentsRejectedError(str(exc)) from exc
+    except DocumentPermissionError as exc:
+        raise ToolPermissionRejectedError("Document edit access denied. No edit was made.") from exc
     except (ResourceValidationError, ResourceUriError, RichTextError) as exc:
         raise FileEditRejected(str(exc)) from exc
     except (ResourceRevisionConflict, DocumentConflictError) as exc:
@@ -622,9 +633,18 @@ async def edit_file(
     return _json_model(edited)
 
 
+def _validate_copy_references(_ctx: McpToolContext, arguments: dict[str, Any]) -> None:
+    try:
+        parse_resource_uri(arguments["source"])
+        parse_resource_uri(arguments["destination"], allow_empty=True)
+    except ResourceUriError as exc:
+        raise ToolArgumentsRejectedError(str(exc)) from exc
+
+
 @mcp_tool("file_sharing", approval="ask", approval_reason="Mutation, disclosure, paid processing or execution requires one-action approval",
 
     name="file_copy",
+    validate_arguments=_validate_copy_references,
     authorization_preflight=_file_preflight,
     description=(
         "Copy bytes between any two resource URIs with bounded memory. An existing collection "

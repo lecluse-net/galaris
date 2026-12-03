@@ -24,7 +24,6 @@ from app.services import ServiceModel
 from app.task import TaskStatus, task_service
 from core import settings
 from core.dbadmin import DbAdminRegistry, DbAdminVerdict, orchestrator
-from core.dbadmin._internal import atlas
 from core.user import UserModel
 
 from .test_native_bpmn import finish_run, native as native, tick_run
@@ -292,8 +291,6 @@ async def test_invalid_complex_condition_does_not_commit_an_earlier_signal(db, n
 @pytest.mark.asyncio
 async def test_signal_schema_upgrade_preserves_pending_rows_and_allows_additional_emissions(committed_database, monkeypatch):
     engine = committed_database.kw["bind"]
-    monkeypatch.setattr(orchestrator, "engine", engine)
-    monkeypatch.setattr(atlas, "engine", engine)
     monkeypatch.setattr(settings, "POSTGRES_DB", engine.url.database)
     monkeypatch.setattr(orchestrator, "_load_contributions", lambda registry: None)
     ref = {"namespace": "urn:synthetic:legacy", "id": "Progress"}

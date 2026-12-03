@@ -13,11 +13,13 @@ Usage:
     >>> # Generate a JWT for the user.
 """
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Any
 from loguru import logger
 import jwt
 from jwt import PyJWTError as JWTError
+from pydantic import BaseModel, ConfigDict, TypeAdapter
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +27,7 @@ from core import settings
 from core.secrets import auth_secret_key
 from core.database import get_db
 from core.i18n import tr
+from core.native_runtime import run_core_rule
 from core.user import user_service
 from starlette.concurrency import run_in_threadpool
 from . import mfa_service
@@ -76,27 +79,27 @@ _DUMMY_PASSWORD_HASH = user_service.encrypt_password(
 )
 
 
-def _lockout_seconds(failed_attempts: int) -> int:
-    exponent = max(
-        0,
-        min(failed_attempts - settings.AUTH_LOGIN_LOCKOUT_THRESHOLD, 20),
-    )
-    return min(
-        settings.AUTH_LOGIN_LOCKOUT_BASE_SECONDS * (2**exponent),
-        settings.AUTH_LOGIN_LOCKOUT_MAX_SECONDS,
-    )
+_FAILED_LOGIN = TypeAdapter(tuple[int, int | None])
+
+
+async def _failed_login_state(previous_attempts: int) -> tuple[int, int | None]:
+    outcome = await asyncio.to_thread(run_core_rule, "user-failed-login", {
+        "previous_attempts": previous_attempts,
+        "threshold": settings.AUTH_LOGIN_LOCKOUT_THRESHOLD,
+        "base_seconds": settings.AUTH_LOGIN_LOCKOUT_BASE_SECONDS,
+        "max_seconds": settings.AUTH_LOGIN_LOCKOUT_MAX_SECONDS,
+    })
+    return _FAILED_LOGIN.validate_json(outcome, strict=True)
 
 
 async def _record_failed_login(user: User) -> int:
-    user.failed_login_attempts += 1
-    lockout_seconds = 0
-    if user.failed_login_attempts >= settings.AUTH_LOGIN_LOCKOUT_THRESHOLD:
-        lockout_seconds = _lockout_seconds(user.failed_login_attempts)
+    user.failed_login_attempts, lockout_seconds = await _failed_login_state(user.failed_login_attempts)
+    if lockout_seconds is not None:
         user.locked_until = datetime.now(timezone.utc) + timedelta(
             seconds=lockout_seconds
         )
     await get_db().commit()
-    return lockout_seconds
+    return lockout_seconds or 0
 
 
 async def authenticate_from_login(
@@ -129,9 +132,10 @@ async def authenticate_from_login(
     ).scalar_one_or_none()
 
     if user is None:
-        # Keep the unknown-account path close to a real bcrypt verification so
-        # response timing does not become a practical account-enumeration oracle.
+        # Match the work done for an invalid password without recording a failure
+        # against an account that does not exist.
         await run_in_threadpool(user_service.verify_password, password, _DUMMY_PASSWORD_HASH)
+        await _failed_login_state(0)
         logger.warning("Login attempt for an unknown account")
         raise InvalidCredentialsError(await tr("user_api.errors.incorrect_credentials"))
 
@@ -167,7 +171,7 @@ async def authenticate_from_login(
     if user.totp_enabled:
         if not otp_code:
             raise MfaRequiredError(await tr("user_api.errors.mfa_required"))
-        if not mfa_service.verify_user_code(user, otp_code):
+        if not await mfa_service.verify_user_code(user, otp_code):
             lockout_seconds = await _record_failed_login(user)
             logger.warning(
                 "Invalid MFA code for user_id={} failed_attempts={} lockout_seconds={}",
@@ -349,8 +353,19 @@ def create_access_token(data: dict[str, Any], expires_delta: Optional[timedelta]
     return encoded_jwt
 
 
+class AccessTokenSubject(BaseModel):
+    """The account claims captured by a session transaction outside the ORM."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    email: str
+    display_name: str | None
+    auth_version: int
+
+
 async def create_access_token_for_user(
-    user: User,
+    user: User | AccessTokenSubject,
     db: Optional[AsyncSession] = None,
     role_id: Optional[int] = None,
     *,

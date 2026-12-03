@@ -5,7 +5,7 @@ from typing import Literal, cast
 from uuid import UUID
 
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 
 from app.agent import request_call_recovery
 from core.database import get_db
@@ -96,6 +96,8 @@ async def deliver_recovery(task_id: UUID, lease_token: UUID) -> None:
         return
     task = await db.scalar(select(Task).where(
         Task.id == task_id, Task.lease_token == lease_token,
+        Task.cancel_requested.is_(False), Task.paused.is_(False),
+        or_(Task.lease_expires_at.is_(None), Task.lease_expires_at > func.clock_timestamp()),
     ).with_for_update().execution_options(populate_existing=True))
     if task is None or not supports_call_recovery(task):
         return

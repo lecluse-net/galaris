@@ -5,15 +5,17 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import sys
 from collections.abc import Sequence
 
 from loguru import logger
 
 from core import settings
+from core.update_diagnostics import record_update_failure
 
 from .contracts import DbAdminMode
 from .journal import latest_summary
-from .orchestrator import synchronize_database
+from .orchestrator import prepare_upgrade_expansion, synchronize_database
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -31,10 +33,21 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="display the latest persisted run (the current and only status view)",
     )
+    prepare = subparsers.add_parser("prepare-expansion", help="emit read-only upgrade evidence for the matching Rust runtime")
+    prepare.add_argument("--include-data", action="store_true", help="include the effective dataset and reconciler catalogue")
     return parser
 
 
 async def _run(arguments: argparse.Namespace) -> int:
+    if arguments.command == "prepare-expansion":
+        try:
+            preparation = await prepare_upgrade_expansion(include_data=bool(arguments.include_data))
+            sys.stdout.write(json.dumps(preparation) + "\n")
+        except Exception as error:
+            record_update_failure(error, details={"stage": "prepare-expansion", "exit_status": 1})
+            logger.error("Could not prepare upgrade expansion")
+            return 1
+        return 0
     if arguments.command == "status":
         try:
             summary = await latest_summary()

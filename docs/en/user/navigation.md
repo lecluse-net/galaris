@@ -253,6 +253,23 @@ In **General**, the Harness selection follows the identity fields.
 Both run in the Galaris backend. The selected harness executes Tasks and handles direct
 `@deep` sessions. Standard Chat and turn-based voice use Pydantic AI. On an existing record, wait for open Tasks to finish before
 switching Harnesses.
+After rebuilding the development backend, the selector also offers **Rust Harness**.
+Use it with a test agent for standard text Tasks without attachments. To try the Rust
+HTTP call, select a DeepSeek or OpenRouter model in the agent's standard execution profile.
+For a text Task without tools, fragments appear as the answer is generated. If the
+stream is cut off, the Task reports a failure and retains the text already received.
+If `task_get` is enabled on the agent's Tasks connection, ask “Use task_get to look up
+the status of this Task and report it.” The harness can read the current Task once and then
+reply. After an interruption, the harness can reuse a recorded read while access remains
+enabled. If the final request was admitted and its recorded result is missing, the Task
+reports an error. A function set to **On request** returns a refusal without opening an
+authorization request. For other providers, Pydantic AI produces a text answer. Switch back to
+**Pydantic AI** once the Rust Harness Tasks finish.
+
+With an OpenRouter model that supports Responses, a standard Task can read Documents
+in multiple steps when the objective includes their exact `document://` URIs.
+The harness uses the authorized tools and checks access again before reusing a
+recorded result after an interruption.
 To create or replace a portrait, click **Generate avatar**, enter instructions in the
 dialog (appearance, style, framing), then submit generation. You can request a realistic
 human portrait. A failure preserves the current avatar and the instructions for a retry.

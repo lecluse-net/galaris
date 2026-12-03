@@ -3,7 +3,9 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import Column, Integer, MetaData, Table
 
-from core.dbadmin import DbAdminDataSource, DbAdminDataset, DbAdminRegistry
+from core.dbadmin import DbAdminDataSource, DbAdminDataset, DbAdminNativeDataset, DbAdminReconciler, DbAdminRegistry
+from core.dbadmin.registry import DbAdminNativeAction
+from core.dbadmin.datasource import DbAdminNativeReconciler
 from modules import load_dbadmin_contributions
 
 
@@ -69,22 +71,71 @@ def test_dataset_dependency_cycle_is_rejected() -> None:
         _ = registry.datasets
 
 
+def test_native_and_python_contributions_build_one_dependency_graph() -> None:
+    registry = DbAdminRegistry()
+    registry.register_native_datasets("core.authorize")
+    registry.register_native_reconcilers("app.services")
+    registry.register_data_source(_source("test.reference", _dataset("first", "core.authorize.admin_grants")))
+
+    async def unused(_session: object) -> None:
+        raise AssertionError("A dependency plan cannot execute a contributor")
+
+    registry.register_reconciler(DbAdminReconciler(
+        "second", unused, depends_on=("first", "app.services.keep_open_action_authorizations"),
+    ))
+    assert [dataset.key for dataset in registry.datasets] == [
+        "core.authorize.admin_role", "core.authorize.privileges", "core.authorize.admin_grants",
+        "core.authorize.default_privilege_lists", "first",
+    ]
+    assert [item.key for item in registry.reconcilers] == ["app.services.keep_open_action_authorizations", "second"]
+
+
+def test_a_python_dataset_cannot_replace_a_compiled_key() -> None:
+    registry = DbAdminRegistry()
+    registry.register_data_source(_source("test.reference", _dataset("core.authorize.privileges")))
+    with pytest.raises(ValueError, match="must use its compiled declaration"):
+        _ = registry.datasets
+
+
 def test_composition_compiles_every_permanent_dataset_and_reconciler() -> None:
     registry = DbAdminRegistry()
 
     load_dbadmin_contributions(registry)
 
+    llm_actions = tuple(action for action in registry.actions if action.key.startswith("app.llm."))
+    assert {
+        "app.llm.initial_configuration", "app.llm.profile_codes",
+        "app.llm.consolidate_call_costs", "app.llm.attribute_call_users",
+    } <= {action.key for action in llm_actions}
+    assert all(isinstance(action, DbAdminNativeAction) for action in llm_actions)
+
     source_keys = {source.key for source in registry.data_sources}
     assert {
         "app.llm",
         "app.skill",
-        "app.services",
+        "app.services.builtin",
         "core.authorize",
         "core.params",
     } <= source_keys
     # Additional active modules may contribute their own domain datasets; this
     # contract owns the permanent DbAdmin foundation listed below.
     dataset_keys = {dataset.key for dataset in registry.datasets}
+    assert all(isinstance(dataset, DbAdminNativeDataset) for dataset in registry.datasets)
+    assert any(item.key == "app.services.standard_params" and isinstance(item, DbAdminNativeReconciler)
+        and item.depends_on == ("app.services.mandatory.services",) for item in registry.reconcilers)
+    assert any(item.key == "app.services.galaris_function_policies" and isinstance(item, DbAdminNativeReconciler)
+        and item.depends_on == ("app.services.mandatory.connections",) for item in registry.reconcilers)
+    assert any(item.key == "app.services.merge_media_and_search" and isinstance(item, DbAdminNativeReconciler)
+        and item.depends_on == ("app.services.mandatory.connections",) for item in registry.reconcilers)
+    services = [item for item in registry.reconcilers if item.key.startswith("app.services.")]
+    assert {item.key for item in services} >= {
+        "app.services.merge_builtin_services", "app.services.merge_conversation_into_chat",
+        "app.services.rename_chat_tools", "app.services.rename_domain_tools",
+    }
+    assert all(isinstance(item, DbAdminNativeReconciler) for item in services)
+    assistant = next(item for item in registry.reconcilers if item.key == "app.agent.initial_galaris")
+    assert isinstance(assistant, DbAdminNativeReconciler)
+    assert {"app.services.rename_domain_tools", "app.services.merge_media_and_search"} <= set(assistant.depends_on)
     assert {
         "app.llm.current_profile",
         "app.llm.default_profile",
@@ -93,6 +144,7 @@ def test_composition_compiles_every_permanent_dataset_and_reconciler() -> None:
         "app.skill.system",
         "app.services.mandatory.connections",
         "app.services.mandatory.services",
+        "app.services.bridge_descriptions",
         "core.authorize.admin_grants",
         "core.authorize.admin_role",
         "core.authorize.privileges",

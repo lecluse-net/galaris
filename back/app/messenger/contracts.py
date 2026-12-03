@@ -67,6 +67,7 @@ class NativeMessengerMember(BaseModel):
     external_id: str
     display_name: str
     avatar_url: str | None = None
+    galaris_user_id: int | None = None
     is_ai: bool
     agent_id: int | None = None
     role: str = "member"

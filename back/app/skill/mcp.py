@@ -9,6 +9,7 @@ from .schemas import SkillAuthorizationState, SkillCategoryAuthorizationState
 
 
 @mcp_tool("skills", approval="enabled", approval_reason="Governed bounded read or polling",
+          effect_policy="read", concurrency_policy="safe",
           name="skills_list", description="Discover your usable generic and private personal skills. Management views require the matching live scope; administration=True requires team within the live union of your teams, or all. A foreign target requires that scope and an explicit administrative view. Returns canonical package URIs and stable IDs.")
 async def mcp_skills_list(ctx: McpToolContext, agent_id: int | None = None,
                           include_unavailable: bool = False, administration: bool = False,
@@ -25,6 +26,7 @@ async def mcp_skills_list(ctx: McpToolContext, agent_id: int | None = None,
 
 
 @mcp_tool("skills", approval="enabled", approval_reason="Governed bounded read or polling",
+          effect_policy="read", concurrency_policy="safe",
           name="skill_read", description="Read exactly the SKILL.md of an authorized package by stable skill_id, or a generic skill_code. For a personal code specify owner_agent_id. References and auxiliary files use File Sharing with the canonical URI. Administrative reads require team within your teams or all, and administration=True; they never make a foreign personal skill usable.")
 async def mcp_skill_read(ctx: McpToolContext, skill_id: int | None = None,
                          skill_code: str | None = None, owner_agent_id: int | None = None,

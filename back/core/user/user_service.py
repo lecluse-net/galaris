@@ -27,7 +27,7 @@ from core.database import get_db, lock_resource_sharing
 from core.i18n import render_prompt, tr
 from core.params import runtime_settings
 from .models import User
-from .lifecycle import apply_admin_user_settings, project_user_activation
+from .lifecycle import apply_admin_user_settings, notify_user_avatar_changed, project_user_activation
 from .schemas import UserAdminCreate, UserCreate, UserListEntry, UserListRole, UserListTeam, UserRegistration, UserUpdate
 
 
@@ -307,7 +307,7 @@ async def register_public_user(user_data: UserRegistration) -> User:
     # The administrative role is reference data and must exist before the
     # public bootstrap can succeed; never create an unprivileged first account.
     from core.authorize.models import Assignment, Role
-    from core.authorize.update_admin_role import ADMIN_ROLE_CODE
+    from core.authorize import ADMIN_ROLE_CODE
 
     admin_role = (
         await db.execute(select(Role).where(Role.code == ADMIN_ROLE_CODE))
@@ -533,9 +533,11 @@ async def update_avatar(
     user.avatar = content
     user.avatar_mime_type = detected_media_type
     user.avatar_key = uuid4()
+    await _queue_avatar_invalidation(user.id)
     await db.commit()
     await db.refresh(user)
     clear_cache()
+    await notify_user_avatar_changed(user.id)
     return user
 
 
@@ -559,6 +561,15 @@ async def get_avatar_by_key(avatar_key: UUID) -> tuple[bytes, str] | None:
     return content, media_type
 
 
+async def _queue_avatar_invalidation(user_id: int) -> None:
+    # PostgreSQL delivers this advisory wakeup only after the avatar commits.
+    # The legacy socket writer and the native listener are distinct transports.
+    await get_db().execute(
+        text("SELECT pg_notify('galaris_user_avatar', :user_id)"),
+        {"user_id": str(user_id)},
+    )
+
+
 async def delete_avatar(user_id: int) -> User | None:
     """Remove a user's avatar and invalidate its public opaque URL."""
 
@@ -569,9 +580,11 @@ async def delete_avatar(user_id: int) -> User | None:
     user.avatar = None
     user.avatar_mime_type = None
     user.avatar_key = None
+    await _queue_avatar_invalidation(user.id)
     await db.commit()
     await db.refresh(user)
     clear_cache()
+    await notify_user_avatar_changed(user.id)
     return user
 
 

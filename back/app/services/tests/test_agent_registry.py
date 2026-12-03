@@ -74,7 +74,7 @@ async def test_internal_mcp_toolset_defers_tools_outside_preselected_scope(
     from pydantic_ai.usage import RunUsage
 
     from app.harness import mcp_toolset
-    from app.services import metrics
+    from app.services import facade
     from core import settings
 
     monkeypatch.setattr(settings, "AGENT_MCP_MOUNT_CONCURRENCY", 1)
@@ -94,7 +94,7 @@ async def test_internal_mcp_toolset_defers_tools_outside_preselected_scope(
     )
     observed: list[tuple[bool, int]] = []
     monkeypatch.setattr(
-        metrics,
+        facade,
         "observe_catalog_snapshot",
         lambda *, matches, missing_eager_tools: observed.append(
             (matches, missing_eager_tools)
@@ -366,7 +366,7 @@ async def test_tool_advertisement_exposes_one_local_filesystem_policy(
 
 
 @pytest.mark.asyncio
-async def test_conversation_toolset_uses_complete_checked_tool_projection(
+async def test_conversation_client_uses_complete_checked_tool_projection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.harness import mcp_toolset
@@ -384,7 +384,7 @@ async def test_conversation_toolset_uses_complete_checked_tool_projection(
     monkeypatch.setattr(mcp_loader, "list_enabled_native_mcp_definitions", projected_again)
     resources = {"conversation_turn": object()}
 
-    toolset, advertisement = await mcp_toolset.build_conversation_toolset(12, resources=resources)
+    client, advertisement = await mcp_toolset.build_conversation_client(12, resources=resources)
 
     built.assert_awaited_once_with(
         12,
@@ -397,34 +397,8 @@ async def test_conversation_toolset_uses_complete_checked_tool_projection(
     )
     projected_again.assert_not_awaited()
     assert advertisement.tool_names == {"task_run"}
-    async with toolset:
-        assert set(await toolset.get_tools(None)) == {"task_run", "synthetic_external_lookup"}
-
-
-@pytest.mark.asyncio
-async def test_native_compatibility_toolsets_keep_short_mcp_names(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from app.harness import mcp_toolset
-    complete_server = _server("task_get", "task_create")
-    agent_server = _server("task_get")
-    monkeypatch.setattr(
-        mcp_toolset,
-        "build_galaris_fastmcp",
-        lambda *_args, **_kwargs: complete_server,
-    )
-    monkeypatch.setattr(
-        mcp_toolset,
-        "build_agent_galaris_fastmcp",
-        AsyncMock(return_value=agent_server),
-    )
-
-    complete = mcp_toolset.build_galaris_toolset(12)
-    agent = await mcp_toolset.build_agent_galaris_toolset(12)
-
-    async with complete, agent:
-        assert set(await complete.get_tools(None)) == {"task_get", "task_create"}
-        assert set(await agent.get_tools(None)) == {"task_get"}
+    async with client:
+        assert {tool.name for tool in await client.list_tools()} == {"task_run", "synthetic_external_lookup"}
 
 
 @pytest.mark.asyncio

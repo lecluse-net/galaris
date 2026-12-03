@@ -75,6 +75,31 @@ def test_generated_image_defaults_to_console_or_requires_a_destination() -> None
 
 
 @pytest.mark.asyncio
+async def test_image_read_rejects_missing_remote_source_before_analysis(monkeypatch):
+    import httpx
+
+    from app.services.contracts import ToolCallRejectedError
+
+    url = "https://files.example/missing.png?signature=synthetic-secret"
+    response = httpx.Response(404, request=httpx.Request("GET", url))
+    monkeypatch.setattr(image_mcp, "_context_language", AsyncMock(return_value="en"))
+    monkeypatch.setattr(image_mcp, "materialize_resource", AsyncMock(
+        side_effect=httpx.HTTPStatusError(f"Missing resource {url}", request=response.request, response=response),
+    ))
+    describe = AsyncMock()
+    persist = AsyncMock()
+    monkeypatch.setattr(image_mcp.image_service, "describe_image", describe)
+    monkeypatch.setattr(image_mcp, "record_resource_description", persist)
+
+    with pytest.raises(ToolCallRejectedError, match="404") as error:
+        await image_mcp.describe_image(McpToolContext(agent_id=17, runtime="internal"), url)
+
+    assert "synthetic-secret" not in str(error.value)
+    describe.assert_not_awaited()
+    persist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_generate_image_schema_accepts_flexible_optional_args() -> None:
     mcp = FastMCP("test")
     add_galaris_tools(mcp, 1, runtime="internal", enabled_service_codes={"multimedia"})

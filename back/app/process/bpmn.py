@@ -2242,10 +2242,13 @@ def compile_bpmn(xml: str, *, process_ref: str | None = None, sources: BpmnSourc
 
 def compile_bpmn_with_execution_declaration(xml: str, *, process_ref: str | None = None,
                                             sources: BpmnSources | None = None) -> tuple[Workflow, bool | None]:
+    from .bpmn_document_ports import restore_document_ports
     from .bpmn_imports import BpmnDeclarations
 
     root, reference_namespaces = read_bpmn_xml(xml)
     selected_process = select_bpmn_process(root, process_ref)
+    if len(root.findall(f"{{{BPMN}}}process")) == 1:
+        restore_document_ports(selected_process, bpmn=f"{{{BPMN}}}", galaris=f"{{{GALARIS}}}")
     declarations = BpmnDeclarations(xml, root, reference_namespaces, sources)
     bpmn = f"{{{BPMN}}}"
     collaboration = None

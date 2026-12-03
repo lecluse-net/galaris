@@ -1,0 +1,21 @@
+[package]
+name = "galaris-user"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+base64 = "0.22"
+bcrypt = "0.19.3"
+data-encoding = "2"
+galaris-database = { path = "../database" }
+galaris-runtime-protocol.workspace = true
+hex = "0.4"
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+subtle = "2"
+tokio.workspace = true

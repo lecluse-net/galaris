@@ -4,15 +4,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.task import task_service
+from app.task import native_tree, task_service
 from app.task.models import Task, TaskStatus
 from tests.sql_reads import measured_reads
 
 
 @pytest.mark.asyncio
-async def test_tree_controls_refresh_rows_changed_since_their_first_read(db, monkeypatch):
+async def test_tree_controls_refresh_rows_changed_since_their_first_read(inference_db, monkeypatch):
     from sqlalchemy import update
 
+    assert native_tree.supported()
+    db = inference_db
     root = Task(label="Synthetic cached root", status=TaskStatus.PLAN)
     db.add(root)
     await db.flush()
@@ -33,7 +35,9 @@ async def test_tree_controls_refresh_rows_changed_since_their_first_read(db, mon
 
 
 @pytest.mark.asyncio
-async def test_tree_pause_and_resume_keep_other_pause_reasons_with_bounded_reads(db, monkeypatch):
+async def test_tree_pause_and_resume_keep_other_pause_reasons_with_bounded_reads(inference_db, monkeypatch):
+    assert native_tree.supported()
+    db = inference_db
     root = Task(label="Synthetic root", status=TaskStatus.PLAN)
     db.add(root)
     await db.flush()
@@ -46,8 +50,10 @@ async def test_tree_pause_and_resume_keep_other_pause_reasons_with_bounded_reads
     await db.flush()
     root_id, terminal_id = root.id, terminal.id
     identities = {item.id for item in nodes} | {root_id}
+    await db.commit()
     db.expunge_all()
     monkeypatch.setattr(task_service.websocket, "emit", AsyncMock())
+    monkeypatch.setattr(task_service.websocket, "has_event_interest", lambda *_args: True)
     async with measured_reads(db, "task-tree-pause-42") as reads:
         await task_service.pause_tree(root_id)
     assert len(reads) <= 5

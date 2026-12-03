@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from importlib.util import find_spec
+
 from fastapi import FastAPI
 import logging
 import logfire
@@ -88,11 +90,13 @@ def _configure_observability() -> None:
 
     # Keep SQL spans, but keep the SQL text stable for asyncpg's prepared cache.
     logfire.instrument_sqlalchemy(engine=engine, enable_commenter=False)
-    logfire.instrument_pydantic_ai(
-        include_content=False,
-        include_binary_content=False,
-        version=3,
-    )
+    # This integration imports the legacy harness dependency when installed.
+    if find_spec("pydantic_ai") is not None:
+        logfire.instrument_pydantic_ai(
+            include_content=False,
+            include_binary_content=False,
+            version=3,
+        )
     logfire.instrument_system_metrics(base="full")
 
 

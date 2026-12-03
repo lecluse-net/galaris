@@ -5,9 +5,7 @@ from sqlalchemy import String, cast, delete, exists, or_, select, text, update, 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from core.dbadmin import (
-    DbAdminAction, DbAdminPhase, DbAdminReconciler, DbAdminRegistry, SchemaTransitionSet,
-)
+from core.dbadmin import DbAdminReconciler, DbAdminRegistry
 
 from .semantic_index import reconcile_embedding_index
 from .source_projection import rebuild_source_memories
@@ -15,6 +13,17 @@ from .models import MemoryContactIdentity, MemoryItem, MemoryRevision
 from .catalogue_projection import reconcile_catalogue_descriptions
 
 
+_SOURCE_RETENTION = "app.memory.source_projection_retention"
+_AGENT_SOURCE_PROJECTIONS = "app.memory.agent_source_projections"
+_SOURCE_PROJECTIONS = "app.memory.source_projections"
+_LIVE_CONTACTS = "app.memory.live_contacts"
+_INTERNAL_USER_IDENTITIES = "app.memory.internal_user_identities"
+_TEMPORAL_TIMEZONE = "app.memory.temporal_timezone"
+_CATALOGUE_EDITABILITY = "app.memory.catalogue_editability"
+_CATALOGUE_DESCRIPTIONS = "app.memory.catalogue_descriptions"
+_EDITORIAL_TEXT = "app.memory.editorial_text"
+_DOCUMENT_STRUCTURE = "app.memory.document_structure"
+_SEMANTIC_INDEX = "app.memory.semantic_index"
 
 
 
@@ -95,44 +104,24 @@ async def _reconcile_live_contacts(session: AsyncSession) -> None:
     ))
 
 
-def needs_document_append_backfill(transitions: SchemaTransitionSet) -> bool:
-    return "memory_revisions.reason" in transitions.removed_columns
-
-
-async def document_append_backfill_complete(
-    session: AsyncSession, _transitions: SchemaTransitionSet,
-) -> bool:
-    legacy_column = await session.scalar(text(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
-        "WHERE table_schema = 'public' AND table_name = 'memory_revisions' "
-        "AND column_name = 'reason')"
-    ))
-    if not legacy_column:
-        return True
-    pending = await session.scalar(text(
-        "SELECT EXISTS (SELECT 1 FROM memory_revisions "
-        "WHERE reason = 'Document content appended' "
-        "AND document_append IS NOT TRUE)"
-    ))
-    return not pending
-
-
-async def backfill_document_appends(
-    session: AsyncSession, _transitions: SchemaTransitionSet,
+async def _reconcile_source_projections(
+    _session: AsyncSession, *, reconcile_retention: bool = True, reconcile_agents: bool = True,
 ) -> None:
-    await session.execute(text(
-        "UPDATE memory_revisions SET document_append = true "
-        "WHERE reason = 'Document content appended' AND document_append IS NOT TRUE"
-    ))
-
-
-async def _reconcile_source_projections(_session: AsyncSession) -> None:
-    result = await rebuild_source_memories(missing_only=True)
+    result = await rebuild_source_memories(missing_only=True, reconcile_retention=reconcile_retention,
+                                          reconcile_agents=reconcile_agents)
     logger.info("Source-memory reconciliation: {}", result.model_dump())
     if result.failures:
         raise RuntimeError(
             "Source-memory reconciliation failed for: " + ", ".join(result.failures)
         )
+
+
+async def _reconcile_source_projections_after_native_retention(session: AsyncSession) -> None:
+    await _reconcile_source_projections(session, reconcile_retention=False)
+
+
+async def _reconcile_goal_projections_after_native_agents(session: AsyncSession) -> None:
+    await _reconcile_source_projections(session, reconcile_retention=False, reconcile_agents=False)
 
 
 async def _reconcile_semantic_index(_session: AsyncSession) -> None:
@@ -150,61 +139,71 @@ async def _reconcile_document_structure(_session: AsyncSession) -> None:
 
 
 def register_dbadmin(registry: DbAdminRegistry) -> None:
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.memory.live_contacts", handler=_reconcile_live_contacts,
-        depends_on=("app.memory.source_projections",),
-    ))
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.memory.internal_user_identities",
-        handler=_reconcile_internal_user_identities,
-        depends_on=("app.memory.source_projections",),
-    ))
-    from .content_migration import register_inline_content
-    register_inline_content(registry)
-    from .file_attributes_migration import register_file_attributes
-    register_file_attributes(registry)
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.memory.temporal_timezone", handler=_reconcile_temporal_timezone,
-    ))
-    from .url_migration import register_url_backfill
-    register_url_backfill(registry)
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.memory.catalogue_descriptions", handler=_reconcile_catalogue_descriptions,
-        depends_on=("app.memory.editorial_text",),
-    ))
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.memory.catalogue_editability", handler=_reconcile_catalogue_editability,
-    ))
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.memory.document_structure", handler=_reconcile_document_structure,
-        depends_on=("app.memory.editorial_text",),
-    ))
-    registry.register_action(DbAdminAction(
-        key="app.memory.document_append_marker",
-        phase=DbAdminPhase.AFTER_EXPAND,
-        checksum="preserve-legacy-document-append-retries-v1",
-        predicate=needs_document_append_backfill,
-        handler=backfill_document_appends,
-        postcondition=document_append_backfill_complete,
-    ))
-    from .html_migration import register_html_conversion
+    native = registry.native_reconciler_keys("app.memory")
+    native_retention = _SOURCE_RETENTION in native
+    native_agents = _AGENT_SOURCE_PROJECTIONS in native
+    if native:
+        registry.register_native_reconcilers("app.memory")
+    if _LIVE_CONTACTS not in native:
+        registry.register_reconciler(DbAdminReconciler(
+            key=_LIVE_CONTACTS, handler=_reconcile_live_contacts,
+            depends_on=("app.memory.source_projections",),
+        ))
+    if _INTERNAL_USER_IDENTITIES not in native:
+        registry.register_reconciler(DbAdminReconciler(
+            key=_INTERNAL_USER_IDENTITIES, handler=_reconcile_internal_user_identities,
+            depends_on=("app.memory.source_projections",),
+        ))
+    registry.register_native_actions("app.memory.inline_text")
+    registry.register_native_actions("app.memory.references")
+    if _TEMPORAL_TIMEZONE not in native:
+        registry.register_reconciler(DbAdminReconciler(
+            key=_TEMPORAL_TIMEZONE, handler=_reconcile_temporal_timezone,
+        ))
+    if _CATALOGUE_DESCRIPTIONS not in native:
+        registry.register_reconciler(DbAdminReconciler(
+            key=_CATALOGUE_DESCRIPTIONS, handler=_reconcile_catalogue_descriptions,
+            depends_on=("app.memory.editorial_text",),
+        ))
+    if _CATALOGUE_EDITABILITY not in native:
+        registry.register_reconciler(DbAdminReconciler(
+            key=_CATALOGUE_EDITABILITY, handler=_reconcile_catalogue_editability,
+        ))
+    if _DOCUMENT_STRUCTURE not in native:
+        registry.register_reconciler(DbAdminReconciler(
+            key=_DOCUMENT_STRUCTURE, handler=_reconcile_document_structure,
+            depends_on=(_EDITORIAL_TEXT,),
+        ))
+    registry.register_native_actions("app.memory")
+    if "app.memory.editorial_html" not in registry.native_action_keys("app.memory"):
+        from .html_migration import register_html_conversion
 
-    register_html_conversion(registry)
-    from .html_migration import rebuild_html_text
-    registry.register_reconciler(DbAdminReconciler(key="app.memory.editorial_text", handler=rebuild_html_text, depends_on=("app.memory.source_projections", "app.memory.live_contacts")))
-    registry.register_reconciler(
-        DbAdminReconciler(
-            key="app.memory.source_projections",
-            handler=_reconcile_source_projections,
-            depends_on=("app.agent.initial_galaris", "app.llm.current_profile", "app.memory.temporal_timezone",
-                        "app.memory.goal_document_paths"),
+        register_html_conversion(registry)
+    if _EDITORIAL_TEXT not in native:
+        from .html_migration import rebuild_html_text
+        registry.register_reconciler(DbAdminReconciler(
+            key=_EDITORIAL_TEXT, handler=rebuild_html_text,
+            depends_on=("app.memory.source_projections", "app.memory.live_contacts"),
+        ))
+    if _SOURCE_PROJECTIONS not in native:
+        source_handler = (_reconcile_goal_projections_after_native_agents if native_agents
+                          else _reconcile_source_projections_after_native_retention if native_retention
+                          else _reconcile_source_projections)
+        registry.register_reconciler(
+            DbAdminReconciler(
+                key=_SOURCE_PROJECTIONS,
+                handler=source_handler,
+                depends_on=("app.agent.initial_galaris", "app.llm.current_profile", "app.memory.temporal_timezone",
+                            "app.memory.goal_document_paths", *([_SOURCE_RETENTION] if native_retention else []),
+                            *([_AGENT_SOURCE_PROJECTIONS] if native_agents else [])),
+            )
         )
-    )
-    registry.register_reconciler(
-        DbAdminReconciler(
-            key="app.memory.semantic_index",
-            handler=_reconcile_semantic_index,
-            depends_on=("app.memory.source_projections", "app.memory.editorial_text", "app.memory.catalogue_descriptions"),
-            required=False,
+    if _SEMANTIC_INDEX not in native:
+        registry.register_reconciler(
+            DbAdminReconciler(
+                key=_SEMANTIC_INDEX,
+                handler=_reconcile_semantic_index,
+                depends_on=("app.memory.source_projections", "app.memory.editorial_text", "app.memory.catalogue_descriptions"),
+                required=False,
+            )
         )
-    )

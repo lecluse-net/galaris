@@ -7,7 +7,7 @@ import pytest
 
 from app.agent.contracts import TaskMessage, TaskMessageAttachment
 from app.file_share import MaterializedResource, ResourceContext, ResourceDescriptor
-from app.harness.media import AgentInputFile, prepare_native_inputs, message_native_parts
+from app.harness.media import AgentInputFile, NativeMedia, message_media_parts, prepare_native_inputs
 from app.harness.runtime import Agent
 from app.llm import LLM
 from .test_native_media import attached_message
@@ -50,7 +50,7 @@ async def test_unavailable_media_preserves_reference_and_cleans_temporary(monkey
     else:
         inputs = await call
         assert inputs[uri].content is None
-        notice = str(message_native_parts(message, inputs))
+        notice = str(message_media_parts(message, inputs))
         assert uri in notice
         assert "private diagnostic" not in notice
     if failure in {"oversized", "denied"}:
@@ -88,8 +88,12 @@ async def test_current_media_has_priority_and_reopening_rechecks_access(monkeypa
     inputs = await prepare_native_inputs(llm, ctx, [current, orphan], [earlier, duplicate])
     assert reads == [current.attachments[0].uri]
     assert inputs[earlier.attachments[0].uri].content is None
-    assert len(message_native_parts(current, inputs)) == 2
-    assert not message_native_parts(duplicate, inputs)
+    current_uri = current.attachments[0].uri
+    assert message_media_parts(current, inputs) == [
+        f"[Native media for {current_uri}]",
+        NativeMedia(data=b"x" * 800, media_type="image/png", identifier=current_uri),
+    ]
+    assert not message_media_parts(duplicate, inputs)
     denied = True
     reopened = await prepare_native_inputs(llm, ctx, [current], [])
     assert reopened[current.attachments[0].uri].content is None

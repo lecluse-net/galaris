@@ -1,0 +1,30 @@
+{
+  "embedded_drivers": ["claude_embedded", "internal", "rust_task_pilot"],
+  "providers": [
+    {
+      "code": "claude_agent",
+      "driver_code": "openai_messages",
+      "capabilities": ["execute", "logs", "mcp", "memory", "start", "status", "stop", "streaming"]
+    },
+    {
+      "code": "codex",
+      "driver_code": "openai_messages",
+      "capabilities": ["execute", "logs", "mcp", "memory", "refresh", "restart", "runtime_files", "skills", "start", "status", "stop", "streaming", "update"]
+    },
+    {
+      "code": "deepseek_harness",
+      "driver_code": "openai_messages",
+      "capabilities": ["execute", "logs", "mcp", "memory", "refresh", "restart", "skills", "start", "status", "stop", "streaming", "update"]
+    },
+    {
+      "code": "hermes",
+      "driver_code": "hermes",
+      "capabilities": ["execute", "logs", "mcp", "memory", "refresh", "restart", "runtime_files", "skills", "start", "status", "stop", "streaming", "update"]
+    },
+    {
+      "code": "openai_messages",
+      "driver_code": "openai_messages",
+      "capabilities": ["execute", "streaming"]
+    }
+  ]
+}

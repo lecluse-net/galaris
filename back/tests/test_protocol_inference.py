@@ -280,6 +280,55 @@ def provider_http(monkeypatch, handler):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 400])
+async def test_responses_compaction_keeps_opaque_result_without_a_codec(runtime, monkeypatch, status):
+    from app.llm import legacy_protocol_decoder
+    from core.native_runtime import RuntimeFeature
+
+    db, llm, _, _ = runtime
+    select_binary = protocol_inference.runtime_binary
+    monkeypatch.setattr(protocol_inference, "runtime_binary", lambda feature: (
+        None if feature is RuntimeFeature.DURABLE_PROTOCOL_CODEC else select_binary(feature)
+    ))
+
+    async def reject_legacy_decoder(*args, **kwargs):
+        pytest.fail("Responses compaction does not require the legacy model decoder.")
+
+    monkeypatch.setattr(legacy_protocol_decoder, "decode_protocol", reject_legacy_decoder)
+    response_body = (
+        {"id": "synthetic-compaction", "object": "response.compaction", "output": [
+            {"type": "compaction", "id": "synthetic-item", "encrypted_content": "opaque-synthetic-contents"},
+        ]}
+        if status == 200 else {"error": {"message": "Synthetic compaction rejected", "code": "unsupported_input"}}
+    )
+    sent = []
+
+    def upstream(request):
+        assert request.url.path.endswith("/responses/compact")
+        sent.append(json.loads(request.content))
+        return httpx.Response(status, json=response_body)
+
+    provider_http(monkeypatch, upstream)
+    payload = {"model": llm.code, "input": "Synthetic context to compact"}
+    response = await protocol_inference.proxy_responses(payload, operation="compact", task_id=None)
+    assert response.status_code == status and json.loads(response.body) == response_body
+    assert len(sent) == 1 and sent[0]["input"] == payload["input"]
+
+    key = UUID(response.headers["x-galaris-inference-id"])
+    events = [event async for event in stream_inference(key)]
+    [terminal] = [event.result for event in events if event.kind == "result"]
+    assert terminal.success is (status == 200)
+    if status == 200:
+        assert json.loads(terminal.result) == response_body
+    else:
+        # A failed inference reconstructs its output from committed model fragments.
+        assert terminal.result == "" and not terminal.messages
+    [call] = (await db.scalars(select(LLMCall).where(LLMCall.llm_id == llm.id))).all()
+    assert call.status == ("completed" if status == 200 else "error")
+    assert json.loads(call.raw_response) == response_body
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("with_summary", [False, True])
 @pytest.mark.parametrize("persistent", [False, True])
 async def test_raw_responses_reasoning_closes_provider_and_guides_bounded_recovery(
@@ -842,7 +891,17 @@ async def test_sdk_models_use_durable_requests_without_changing_their_outputs(
 
 
 @pytest.mark.asyncio
-async def test_raw_protocol_stream_keeps_parameters_and_replays_without_a_harness(runtime):
+async def test_raw_protocol_stream_keeps_parameters_and_replays_without_a_harness(runtime, monkeypatch):
+    from app.llm import inference_execution, inference_store
+    from app.llm.contracts import ProtocolInferenceRequest
+    from core.native_runtime import RuntimeFeature, runtime_binary
+
+    assert runtime_binary(RuntimeFeature.INFERENCE_CURSOR) is not None
+
+    async def reject_python_reader(*_args):
+        pytest.fail("The provider wire stream used the legacy journal reader.")
+
+    monkeypatch.setattr(inference_store, "read_wire_batch", reject_python_reader)
     db, llm, requests, mode = runtime
     mode.update(outputs=["Bonjour !", "Bonjour !"])
     body = {"model": llm.code, "stream": True,
@@ -854,6 +913,12 @@ async def test_raw_protocol_stream_keeps_parameters_and_replays_without_a_harnes
     assert requests[0]["custom_provider_option"] == {"value": 12}
     saved = await read_inference(UUID(response.headers["x-galaris-inference-id"]))
     assert saved.status == "completed"
+    assert isinstance(saved.request, ProtocolInferenceRequest)
+    await inference_execution.stop()
+    result, retained = await protocol_inference.read_completed_protocol_stream(saved.id, saved.request)
+    assert result.success and data == b"".join([chunk async for chunk in retained])
+    assert len(requests) == 1
+
     replay = await control_inference(saved.id, "replay")
     repeated = await state(replay.replay_id, "completed")
     assert repeated.request == saved.request

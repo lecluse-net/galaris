@@ -1,18 +1,21 @@
-"""Resolve authorized skills and expose them to Pydantic AI."""
+"""Resolve authorized skills and adapt them for the legacy internal harness."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
-from pydantic_ai import ModelRetry, RunContext
-from pydantic_ai.capabilities import Capability
-from pydantic_ai.tools import ToolDefinition
+from pydantic import JsonValue
 
 from app.skill import skill_service, storage
 from app.skill import interface as skill_interface
 from app.skill.contracts import runtime_skill_name
+
+if TYPE_CHECKING:
+    from pydantic_ai import RunContext
+    from pydantic_ai.capabilities import Capability
+    from pydantic_ai.tools import ToolDefinition
 
 
 _MAX_INLINE_SKILL_INSTRUCTIONS_CHARS = 12_000
@@ -175,6 +178,37 @@ def skill_guide_instructions(code: str, instructions: str, tool_name: str, *, sk
     )
 
 
+def _read_description(code: str, owner_agent_id: int | None = None) -> str:
+    return (
+        f"List files from the loaded {code!r} skill when path and section are empty, or read one "
+        "text resource by its relative path. For Markdown, set section to an exact "
+        "heading to return only that section and its subsections; without path, read SKILL.md. "
+        "Copy exact path and heading values without translating or paraphrasing them. "
+        f"{_resource_path_hint(code, owner_agent_id=owner_agent_id)}"
+    )
+
+
+_SECTION_DESCRIPTION = (
+    "Empty, or one exact Markdown heading from the loaded skill package. Never translate or paraphrase it."
+)
+LEGACY_GALARIS_READ = _resource_tool_name("galaris")
+
+
+def legacy_galaris_reader() -> dict[str, JsonValue]:
+    """Project the actual historical Responses skill reader without its SDK."""
+    section: dict[str, JsonValue] = {"default": "", "type": "string"}
+    if values := _section_schema_values("galaris"):
+        section.update({"enum": ["", *values], "description": _SECTION_DESCRIPTION})
+    return {
+        "name": LEGACY_GALARIS_READ, "type": "function", "strict": False,
+        "description": _read_description("galaris"),
+        "parameters": {
+            "type": "object", "additionalProperties": False,
+            "properties": {"path": {"default": "", "type": "string"}, "section": section},
+        },
+    }
+
+
 def _build_capability(code: str, *, defer_loading: bool = True, owner_agent_id: int | None = None,
                       runtime_name: str | None = None, agent_id: int | None = None,
                       package_id: int | None = None) -> Capability[None] | None:
@@ -197,8 +231,11 @@ def _build_capability(code: str, *, defer_loading: bool = True, owner_agent_id: 
         )
         return None
 
+    # Rust and Claude use the shared catalog and resource readers without the SDK.
+    from pydantic_ai import ModelRetry
+    from pydantic_ai.capabilities import Capability
+
     tool_name = _resource_tool_name(runtime_name or code)
-    resource_path_hint = _resource_path_hint(code, owner_agent_id=owner_agent_id)
     section_values = _section_schema_values(code, owner_agent_id=owner_agent_id)
     capability: Capability[None] = Capability(
         id=runtime_name or code,
@@ -225,24 +262,14 @@ def _build_capability(code: str, *, defer_loading: bool = True, owner_agent_id: 
         properties = dict(parameters.get("properties", {}))
         section_schema = dict(properties.get("section", {}))
         section_schema["enum"] = ["", *section_values]
-        section_schema["description"] = (
-            "Empty, or one exact Markdown heading from the loaded skill package. "
-            "Never translate or paraphrase it."
-        )
+        section_schema["description"] = _SECTION_DESCRIPTION
         properties["section"] = section_schema
         parameters["properties"] = properties
         return replace(definition, parameters_json_schema=parameters)
 
     capability.tool_plain(
         name=tool_name,
-        description=(
-            f"List files from the loaded {code!r} skill when path and section are empty, or read one "
-            "text resource by its relative path. For Markdown, set section to an exact "
-            "heading to return only that section and its subsections; without path, read SKILL.md. "
-            "Copy exact path and "
-            "heading values without translating or paraphrasing them. "
-            f"{resource_path_hint}"
-        ),
+        description=_read_description(code, owner_agent_id),
         # A failed resource guess and a failed heading guess still leave the model
         # one turn to use the exact path and heading returned by the tool.  Keep
         # this aligned with the internal harness tool retry budget.

@@ -1,6 +1,7 @@
 """Synthetic provider outages through the real SDK, journal, and tool loop."""
 
 import asyncio
+import builtins
 import json
 from collections.abc import Mapping
 from contextlib import aclosing
@@ -33,7 +34,9 @@ from app.llm import inference_execution
 from app.llm.contracts import TextInferenceRequest
 from app.llm.facade import run_text_inference, prepare_inference, control_inference, stream_inference, read_inference_result
 from app.llm import llm_service, model_usages, profile_service
-from app.llm.profile_fallback import ProfileFallbackRoute, provider_failure_allows_fallback
+from app.llm.profile_fallback import provider_failure_allows_fallback
+from app.llm.profile_route import ProfileFallbackRoute, provider_failure_allows_fallback as native_provider_failure
+from app.llm.provider_errors import NativeTurnStreamError, ProviderHTTPError
 from app.llm.facade import read_inference
 from app.services import ServiceModel
 from app.task import Task, TaskStatus
@@ -615,6 +618,14 @@ def test_provider_failover_does_not_bypass_local_guards(error, allowed):
     assert provider_failure_allows_fallback(error) is allowed
 
 
+def test_native_provider_failover_requires_more_than_an_availability_status_after_fragments():
+    failure = ProviderHTTPError(529, "synthetic", "overloaded_error")
+    assert native_provider_failure(failure)
+    interrupted = NativeTurnStreamError(str(failure))
+    interrupted.__cause__ = failure
+    assert not native_provider_failure(interrupted)
+
+
 @pytest.mark.asyncio
 async def test_inference_admission_owns_secondary_selection(failover):
     db, agent, models, profiles = failover
@@ -632,15 +643,25 @@ async def test_inference_admission_owns_secondary_selection(failover):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("secondary_fails", [False, True])
+@pytest.mark.parametrize("failure", ["opening", "both", "stream"])
 @pytest.mark.parametrize("prepared", [False, True])
-async def test_text_inference_records_both_calls_and_does_not_loop(failover, monkeypatch, secondary_fails, prepared):
+async def test_native_text_failover_stops_after_published_fragments(failover, monkeypatch, failure, prepared):
     db, agent, models, profiles = failover
     requests = []
+    observed = []
+    partial = "Synthetic partial answer"
+
+    class InterruptedStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield sse({"content": partial})
+            yield b'data: {"error":{"type":"overloaded_error","message":"Synthetic overload"}}\n\n'
+
     async def handler(request):
         provider = request.url.host.split('.')[0]
         requests.append(provider)
-        if provider == "primary" or secondary_fails:
+        if provider == "primary" and failure == "stream":
+            return httpx.Response(200, stream=InterruptedStream(), headers={"content-type": "text/event-stream"})
+        if provider == "primary" or failure == "both":
             return httpx.Response(503, json={"error": {"message": "synthetic outage"}})
         return httpx.Response(200, content=sse({"content": "Recovered"}) + sse({}, "stop") + b'data: [DONE]\n\n',
                               headers={"content-type": "text/event-stream"})
@@ -651,6 +672,20 @@ async def test_text_inference_records_both_calls_and_does_not_loop(failover, mon
     monkeypatch.setattr(proxy_service.httpx, "AsyncClient", ProviderClient)
     request = TextInferenceRequest(llm_id=models[0].id, agent_id=agent.id, prompt="Recover once",
                                    purpose="synthetic.text", model_field=model_usages.CONVERSATION)
+
+    import_module = builtins.__import__
+    legacy_adapters = {"legacy_inference", "legacy_protocol_decoder", "profile_fallback", "pydantic_ai_utils"}
+
+    def require_native_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if (name.split(".", 1)[0] in {"pydantic_ai", "openai"}
+                or name.rsplit(".", 1)[-1] in legacy_adapters or legacy_adapters.intersection(fromlist or ())):
+            pytest.fail(f"The native fallback must not import {name} {fromlist}")
+        return import_module(name, globals, locals, fromlist, level)
+
+    async def receive(event):
+        observed.append(event)
+
+    monkeypatch.setattr(builtins, "__import__", require_native_import)
     if prepared:
         agent.fallback_profile_id = None
         assert await profile_service.set_default_fallback_profile(profiles[1].id)
@@ -660,24 +695,40 @@ async def test_text_inference_records_both_calls_and_does_not_loop(failover, mon
         await db.commit()
         await control_inference(key, "start", command_id=uuid4())
         async for event in stream_inference(key):
+            observed.append(event)
             if event.result is not None:
                 result = event.result
-        assert result.success is not secondary_fails
-        if not secondary_fails:
+        assert result.success is (failure == "opening")
+        if failure == "opening":
             assert result.result == "Recovered"
-    elif secondary_fails:
-        with pytest.raises(ModelHTTPError, match="503"):
+    elif failure == "stream":
+        with pytest.raises(NativeTurnStreamError, match="529"):
+            await run_text_inference(request, on_event=receive)
+    elif failure == "both":
+        with pytest.raises(ProviderHTTPError, match="503"):
             await run_text_inference(request)
     else:
         result = await run_text_inference(request)
         assert result.result == "Recovered"
-    assert requests == ["primary", "secondary"]
     calls = list(await db.scalars(select(LLMCall).where(LLMCall.agent_id == agent.id).order_by(LLMCall.created_at)))
+    if failure == "stream":
+        assert requests == ["primary"]
+        [failed] = calls
+        assert failed.llm_id == models[0].id and failed.status == "error"
+        assert not failed.fallback_from_llm_id
+        assert any(event.message is not None and event.message.content == partial for event in observed)
+        assert sum(event.kind == "result" for event in observed) == 1
+        terminal = await read_inference_result(failed.id)
+        assert terminal is not None and terminal.success is False
+        assert any(message.content == partial for message in terminal.messages)
+        return
+
+    assert requests == ["primary", "secondary"]
     assert [c.llm_id for c in calls] == [m.id for m in models]
     assert calls[0].status == "error"
-    assert calls[1].status == ("error" if secondary_fails else "completed")
+    assert calls[1].status == ("error" if failure == "both" else "completed")
     assert (await read_inference_result(calls[0].id)).success is False
-    assert (await read_inference_result(calls[1].id)).success is not secondary_fails
+    assert (await read_inference_result(calls[1].id)).success is (failure == "opening")
 
 
 @pytest.mark.asyncio

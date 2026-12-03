@@ -21,6 +21,7 @@ class EncryptionService:
 
     _instance: Optional["EncryptionService"] = None
     _fernet: Optional[Fernet] = None
+    _encoded_key: str | None = None
 
     def __new__(cls) -> "EncryptionService":
         if cls._instance is None:
@@ -47,6 +48,7 @@ class EncryptionService:
             key_bytes = master_key.encode()
             # Validate the Fernet key.
             self._fernet = Fernet(key_bytes)
+            self._encoded_key = base64.urlsafe_b64encode(base64.urlsafe_b64decode(key_bytes)).decode("ascii")
         except Exception:
             # Derive a deterministic Fernet key from an arbitrary secret.
             kdf = PBKDF2HMAC(
@@ -57,6 +59,12 @@ class EncryptionService:
             )
             key = base64.urlsafe_b64encode(kdf.derive(master_key.encode()))
             self._fernet = Fernet(key)
+            self._encoded_key = key.decode("ascii")
+
+    def native_key(self) -> str:
+        """Return the effective key for a trusted subprocess startup frame."""
+        assert self._encoded_key is not None
+        return self._encoded_key
 
     def encrypt(self, value: str) -> str:
         """

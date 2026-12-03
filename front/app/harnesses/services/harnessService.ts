@@ -76,6 +76,7 @@ export interface HarnessCatalogEntry {
     provider_label: string
     driver_code: string
     enabled: boolean
+    selectable?: boolean
     base_url: string | null
     model: string | null
     token_configured: boolean

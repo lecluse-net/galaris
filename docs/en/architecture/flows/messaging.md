@@ -19,6 +19,17 @@ in activity monitoring. The manager receives the same durable request listed in
 Consent applies to this person on this connection, remains revocable and creates no Galaris
 account or resource share. Manual pauses, native Chat and Mail consent retain separate rules.
 
+When a consent-bound round is claimed and when an LLM call is reserved,
+Messenger can verify that permission in Rust against the journal. The
+proof binds every input to the room and active connection. Changing the
+manager invalidates old consent. Linked humans and agents follow their
+respective dialogue policies. Inherited global identities are resolved
+in Rust as well. A nonempty local value takes precedence unless the
+Service enforces the global value. Rust compares encrypted values
+without returning them and resolves only an unambiguous agent.
+The Mail bridge owns its consent facade and delegates checks of persisted
+receipts to Rust.
+
 Galaris exposes the native provider in `app.chat`, identified by the `chat` system Service. It
 reuses the canonical journal and rooms, without a network listener or secret. The user application
 `/chat` is also the unified read-only view of rooms originating from external bridges.
@@ -424,7 +435,11 @@ Mail declares a transport-specific `task` admission policy. Each newly authorize
 creates a Task with its exact `mail_get` reference and connection, even if IMAP prefetch fails.
 The sender remains the message author and observed contact. The LLM facade verifies the Mail origin
 using the journal and Task lineage.
-Messenger confirms admission once the Task exists. Resumption repairs authorized receipts that
+Rust acknowledges the receipt once the canonical Messenger journal links the
+exact IMAP identifiers and connection to a Task for the owning agent. It checks
+the receipt's generation and fingerprint. The host resolves the effective
+policy, obtains initial consent, and rereads IMAP headers after a change.
+Resumption repairs authorized receipts that
 lack a durable Task and recognizes previously created Tasks, including soft-deleted ones. The
 journal resolves the link from the canonical message for users with Task read access to that
 agent. An SMTP reply requires an explicit and idempotent `mail_*` tool effect.

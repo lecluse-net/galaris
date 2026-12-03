@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 release_test_source=$PWD
+bash "$release_test_source/bin/test-release-backend-smoke.sh"
 case_root=$(mktemp -d "${TMPDIR:-/tmp}/galaris-release-check-tests.XXXXXX")
 cleanup() {
   status=$?

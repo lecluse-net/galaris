@@ -154,7 +154,7 @@ catégories supprimées : l'initialisation est enregistrée une seule fois par c
 La séparation des anciens droits larges dispose d'une reprise ponctuelle des rôles existants,
 décrite dans la [décision 0233](../../../project/decisions/0233-functional-domain-privileges.md)
 et implémentée dans
-[`domain_projection.py`](../../../back/core/authorize/domain_projection.py).
+[`privilege_projection.rs`](../../../back/core/authorize/privilege_projection.rs).
 Elle ne constitue pas une équivalence permanente entre les anciens et les nouveaux droits.
 Les nouveaux rôles doivent être configurés explicitement ; un droit révoqué n'est pas
 réattribué à la synchronisation suivante. Les droits de réglages supplémentaires doivent

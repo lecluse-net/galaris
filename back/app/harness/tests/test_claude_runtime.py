@@ -35,6 +35,11 @@ async def test_claude_continues_after_a_read_error_but_stops_on_an_unknown_effec
     model_requests = []
     tool_calls = []
 
+    def forbid_sdk_turn(*_args, **_kwargs):
+        pytest.fail("A Claude Task must not use the Python SDK turn client.")
+
+    monkeypatch.setattr(claude_runtime, "ClaudeSDKClient", forbid_sdk_turn)
+
     class Model(ModelService):
         def message_tool(self, body):
             if not body.get("stream"):
@@ -62,8 +67,8 @@ async def test_claude_continues_after_a_read_error_but_stops_on_an_unknown_effec
     async def authorize():
         pass
 
-    async def authorize_external(*_args, **_kwargs):
-        pass
+    async def authorize_external(*_args, **_kwargs) -> tuple[None, None]:
+        return None, None
 
     monkeypatch.setattr(ExternalAuthorizationMiddleware, "_claim", authorize_external)
     server.add_middleware(ExternalAuthorizationMiddleware(
@@ -95,6 +100,7 @@ async def test_claude_continues_after_a_read_error_but_stops_on_an_unknown_effec
                     gateway=f"http://127.0.0.1:{gateway.server_port}", credential="synthetic",
                     model="claude-sonnet-4-6", prompt="Run the synthetic tool.", system_prompt="Synthetic instructions.",
                     workspace_root=tmp_path, tools=tools, max_turns=4, journal=journal,
+                    task=True,
                 )]
         finally:
             gateway.shutdown()
@@ -190,9 +196,10 @@ async def test_claude_waits_for_capacity_before_preparing_media_or_workspace(tmp
 
 
 @pytest.mark.asyncio
-async def test_claude_workspace_reaps_killed_worker_and_leaves_active_turn_alone(tmp_path):
+@pytest.mark.parametrize("task", [False, True])
+async def test_claude_workspace_reaps_killed_worker_and_leaves_active_turn_alone(tmp_path, task):
     root = tmp_path / "workspaces"
-    launcher = Path(claude_runtime.__file__).with_name("claude_cli.py")
+    launcher = claude_runtime.TASK_CLAUDE_LAUNCHER if task else Path(claude_runtime.__file__).with_name("claude_cli.py")
     worker = await asyncio.create_subprocess_exec(
         sys.executable, "-c", """
 import os
@@ -214,8 +221,11 @@ with turn_workspace(Path(sys.argv[1])) as workspace:
         "GALARIS_CLAUDE_GATEWAY": "http://127.0.0.1:1",
         "GALARIS_CLAUDE_CREDENTIAL": "synthetic",
         "CLAUDE_AGENT_SDK_VERSION": "test",
+        "UNRELATED_BACKEND_CREDENTIAL": "must-not-reach-claude",
     }
-    cli = subprocess.Popen([sys.executable, sys.argv[2], "60"], env=env)
+    launcher = sys.argv[2]
+    command = [sys.executable, launcher] if launcher.endswith(".py") else [launcher]
+    cli = subprocess.Popen([*command, "60"], env=env)
     print(f"{cli.pid} {workspace}", flush=True)
     signal.pause()
 """,
@@ -235,8 +245,14 @@ with turn_workspace(Path(sys.argv[1])) as workspace:
                         break
                 await asyncio.sleep(0.02)
 
+        environment = (process / "environ").read_bytes().split(b"\0")
+        assert b"ANTHROPIC_API_KEY=synthetic" in environment
+        assert b"UNRELATED_BACKEND_CREDENTIAL=must-not-reach-claude" not in environment
         with turn_workspace(root) as active:
             assert (abandoned / "synthetic-transcript").is_file()
+            with (abandoned / "synthetic-slot").open("rb") as slot:
+                with pytest.raises(BlockingIOError):
+                    flock(slot, LOCK_EX | LOCK_NB)
             (active / "synthetic-transcript").write_text("active")
             worker.kill()
             assert await worker.wait() == -signal.SIGKILL

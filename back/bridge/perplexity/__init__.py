@@ -2,7 +2,6 @@
 
 from dataclasses import replace
 
-from pydantic_ai.profiles import ModelProfile
 from app.llm.provider_catalog import ProviderProfile
 from app.llm.provider_facade import (
     CHAT_PARAMETERS, RESPONSES_PARAMETERS, RequestParameterPolicy,
@@ -28,10 +27,6 @@ class _PerplexityProtocol:
         return base_url if base_url.endswith("/v1") else f"{base_url}/v1"
 
 
-def _responses_model_profile(model_name: str) -> ModelProfile:
-    return ModelProfile(supports_inline_system_prompts=True)
-
-
 PROFILE = ProviderProfile(
     code="perplexity",
     display_name="Perplexity",
@@ -53,7 +48,6 @@ register_openai_protocol_adapter(PROFILE.code, _PerplexityProtocol())
 register_responses_policy(
     PROFILE.code,
     ProviderResponsesPolicy(
-        model_profile=_responses_model_profile,
         chat_fallback_statuses=frozenset({400, 404, 422}),
         send_reasoning_ids=False,
     ),

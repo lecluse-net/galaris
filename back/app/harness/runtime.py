@@ -22,6 +22,7 @@ from loguru import logger
 from pydantic_ai import Agent as PydanticAgent
 from pydantic_ai import (
     AgentRunResultEvent,
+    BinaryContent,
     CancellationToken,
     FunctionToolCallEvent,
     FunctionToolResultEvent,
@@ -66,7 +67,7 @@ from app.services import (
     search_catalog_in_isolated_session,
 )
 
-from .media import AgentInputFile, NativeInput, message_native_parts, prepare_native_inputs
+from .media import AgentInputFile, NativeInput, message_media_parts, prepare_native_inputs
 from .checkpoint import HarnessRunCheckpoint, wrap_toolsets
 from .tool_results import compact_tool_return, decode_tool_result, reported_tool_failure
 
@@ -1392,7 +1393,7 @@ class Agent(AgentRuntime):
             if direct_deep:
                 input_parts.extend(current_message.resource_references)
             else:
-                input_parts.extend(message_native_parts(current_message, native_inputs))
+                input_parts.extend(_message_native_parts(current_message, native_inputs))
         if input_files:
             input_parts.extend(await self._build_file_input_parts(input_files))
         if images:
@@ -2296,6 +2297,18 @@ def _format_exception(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
+def _message_native_parts(
+    message: Message, inputs: dict[str, NativeInput],
+) -> list[_pydantic_messages.UserContent]:
+    """Convert prepared resources only at the legacy model boundary."""
+    return [
+        part if isinstance(part, str) else BinaryContent(
+            data=part.data, media_type=part.media_type, identifier=part.identifier,
+        )
+        for part in message_media_parts(message, inputs)
+    ]
+
+
 def _convert_message_history_to_pydantic(
     messages: List[Message],
     self_id: str | None = None,
@@ -2339,7 +2352,7 @@ def _convert_message_history_to_pydantic(
                 _pydantic_messages.TextPart(content=content)
             ]
             result.append(_pydantic_messages.ModelResponse(**msg_kwargs))
-            native_parts = message_native_parts(msg, native_inputs or {})
+            native_parts = _message_native_parts(msg, native_inputs or {})
             if native_parts:
                 # Provider APIs accept binary input in user messages, not assistant text.
                 result.append(_pydantic_messages.ModelRequest(parts=[
@@ -2348,7 +2361,7 @@ def _convert_message_history_to_pydantic(
                     ]),
                 ]))
         else:
-            native_parts = message_native_parts(msg, native_inputs or {})
+            native_parts = _message_native_parts(msg, native_inputs or {})
             msg_kwargs["parts"] = [
                 _pydantic_messages.UserPromptPart(content=[content, *native_parts] if native_parts else content)
             ]

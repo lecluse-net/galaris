@@ -4,8 +4,6 @@ import asyncio
 from base64 import b64encode
 from collections.abc import Callable, Iterable
 from hashlib import sha256
-from importlib.metadata import PackageNotFoundError, version
-from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel
@@ -15,7 +13,7 @@ from core.secrets import browser_executor_token
 from core.util import post_buffered
 
 from .bundles import Bundle
-from .contracts import DocumentContribution, RuntimeRequirement
+from .contracts import DocumentContribution
 
 _prepare: Callable[[tuple[Bundle, ...]], Callable[[], None]] | None = None
 _active: dict[str, Bundle] = {}
@@ -28,46 +26,6 @@ class _ModuleQualification(BaseModel):
 def register_runtime(prepare: Callable[[tuple[Bundle, ...]], Callable[[], None]]) -> None:
     global _prepare
     _prepare = prepare
-
-
-def dependencies_available(requirements: list[str]) -> bool:
-    for requirement in requirements:
-        name, expected = requirement.split("==", 1)
-        try:
-            if version(name) != expected:
-                return False
-        except PackageNotFoundError:
-            return False
-    return True
-
-
-def runtime_endpoint(requirement: RuntimeRequirement) -> str | None:
-    binding = settings.PLUGIN_RUNTIME_BINDINGS.get(requirement.code, {})
-    endpoint = binding.get("url", "")
-    try:
-        url = urlsplit(endpoint)
-        if (binding.get("image") == requirement.image and url.scheme in {"http", "https"} and url.hostname
-                and url.username is None and url.password is None and not url.query and not url.fragment):
-            return endpoint.rstrip("/")
-    except ValueError:
-        pass
-    return None
-
-
-async def verify_runtimes(requirements: list[RuntimeRequirement]) -> None:
-    if not requirements:
-        return
-    async with httpx.AsyncClient(timeout=3, trust_env=False, follow_redirects=False) as client:
-        for requirement in requirements:
-            endpoint = runtime_endpoint(requirement)
-            if endpoint is None:
-                raise ValueError(f"Runtime {requirement.code} is unconfigured")
-            try:
-                response = await client.get(f"{endpoint}/health")
-            except httpx.RequestError as exc:
-                raise ValueError(f"Runtime {requirement.code} health probe could not connect") from exc
-            if response.status_code != 200:
-                raise ValueError(f"Runtime {requirement.code} health probe returned HTTP {response.status_code}")
 
 
 async def verify_document_modules(bundle: Bundle) -> None:

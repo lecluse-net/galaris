@@ -1813,6 +1813,40 @@ async def test_chat_message_agent_ids_follow_authors_not_filtered_room_members(
 
 
 @pytest.mark.asyncio
+async def test_chat_reads_the_current_photo_of_each_visible_local_author(db: AsyncSession) -> None:
+    agent, owner, member = await _scope(db)
+    room = await create_internal_room(actor_user_id=owner.id, agent_id=agent.id)
+    assert room is not None
+    tool = await db.scalar(select(Service).where(Service.code == "chat"))
+    assert tool is not None
+    sender = MessengerUser(
+        service_id=tool.id, galaris_user_id=member.id, external_id=f"user:{member.id}",
+        display_name=member.display_name, is_ai=False,
+    )
+    db.add(sender)
+    await db.flush()
+    db.add(RoomUser(room_id=room.id, user_id=sender.id, role="member"))
+    message = Message(
+        connection_id=room.connection_id, service_id=tool.id, platform="internal",
+        remote_message_id=f"photo-author-{uuid4()}", direction="inbound", messenger_room_id=room.id,
+        messenger_user_id=sender.id, sender_messenger_user_id=sender.id, room_id=room.external_id,
+        user_id=sender.external_id, text="Synthetic photo author",
+    )
+    db.add(message)
+    member.avatar = b"synthetic-photo"
+    member.avatar_mime_type = "image/png"
+    for key in (uuid4(), uuid4(), None):
+        member.avatar_key = key
+        await db.flush()
+        page = await native_facade.list_chat_messages(owner.id, room.id)
+        assert page is not None
+        author = next(item.sender for item in page.items if item.id == message.id)
+        assert author is not None
+        assert author.galaris_user_id == member.id
+        assert author.avatar_url == member.avatar_url
+
+
+@pytest.mark.asyncio
 async def test_nextcloud_message_authors_resolve_agents_from_login_connections(
     db: AsyncSession,
 ) -> None:

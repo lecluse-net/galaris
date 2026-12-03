@@ -1,0 +1,13 @@
+[package]
+name = "galaris-connection"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+galaris-database = { path = "../../core/database" }
+galaris-dbadmin = { path = "../../core/dbadmin" }
+galaris-services.workspace = true

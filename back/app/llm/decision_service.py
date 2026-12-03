@@ -7,7 +7,6 @@ from typing import Any
 
 import anyio
 from pydantic import JsonValue, TypeAdapter
-from pydantic_ai import ModelRetry
 
 from app.agent import AIResult
 from . import llm_call_service, llm_provider_service, llm_service, output_registry
@@ -21,7 +20,7 @@ from .decision_contracts import (
 from .provider_facade import decision_provider_for
 from .resource_discovery import provider_connection
 from .subscription_policy import enforce_subscription_access
-from .text_inference import persist_events
+from .inference_journal import persist_events
 
 
 def _validator(context: dict[str, JsonValue]) -> Callable[[DecisionSelection], DecisionSelection]:
@@ -35,7 +34,7 @@ def _validator(context: dict[str, JsonValue]) -> Callable[[DecisionSelection], D
         try:
             result.validate_questions(questions)
         except ValueError as exc:
-            raise ModelRetry(str(exc)) from exc
+            raise output_registry.StructuredOutputRetry(str(exc)) from exc
         return selection
 
     return validate
@@ -171,7 +170,9 @@ async def execute_decision(
             if request.model_bindings.get(str(fallback.id)) != model_binding(fallback):
                 raise ValueError("Decision fallback binding changed after admission.")
             output_registry.register("galaris.decision.selection/v1", DecisionSelection, validator_factory=_validator)
-            result = await run_inference(StructuredInferenceRequest(
+            from .rust_structured_provider import generic_output_available
+
+            output_request = StructuredInferenceRequest(
                 **request.model_dump(exclude={"schema_version", "questions", "fallback_llm_id", "fallback_decision_llm_id",
                                               "allow_text_fallback", "timeout_seconds", "llm_id",
                                               "prompt", "request_limit", "model_bindings"}),
@@ -182,7 +183,13 @@ async def execute_decision(
                 output=output_registry.specification("galaris.decision.selection/v1", context={
                     key: question.model_dump(mode="json") for key, question in request.questions.items()
                 }),
-            ), physical_call_limit=1, on_event=on_event)
+            )
+            output_request.rust_generic_output = generic_output_available(output_request)
+            if output_request.rust_generic_output:
+                # The decision already selected its fallback and owns the one physical text call.
+                output_request.profile_fallback_resolved = True
+                output_request.allow_profile_fallback = False
+            result = await run_inference(output_request, physical_call_limit=1, on_event=on_event)
             selection = DecisionSelection.model_validate(result.structured_output)
             decision = DecisionResult(
                 answers={key: ChoiceAnswer(choice=value) for key, value in selection.selections.items()},

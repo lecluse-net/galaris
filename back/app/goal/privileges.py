@@ -1,8 +1,8 @@
-"""Privileges for long-running goals."""
+"""Compatibility translation labels for Python consumers."""
 
-GOAL_ACCESS = "privilege.GOAL_ACCESS"
-GOAL_EDIT = "privilege.GOAL_EDIT"
+from core.authorize import Privileges as _Privileges
 
-GOAL_CONFIG_ACCESS = "privilege.GOAL_CONFIG_ACCESS"
-
-GOAL_CONFIG_EDIT = "privilege.GOAL_CONFIG_EDIT"
+GOAL_ACCESS = f"privilege.{_Privileges.GOAL_ACCESS}"
+GOAL_CONFIG_ACCESS = f"privilege.{_Privileges.GOAL_CONFIG_ACCESS}"
+GOAL_CONFIG_EDIT = f"privilege.{_Privileges.GOAL_CONFIG_EDIT}"
+GOAL_EDIT = f"privilege.{_Privileges.GOAL_EDIT}"

@@ -8,6 +8,7 @@ from .models import MailOutboundDelivery, MailInboundReceipt
 from . import inbound as inbound
 from .file_transport import MailAttachmentTransport
 from .approvals import retry_approval_notifications
+from .native_inbound import start as start_inbound_receipt_worker, stop as stop_inbound_receipt_worker
 from app.file_share.interface import register_resource_transport
 
 SPEC = BridgeSpec(
@@ -38,4 +39,7 @@ from .service import MAIL_EFFECT_TOOLS, verify_mail_mcp_effect
 register_connection_probe("mail", _test_saved_connection)
 register_task_mcp_effect_probe(tuple(MAIL_EFFECT_TOOLS), verify_mail_mcp_effect)
 
-__all__ = ["MailMessenger", "MailOutboundDelivery", "MailInboundReceipt", "SPEC", "retry_approval_notifications"]
+__all__ = [
+    "MailMessenger", "MailOutboundDelivery", "MailInboundReceipt", "SPEC", "retry_approval_notifications",
+    "start_inbound_receipt_worker", "stop_inbound_receipt_worker",
+]

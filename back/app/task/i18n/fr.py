@@ -73,6 +73,8 @@ default: dict[str, object] = {
             "modified_concurrently": "La tâche ${task_id} a été modifiée par une autre transaction.",
             "immutable_fields": "Ces champs ne peuvent plus être modifiés après le démarrage de la tâche : ${fields}",
             "action_running": "Une action est actuellement en cours sur cette tâche.",
+            "native_run_disabled": "L’ordonnanceur natif des tâches n’est pas activé.",
+            "native_run_unsupported": "L’ordonnanceur natif ne peut pas démarrer cette tâche dans son état actuel.",
             "active_delete": "La tâche ${task_id} est active. Annulez-la avant de la supprimer.",
             "cancelled_by_user": "Tâche annulée par un utilisateur.",
             "force_terminated_by_user": "Tâche terminée de force par un utilisateur.",

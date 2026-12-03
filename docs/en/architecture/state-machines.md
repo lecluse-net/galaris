@@ -66,6 +66,21 @@ See [0097](../../../project/decisions/0097-durable-inference-lifecycle.md).
 
 ## Agent Harness
 
+### Recovering a Deep submission with the Rust Harness
+
+| Event | From | To |
+|---|---|---|
+| Approval required with a checkpoint bound to the call | `running` | `waiting_approval`, lease released |
+| Approval or denial applied | `waiting_approval` | `queued`, same submission |
+| Worker exits or lease expires with a checkpoint free of uncertain writes | `running` | `queued`, same position |
+| Lease expires with an uncertain write | `running` | `interrupted` |
+| Stop while awaiting approval | `waiting_approval` | `cancelled`, approval invalidated |
+
+A response already recorded in Messenger takes precedence. Recovery checks the
+submission identity and checkpoint before replaying the recorded streams.
+
+### Provisioning
+
 Persisted states of `AgentHarness.lifecycle_status`: `absent`, `provisioning`, `ready`,
 `deprovisioning`, `error`. The absence of a row selects the internal harness.
 
@@ -82,6 +97,16 @@ A selection never provisions. Cleanup, restart, and update respond with
 stable container `<agent.code>-agent`; no non-terminal Task may overlap a transition.
 
 ## Tasks
+
+A tree pause adds the `user` hold without clearing independent wait reasons.
+An attempt that owns a lease receives a durable stop request. An active
+`EXEC` returns to `DISPATCH` without releasing that lease. A resume received
+before the stop is acknowledged does not withdraw the request or start a new
+attempt. The old lease must first be settled.
+
+A manual retry requires every task it reopens to have no outstanding lease.
+For a delivery-only retry, the parent returns to a held `PLAN` and the child
+to `DISPATCH` in the same commit. The child's existing receipt remains intact.
 
 Phases: `CREATE`, `DISPATCH`, `EXEC`, `PLAN`, `SUCCESS`, `ERROR`. `PAUSE` is a
 historical PostgreSQL value; current suspension uses `Task.paused` while preserving

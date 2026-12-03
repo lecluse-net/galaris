@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from uuid import uuid4
 
 import pytest
@@ -16,8 +17,9 @@ from app.incident import service
 
 @pytest.mark.asyncio
 async def test_record_failure_is_idempotent_and_redacts_secrets(
-    db: AsyncSession,
+    inference_db: AsyncSession,
 ) -> None:
+    db = inference_db
     run_uuid = uuid4()
     event = FailureEvent(
         idempotency_key="tool-call:run:call-1",
@@ -33,13 +35,12 @@ async def test_record_failure_is_idempotent_and_redacts_secrets(
         },
     )
 
-    first = await service.record_failure(db, event)
-    second = await service.record_failure(
-        db,
-        event.model_copy(update={"retry_limit": 3}),
+    first, second = await asyncio.gather(
+        service.record_failure_isolated(event),
+        service.record_failure_isolated(event.model_copy(update={"retry_limit": 3})),
     )
-    await db.commit()
 
+    assert first is not None and second is not None
     assert second.id == first.id
     assert second.retry_limit == 3
     assert await db.scalar(select(func.count(FailureIncident.id))) == 1
@@ -55,10 +56,10 @@ async def test_record_failure_is_idempotent_and_redacts_secrets(
 
 @pytest.mark.asyncio
 async def test_new_occurrence_reopens_resolved_pattern_as_regression(
-    db: AsyncSession,
+    inference_db: AsyncSession,
 ) -> None:
-    first = await service.record_failure(
-        db,
+    db = inference_db
+    first = await service.record_failure_isolated(
         FailureEvent(
             idempotency_key="llm-call:first",
             kind="llm",
@@ -67,7 +68,7 @@ async def test_new_occurrence_reopens_resolved_pattern_as_regression(
             model_code="model",
         ),
     )
-    await db.commit()
+    assert first is not None
     updated = await service.update_pattern(
         first.pattern_id,
         FailurePatternUpdate(
@@ -78,8 +79,7 @@ async def test_new_occurrence_reopens_resolved_pattern_as_regression(
     assert updated is not None
     assert updated.resolved_at is not None
 
-    second = await service.record_failure(
-        db,
+    second = await service.record_failure_isolated(
         FailureEvent(
             idempotency_key="llm-call:second",
             kind="llm",
@@ -88,7 +88,7 @@ async def test_new_occurrence_reopens_resolved_pattern_as_regression(
             model_code="model",
         ),
     )
-    await db.commit()
+    assert second is not None
     pattern = await db.get(FailurePattern, second.pattern_id)
     assert pattern is not None
     await db.refresh(pattern)

@@ -1,20 +1,23 @@
 """Select the Task tool presentation shared by the embedded harnesses."""
 
+from __future__ import annotations
+
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
 from app.agent.contracts import AgentRunRequest
-from app.console import ConsoleResult, ConsoleRunResource, resolve_ssh_connection
-from app.file_share import ResourceContext, resource_accessible
 from app.services import list_enabled_native_mcp_definitions
 from app.services.facade import (
     TaskMcpEffect, canonical_authorization_snapshot, canonical_service_call, mcp_effect_confirmation,
     recover_task_mcp_receipt, verify_task_mcp_effect,
 )
 from core.database import get_db_session, release_db_transaction
+
+if TYPE_CHECKING:
+    from app.console import ConsoleResult, ConsoleRunResource
 
 
 _DELIVERY_TOOLS = frozenset({
@@ -118,7 +121,11 @@ async def task_receipts_are_current(
     agent_id: int, task_id: UUID, names: set[str], documents: set[str], *, console_scope: str | None = None,
 ) -> bool:
     """Check current tool and resource access before using recorded Task effects."""
+    from app.file_share import ResourceContext, resource_accessible
+
     if names & CONSOLE_RECOVERY_TOOLS:
+        from app.console import resolve_ssh_connection
+
         connection = await resolve_ssh_connection(agent_id)
         if connection is None or connection.recovery_scope != console_scope:
             return False

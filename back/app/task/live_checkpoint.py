@@ -43,6 +43,11 @@ def _bound_snapshot(result: AIResult) -> None:
 async def checkpoint_live_event(
     event: AgentLiveEvent, *, track_fragments: bool = True,
 ) -> LiveActivity | None:
+    from . import native_live
+
+    if native_live.supported():
+        return await native_live.project(event, tick=time.monotonic(), observed=track_fragments)
+
     key = (event.task_id, event.run_id, event.attempt_id)
     attempt_filter = (TaskAttempt.id == event.attempt_id,) if event.attempt_id else ()
     cached = _cache.get(key)

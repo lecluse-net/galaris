@@ -1,0 +1,15 @@
+[package]
+name = "galaris-incident"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+galaris-database = { path = "../../core/database" }
+galaris-runtime-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

@@ -10,6 +10,7 @@ from .rest_contracts import RestAuth, RestConfig, RestError, RestRequest, RestRe
 from .rest import execute_rest_request
 from .service import get_service_codes
 from .desktop_relay import prune_requests as prune_desktop_relay_requests
+from .native_authorization_storage import start as start_authorization_writer, stop as stop_authorization_writer
 from .catalog import (
     AgentToolCatalog,
     AgentToolCatalogEntry,
@@ -108,6 +109,7 @@ __all__ = [
     "native_failure_key",
     "get_service_codes",
     "prune_desktop_relay_requests",
+    "start_authorization_writer", "stop_authorization_writer",
     "ServiceModel",
     "ToolSearchDocument",
     "AgentToolCatalog",

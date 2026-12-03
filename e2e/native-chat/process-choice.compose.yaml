@@ -1,0 +1,3 @@
+services:
+  backend:
+    command: [--bootstrap-compiled, --socket-avatar]

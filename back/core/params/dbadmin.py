@@ -10,14 +10,17 @@ import yaml
 from sqlalchemy import Table, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core import settings
 from core.dbadmin import (
     DbAdminDataSource,
     DbAdminDataset,
     DbAdminDatasetResult,
     DbAdminRegistry,
 )
+from core.native_runtime import RuntimeFeature, runtime_binary
 
 from . import params_service
+from ._bootstrap_policy import LEGACY_OPERATION_PARAMS, MOVED_SKILL_PARAMS, SIZE_DEFAULT_UPGRADES
 from .access import parameter_privileges
 from .models import Param
 from .consts import DEFAULT_PARAMS, Params
@@ -25,47 +28,20 @@ from core.util import encrypt_value
 from .web_push import create_vapid_keys, deserialize_vapid_keys, serialize_vapid_keys
 
 
-# Upgrade bridge only: seed newly moved preferences once. Existing rows, even
-# explicit resets, always win. RuntimeSettings never reads the environment.
-_LEGACY_OPERATION_PARAMS = (
-    Params.MESSENGER_MAX_INLINE_MB,
-    Params.PYDANTIC_AI_BINARY_INPUT_MAX_BYTES,
-    Params.LOGFIRE_TOKEN,
-    Params.HARNESS_MANAGER_URL,
-    Params.HARNESS_MANAGER_GALARIS_API_URL,
-    Params.HARNESS_MANAGER_SECRET,
-    Params.GALARIS_INTERNAL_MESSENGER_MAX_BYTES,
-    Params.MEMORY_RESOURCE_MAX_BYTES,
-    Params.BROWSER_EXECUTOR_TIMEOUT_SECONDS,
-    Params.BROWSER_SESSION_TTL_SECONDS,
-    Params.BROWSER_MAX_SESSIONS,
-    Params.BROWSER_CONTENT_MAX_CHARS,
-    Params.BROWSER_HTML_MAX_BYTES,
-    Params.BROWSER_SCREENSHOT_TILE_HEIGHT,
-    Params.BROWSER_SCREENSHOT_MAX_TILES,
-    Params.BROWSER_SCREENSHOT_MAX_TOTAL_BYTES,
-    Params.BROWSER_VIEWPORT_WIDTH,
-    Params.BROWSER_VIEWPORT_HEIGHT,
-)
-_MOVED_SKILL_PARAMS = {
-    "DREAM_SKILL_MIN_EVIDENCE": Params.SKILL_LEARNING_MIN_EVIDENCE,
-    "DREAM_SKILL_ACTIVATION_SCORE": Params.SKILL_LEARNING_ACTIVATION_SCORE,
-    "DREAM_SKILL_MAX_ACTIVE": Params.SKILL_LEARNING_MAX_ACTIVE,
-}
-
-
-async def _declared_rows(session: AsyncSession) -> tuple[dict[str, object], ...]:
+async def _declared_rows(
+    session: AsyncSession, *, native_identity: bool = False,
+) -> tuple[dict[str, object], ...]:
     """Seed missing preferences from the supported legacy configuration."""
     legacy = await session.scalar(select(Param.value).where(Param.name == "hermes.default.compose"))
     rows = params_service.declared_rows()
     skill_values = {
-        _MOVED_SKILL_PARAMS[name]: value
+        MOVED_SKILL_PARAMS[name]: value
         for name, value in (await session.execute(
-            select(Param.name, Param.value).where(Param.name.in_(_MOVED_SKILL_PARAMS))
+            select(Param.name, Param.value).where(Param.name.in_(MOVED_SKILL_PARAMS))
         )).tuples()
     }
     existing = set(await session.scalars(select(Param.name).where(
-        Param.name.in_(_LEGACY_OPERATION_PARAMS)
+        Param.name.in_(LEGACY_OPERATION_PARAMS)
     )))
     for row in rows:
         name = str(row["name"])
@@ -76,6 +52,8 @@ async def _declared_rows(session: AsyncSession) -> tuple[dict[str, object], ...]
             stored = await session.scalar(select(Param).where(Param.name == name))
             if stored is not None:
                 deserialize_vapid_keys(params_service.reveal(name, stored.value) or "")
+            elif native_identity:
+                raise ValueError("The compiled DbAdmin Web Push identity is missing")
             else:
                 keys = create_vapid_keys()
                 row["value"] = encrypt_value(serialize_vapid_keys(keys))
@@ -84,9 +62,11 @@ async def _declared_rows(session: AsyncSession) -> tuple[dict[str, object], ...]
             if stored is not None:
                 # A missing/corrupt stored value must stop startup, never rotate the key.
                 params_service.reveal(name, stored.value)
+            elif native_identity:
+                raise ValueError("The compiled DbAdmin authentication identity is missing")
             else:
                 row["value"] = encrypt_value(secrets.token_hex(32))
-        if name in _LEGACY_OPERATION_PARAMS and name not in existing:
+        if name in LEGACY_OPERATION_PARAMS and name not in existing:
             value = os.environ.get(name)
             if value is not None and value.strip():
                 normalized = params_service.normalize(name, value)
@@ -154,12 +134,7 @@ async def _reload_runtime_params(
             )
     # Advance packaged size defaults only. Other administrator values and NULL
     # resets remain untouched; repeated synchronization is a no-op.
-    for name, old_values in (
-        (Params.MESSENGER_MAX_INLINE_MB, ("4", "4.0")),
-        (Params.PYDANTIC_AI_BINARY_INPUT_MAX_BYTES, ("20971520",)),
-        (Params.MESSENGER_WHATSAPP_WEBHOOK_MAX_BYTES, ("1048576",)),
-        (Params.PROCESS_SANITIZE_MAX_BYTES, ("65536",)),
-    ):
+    for name, old_values in SIZE_DEFAULT_UPGRADES.items():
         await session.execute(
             update(Param).where(Param.name == name, Param.value.in_(old_values))
             .values(value=DEFAULT_PARAMS[name]["value"])
@@ -182,18 +157,21 @@ async def _reload_runtime_params(
     await params_service.refresh()
 
 
-def datasets() -> tuple[DbAdminDataset, ...]:
+def datasets(*, native_identity: bool = False) -> tuple[DbAdminDataset, ...]:
+    async def rows(session: AsyncSession) -> tuple[dict[str, object], ...]:
+        return await _declared_rows(session, native_identity=native_identity)
+
     return (
         DbAdminDataset(
             key="core.params.declarations",
             table=cast(Table, Param.__table__),
             natural_key=("name",),
-            rows=_declared_rows,
+            rows=rows,
             # The declaration owns existence, never an administrator value.
             update_columns=(),
             delete_missing=True,
             after_merge=_reload_runtime_params,
-            depends_on=("core.authorize.admin_grants",),
+            depends_on=("core.params.identity",) if native_identity else ("core.authorize.admin_grants",),
         ),
     )
 
@@ -201,5 +179,31 @@ def datasets() -> tuple[DbAdminDataset, ...]:
 DATA_SOURCE = DbAdminDataSource(key="core.params", factory=datasets)
 
 
+async def _refresh_committed_params(_session: AsyncSession, _result: DbAdminDatasetResult) -> None:
+    await params_service.refresh()
+
+
+def _declaration_environment() -> dict[str, str]:
+    # Do not hand over AUTH_SECRET_KEY, VAPID values or the rest of the environment.
+    # The compiled transaction inspects these legacy values only for missing rows.
+    return {
+        "ENCRYPTION_MASTER_KEY": settings.ENCRYPTION_MASTER_KEY,
+        **{name: os.environ[name] for name in LEGACY_OPERATION_PARAMS if name in os.environ},
+    }
+
+
 def register_dbadmin(registry: DbAdminRegistry) -> None:
-    registry.register_data_source(DATA_SOURCE)
+    if runtime_binary(RuntimeFeature.PARAMETER_BOOTSTRAP_IDENTITY) is None:
+        registry.register_data_source(DATA_SOURCE)
+        return
+    registry.register_native_datasets("core.params.identity", protected_environment=lambda: {
+        "ENCRYPTION_MASTER_KEY": settings.ENCRYPTION_MASTER_KEY,
+    })
+    if runtime_binary(RuntimeFeature.PARAMETER_BOOTSTRAP_DECLARATIONS) is not None:
+        registry.register_native_datasets(
+            "core.params",
+            protected_environment=_declaration_environment,
+            after_commit=lambda _: _refresh_committed_params,
+        )
+        return
+    registry.register_data_source(DbAdminDataSource(key="core.params", factory=lambda: datasets(native_identity=True)))

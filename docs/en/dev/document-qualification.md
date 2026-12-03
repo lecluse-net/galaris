@@ -35,7 +35,8 @@ batches, calls and fallback reason. Source page counts do not prove semantic cov
 ### RAG journeys with a real agent and model
 
 In development, `make qualify-document-rag` uses the configured conversation model,
-real MCP read functions and an isolated temporary filesystem provider. The corpus is
+the Rust tool loop, real MCP read functions and an isolated temporary filesystem provider.
+The same loop validates the structured answer without Pydantic AI. The corpus is
 entirely synthetic: two 20-page PDFs, including a scanned final page, questions about
 the tail, multiple files and an absent fact. No Agent, Task, Document or memory is
 created; only technical traces of real model calls are recorded.
@@ -46,10 +47,10 @@ make qualify-document-rag ARGS='--embedding-code my-embedding-model --cases tail
 ```
 
 The optional embedding code selects an already configured resource for this measurement
-without changing the shared profile. Each case is bounded by six model requests, eight
-tool calls, 1,600 output tokens per request and 180 seconds, and can appear only once.
+without changing the shared profile. Each case is bounded by six model requests, including
+corrections, eight tool calls, 1,600 output tokens per request and 180 seconds, and can appear only once.
 The report under `artifacts/document-rag-qualification/` retains MCP receipts, answers,
-tokens and durations. Independent references check values and units, while page and
+tokens from the call journal and durations. Independent references check values and units, while page and
 character citations must match actually returned passages, including a contained range
 that holds the cited value. Base64 bytes do not
 prove complete reading. This isolated transport qualifies neither the scheduler nor

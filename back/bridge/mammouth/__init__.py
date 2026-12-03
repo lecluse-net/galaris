@@ -15,7 +15,7 @@ from app.llm.facade import (
 
 from .image import MammouthImageGeneration
 from .multimedia import MammouthMedia
-from .protocol import MammouthProtocol, model_profile
+from .protocol import MammouthProtocol
 from .resources import MammouthResources
 from .quota import MammouthQuota
 from dataclasses import replace
@@ -43,7 +43,7 @@ register_provider_quota_reader(PROFILE.code, MammouthQuota())
 register_request_parameter_policy(PROFILE.code, _request_parameters)
 register_openai_protocol_adapter(PROFILE.code, MammouthProtocol())
 register_responses_policy(PROFILE.code, ProviderResponsesPolicy(
-    model_profile=model_profile, supports_compaction=True, store=False, send_reasoning_ids=False,
+    supports_compaction=True, store=False, send_reasoning_ids=False,
 ))
 RESOURCE_DISCOVERY = MammouthResources()
 register_resource_discovery(PROFILE.code, RESOURCE_DISCOVERY)

@@ -10,15 +10,27 @@ from pydantic_ai import UsageLimits
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from app.llm import structured_service
+from app.llm import legacy_inference, structured_service
 from app.llm.purposes import LLMCallPurpose
+
+
+pytestmark = pytest.mark.usefixtures("legacy_structured_output")
 
 
 class _PromptedResult(BaseModel):
     memories: list[str]
 
 
+@pytest.fixture
+def legacy_text_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.llm import rust_text
+
+    # These FunctionModel tests exercise the SDK adapter for pre-v74 images.
+    monkeypatch.setattr(rust_text, "text_wire_available", lambda _parameters: False)
+
+
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_text_runtime")
 @pytest.mark.parametrize("mode", ["structured", "prompted", "text", "text_with_tools"])
 @pytest.mark.parametrize("subscription", [False, True])
 async def test_successful_inference_uses_persisted_gateway_cost(db, monkeypatch, mode, subscription):
@@ -39,9 +51,9 @@ async def test_successful_inference_uses_persisted_gateway_cost(db, monkeypatch,
     from pydantic_ai.usage import RequestUsage
     model = FunctionModel(respond)
     monkeypatch.setattr(model, "count_tokens", AsyncMock(return_value=RequestUsage(input_tokens=1)))
-    monkeypatch.setattr(structured_service, "build_model_for_llm", AsyncMock(return_value=model))
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", AsyncMock(return_value=model))
     # Provider billing takes precedence over local pricing, including billed zero.
-    monkeypatch.setattr(structured_service, "estimate_cost_from_usage", lambda *_: 9.0)
+    monkeypatch.setattr(legacy_inference, "estimate_cost_from_usage", lambda *_: 9.0)
     arguments = dict(llm=SimpleNamespace(), prompt="Work", system_prompt="Instructions",
                      temperature=0.0, request_limit=1)
     if mode == "text_with_tools":
@@ -76,9 +88,9 @@ async def test_prompted_output_exposes_no_tools(
         observed["purpose"] = kwargs.get("purpose")
         return FunctionModel(respond)
 
-    monkeypatch.setattr(structured_service, "build_model_for_llm", fake_build_model)
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", fake_build_model)
     monkeypatch.setattr(
-        structured_service,
+        legacy_inference,
         "estimate_cost_from_usage",
         lambda *_args: 0.0,
     )
@@ -121,13 +133,13 @@ async def test_prompted_output_applies_the_reasoning_paired_with_its_model_tier(
         return FunctionModel(respond)
 
     resolve_reasoning = AsyncMock(return_value="xhigh")
-    monkeypatch.setattr(structured_service, "build_model_for_llm", fake_build_model)
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", fake_build_model)
     monkeypatch.setattr(
         structured_service.llm_service,
         "get_profile_reasoning_effort_for_agent_id",
         resolve_reasoning,
     )
-    monkeypatch.setattr(structured_service, "estimate_cost_from_usage", lambda *_args: 0.0)
+    monkeypatch.setattr(legacy_inference, "estimate_cost_from_usage", lambda *_args: 0.0)
 
     result = await structured_service.run_prompted(
         llm=SimpleNamespace(),
@@ -161,13 +173,13 @@ async def test_structured_output_prefers_explicit_reasoning_override(
         return FunctionModel(respond)
 
     profile_reasoning = AsyncMock(return_value="low")
-    monkeypatch.setattr(structured_service, "build_model_for_llm", fake_build_model)
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", fake_build_model)
     monkeypatch.setattr(
         structured_service.llm_service,
         "get_profile_reasoning_effort_for_agent_id",
         profile_reasoning,
     )
-    monkeypatch.setattr(structured_service, "estimate_cost_from_usage", lambda *_args: 0.0)
+    monkeypatch.setattr(legacy_inference, "estimate_cost_from_usage", lambda *_args: 0.0)
 
     result = await structured_service.run_structured(
         llm=SimpleNamespace(),
@@ -210,9 +222,9 @@ async def test_prompted_output_retry_is_not_blocked_without_request_limit(
     async def fake_build_model(*_args: object, **_kwargs: object) -> FunctionModel:
         return FunctionModel(respond)
 
-    monkeypatch.setattr(structured_service, "build_model_for_llm", fake_build_model)
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", fake_build_model)
     monkeypatch.setattr(
-        structured_service,
+        legacy_inference,
         "estimate_cost_from_usage",
         lambda *_args: 0.0,
     )
@@ -235,6 +247,7 @@ async def test_prompted_output_retry_is_not_blocked_without_request_limit(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_text_runtime")
 async def test_text_output_exposes_no_tools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -251,9 +264,9 @@ async def test_text_output_exposes_no_tools(
     async def fake_build_model(*_args: object, **_kwargs: object) -> FunctionModel:
         return FunctionModel(respond)
 
-    monkeypatch.setattr(structured_service, "build_model_for_llm", fake_build_model)
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", fake_build_model)
     monkeypatch.setattr(
-        structured_service,
+        legacy_inference,
         "estimate_cost_from_usage",
         lambda *_args: 0.0,
     )
@@ -302,10 +315,10 @@ async def test_text_with_tools_records_the_exact_effect_free_call(
         kwargs["count_tokens_before_request"] = False
         return UsageLimits(**kwargs)  # pyright: ignore[reportArgumentType]
 
-    monkeypatch.setattr(structured_service, "build_model_for_llm", fake_build_model)
-    monkeypatch.setattr(structured_service, "UsageLimits", local_usage_limits)
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", fake_build_model)
+    monkeypatch.setattr(legacy_inference, "UsageLimits", local_usage_limits)
     monkeypatch.setattr(
-        structured_service,
+        legacy_inference,
         "estimate_cost_from_usage",
         lambda *_args: 0.0,
     )
@@ -355,10 +368,10 @@ async def test_stream_latency_keeps_first_meaningful_output_and_finishes_tools(m
         effects.append(objective)
         return {"status": "recorded"}
 
-    monkeypatch.setattr(structured_service, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    monkeypatch.setattr(structured_service, "build_model_for_llm", build)
-    monkeypatch.setattr(structured_service, "estimate_cost_from_usage", lambda *_: 0.0)
-    monkeypatch.setattr(structured_service, "UsageLimits", lambda **kw: UsageLimits(**{**kw, "count_tokens_before_request": False}))
+    monkeypatch.setattr(legacy_inference, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", build)
+    monkeypatch.setattr(legacy_inference, "estimate_cost_from_usage", lambda *_: 0.0)
+    monkeypatch.setattr(legacy_inference, "UsageLimits", lambda **kw: UsageLimits(**{**kw, "count_tokens_before_request": False}))
     result = await structured_service.run_text_with_tools(llm=SimpleNamespace(), prompt="Synthetic request",
         system_prompt="Use the recording tool when requested.", tools=[record_action], measure_latency=True)
     assert result.first_output_seconds == 2.0

@@ -77,6 +77,9 @@ reste une ressource locale. Les documents et leurs révisions conservent leur so
   `host_identity` identifie la construction courante, notamment pour la dérogation dev.
 - Distinguer `installed`, `selected` et `active`. Une version sélectionnée peut perdre sa
   compatibilité ou son chargement effectif. Lire l’état et les événements après une réponse perdue.
+- `legacy_executable` signale une version au contrat Python retiré. Le registre
+  désactive les installations concernées à la reprise et conserve leur historique.
+  Les tentatives d’installation ou d’activation de cette version renvoient HTTP 409.
 - Un nouveau ZIP sous le même code et la même version est refusé (`version_conflict`).
   Après `preview_changed`, refaire l’aperçu. L’installation répétée du même bundle réutilise
   sa version. Une archive révoquée ne peut plus être activée.

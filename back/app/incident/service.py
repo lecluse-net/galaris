@@ -17,6 +17,7 @@ from core.database import get_db, get_db_session
 from core.failure_journal import RunFailureSummary
 
 from .contracts import FailureEvent
+from . import native_storage
 from .models import FailureIncident, FailureIncidentTrace, FailurePattern
 from .sanitizer import categorize_failure, fingerprint_failure, sanitize_trace
 from .schemas import FailurePatternUpdate
@@ -42,6 +43,50 @@ def _pattern_title(event: FailureEvent) -> str:
     component = event.tool_name or event.model_code or event.provider_code or event.driver_code
     detail = event.error_message.strip().splitlines()[0][:300] if event.error_message.strip() else event.error_type
     return (f"{component}: {detail}" if component else detail)[:500]
+
+
+def _prepared_trace(trace: dict[str, Any], prior_redactions: list[str] | None = None) -> dict[str, Any]:
+    payload, redacted, truncated, content_hash, byte_size = sanitize_trace(trace)
+    return {
+        "payload": payload, "redacted_fields": sorted(set(prior_redactions or []) | set(redacted)),
+        "truncated_fields": truncated, "content_hash": content_hash, "byte_size": byte_size,
+    }
+
+
+def prepare_native_failure(
+    event: FailureEvent, previous_trace: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    if previous_trace is not None:
+        payload = cast(dict[str, Any], previous_trace["payload"])
+        additions = {key: value for key, value in event.trace.items() if key not in payload}
+        if not additions:
+            return None
+        return _prepared_trace({**payload, **additions}, cast(list[str], previous_trace["redacted_fields"]))
+    category = categorize_failure(event)
+    return {
+        "event": event.model_dump(mode="json", exclude={"trace"}),
+        "category": category, "fingerprint": fingerprint_failure(event, category),
+        "title": _pattern_title(event), "trace": _prepared_trace(event.trace),
+        "has_trace": bool(event.trace),
+    }
+
+
+def notify_native_failure(event: FailureEvent, incident_id: str) -> None:
+    category = categorize_failure(event)
+    _notify_capture(incident_id, event, category, fingerprint_failure(event, category))
+
+
+def _notify_capture(incident_id: str, event: FailureEvent, category: str, fingerprint: str) -> None:
+    logfire.warning(
+        "Failure incident recorded {incident_id}",
+        incident_id=incident_id,
+        failure_kind=event.kind,
+        failure_category=category,
+        failure_fingerprint=fingerprint,
+        tool_name=event.tool_name,
+        provider_code=event.provider_code,
+        run_uuid=str(event.run_uuid) if event.run_uuid is not None else None,
+    )
 
 
 def _enrich_existing_incident(
@@ -210,16 +255,7 @@ async def record_failure(db: AsyncSession, event: FailureEvent) -> FailureIncide
         )
     )
     await db.flush()
-    logfire.warning(
-        "Failure incident recorded {incident_id}",
-        incident_id=str(incident.id),
-        failure_kind=event.kind,
-        failure_category=category,
-        failure_fingerprint=fingerprint,
-        tool_name=event.tool_name,
-        provider_code=event.provider_code,
-        run_uuid=str(event.run_uuid) if event.run_uuid is not None else None,
-    )
+    _notify_capture(str(incident.id), event, category, fingerprint)
     return incident
 
 
@@ -227,6 +263,14 @@ async def record_failure_isolated(event: FailureEvent) -> FailureIncident | None
     """Persist from a long-running runtime without contaminating its primary work."""
 
     try:
+        if native_storage.supported():
+            incident_id, inserted = await native_storage.record(event, prepare_native_failure)
+            if inserted:
+                notify_native_failure(event, str(incident_id))
+            async with get_db_session() as db:
+                # The public Python port still returns its historic incident
+                # model. No ORM writes share this native transaction.
+                return await db.get(FailureIncident, incident_id)
         async with get_db_session() as db:
             return await record_failure(db, event)
     except Exception:

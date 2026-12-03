@@ -5,6 +5,9 @@ from core.dbadmin import DbAdminAction, DbAdminPhase, DbAdminRegistry, SchemaTra
 from .migration import transfer, complete
 
 
+_KEY = "app.share.resource_acls"
+
+
 def needs_transfer(delta: SchemaTransitionSet) -> bool:
     return delta.table_added("share_configs") or any(
         delta.column_added(table, "share_id")
@@ -21,9 +24,12 @@ async def migrated(session: AsyncSession, _delta: SchemaTransitionSet) -> bool:
 
 
 def register_dbadmin(registry: DbAdminRegistry) -> None:
+    if _KEY in registry.native_action_keys("app.share"):
+        registry.register_native_actions("app.share")
+        return
     registry.register_action(
         DbAdminAction(
-            key="app.share.resource_acls",
+            key=_KEY,
             phase=DbAdminPhase.AFTER_EXPAND,
             checksum="exclusive-configs-preserve-grants-and-live-owner-groups-v1",
             predicate=needs_transfer,

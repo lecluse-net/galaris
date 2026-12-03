@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, status
 from pydantic import ValidationError
-from core.authorize import authorize
+from core.authorize import authorize, check_privilege, role_id_ctx
 from core.i18n import render_prompt, tr
 from .schemas import (
     ParamListItem,
@@ -9,9 +9,8 @@ from .schemas import (
     ParamsListResponse,
     PromptParamMetadata,
 )
-from . import params_service
+from . import native_listing, params_service
 from .access import parameter_privileges, PARAMETER_READ_PRIVILEGES, PARAMETER_WRITE_PRIVILEGES
-from core.authorize import check_privilege
 from core.database import get_db
 from core.user import user_service
 
@@ -46,24 +45,36 @@ async def _prompt_metadata(
 
 @router.get("", response_model=ParamsListResponse)
 @authorize(privileges=list(PARAMETER_READ_PRIVILEGES))
-async def read_params():
+async def read_params() -> ParamsListResponse:
     """Return all parameter names and values.
 
     The frontend owns translated labels and descriptions indexed by name.
     """
     logger.info("Listing application parameters")
-    params = await params_service.get_all_with_metadata()
-
-    params_list: list[ParamListItem] = []
     user = await user_service.get_current_user()
     assert user is not None
+    db = get_db()
+    if (binary := native_listing.binary_for(db)) is not None:
+        result = await native_listing.list_parameters(binary, user_id=user.id, role_id=role_id_ctx.get())
+        if result is None:  # Permissions changed after the initial HTTP guard.
+            raise HTTPException(
+                status_code=403,
+                detail=render_prompt(
+                    await tr("authorize_api.errors.missing_privilege"),
+                    privileges=list(PARAMETER_READ_PRIVILEGES),
+                ),
+            )
+        return result
+
+    params = await params_service.get_all_with_metadata()
+    params_list: list[ParamListItem] = []
     allowed: dict[tuple[str, ...], bool] = {}
     for param in params:
         if params_service.is_internal(param.name):
             continue
         required = parameter_privileges(param.name)
         if required not in allowed:
-            allowed[required] = await check_privilege(user, list(required), get_db())
+            allowed[required] = await check_privilege(user, list(required), db)
         if not allowed[required]:
             continue
         secret = params_service.is_secret(param.name)

@@ -26,8 +26,9 @@ from app.services.facade import (
     tool_authorization_configuration, authorization_fingerprint, wake_authorization_context,
 )
 from app.services.contracts import ToolCallRejectedError, current_tool_execution
-from core.database import get_db
+from core.database import get_db, release_db_transaction
 
+from . import native_inbound
 from .connection_service import resolve_connection
 from .contracts import (
     MailConnectionConfig, MailMessageDetail, MailMessageRef, MailMessageSummary, StaleMailMessageReference,
@@ -53,6 +54,13 @@ async def record_receipt(
     require_inbox(summary.ref)
     config.require_mailbox(MailMessageRef.decode(summary.ref).mailbox)
     db = get_db()
+    if native_inbound.supported():
+        await release_db_transaction()
+        identifier = await native_inbound.record(config, summary, dispatch=dispatch)
+        row = await db.get(MailInboundReceipt, identifier, populate_existing=True)
+        if row is None:
+            raise RuntimeError("Mail receipt was not persisted")
+        return row
     await db.execute(insert(MailInboundReceipt).values(
         id=uuid4(), connection_id=config.connection_id, agent_id=config.agent_id,
         agent_label=config.agent_label, message_ref=summary.ref,
@@ -125,12 +133,61 @@ async def _renew_authorization(row: MailInboundReceipt, config: MailConnectionCo
 
 async def processing_policy(connection: Connection) -> tuple[dict[str, object], dict[str, object]]:
     policy = await connections.resolve_function(connection, PROCESS_NAME)
+    return policy, await _processing_configuration(connection)
+
+
+async def _processing_configuration(connection: Connection) -> dict[str, object]:
     tool = await get_service_by_id(connection.service_id)
     if tool is None:
         raise PermissionError("Mail tool is no longer available")
     _, params = await connections.get_params_as_dict(connection.id)
-    return policy, {"tool": tool_authorization_configuration(tool), "params": params,
-                    "classification": "ask", "reason": PROCESS_REASON}
+    return {"tool": tool_authorization_configuration(tool), "params": params,
+            "classification": "ask", "reason": PROCESS_REASON}
+
+
+async def _receipt_account(
+    row: MailInboundReceipt, expected: MailConnectionConfig | None,
+) -> tuple[Connection, MailConnectionConfig]:
+    require_inbox(row.message_ref)
+    if row.connection_id is None or row.agent_id is None:
+        raise PermissionError("Mail connection is no longer available")
+    connection = await connections.get_connection(row.connection_id)
+    if connection is None or not connection.active or connection.agent_id != row.agent_id:
+        raise PermissionError("Mail connection is no longer available")
+    config = await resolve_connection(connection.id, require_active=True)
+    config.require_mailbox(MailMessageRef.decode(row.message_ref).mailbox)
+    if expected is not None and expected != config:
+        raise ToolCallRejectedError("Mail configuration changed during the call. Retry with the exact message reference.")
+    return connection, config
+
+
+async def _revalidate_committed(
+    row: MailInboundReceipt, expected: MailConnectionConfig | None,
+) -> MailConnectionConfig | None:
+    if row.authorized_at is None or row.connection_id is None or row.agent_id is None:
+        return None
+    connection, config = await _receipt_account(row, expected)
+    configuration = await _processing_configuration(connection)
+    reply = await native_inbound.revalidate(
+        row.id, row.connection_id, connection.service_id, row.agent_id, row.message_ref,
+        row.authorization_generation, authorization_fingerprint(configuration),
+    )
+    if reply.state == "blocked":
+        raise PermissionError("Mail processing is blocked")
+    if reply.state == "rejected":
+        raise PermissionError("Mail processing was rejected")
+    if reply.state == "missing":
+        raise PermissionError("Mail connection is no longer available")
+    if reply.state in {"renew", "host_lock"}:
+        # Renew or wait for the receipt in the contextual transaction. It may
+        # already own the lock after a rejected IMAP read in the same request.
+        return None
+    if reply.state != "current":
+        raise PermissionError("The Mail receipt no longer matches an authorized inbox message")
+    # Finish a common authorization left executing by an intervening crash.
+    await get_db().commit()
+    await finish_action(reply.authorization, receipt={"receipt_id": str(row.id), "message_ref": row.message_ref})
+    return config
 
 
 async def authorize_receipt(
@@ -141,20 +198,18 @@ async def authorize_receipt(
     renewed: bool = False,
 ) -> MailConnectionConfig:
     """Grant this message only; explicit Ask/Blocked policies take precedence over contacts."""
+    if (not renewed and native_inbound.committed_policy_supported()
+            and not connections.has_uncommitted_function_policy()):
+        config = await _revalidate_committed(row, expected_config)
+        if config is not None:
+            return config
     db = get_db()
     locked = await db.get(MailInboundReceipt, row.id, populate_existing=True, with_for_update=True)
     if locked is None or locked.connection_id is None or locked.agent_id is None:
         raise PermissionError("Mail connection is no longer available")
     row = locked
-    require_inbox(row.message_ref)
     agent_id = locked.agent_id
-    connection = await connections.get_connection(locked.connection_id)
-    if connection is None or not connection.active or connection.agent_id != agent_id:
-        raise PermissionError("Mail connection is no longer available")
-    config = await resolve_connection(connection.id, require_active=True)
-    config.require_mailbox(MailMessageRef.decode(row.message_ref).mailbox)
-    if expected_config is not None and expected_config != config:
-        raise ToolCallRejectedError("Mail configuration changed during the call. Retry with the exact message reference.")
+    connection, config = await _receipt_account(row, expected_config)
     policy, configuration = await processing_policy(connection)
     config_fingerprint = authorization_fingerprint(configuration)
     if policy["effective_state"] == "disabled":
@@ -275,10 +330,17 @@ def _processing_task(*, include_deleted: bool = False) -> ColumnElement[UUID]:
 
 async def process_receipt(identifier: UUID) -> None:
     db = get_db()
+    native = native_inbound.supported()
+    if native:
+        prepared = await native_inbound.prepare(identifier)
+        if prepared.state in {"admitted", "missing", "rejected"}:
+            return
+        if prepared.state != "process":
+            raise RuntimeError("The Mail receipt is not ready to process")
     row = await db.get(MailInboundReceipt, identifier, populate_existing=True)
     if row is None or row.status == "rejected":
         return
-    if row.admitted_at is not None:
+    if not native and row.admitted_at is not None:
         task_id = await db.scalar(select(_processing_task(include_deleted=True)).where(
             MailInboundReceipt.id == identifier,
         ).execution_options(include_historized=True))
@@ -310,10 +372,23 @@ async def process_receipt(identifier: UUID) -> None:
         from .messenger import MailMessenger
 
         summary = MailMessageSummary.model_validate(row.summary)
+        # Capture the generation that owned the actual dispatch, not a row
+        # refreshed after another task repointed or renewed the Mail account.
+        generation, fingerprint = row.authorization_generation, row.configuration_fingerprint
         await dispatch_incoming(MailMessenger(config, service_id=connection.service_id).message(summary))
-        row.status, row.error = "admitted", None
-        row.admitted_at = datetime.now(timezone.utc)
-        await db.commit()
+        if native:
+            if not fingerprint:
+                raise PermissionError("Mail receipt has no configuration fingerprint")
+            acknowledgement = await native_inbound.acknowledge(
+                row.id, config.connection_id, config.agent_id, summary.ref, generation, fingerprint,
+            )
+            if acknowledgement.state != "admitted":
+                raise PermissionError("Mail receipt no longer matches its authorized processing Task")
+            await db.refresh(row)
+        else:
+            row.status, row.error = "admitted", None
+            row.admitted_at = datetime.now(timezone.utc)
+            await db.commit()
     except (AuthorizationRequired, AuthorizationClosed):
         # A pending/closed decision must never stall the poll cursor or expose the body.
         return
@@ -426,19 +501,36 @@ register_runtime_authorization_waiter(_CONTEXT_PREFIX, _runtime_waiter)
 
 async def _authorized_contact(agent_id: int, message: Message) -> bool:
     """A bridge payload or a forged metadata flag cannot grant email admission."""
+    if message.sender is None:
+        return False
+    if native_inbound.supported():
+        result = await native_inbound.match(
+            message.connection_id, agent_id, message.room_id or "", message.remote_message_id, message.sender.external_id,
+        )
+        if result.state == "denied":
+            return False
+        if result.state == "matched" and result.id is not None:
+            matched = await get_db().get(MailInboundReceipt, result.id, populate_existing=True)
+            return matched is not None and await _finish_contact(matched)
+        if result.state != "delegate":
+            return False
     row = await get_db().scalar(select(MailInboundReceipt).where(
         MailInboundReceipt.connection_id == message.connection_id,
         MailInboundReceipt.agent_id == agent_id,
         MailInboundReceipt.message_ref == message.room_id,
         MailInboundReceipt.authorized_at.is_not(None),
     ))
-    if row is None or message.sender is None:
+    if row is None:
         return False
     ref = MailMessageRef.decode(row.message_ref)
     if message.remote_message_id != f"{ref.uid_validity}:{ref.uid}":
         return False
     if message.sender.external_id.casefold() != row.sender_address.casefold():
         return False
+    return await _finish_contact(row)
+
+
+async def _finish_contact(row: MailInboundReceipt) -> bool:
     try:
         await authorize_receipt(row)
     except (PermissionError, ToolCallRejectedError):

@@ -125,7 +125,7 @@ async def test_unsupported_and_corrupt_sources_never_become_a_successful_pdf(tmp
 
 
 @pytest.mark.asyncio
-async def test_pdf_tool_is_available_in_conversation_and_feeds_a_pdf_constrained_process(db, native, tmp_path):
+async def test_pdf_tool_is_available_to_tasks_and_feeds_a_pdf_constrained_process(db, native, tmp_path):
     from sqlalchemy import select, func
     from app.services import RecoverableToolError
     from app.services.mandatory_services import sync_integrated_service_connections
@@ -135,6 +135,8 @@ async def test_pdf_tool_is_available_in_conversation_and_feeds_a_pdf_constrained
     await sync_integrated_service_connections(agent_id=owner.id)
     await db.commit()
     assert "file_to_pdf" in {item.name for item in await list_enabled_native_mcp_definitions(
+        owner.id, runtime="internal")}
+    assert "file_to_pdf" not in {item.name for item in await list_enabled_native_mcp_definitions(
         owner.id, runtime="internal", conversation_only=True)}
     context = ResourceContext(agent_id=owner.id, runtime="internal")
     original = image_bytes()

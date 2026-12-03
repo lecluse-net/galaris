@@ -20,11 +20,13 @@ from core.util import as_dict, complete_io
 from .document_rag_cache import document_rag_cache
 from .resource_contracts import ResourceContext, ResourceDescriptor
 from .resource_service import materialize_resource, resource_info
+from .resource_uri import ResourceRevisionConflict
 
 CACHE_DAYS = 7
 CACHE_BYTES = 2 * 1024**3
 CACHE_ENTRIES = 256
 _cache = TemporaryDirectory(prefix="galaris-document-preparation-")
+_SOURCE_CHANGED = "The document changed during preparation. Read the current resource before retrying."
 
 
 @dataclass
@@ -81,13 +83,13 @@ async def prepared_resource(ctx: ResourceContext, uri: str, *, revision: int | N
     async def build_managed() -> PreparedDocument:
         async with _download(ctx, uri, before) as (source, name, mime, _digest_value):
             if await complete_io(_stamp, file_path(binding.file_id)) != stamp:
-                raise ValueError('Document changed while downloading')
+                raise ResourceRevisionConflict(_SOURCE_CHANGED)
             return await prepare_document(source, name, mime, entry.directory)
 
     async with _prepared(entry, build_managed) as document:
         await _recheck(ctx, uri, before)
         if await complete_io(_stamp, file_path(binding.file_id)) != stamp:
-            raise ValueError('Document changed during preparation')
+            raise ResourceRevisionConflict(_SOURCE_CHANGED)
         yield document, entry.directory
 
 
@@ -126,7 +128,7 @@ async def _download(ctx: ResourceContext, uri: str, before: ResourceDescriptor,
 
 async def _recheck(ctx: ResourceContext, uri: str, before: ResourceDescriptor, *, revision: int | None = None) -> None:
     if _revision(before) != _revision(await resource_info(ctx, uri, revision=revision)):
-        raise ValueError('Document access or version changed while preparing')
+        raise ResourceRevisionConflict(_SOURCE_CHANGED)
 
 
 @asynccontextmanager

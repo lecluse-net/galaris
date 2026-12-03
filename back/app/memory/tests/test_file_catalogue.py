@@ -6,6 +6,7 @@ from app.memory.tests.document_fixtures import create_document_reference
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from hashlib import sha256
 import json
 import shutil
 from uuid import uuid4
@@ -59,8 +60,7 @@ class SyntheticShare(TemporaryFileTransport):
         return await super().file_move(source, destination)
 
 
-@pytest_asyncio.fixture
-async def console_catalogue(db, agents, memory_storage: Path, tmp_path: Path, monkeypatch):
+async def _console_catalogue(db, agents, tmp_path: Path, monkeypatch):
     import app.console
     from app.console import ConsoleRunResource
     from app.console.contracts import SshConnectionConfig
@@ -79,6 +79,16 @@ async def console_catalogue(db, agents, memory_storage: Path, tmp_path: Path, mo
         return resource
     monkeypatch.setattr(app.console, "build_run_resource", build)
     return ResourceContext(agent_id=owner.id, runtime="internal", console_resource=object()), transport, connection, peer
+
+
+@pytest_asyncio.fixture
+async def console_catalogue(db, agents, memory_storage: Path, tmp_path: Path, monkeypatch):
+    return await _console_catalogue(db, agents, tmp_path, monkeypatch)
+
+
+@pytest_asyncio.fixture
+async def committed_console_catalogue(dbadmin_db, committed_agents, memory_storage: Path, tmp_path: Path, monkeypatch):
+    return await _console_catalogue(dbadmin_db, committed_agents, tmp_path, monkeypatch)
 
 
 async def hits(agent_id, query):
@@ -213,6 +223,350 @@ async def test_catalogue_root_title_is_stored_from_tool_before_graph_reads(conso
     await db.flush()
     await reconcile_catalogue_root_titles(service_id=tool.id)
     assert root.title == "Personal root"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [
+    "legacy", "compiled", "historical_unicode", "legacy_notes", "compiled_notes", "compiled_uri_note",
+    "historical_locations", "historical_descriptor", "descriptor_guard", "credential_guard", "ownership_guard", "publish_fault",
+])
+async def test_dbadmin_root_title_publication_is_atomic_and_preserves_catalogue_access(
+    dbadmin_db, committed_console_catalogue, monkeypatch, mode,
+):
+    from app.file_share import dbadmin as file_dbadmin
+    from app.file_share.resource_contracts import ResourceDescriptor
+    from app.memory.models import MemoryRevision
+    from app.memory.schemas import MemoryItemCreate
+    from core.dbadmin import DbAdminFatalError, DbAdminRegistry
+    from core.dbadmin._internal.dataset_merge import run_native_reconciler
+    from core.dbadmin.datasource import DbAdminNativeReconciler
+    from sqlalchemy import text
+
+    db = dbadmin_db
+    ctx, _transport, connection, peer = committed_console_catalogue
+    peer_id = peer.id
+    # Different execution runtimes legitimately observe the same Service root.
+    for runtime in ["internal", "hermes"]:
+        await resource_service.resource_info(replace(ctx, runtime=runtime), "console://")
+    roots = list(await db.scalars(select(FileCatalogEntry).where(
+        FileCatalogEntry.connection_id == connection.id, FileCatalogEntry.uri == "console://",
+    ).order_by(FileCatalogEntry.id)))
+    assert len(roots) == 2
+    entry_ids = [entry.id for entry in roots]
+    item_ids = [entry.memory_node_id for entry in roots]
+    assert all(item_ids) and len(set(item_ids)) == 2
+    curated = await service.update_item(item_ids[0], MemoryItemUpdate(
+        payload=MemoryPayload(text="<p>Personal catalogue note</p>"),
+    ), actor_agent_id=ctx.agent_id)
+    assert curated.metadata_["catalogue_manual_content"]
+    # A subsequent observation settles the location lines after the user's edit.
+    await resource_service.resource_info(replace(ctx, runtime=roots[0].runtime), "console://")
+    if mode == "historical_unicode":
+        roots[1].notes = "Note source précédente, déjà publiée"
+        await db.flush()
+        await file_dbadmin.reconcile_catalogue_root_titles(service_id=connection.service_id)
+    source_notes = mode in {"legacy_notes", "compiled_notes", "compiled_uri_note", "publish_fault"}
+    if source_notes:
+        await service.update_item(item_ids[1], MemoryItemUpdate(title="Personal root label"), actor_agent_id=ctx.agent_id)
+    ordinary, _ = await service.create_item(MemoryItemCreate(
+        owner_agent_id=ctx.agent_id, payload=MemoryPayload(text="Unrelated private note"), read_only=True,
+    ))
+    ordinary_id = ordinary.id
+    original = {}
+    location_ids = [entry.memory_url_id for entry in roots]
+    for item_id in item_ids:
+        item, body, access, _, _ = await service.get_item(item_id, agent_id=ctx.agent_id)
+        assert access.can_write
+        original[item_id] = (item.title, item.revision, item.resource_id, body)
+
+    tool = await db.get(ServiceModel, connection.service_id)
+    assert tool is not None
+    tool.label = "Synthetic renamed root"
+    unicode_note = "Note source héritée : équipe & résumé. " + "Donnée historique. " * 100
+    if mode == "historical_unicode":
+        roots[1].notes = unicode_note
+    elif mode == "historical_descriptor":
+        roots[1].descriptor = {**roots[1].descriptor, "is_collection": "yes", "size": "1_000.0",
+                               "modified_at": "original provider clock", "lock_version": "+1", "capabilities": ["list"]}
+        assert ResourceDescriptor.model_validate(roots[1].descriptor).size == 1000
+    elif mode == "descriptor_guard":
+        roots[1].descriptor = {**roots[1].descriptor, "modified_at": 123}
+    elif mode == "historical_locations":
+        # A legacy row still attests this exact owner, but its URL association
+        # and search lines need repair in the same transaction as the title.
+        stale = MemoryURL(memory_node_id=item_ids[1], url="console://legacy-alias/")
+        db.add(stale)
+        await db.flush()
+        stale_id = stale.id
+        roots[1].memory_url = stale
+        root_item = await db.get(MemoryItem, item_ids[1])
+        root_item.search_text = "Historical index note\u2028console://legacy-alias/\nconsole://"
+        root_item.primary_url = stale.url
+    elif mode == "credential_guard":
+        roots[1].notes = "token = synthetic-credential-should-not-publish"
+    elif mode == "ownership_guard":
+        peer_item, _ = await service.create_item(MemoryItemCreate(
+            owner_agent_id=peer_id, title="Peer archive",
+            payload=MemoryPayload(text="Private peer archive body"), read_only=True,
+        ))
+        peer_item_id = peer_item.id
+        roots[1].memory_url = await associate_memory_url(peer_item_id, "console://")
+    elif source_notes:
+        roots[0].notes = "Source metadata must not replace the personal note"
+        roots[1].notes = "console://" if mode == "compiled_uri_note" else "Recovered <draft> & revised"
+        if mode != "compiled_uri_note":
+            roots[1].enrichment_text = "Supplement: owner's \"copy\""
+    await db.commit()
+    if mode == "ownership_guard":
+        peer_before = (peer_item.title, peer_item.resource_id, peer_item.revision, peer_item.read_only, peer_item.owner_agent_id)
+    registry = DbAdminRegistry()
+    legacy = mode in {"legacy", "legacy_notes"}
+    if legacy:
+        monkeypatch.setattr(registry, "native_reconciler_keys", lambda _group: frozenset())
+    else:
+        async def unexpected_compatibility(*_args, **_kwargs):
+            pytest.fail("Settled roots must not call the legacy publisher")
+        monkeypatch.setattr(file_dbadmin, "reconcile_catalogue_root_titles", unexpected_compatibility)
+    file_dbadmin.register_dbadmin(registry)
+    reconciler = registry.data_contributions()[1]["app.file_share.catalogue_root_titles"]
+    assert isinstance(reconciler, DbAdminNativeReconciler) == (not legacy)
+    assert reconciler.depends_on == ("app.services.mandatory.services", "app.memory.catalogue_editability")
+
+    async def reconcile():
+        if isinstance(reconciler, DbAdminNativeReconciler):
+            await run_native_reconciler(reconciler)
+        else:
+            await reconciler.handler(db)
+
+    if mode == "descriptor_guard":
+        with pytest.raises(DbAdminFatalError, match="Invalid historical catalogue root descriptor"):
+            await reconcile()
+    elif mode == "credential_guard":
+        with pytest.raises(DbAdminFatalError, match="credential-like content") as rejected:
+            await reconcile()
+        assert "synthetic-credential-should-not-publish" not in str(rejected.value)
+    elif mode == "ownership_guard":
+        with pytest.raises(DbAdminFatalError, match="same owner and source"):
+            await reconcile()
+        await db.refresh(peer_item)
+        assert peer_item.id == peer_item_id
+        assert (peer_item.title, peer_item.resource_id, peer_item.revision, peer_item.read_only, peer_item.owner_agent_id) == peer_before
+        with pytest.raises(service.MemoryPermissionError):
+            await service.get_item(peer_item_id, agent_id=ctx.agent_id)
+    elif mode == "publish_fault":
+        # Fail the second revision insert after the first actual SQL write.
+        # The trigger can observe the first update only inside that same txn.
+        await db.execute(text("""
+            CREATE FUNCTION public.fail_root_note_revision() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF NEW.content LIKE '<p>Recovered%' THEN
+                    IF NOT EXISTS (SELECT 1 FROM public.memory_items WHERE title = 'Synthetic renamed root') THEN
+                        RAISE SQLSTATE 'P7011' USING MESSAGE = 'first synthetic publication was not applied';
+                    END IF;
+                    RAISE SQLSTATE 'P7012' USING MESSAGE = 'synthetic root-note revision write failed';
+                END IF;
+                RETURN NEW;
+            END $$
+        """))
+        await db.execute(text("""
+            CREATE TRIGGER synthetic_root_note_failure BEFORE INSERT ON public.memory_revisions
+            FOR EACH ROW EXECUTE FUNCTION public.fail_root_note_revision()
+        """))
+        await db.commit()
+        try:
+            with pytest.raises(DbAdminFatalError, match="publish the revision of the owned Memory root: SQLSTATE P7012") as failure:
+                await reconcile()
+            assert "synthetic root-note revision write failed" not in str(failure.value)
+        finally:
+            await db.execute(text("DROP TRIGGER synthetic_root_note_failure ON public.memory_revisions"))
+            await db.execute(text("DROP FUNCTION public.fail_root_note_revision()"))
+            await db.commit()
+    if mode in {"descriptor_guard", "credential_guard", "ownership_guard", "publish_fault"}:
+        db.expire_all()
+        for item_id, previous in original.items():
+            if mode == "ownership_guard" and item_id == item_ids[1]:
+                # The corrupted mapping deliberately removed the caller's
+                # catalogue access to this item. Inspect persistence directly
+                # while checking that API access is still denied until repair.
+                item = await db.get(MemoryItem, item_id)
+                body = item.content.encode()
+                with pytest.raises(service.MemoryPermissionError):
+                    await service.get_item(item_id, agent_id=ctx.agent_id)
+            else:
+                item, body, _, _, _ = await service.get_item(item_id, agent_id=ctx.agent_id)
+            assert (item.title, item.revision, item.resource_id, body) == previous
+            revisions = list(await db.scalars(select(MemoryRevision.revision).where(
+                MemoryRevision.item_id == item_id, MemoryRevision.revision > previous[1],
+            )))
+            assert revisions == []
+        await db.commit()
+    if mode in {"descriptor_guard", "credential_guard", "ownership_guard"}:
+        entry = await db.get(FileCatalogEntry, entry_ids[1])
+        if mode == "descriptor_guard":
+            entry.descriptor = {**entry.descriptor, "modified_at": "historical clock"}
+        elif mode == "credential_guard":
+            entry.notes = ""
+        else:
+            entry.memory_url = await db.get(MemoryURL, location_ids[1])
+        await db.commit()
+
+    await reconcile()
+    await db.commit()
+    db.expire_all()
+    converged = {}
+    for index, (item_id, previous) in enumerate(original.items()):
+        item, body, access, _, _ = await service.get_item(item_id, agent_id=ctx.agent_id)
+        previous_title, previous_revision, previous_resource, previous_body = previous
+        expected_title = "Personal root label" if source_notes and index == 1 else "Synthetic renamed root"
+        assert item.title == expected_title and item.revision == previous_revision + 1
+        assert access.can_write and await memory_urls(item_id) == ["console://"]
+        assert (await db.get(FileCatalogEntry, entry_ids[index])).memory_url_id == location_ids[index]
+        if mode == "historical_unicode" and index == 1:
+            assert body == f"<p>{unicode_note.replace('&', '&amp;')}</p>".encode()
+        elif mode == "historical_locations" and index == 1:
+            assert item.search_text == "console://"
+            assert await db.get(MemoryURL, stale_id) is None
+            assert body == previous_body
+        elif source_notes and index == 1:
+            if mode == "compiled_uri_note":
+                assert body == b"<p>console://</p>" and item.search_text == "console://"
+            else:
+                assert body == b"<p>Recovered &lt;draft&gt; &amp; revised\n\nSupplement: owner&#x27;s &quot;copy&quot;</p>"
+                assert item.search_text == 'Recovered <draft> & revised Supplement: owner\'s "copy"\nconsole://'
+            assert item.content_hash == sha256(body).hexdigest() and item.size_bytes == len(body)
+        else:
+            assert body == previous_body
+        history = list(await db.scalars(select(MemoryRevision).where(MemoryRevision.item_id == item_id,
+                    MemoryRevision.revision >= previous_revision).order_by(MemoryRevision.revision)))
+        assert [(revision.title, revision.resource_id) for revision in history] == [
+            (previous_title, previous_resource), (item.title, item.resource_id),
+        ]
+        assert [revision.content for revision in history] == [previous_body.decode(), body.decode()]
+        converged[item_id] = (item.revision, item.resource_id)
+        with pytest.raises(service.MemoryPermissionError):
+            await service.get_item(item_id, agent_id=peer_id)
+
+    await reconcile()
+    await db.commit()
+    db.expire_all()
+    for item_id, stable in converged.items():
+        current = await db.get(MemoryItem, item_id)
+        assert (current.revision, current.resource_id) == stable
+    # A later human choice wins over any new Service label, without creating
+    # another revision or making the manually read-only root writable.
+    curated = await service.update_item(item_ids[0], MemoryItemUpdate(
+        title="Personal root", read_only=True,
+    ), actor_agent_id=ctx.agent_id)
+    chosen = curated.revision
+    await db.refresh(tool)
+    tool.label = "A later synthetic source title"
+    await db.commit()
+    for _ in range(2):
+        await reconcile()
+        await db.commit()
+    await db.refresh(curated)
+    assert curated.title == "Personal root" and curated.revision == chosen and curated.read_only
+    await db.refresh(ordinary)
+    assert ordinary.id == ordinary_id and ordinary.read_only and not ordinary.source_managed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [True, False], ids=["legacy", "compiled"])
+@pytest.mark.parametrize("version", ["matching", "stale_shared", "stale_last_location"])
+async def test_catalogue_root_title_respects_previous_file_evidence(dbadmin_db, committed_console_catalogue, legacy, version):
+    from app.file_share import dbadmin as file_dbadmin
+    from app.file_share.resource_uri import ResourceUriError
+    from app.memory.models import MemoryRevision
+    from core.dbadmin import DbAdminFatalError, DbAdminRegistry
+    from core.dbadmin._internal.dataset_merge import run_native_reconciler
+    from core.dbadmin.datasource import DbAdminNativeReconciler
+
+    db = dbadmin_db
+    ctx, _transport, connection, peer = committed_console_catalogue
+    peer_id = peer.id
+    await resource_service.resource_info(ctx, "console://")
+    root = await db.scalar(select(FileCatalogEntry).where(FileCatalogEntry.connection_id == connection.id,
+        FileCatalogEntry.uri == "console://"))
+    authority = root.memory_node_id
+    digest = "f" * 64
+    old_uri = "console://old-file.txt"
+    if version == "stale_shared":
+        await resource_service.resource_write_text(ctx, old_uri, "Synthetic shared bytes")
+        other = await db.scalar(select(FileCatalogEntry).where(FileCatalogEntry.connection_id == connection.id,
+            FileCatalogEntry.uri == old_uri))
+        other.memory_url = await associate_memory_url(authority, old_uri)
+        other.file_sha256 = digest
+        other.fingerprint_version = other.source_version
+
+    item = await service.update_item(authority, MemoryItemUpdate(
+        title="Old file personal title", payload=MemoryPayload(text="<p>Old file personal body</p>"),
+    ), actor_agent_id=ctx.agent_id)
+    item.node_kind = "file"
+    item.file_sha256 = digest
+    root.file_sha256 = digest
+    root.fingerprint_version = root.source_version if version == "matching" else "e" * 64
+    root.notes = "Synthetic provider projection for the new collection"
+    original_reference, original_resource, old_revision = item.managed_source_ref, item.resource_id, item.revision
+    original_generation, source_entry = root.generation, root.id
+    tool = await db.get(ServiceModel, connection.service_id)
+    tool.label = "Synthetic replacement root"
+    await db.commit()
+
+    async def reconcile():
+        async def run():
+            if legacy:
+                await file_dbadmin.reconcile_catalogue_root_titles()
+            else:
+                registry = DbAdminRegistry()
+                file_dbadmin.register_dbadmin(registry)
+                rec = registry.data_contributions()[1]["app.file_share.catalogue_root_titles"]
+                assert isinstance(rec, DbAdminNativeReconciler)
+                await run_native_reconciler(rec)
+
+        if version == "matching":
+            with pytest.raises(ResourceUriError if legacy else DbAdminFatalError, match="A resource URI requires a locator"):
+                await run()
+            await db.rollback()
+        else:
+            await run()
+            await db.commit()
+        db.expire_all()
+
+    await reconcile()
+    root = await db.get(FileCatalogEntry, source_entry)
+    old = await db.get(MemoryItem, authority, execution_options={"include_historized": True})
+    assert old is not None and old.owner_agent_id == ctx.agent_id and old.managed_source_ref == original_reference
+    history = list(await db.scalars(select(MemoryRevision.revision).where(MemoryRevision.item_id == authority).order_by(MemoryRevision.revision)))
+    if version == "matching":
+        assert root.generation == original_generation and root.memory_node_id == authority
+        assert root.file_sha256 == digest
+        assert old.title == "Old file personal title" and old.revision == old_revision
+        assert old.resource_id == original_resource and old.node_kind == "file"
+    else:
+        assert root.generation == original_generation + 1 and root.memory_node_id != authority
+        assert root.file_sha256 is None and root.fingerprint_version is None
+        new, content, access, _, _ = await service.get_item(root.memory_node_id, agent_id=ctx.agent_id)
+        assert new.title == "Synthetic replacement root" and new.node_kind == "directory" and access.can_write
+        assert new.managed_source_ref == f"{source_entry}:generation:{root.generation}"
+        assert content == b"<p>Synthetic provider projection for the new collection</p>"
+        assert await memory_urls(new.id) == ["console://"]
+        assert not new.metadata_.get("catalogue_manual_title") and not new.metadata_.get("catalogue_manual_content")
+        with pytest.raises(service.MemoryPermissionError):
+            await service.get_item(new.id, agent_id=peer_id)
+        if version == "stale_shared":
+            assert old.deleted_at is None and old.title == "Old file personal title"
+            assert old.revision == old_revision and old.resource_id == original_resource
+            assert await memory_urls(authority) == [old_uri] and history[-1] == old_revision
+        else:
+            assert old.deleted_at is not None and old.resource_id == "forgotten" and history == []
+            assert await memory_urls(authority) == []
+    root_item = await db.get(MemoryItem, root.memory_node_id)
+    stable = root.generation, root.memory_node_id, root_item.revision, root_item.resource_id
+    await db.commit()
+    await reconcile()
+    root = await db.get(FileCatalogEntry, source_entry)
+    root_item = await db.get(MemoryItem, root.memory_node_id)
+    assert (root.generation, root.memory_node_id, root_item.revision, root_item.resource_id) == stable
 
 
 @pytest.mark.asyncio
@@ -703,25 +1057,60 @@ async def test_catalogue_content_is_editable_and_manual_changes_survive_observat
 
 
 @pytest.mark.asyncio
-async def test_existing_catalogue_fiches_become_editable_once(console_catalogue, db):
+@pytest.mark.parametrize("native", [False, True], ids=["legacy", "compiled"])
+async def test_existing_catalogue_fiches_become_editable_once(dbadmin_db, committed_console_catalogue, native):
     from app.memory.dbadmin import _reconcile_catalogue_editability
-    ctx, _transport, _connection, _peer = console_catalogue
-    await resource_service.resource_write_text(ctx, "console://legacy.txt", "legacy")
-    hit = (await hits(ctx.agent_id, "legacy"))[0]
-    item = await db.get(MemoryItem, hit.item.id)
-    item.read_only = True
-    item.metadata_ = {key: value for key, value in item.metadata_.items() if key != "catalogue_editable"}
+    from app.memory.schemas import MemoryItemCreate
+    from core.dbadmin._internal.dataset_merge import run_native_reconciler
+    from core.dbadmin.datasource import DbAdminNativeReconciler
+
+    db = dbadmin_db
+    ctx, transport, _connection, _peer = committed_console_catalogue
+    owner_id = ctx.agent_id
+    transport.resolve_path("legacy").mkdir()
+    transport.resolve_path("legacy/report.txt").write_text("legacy", encoding="utf-8")
+    ordinary, _ = await service.create_item(MemoryItemCreate(
+        owner_agent_id=owner_id, payload=MemoryPayload(text="An unrelated read-only memory"), read_only=True,
+    ))
+    ordinary_id = ordinary.id
+    items = []
+    for directory, uri in [(False, "console://legacy/report.txt"), (True, "console://legacy/")]:
+        item_id = await annotate_catalogue_entry(ctx, uri, "Keep my own note")
+        item = await db.get(MemoryItem, item_id)
+        assert item is not None and item.node_kind == ("directory" if directory else "file")
+        item.read_only = True
+        metadata = {key: value for key, value in item.metadata_.items() if key != "catalogue_editable"}
+        item.metadata_ = {**metadata, "catalogue_editable": False} if directory else metadata
+        items.append((item, item_id, uri, metadata, (item.resource_id, item.revision, item.updated_at)))
     await db.commit()
-    await _reconcile_catalogue_editability(db)
+    for item, *_ in items:
+        await db.refresh(item)
+        assert item.read_only and item.metadata_.get("catalogue_editable") is not True
+
+    async def reconcile() -> None:
+        if native:
+            await run_native_reconciler(DbAdminNativeReconciler("app.memory.catalogue_editability"))
+            db.expire_all()
+        else:
+            await _reconcile_catalogue_editability(db)
+        await db.commit()
+
+    await reconcile()
+    for item, item_id, uri, metadata, versions in items:
+        await db.refresh(item)
+        assert not item.read_only and item.metadata_ == {**metadata, "catalogue_editable": True}
+        assert (item.resource_id, item.revision, item.updated_at) == versions
+        _, body, access, _, _ = await service.get_item(item_id, agent_id=owner_id)
+        assert access.can_write and b"Keep my own note" in body
+        assert await memory_urls(item_id) == [uri]
+        item.read_only = True  # An explicit later user choice must survive sync.
     await db.commit()
-    await db.refresh(item)
-    assert not item.read_only and item.metadata_["catalogue_editable"]
-    item.read_only = True  # An explicit later user choice must survive sync.
-    await db.commit()
-    await _reconcile_catalogue_editability(db)
-    await db.commit()
-    await db.refresh(item)
-    assert item.read_only
+    await reconcile()
+    for item, _, _, metadata, _ in items:
+        await db.refresh(item)
+        assert item.read_only and item.metadata_ == {**metadata, "catalogue_editable": True}
+    await db.refresh(ordinary)
+    assert ordinary.id == ordinary_id and ordinary.read_only and "catalogue_editable" not in ordinary.metadata_
 
 
 @pytest.mark.asyncio
@@ -729,25 +1118,46 @@ async def test_existing_catalogue_fiches_become_editable_once(console_catalogue,
     ("", False, False, True),
     ("", False, True, True),
     ("Synthetic useful analysis", False, False, True),
+    ("descriptor-as-notes", False, False, True),
+    ("rollback", False, False, True),
+    ("missing-inline", False, False, True),
+    ("conflicting-original", False, False, True),
     ("Synthetic personal notes", True, False, True),
     ("", False, False, False),
 ])
 async def test_catalogue_descriptor_cleanup_preserves_useful_content_and_history(
-    db, agents, memory_storage, notes, manual, directory, generated,
+    dbadmin_db, committed_agents, memory_storage, notes, manual, directory, generated,
 ):
     from app.memory.catalogue_projection import project_catalogue_entry
     from app.memory.models import MemoryRevision
     from core.storage import get_storage
     from core.dbadmin import DbAdminRegistry
+    from core.dbadmin.datasource import DbAdminNativeReconciler
+    from core.database import run_postgres_command
+    from core.database.native import NativePostgresError
+    from core.native_runtime import RuntimeFeature, runtime_binary
     from core.util import visible_text
     from modules import load_dbadmin_contributions
 
-    owner, _ = agents
+    db = dbadmin_db
+    owner, _ = committed_agents
     uri = "synthetic-share://reports/" if directory else "synthetic-share://reports/image.jpg"
     descriptor = json.dumps({
         "uri": uri, "name": "reports" if directory else "image.jpg", "media_type": "image/jpeg",
         "size": 123, "modified_at": None, "revision": None, "checksum": None, "etag": "synthetic-etag",
     }) if generated else json.dumps({"uri": uri, "conclusion": "Synthetic useful JSON"})
+    # A note can legally begin with the same JSON shape as the old generated
+    # paragraph. The retirement may consume the generated prefix only once.
+    descriptor_as_notes = notes == "descriptor-as-notes"
+    rollback = notes == "rollback"
+    missing_inline = notes == "missing-inline"
+    conflicting_original = notes == "conflicting-original"
+    if descriptor_as_notes:
+        notes = descriptor
+    elif rollback:
+        notes = "Synthetic note after retry"
+    elif missing_inline or conflicting_original:
+        notes = "Synthetic note with archived bytes"
     identity = await project_catalogue_entry(
         identity=uuid4(), agent_id=owner.id, item_id=None, title="Synthetic catalogue fiche",
         uri=uri, directory=directory, description=descriptor, notes=notes,
@@ -758,33 +1168,152 @@ async def test_catalogue_descriptor_cleanup_preserves_useful_content_and_history
         item.metadata_ = {**item.metadata_, "catalogue_manual_content": True}
     if not directory:
         item.file_sha256 = "a" * 64
-    await db.flush()
+    await db.commit()
     original = await db.scalar(select(MemoryRevision).where(MemoryRevision.item_id == identity))
+    assert original is not None
     resource_id, revision = item.resource_id, item.revision
     original_body = await get_storage("native").read(resource_id)
+    original_id = original.id
     registry = DbAdminRegistry()
     load_dbadmin_contributions(registry)
     reconciler = next(entry for entry in registry.reconcilers if entry.key == "app.memory.catalogue_descriptions")
+    assert isinstance(reconciler, DbAdminNativeReconciler)
+    assert reconciler.depends_on == ("app.memory.editorial_text",)
+    binary = runtime_binary(RuntimeFeature.NATIVE_DBADMIN_CATALOGUES)
+    assert binary is not None
+
+    async def reconcile():
+        return await run_postgres_command(binary, "dbadmin-run-native-data", {"key": reconciler.key}, timeout=20)
+
+    if conflicting_original:
+        original.content = "<p>Synthetic conflicting revision bytes</p>"
+        await db.commit()
+        with pytest.raises(NativePostgresError, match="revision conflicts with the original body"):
+            await reconcile()
+        await db.refresh(item)
+        await db.refresh(original)
+        assert item.resource_id == resource_id and item.revision == revision
+        assert item.content == original_body.decode()
+        assert original.content == "<p>Synthetic conflicting revision bytes</p>"
+        original.content = original_body.decode()
+        await db.commit()
+    if missing_inline:
+        original.content = None  # The only retained bytes are still on the current row.
+        await db.commit()
+
+    if rollback:
+        conflict = MemoryRevision(
+            item_id=identity, revision=revision + 1, provider_code="native",
+            resource_id=str(uuid4()), content="", content_hash=sha256(b"").hexdigest(),
+            content_type="text", media_type="text/html", title="Synthetic competing revision",
+        )
+        db.add(conflict)
+        await db.commit()
+        with pytest.raises(NativePostgresError, match="publish the recovered catalogue notes and their revision: SQLSTATE 23505"):
+            await reconcile()
+        await db.refresh(item)
+        assert item.resource_id == resource_id and item.revision == revision
+        assert await get_storage("native").read(resource_id) == original_body
+        await db.delete(conflict)
+        await db.commit()
+
+    lock_version = item.lock_version
     for _ in range(2):
-        await reconciler.handler(db)
+        assert json.loads((await reconcile()).splitlines()[-1]) == {"kind": "reconciler"}
+        await db.refresh(item)
         body = await get_storage("native").read(item.resource_id)
         if generated and not manual:
             assert visible_text(body.decode()) == notes
             if not notes:
                 assert body == b""
-            assert descriptor not in item.search_text
+            assert (descriptor in item.search_text) is descriptor_as_notes
             assert item.revision == revision + 1
+            assert item.lock_version == lock_version + 1
             current = await db.scalar(select(MemoryRevision).where(
                 MemoryRevision.item_id == identity, MemoryRevision.revision == item.revision,
             ))
             assert current.resource_id == item.resource_id
         else:
             assert body == original_body and item.revision == revision
-        assert original.resource_id == resource_id
+        await db.refresh(original)
+        assert original.id == original_id and original.resource_id == resource_id
+        assert original.content == original_body.decode()
         assert await get_storage("native").read(resource_id) == original_body
         assert await memory_urls(item.id) == [uri]
         if not directory:
             assert item.file_sha256 == "a" * 64
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("native", [False, True])
+async def test_catalogue_cleanup_keeps_exact_authored_html_and_live_source_authority(
+    dbadmin_db, committed_console_catalogue, native,
+):
+    from html import escape
+    from app.memory.catalogue_projection import reconcile_catalogue_descriptions
+    from app.memory.models import MemoryRevision
+    from core.database import run_postgres_command
+    from core.native_runtime import RuntimeFeature, runtime_binary
+    from core.util import visible_text
+
+    ctx, _, connection, peer = committed_console_catalogue
+    db = dbadmin_db
+    stored = await resource_service.resource_write_text(ctx, "console://catalogue-proof.txt", "Synthetic provider data")
+    item = await db.scalar(select(MemoryItem).where(
+        MemoryItem.owner_agent_id == ctx.agent_id, MemoryItem.primary_url == stored.uri,
+    ))
+    assert item is not None
+    original_revision = item.revision
+    original = await db.scalar(select(MemoryRevision).where(
+        MemoryRevision.item_id == item.id, MemoryRevision.revision == original_revision,
+    ))
+    assert original is not None
+    original_id, original_resource = original.id, item.resource_id
+    descriptor = json.dumps({"uri": stored.uri, "name": "catalogue-proof.txt", "media_type": "text/plain",
+        "size": 23, "modified_at": None, "revision": None, "checksum": None, "etag": None})
+    notes = '<p>Historical <strong>authored note</strong></p><p><a href="https://example.test/manual">Manual</a></p>'
+    body = f"<p>{escape(descriptor)}</p>{notes}"
+    digest = sha256(body.encode()).hexdigest()
+    item.content = original.content = body
+    item.content_hash = original.content_hash = digest
+    item.size_bytes = len(body.encode())
+    item.search_text = visible_text(body)
+    await db.commit()
+
+    _, readable, before, _, _ = await service.get_item(item.id, agent_id=ctx.agent_id)
+    assert readable == body.encode() and before.can_read and before.can_write
+    with pytest.raises(service.MemoryPermissionError):
+        await service.get_item(item.id, agent_id=peer.id)
+    await db.commit()
+
+    if native:
+        binary = runtime_binary(RuntimeFeature.NATIVE_DBADMIN_CATALOGUES)
+        assert binary is not None
+        stdout = await run_postgres_command(binary, "dbadmin-run-native-data", {
+            "key": "app.memory.catalogue_descriptions",
+        }, timeout=20)
+        assert json.loads(stdout.splitlines()[-1]) == {"kind": "reconciler"}
+    else:
+        await reconcile_catalogue_descriptions()
+        await db.commit()
+
+    await db.refresh(item)
+    await db.refresh(original)
+    _, content, after, _, _ = await service.get_item(item.id, agent_id=ctx.agent_id)
+    assert content == notes.encode() and after == before
+    assert item.search_text == "\n".join((visible_text(notes), stored.uri))
+    assert item.revision == original_revision + 1 and item.resource_id != original_resource
+    assert original.id == original_id and original.resource_id == original_resource and original.content_hash == digest
+    assert (await service.get_item(item.id, agent_id=ctx.agent_id, revision=original_revision))[1] == body.encode()
+    with pytest.raises(service.MemoryPermissionError):
+        await service.get_item(item.id, agent_id=peer.id)
+
+    # Keeping original notes and history must not make the Memory independent
+    # of the live permission that admitted it in the first place.
+    connection.active = False
+    await db.commit()
+    with pytest.raises(service.MemoryPermissionError):
+        await service.get_item(item.id, agent_id=ctx.agent_id, revision=original_revision)
 
 
 @pytest.mark.asyncio

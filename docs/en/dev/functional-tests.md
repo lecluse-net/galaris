@@ -84,6 +84,10 @@ history, merge/forget lifecycle, recurrence splitting and due-Task context witho
 rights. The creation journey in `front/browser-tests/calendar.spec.mjs` also preserves the
 selected contact after a save failure.
 
+`app/calendar/tests/test_dbadmin.py` checks that the Rust dataset fills missing tool
+settings without overwriting existing denials or approval requirements. The native
+startup test checks that they are created after the Calendar Service on a blank database.
+
 `app/calendar/tests/test_context.py` protects bounded automatic agenda context and access to
 personal agenda functions from Tasks and conversations, with live function permissions.
 The conversation projection exposes only `calendar_list` and `calendar_events`. The tests
@@ -152,7 +156,30 @@ Qualification against an actual Nextcloud server remains separate.
 
 `app/services/tests/test_capabilities.py` verifies one protocol per capability, consistency
 with configurations, custom identifiers retained across edits and exports/imports, and
-idempotent selection backfill. `system-services.spec.mjs` also covers the selector and **+**
+Rust backfill recovery through Atlas after malformed historical settings, with explicit
+choices preserved and no writes on replay. `app/connection/tests/test_mcp_oauth.py` verifies
+that the Rust migration restores OAuth without contacting the provider, changing encrypted
+grants, or overriding an explicit Bearer choice.
+`app/services/tests/test_protocols.py` verifies Atlas recovery of the Rust Mail and
+Calendar migration, including connection identities, encrypted parameters, customized
+settings, policies and history. A protocol configuration saved before retry is preserved.
+`app/services/tests/test_file_indexing.py` verifies Rust Service parameter
+reconciliation, preserving forced values and secret references, recovering
+after invalid configuration and preserving a concurrent edit.
+`app/services/tests/test_builtin_merge.py` verifies Rust tool policy and history
+transfer. Conflicting policies or open authorizations roll it back, new
+connections for archived agents stay inactive, and unrelated resource policies
+remain in place.
+The Audio, Image and Search scenario also covers a composite cascading
+foreign key absent from the ORM, retry after explicit removal of that
+reference, and preservation of each agent's independent access.
+The Administration and Voice scenario covers delegation, activation and
+auto-answer conflicts, rebound authorizations and archived accounts.
+`core/dbadmin/tests/test_fresh_schema.py` checks that Service merges and renames
+run before the assistant proposal at Rust startup.
+`app/agent/tests/test_native_default_agent.py` covers retry from DbAdmin and
+signup after the proposal transaction rolls back, without granting private document access.
+`system-services.spec.mjs` also covers the selector and **+**
 button, duplicate prevention, catalogue failure recovery and reopening a plugin catalogue entry.
 
 `app/agent/tests/test_operating_instructions.py` checks editing, disabling and resetting the
@@ -832,8 +859,10 @@ denied cached access, purge, conversion interruption on deletion and explicit cl
 failure after confirmed external deletion. `tests/test_document_analysis.py` retains
 coverage of resumable analysis, reader upgrades and source changes.
 `tests/test_document_rag_qualification.py` verifies rejection of fabricated facts/citations
-and unsupported full-reading claims based on base64. `make qualify-document-rag` executes
-real-model cases on synthetic sources, without entering the scheduler or creating memories.
+and unsupported full-reading claims based on base64. With a synthetic provider and PostgreSQL
+it also verifies a PDF read, a structured correction in Rust and journaled usage without
+Pydantic AI. `make qualify-document-rag` executes real-model cases on synthetic sources,
+without entering the Task scheduler or creating memories.
 The Dream scenarios in `app/memory/tests/test_dream_attachments.py` reject interrupted
 native analysis (`length`, `content_filter`): partial descriptions are not persisted,
 the receipt remains retryable and the next attachment can still be processed.
@@ -950,7 +979,9 @@ granting Chat and stopping after removal.
 `test_functional_settings.py` covers every declared key and settings pair: domain-only
 reading, writes restricted to its operator, rejection of unknown/internal keys and an
 identical generated TypeScript contract. `test_functional_projection.py` also checks
-composition of both upgrade generations, rollback and persistent revocations.
+the direct Atlas upgrade across both generations and replay without a schema delta. It
+checks that a missing target privilege rolls back both projections, that the journal can
+resume them, and that revocations made between the two generations are preserved.
 `test_source_domain_boundaries.py` covers the five HTTP audit reproductions, positive and
 foreign-scope reads, Calendar and secret-free metadata. Permission choices also check
 buttons, typed replies and interrupted delivery after revocation; restoring authority
@@ -1247,6 +1278,12 @@ created during this period and precise diagnostics for rejected historical profi
 It also removes a transferred membership and checks that recovery and contraction
 preserve the revocation. `app/agent/tests/test_dbadmin.py` covers the initial import
 and one completed by a published binary, including after staging its journal again.
+The Agent upgrade also checks Hermes transfer after rejecting a malformed source,
+newer configuration, and encrypted credentials. The bridge's
+`bridge/hermes/tests/test_dbadmin.py` checks encryption of legacy environment
+values, rollback on malformed input, and replay without rewriting ciphertext.
+It also verifies session scoping by connection, agent isolation, ambiguous
+routes, and a conflicting digest that must not merge two transcripts.
 `app/memory/tests/test_source_projection.py` also checks that linking or removing a derived
 Goal projection preserves its edit revision and history metadata: an already open edit can
 save, while a genuinely stale edit is still rejected.
@@ -1610,6 +1647,36 @@ revisions, authors, sharing and descriptions; replay does not restore revoked ac
 obsolete projection placements cannot widen permissions. Collisions with an unrelated
 Text document are rejected without content loss.
 
+`core/dbadmin/tests/test_actions.py` uses the Rust binary and PostgreSQL to verify atomic
+staging, schema prerequisites, resume without a delta, recorded revision criticality,
+and retention of failure causes with secrets removed.
+`core/dbadmin/tests/test_operator_guarantees.py` verifies that the active step is canceled
+if the Rust driver or lock is lost. `test_postgresql_transitions.py` uses real Atlas to
+verify source preservation and that a remaining final diff prevents startup.
+`core/dbadmin/tests/test_dataset_guarantees.py` exercises typed keys, restoration,
+rollback and a write-free replay on PostgreSQL. The coordinator scenario also verifies
+mixed dependency order, protected deployment settings, and a post-commit refresh before
+dependent Python effects. `core/authorize/tests/test_dbadmin.py`
+verifies that convergence restores administrator grants without modifying custom roles.
+`core/dbadmin/tests/test_registry.py` checks that all permanent datasets in the current
+registry are compiled. `app/services/tests/test_system_services.py` checks standard description
+upgrades, preservation of customized prose, and write-free replay.
+`app/agent/tests/test_dbadmin.py` and `app/document/tests/test_format_migration.py`
+exercise native actions. They check resume after the original delta is gone,
+rollback when a receipt cannot be written, preservation of revocations, and
+preservation of documents and their revisions.
+`app/llm/tests/test_dbadmin.py` checks rejection of a contradictory charge,
+attribution resuming after cost transfer, and trace preservation.
+`app/llm/tests/test_user_attribution.py` checks multiple batches, write-once
+attribution, and system calls that remain unassigned.
+`app/llm/tests/test_initial_configuration.py` checks installation without
+credentials, rollback after a late failure, and recovery without overwriting
+a customized profile. `app/llm/tests/test_llm_profiles.py` checks missing
+historical codes and preserves existing ones.
+`app/document/tests/test_native_sharing_inheritance.py` verifies inherited and
+effective grants after both Rust DbAdmin reconcilers.
+`app/process/tests/test_dbadmin_participants.py` verifies recovery after an invalid
+page and preservation of the frozen graph, existing participant lists, and external runs.
 `test_typed_document_upgrade.py` reconstructs an old PostgreSQL schema and runs the real
 Atlas/DbAdmin pipeline, including interruption between expansion and finalization, resume
 and replay. All Text document source fields are compared before and after, except
@@ -1838,7 +1905,10 @@ rollback and a delegated activity that still exchanges messages in the launch co
 `app/process/tests/test_decisions.py` covers both IF branches for AI/code/human, human
 authorization and receipts. `app/process/tests/test_llm_decisions.py` covers direct text and
 decision calls without a Task, acquired-result recovery, cancellation and failures without
-an implicit branch. It also covers single-call LLM tasks: selected outputs, delegated AI
+an implicit branch. A text IF prepared before the Rust renderer can resume without
+Pydantic AI if its first call was never submitted. The test checks the unchanged request,
+the original attempt and that rereading does not launch another branch.
+It also covers single-call LLM tasks: selected outputs, delegated AI
 and human lanes, no Task creation, recovery, cancellation and invalid outputs.
 `graphEditing.test.mjs` protects explicit creation of the four task types and preservation
 of processing when changing actors. `native-processes.spec.mjs` exercises the settings panel and processing/model selection,
@@ -2432,8 +2502,12 @@ A copy resumes after one-action or permanent consent only if the observed source
 is unchanged; changing the function mode does not discard its precondition.
 Real HTTP routes reject a system runtime token without its context, accept a valid
 context, reject a revoked context, and preserve independent MCP clients.
-`app/connection/tests/test_function_modes_migration.py`
-proves Boolean conversion, rollback and replay after a later human choice on PostgreSQL.
+`app/connection/tests/test_function_modes_migration.py` exercises Rust DbAdmin with
+PostgreSQL and Atlas from either a legacy or an already-expanded schema. It verifies
+Mail audit rollback, receipt recovery, and preservation of denials and later choices.
+`bridge/mail/tests/test_dbadmin.py` verifies recovery of a historical Mail journal after
+a later encrypted-receipt page fails. It preserves completed deliveries and newer
+authorizations, and refuses links from another connection.
 `front/browser-tests/system-services.spec.mjs` checks the three choices at each level:
 a connection override deselects the global group without blocking it, and a global
 choice returns this connection to inheritance, including after reopening on desktop and mobile.
@@ -2508,6 +2582,10 @@ against the SSE response, with one effect after continuation and none after deni
 Services diagnostics use successive synthetic HTTP/SSE servers and check catalogue bounds
 without executing its functions. Each server starts with a reset SSE shutdown flag, which
 the library retains at the test process level.
+The Rust Chat and Deep paths block Pydantic AI imports during approval and recovery.
+Qualification checks the receipt, delivery, and absence of duplicate effects.
+Reopening a historical transcript retains opaque fields from the exact attempt
+without sending another provider call.
 `e2e/specs/document-authorization.spec.mjs` crosses the real Chat controller, internal harness,
 MCP, persisted approvals, Task scheduler and Documents: creation on request, continuation
 after approval and an update to the same document by a background Task with another approval.
@@ -2716,8 +2794,12 @@ The role-isolation journey follows legacy Dataset links to the Data document lib
 the Document privileges assigned by DbAdmin during migration. Its synthetic agent has a
 valid avatar so optional missing-image reads cannot mask unexpected authorization failures.
 `app/agent/tests/test_selection.py` checks avatar reads for scoped authenticated readers,
-outside-scope rejection, team catalogue access and denied uploads/deletions. The session-race
-journeys exercise page-owned Document invalidation subscriptions and create Memory and
+outside-scope rejection, team catalogue access and denied uploads/deletions.
+`app/process/tests/test_dbadmin.py` covers retirement of the obsolete avatar and
+catalogue-refresh workflows. Business processes stay intact and linked tasks resume.
+When no task needs to resume, Rust settles authorizations in the deletion transaction,
+preserves existing receipts, and checks current state after a concurrent update.
+The session-race journeys exercise page-owned Document invalidation subscriptions and create Memory and
 Document resources through their owning APIs before delaying authentication on the first direct load.
 `front/core/user/authStore.test.mjs` also protects an explicit login from delayed storage
 events belonging to the previous account. `front/app/console/storeConcurrency.test.mjs`

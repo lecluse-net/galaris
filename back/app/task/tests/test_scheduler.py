@@ -14,7 +14,7 @@ from sqlalchemy.exc import MissingGreenlet
 from app.agent import HarnessCheckpointError
 from app.agent.contracts import ExecutionResult, HarnessFailure, ReasoningDegenerationError, StaleAgentRunError
 from app.agent.models import Agent, Title
-from app.task import scheduler
+from app.task import native_outcome, scheduler
 from app.task.models import Task, TaskAttempt, TaskAttemptStatus, TaskStatus
 
 
@@ -354,7 +354,7 @@ async def test_on_action_done_frees_agent() -> None:
 @pytest.mark.parametrize("measured_admission", [False, True])
 @pytest.mark.parametrize("active_count", [1, 4])
 async def test_internal_harness_can_claim_work_while_other_tasks_run_for_the_same_agent(
-    db,
+    inference_db,
     monkeypatch: pytest.MonkeyPatch,
     measured_admission: bool,
     active_count: int,
@@ -362,6 +362,10 @@ async def test_internal_harness_can_claim_work_while_other_tasks_run_for_the_sam
     """The embedded Harness has no per-agent concurrency ceiling."""
 
     import app.agent as agent_domain
+    from app.task import native_scheduler
+
+    assert native_scheduler.supported()
+    db = inference_db
 
     monkeypatch.setattr(
         agent_domain,
@@ -456,10 +460,14 @@ async def test_internal_harness_can_claim_work_while_other_tasks_run_for_the_sam
 @pytest.mark.parametrize("messaging_context", [False, True])
 @pytest.mark.parametrize("fast_resume", [False, True])
 async def test_discussion_work_precedes_scheduled_background_even_after_aging(
-    db, monkeypatch, fairness_seconds, origin, messaging_context, fast_resume,
+    inference_db, monkeypatch, fairness_seconds, origin, messaging_context, fast_resume,
 ) -> None:
     from app.goal.models import Goal
     from app.document.models import Document
+    from app.task import native_scheduler
+
+    assert native_scheduler.supported()
+    db = inference_db
 
     monkeypatch.setattr(scheduler.runtime_settings, "TASK_SCHEDULER_FAIRNESS_SECONDS", fairness_seconds)
     scheduler._fast_path.clear()
@@ -507,13 +515,17 @@ async def test_discussion_work_precedes_scheduled_background_even_after_aging(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("limit", [1, 2, None])
 async def test_external_harness_admits_work_up_to_its_per_agent_limit(
-    db,
+    inference_db,
     monkeypatch: pytest.MonkeyPatch,
     limit: int | None,
 ) -> None:
     """The external Harness limit is enforced from durable active leases."""
 
     import app.agent as agent_domain
+    from app.task import native_scheduler
+
+    assert native_scheduler.supported()
+    db = inference_db
 
     monkeypatch.setattr(
         agent_domain,
@@ -928,7 +940,9 @@ def test_dispatch_failure_after_delivery_still_requires_safe_checkpoint() -> Non
 
 
 @pytest.mark.asyncio
-async def test_failed_planner_retry_stays_in_plan_phase(db) -> None:
+async def test_failed_planner_retry_stays_in_plan_phase(inference_db) -> None:
+    assert native_outcome.supported()
+    db = inference_db
     task_id, lease_token = uuid4(), uuid4()
     task = Task(
         id=task_id,
@@ -1012,9 +1026,11 @@ async def test_implicit_orm_io_in_planner_fails_once_with_a_durable_cause(db, mo
 
 @pytest.mark.asyncio
 async def test_completed_claim_retries_network_decomposition_failure(
-    db,
+    inference_db,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    assert native_outcome.supported()
+    db = inference_db
     task_id, lease_token = uuid4(), uuid4()
     error = (
         "Échec de la décomposition de l’objectif : peer closed connection without "
@@ -1076,7 +1092,9 @@ async def test_completed_claim_retries_network_decomposition_failure(
 
 
 @pytest.mark.asyncio
-async def test_failure_recovery_finalizes_already_successful_claim(db) -> None:
+async def test_failure_recovery_finalizes_already_successful_claim(inference_db) -> None:
+    assert native_outcome.supported()
+    db = inference_db
     task_id, lease_token = uuid4(), uuid4()
     task = Task(
         id=task_id,
@@ -1131,8 +1149,10 @@ async def test_failure_recovery_finalizes_already_successful_claim(db) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("acknowledged", [True, False])
 async def test_orphan_recovery_is_side_effect_and_history_safe(
-    db, monkeypatch: pytest.MonkeyPatch, acknowledged: bool
+    inference_db, monkeypatch: pytest.MonkeyPatch, acknowledged: bool
 ) -> None:
+    assert native_outcome.supported()
+    db = inference_db
     safe = Task(
         id=uuid4(), label="orphan-safe", status=TaskStatus.EXEC, ai=True, cost=0.0
     )
@@ -1170,7 +1190,7 @@ async def test_orphan_recovery_is_side_effect_and_history_safe(
 
     terminal_resume = AsyncMock()
     monkeypatch.setattr(scheduler, "_resume_after_terminal_failure", terminal_resume)
-    scheduler._last_lease_recovery = 0.0  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(scheduler, "_last_lease_recovery", 0.0)
 
     await scheduler._recover_expired_leases()  # pyright: ignore[reportPrivateUsage]
 
@@ -1404,7 +1424,9 @@ async def test_complete_claim_surfaces_failed_execution_result_error(db, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_complete_claim_records_waiting_children_after_partial_failure(db) -> None:
+async def test_complete_claim_records_waiting_children_after_partial_failure(inference_db) -> None:
+    assert native_outcome.supported()
+    db = inference_db
     task_id, lease_token = uuid4(), uuid4()
     task = Task(
         id=task_id,

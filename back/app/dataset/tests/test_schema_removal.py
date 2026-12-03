@@ -11,15 +11,12 @@ from core.database import get_db_session
 from core import settings
 from core.dbadmin import DbAdminRegistry, DbAdminVerdict
 from core.dbadmin import orchestrator
-from core.dbadmin._internal import atlas
 from core.user import HumanActor, UserModel
 
 
 @pytest.mark.asyncio
 async def test_dbadmin_removes_populated_schema_bindings_without_changing_dataset_data(committed_database, monkeypatch):
     isolated = committed_database.kw["bind"]
-    monkeypatch.setattr(orchestrator, "engine", isolated)
-    monkeypatch.setattr(atlas, "engine", isolated)
     monkeypatch.setattr(settings, "POSTGRES_DB", isolated.url.database)
     monkeypatch.setattr(orchestrator, "_load_contributions", lambda registry: None)
     async with get_db_session() as session:

@@ -2,7 +2,9 @@
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.dbadmin import DbAdminAction, DbAdminPhase, DbAdminReconciler, DbAdminRegistry, SchemaTransitionSet
+from core.dbadmin import DbAdminAction, DbAdminFatalError, DbAdminPhase, DbAdminReconciler, DbAdminRegistry, SchemaTransitionSet
+
+_CURRENT_SUMMARIES = "app.dataset.current_summaries"
 
 
 async def transfer(_session: AsyncSession, _delta: SchemaTransitionSet) -> None:
@@ -18,10 +20,19 @@ async def complete(_session: AsyncSession, _delta: SchemaTransitionSet) -> bool:
 
 
 def register_dbadmin(registry: DbAdminRegistry) -> None:
-    async def summaries(_session: AsyncSession) -> None:
-        from .resource_summaries import reconcile
-        await reconcile()
-    registry.register_reconciler(DbAdminReconciler(key="app.dataset.current_summaries", handler=summaries))
+    compiled = registry.native_reconciler_keys(_CURRENT_SUMMARIES)
+    if compiled:
+        if compiled != frozenset({_CURRENT_SUMMARIES}):
+            raise DbAdminFatalError("Compiled Data Document summary reconciliation group is unexpected")
+        registry.register_native_reconcilers(_CURRENT_SUMMARIES)
+    else:
+        async def summaries(_session: AsyncSession) -> None:
+            from .resource_summaries import reconcile
+            await reconcile()
+        registry.register_reconciler(DbAdminReconciler(key=_CURRENT_SUMMARIES, handler=summaries))
+    if registry.native_action_keys("app.dataset.legacy_documents"):
+        registry.register_native_actions("app.dataset.legacy_documents")
+        return
     registry.register_action(DbAdminAction(key="app.dataset.legacy_documents", phase=DbAdminPhase.AFTER_EXPAND,
         checksum="dataset-additive-authority-v1", predicate=lambda delta: delta.table_added("datasets"),
         handler=transfer, postcondition=complete))

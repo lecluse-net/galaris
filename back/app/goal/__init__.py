@@ -40,6 +40,8 @@ from .facade import GoalOutcomeObservation, get_goal_outcome_for_task
 from .context import conversation_goal_context
 from .retrospective import (
     RetrospectiveLearning as RetrospectiveLearning,
+    RetrospectiveProposalRejected as RetrospectiveProposalRejected,
+    RetrospectiveSourceDenied as RetrospectiveSourceDenied,
     ensure_weekly_retrospective as ensure_weekly_retrospective,
     register_retrospective_learning as register_retrospective_learning,
     weekly_retrospective_created as weekly_retrospective_created,

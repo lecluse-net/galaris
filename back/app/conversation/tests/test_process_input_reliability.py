@@ -179,12 +179,13 @@ async def test_invalid_occurrences_do_not_spend_a_model_call_or_create_a_waiting
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_structured_output")
 async def test_two_workers_collecting_the_same_input_recover_one_receipt(inference_db, committed_native, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from pydantic_ai.messages import ModelResponse, ToolCallPart
     from pydantic_ai.models.function import FunctionModel
-    from app.llm import llm_service, structured_service
+    from app.llm import legacy_inference, llm_service
     db = inference_db
     owner, _ = committed_native
     user = await human(db)
@@ -199,8 +200,8 @@ async def test_two_workers_collecting_the_same_input_recover_one_receipt(inferen
         await asyncio.wait_for(together.wait(), 3)
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, assessment(single=True))])
     monkeypatch.setattr(llm_service, "get_profile_llm", AsyncMock(return_value=SimpleNamespace(id=987)))
-    monkeypatch.setattr(structured_service, "build_model_for_llm", AsyncMock(return_value=FunctionModel(respond)))
-    monkeypatch.setattr(structured_service, "estimate_cost_from_usage", lambda *_: 0.0)
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", AsyncMock(return_value=FunctionModel(respond)))
+    monkeypatch.setattr(legacy_inference, "estimate_cost_from_usage", lambda *_: 0.0)
     turn, _ = await human_turn(db, owner, "Launch one synthetic dossier.", user)
     async def prepare():
         async with get_db_session():

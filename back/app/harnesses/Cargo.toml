@@ -1,0 +1,17 @@
+[package]
+name = "galaris-harnesses"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"] }
+galaris-database = { path = "../../core/database" }
+galaris-dbadmin = { path = "../../core/dbadmin" }
+galaris-params = { path = "../../core/params" }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true

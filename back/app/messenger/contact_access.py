@@ -18,6 +18,23 @@ def register_inbound_contact_authorizer(platform: str, authorizer: InboundContac
     _inbound_authorizers[platform] = authorizer
 
 
+def native_contact_catalog() -> dict[str, object]:
+    """Advertise bridge capabilities without passing credentials or grants."""
+    from .facade import all_specs, enabled_specs
+
+    enabled = {spec.kind for spec in enabled_specs()}
+    return {
+        "bridges": {
+            spec.kind: {
+                "identity_param": spec.identity_param,
+                "external_contacts": spec.kind in enabled and spec.inbound_admission == "conversation",
+            }
+            for spec in all_specs()
+        },
+        "delegated_platforms": sorted(_inbound_authorizers),
+    }
+
+
 async def require_incoming_contact(agent_id: int, message: Message, *, connection_id: int | None = None) -> None:
     identity = message.sender
     if identity is not None and identity.agent_id is not None:

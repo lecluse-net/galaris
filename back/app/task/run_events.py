@@ -89,13 +89,19 @@ async def _can_read_event(user: UserModel, action: str, data: Mapping[str, Any])
 
 
 async def publish_task_run(event: AgentLiveEvent) -> None:
+    from . import native_live
     from .live_checkpoint import checkpoint_live_event
 
     room = TaskRunRoom(event.task_id)
     observed = websocket.has_event_interest("agent_run", "event", room=room)
+    uses_native_projection = native_live.supported()
     snapshot = None
     try:
         snapshot = await checkpoint_live_event(event, track_fragments=observed)
+        if uses_native_projection and snapshot is None:
+            # Rust rejected a stale update or buffered a delta. Neither may
+            # replace the subscriber's last authoritative snapshot.
+            return
         fragment = event.message
         if (snapshot is None and fragment is not None and fragment.stream_id
                 and fragment.stream_complete is False
@@ -105,9 +111,13 @@ async def publish_task_run(event: AgentLiveEvent) -> None:
             return
     except Exception:
         logger.exception("Task activity checkpoint failed: task={} run={}", event.task_id, event.run_id)
+        if uses_native_projection:
+            return
     if not observed:
         return
     if snapshot is not None:
+        if uses_native_projection and snapshot.attempt_id is not None and snapshot.attempt_id != event.attempt_id:
+            event = event.model_copy(update={"attempt_id": snapshot.attempt_id})
         data = event.model_dump(mode="json", exclude_none=True, exclude={"message", "result"})
         data["snapshot"] = snapshot.model_dump(mode="json")
         _publish_projection(event, room, data)

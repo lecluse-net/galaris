@@ -11,12 +11,15 @@ from typing import Annotated, Any, Literal, Protocol, TypeAlias, runtime_checkab
 import httpx
 from .decision_contracts import ChoiceQuestion, DecisionUnavailable, ProviderDecisionResponse
 from pydantic import BeforeValidator
-from pydantic_ai.profiles import ModelProfile
 
 from .capabilities import AICapability
 from .handlers.base import LLMModelInfo
 from .voice_catalog import PublicVoiceCatalog
 from .provider_catalog import ProviderProfile, register_provider_profile, resolve_provider_profile
+from .wire_profile import WireModelProfile
+from .provider_errors import (
+    ProviderAuthenticationError as ProviderAuthenticationError, ProviderUnavailableError as ProviderUnavailableError,
+)
 from .request_parameters import (
     BASIC_PARAMETERS, CHAT_PARAMETERS, RESPONSES_PARAMETERS, SAMPLING_PARAMETERS,
     ParameterPolicyResolver, RequestParameterPolicy, RequestProtocol,
@@ -63,13 +66,13 @@ class ProviderConnection:
 class ProviderResponsesPolicy:
     """Provider-owned compatibility contract for the internal Responses runtime."""
 
-    model_profile: Callable[[str], ModelProfile | None]
     chat_fallback_statuses: frozenset[int] = frozenset()
     supports_compaction: bool = False
     store: bool | None = None
     reasoning_context: ResponsesReasoningContext | None = None
     reasoning_summary: ResponsesReasoningSummary | None = None
     send_reasoning_ids: bool | None = None
+    native_model_profile: Callable[[str], WireModelProfile] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,27 +320,6 @@ class ImageResolutionFallback(Protocol):
     ) -> httpx.Request | None: ...
 
 
-class ProviderUnavailableError(ValueError):
-    """The configured provider cannot currently accept inference requests."""
-
-
-class ProviderAuthenticationError(RuntimeError):
-    """Safe authentication failure exposed by a provider bridge."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        code: str = "provider_authentication_error",
-        status_code: int = 502,
-        relogin_required: bool = False,
-    ) -> None:
-        super().__init__(message)
-        self.code = code
-        self.status_code = status_code
-        self.relogin_required = relogin_required
-
-
 class ProviderAuthentication(Protocol):
     async def start_device_login(self, provider_id: int) -> dict[str, Any]: ...
 
@@ -447,6 +429,23 @@ class ProviderResponsesTransport(Protocol):
         operation: ResponsesOperation = "create",
         force_refresh: bool = False,
     ) -> PreparedChatRequest: ...
+
+
+@runtime_checkable
+class NativeResponsesUpstream(ProviderResponsesTransport, Protocol):
+    """Opt in when prepared Responses requests can use the native HTTP client.
+
+    The bridge still prepares credentials, headers, endpoint and body. The endpoint
+    stays below the configured provider base URL. Only standard JSON/Bearer headers
+    and the supported Codex account headers cross the native client boundary.
+    """
+
+    @property
+    def supports_native_upstream(self) -> bool: ...
+
+
+def supports_native_responses_upstream(transport: ProviderResponsesTransport) -> bool:
+    return isinstance(transport, NativeResponsesUpstream) and transport.supports_native_upstream is True
 
 
 class OpenAIProtocolAdapter(Protocol):
@@ -660,6 +659,8 @@ def request_parameter_policy_for(connection: ProviderConnection, model: str) -> 
     profile = resolve_provider_profile(catalog_code=connection.catalog_code, base_url=connection.base_url)
     key = profile.code if profile is not None else _service_key(connection)
     resolver = _parameter_policies.get(key) if key else None
+    if profile is not None and profile.native_chat_completions:
+        return RequestParameterPolicy(chat=CHAT_PARAMETERS)
     if profile is not None and resolver is None:
         raise ValueError(f"Provider {profile.code!r} has no request parameter policy.")
     return resolver(model) if resolver else compatible_parameter_policy()

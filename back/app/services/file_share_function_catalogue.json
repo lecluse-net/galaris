@@ -1,0 +1,92 @@
+[
+  {
+    "name": "file_schemes",
+    "description": "List the resource URI schemes accessible to this agent, with examples and exact file capabilities. Use it before choosing a store. console:// is advertised only when a console is active; otherwise no local filesystem exists.",
+    "default": "enabled",
+    "conversation_policy": null
+  },
+  {
+    "name": "file_list",
+    "description": "List a resource collection by URI, for example console://reports/, document://<uuid>/attachments/, nextcloud://Shared/, telegram://<room-id>/, or galaris://task/, galaris://calendar/, galaris://topic/, galaris://processes/ or galaris://processes/runs/. Calendar objects expose stable references and safe metadata; use calendar tools for events. With Gestion des compétences access, galaris://skill/ lists managed skill packages and galaris://skill/<code>/ lists their files. When uri is omitted, console:// is listed if the run owns a console; otherwise an explicit provider URI is required. Connected provider schemes are always exact Tool codes.",
+    "default": "enabled",
+    "conversation_policy": "short"
+  },
+  {
+    "name": "file_info",
+    "description": "Show normalized metadata and capabilities for one resource URI.",
+    "default": "enabled",
+    "conversation_policy": "short"
+  },
+  {
+    "name": "file_search",
+    "description": "Search a collection, or query an exact document file URI. Returns canonical resource URIs that can be passed directly to every compatible file tool. mode='semantic' on an exact PDF, Office or text file URI (including file://UUID and document attachments) for bounded RAG passages with physical pages and character offsets. Exact public HTTPS URLs default to mode='text', including URLs ending in '/'. Use search_web to discover sources across sites. Collections default to mode='name'. Use mode='text' for lexical passages without embedding calls. Repeat with another query to investigate further; one exact-file result contains selected passages, has no pagination, and does not create a memory. Access is rechecked for each query. For exact-file RAG, index_coverage describes retrieval; indexing_status refers to the separate file catalogue. Use galaris:// to find calendars, tasks, conversation rounds, goals, goal cycles, and assigned processes; authorized skill files are searched below galaris://skill/. galaris:// supports name and text search on collections such as galaris://task/. Use file_read for an exact galaris:// resource and memory:// for semantic recall. On document://, mode='name' matches titles and filenames only and returns compact metadata without body excerpts; use mode='text' or 'semantic' to search document content. memory:// retains hybrid recall in every mode. During Process input collection, identical searches can replay for 30 seconds within the same human message. Use refresh=true after a known source change; change the query or ask the human instead of repeating empty searches. On data://, text searches JSON keys and values; semantic uses the configured vector index with explicit lexical fallback. Dataset passages include JSON pointers and revisions. Use dataset_query for exact filters, projections and numeric aggregates.",
+    "default": "enabled",
+    "conversation_policy": "short"
+  },
+  {
+    "name": "file_read",
+    "description": "Read any resource URI. UTF-8 text is returned in bounded pages; small binary files are returned completely as base64. Keep large binaries out of model context: pass their exact URI to file_search with mode='semantic' for cited document passages, or use a specialized tool, or copy to console:// only when console software must handle them. Raw base64 is not decoded text or verified page coverage: do not claim full PDF/Office reading from a binary payload. Use document_analyze for exhaustive or visual analysis of documents. Use next_offset to continue text reads. Dataset JSON pages retain character offsets and include one-based start_line/end_line, total_lines and start_line_complete/end_line_complete flags for file_edit; a false flag means the first/last line is partial, so read its missing text before replacing that line. A document://folders/<uuid>/ read returns a complete JSON hierarchy page of up to 200 items, including subfolders and nested Documents, filtered by live access rights. Its fixed item budget replaces max_chars: offset and next_offset count items (offset_unit=item). Follow all pages; continuations attach to parent_key from earlier pages, and keys distinguish repeated placements. HTML Memory/document pages contain complete numbered blocks, format, profile and revision. Their offsets count blocks. Start with the default max_chars=20000. If a block requires more, retry with the same offset and revision and the reported max_chars (up to 2 MB). For a document:// URI, pass revision to read that exact saved revision. Optional selector reads a format-defined subpart, with offsets within that selection. For galaris://processes/runs/<uuid>, /nodes/<page> and /events/<cursor> page through native run occurrences and events using next_node_page and next_event_cursor. For a mind map, selector='/nodes' lists branches, a branch ID selects its JSON, and '<branch-id>/body_html' reads its rich content.",
+    "default": "enabled",
+    "conversation_policy": "short"
+  },
+  {
+    "name": "file_to_pdf",
+    "description": "Convert a readable resource to a real PDF without an AI model or console. source is its exact canonical URI; destination is a writable collection such as file:// or an unused exact .pdf URI. Supports PNG/JPEG/WebP/GIF/TIFF/BMP images (all frames, up to 100), Word/Excel/PowerPoint and OpenDocument files, RTF, HTML, SVG, Markdown, UTF-8/UTF-16 text, CSV/TSV, JSON/XML/YAML, and existing PDFs. Preserves the original and never overwrites an existing destination. HTML rendering is static: no scripts or external resources. Spreadsheet exports follow printable layout. Unsupported binary formats, archives, audio and video are rejected explicitly. Returns the created application/pdf URI, source URI, page count and conversion warnings. An unchanged source and identical destination may reuse a verified earlier conversion. Use that URI for a Process requiring PDF instead of asking the human to convert it. Limits: 64 MB source/output, 8 MB text/HTML input and 2000 PDF pages; renderer limits also apply.",
+    "default": "enabled",
+    "conversation_policy": "deferred"
+  },
+  {
+    "name": "file_create",
+    "description": "Create a new complete text or binary file and return its canonical URI. Use path='file://' plus name for an independent private managed file; its returned file://UUID is stable and does not expose a host path. An exact file path supplies the filename. For a collection path, pass name. Use path='document://' to let Galaris assign a new document URI. Use path='data://' for an independent Dataset with valid UTF-8 JSON; its canonical URI is data://UUID and its content remains free JSON. Dataset creation requires the content argument containing complete valid JSON, for example '[]' or '{}'; omitting content is rejected before creation. Document formats include text (HTML), data (JSON), and mindmap (structured JSON); document_format remains immutable. For document_format='mindmap', use a version 1 source with a nodes array; for example '{\"version\":1,\"nodes\":[{\"id\":\"root\",\"parent\":null,\"title\":\"Project\"}]}'. Use selectors with file_read, file_write and file_edit for structured branch operations. The data format at document:// returns data://. file_schemes lists the available formats. For an HTML document, content must be an editorial HTML fragment with encoding='utf-8', for example '<h1>Report</h1><p>Findings.</p>', not Markdown or a full HTML page with html/head/body tags. Put each application's form, style and script elements in its own top-level section and leave editorial text outside. Use standalone SVG figures for static charts. An HTML form declares a Dataset with data-dataset='data://UUID' (verified legacy document:// aliases also work), optionally data-dataset-alias='entries'. Inside the sandbox use galaris.datasets.read/append/replace, with the read revision for mutations; share both the page and Dataset explicitly. Source editing preserves this ordinary HTML. Use document://<uuid>/attachments/ plus name to attach a file to an editable document. Choose a destination scheme returned by file_schemes; console:// is the local filesystem whenever it is advertised. With personal Skills management, create your own skill at galaris://skill/personnal/<YOUR_AGENT_ID>/<code>/SKILL.md with valid UTF-8 Markdown starting with YAML frontmatter name: <code> and description. File Sharing delegates to Skills validation and live permissions; a new personal package is enabled for its owner only. This private creation needs no pre-existing exact URI grant. Generic creation below galaris://skill/<code>/ requires global Skills management and a sourced Task target. For galaris://processes/runs/<uuid>/attachments/ plus name, a sourced grant for that exact run or its attachments collection is required, along with live Process write access. Goal, Task and Process definition snapshots remain read-only: use goal_create, task_run or process_create for those business operations. Existing resources are never overwritten.",
+    "default": "ask",
+    "conversation_policy": "short"
+  },
+  {
+    "name": "file_write",
+    "description": "Replace an existing file or a format-defined subpart identified by optional selector. For a mind map, a branch ID replaces its JSON with the same ID and parent, or '<branch-id>/body_html' replaces only the branch HTML. Pass text with encoding='utf-8' or binary bytes as base64. document://, data:// and galaris://skill/ files accept expected_revision from file_read (mandatory for Documents and Datasets); Dataset replacements must remain valid JSON. For prose documents, read all content needed for a complete replacement first; prefer file_edit for a focused update. Galaris document-content changes retain prior revisions. Document formats cannot change. Use file_create for new resources. Skill definitions are validated and system skills remain read-only. For Nextcloud, pass expected_etag from file_read to reject stale replacements. For galaris://contact/<uuid>, expected_etag from file_read/file_info is mandatory. Write JSON containing display_name and/or coordinates (phone_numbers, postal_addresses). Omitted fields are preserved; supplied coordinate lists replace the current lists. You may also edit the full JSON snapshot, preserving all identity and metadata fields unchanged.",
+    "default": "ask",
+    "conversation_policy": "short"
+  },
+  {
+    "name": "file_append",
+    "description": "Append UTF-8 text to a resource URI when its provider supports append. HTML documents require complete valid blocks and expected_revision. For prose documents, append distinct new content or intended chronological entries; use file_edit to integrate corrections or overlapping information into existing passages. Dataset appends must leave the complete data:// resource valid JSON; normally use file_write or file_edit instead. Use it to extend local files, document:// resources, and authorized galaris://skill/ files without resending existing content. Nextcloud supports conditional append; pass expected_etag from file_read when known.",
+    "default": "ask",
+    "conversation_policy": "short"
+  },
+  {
+    "name": "file_edit",
+    "description": "Replace a 1-based inclusive range in an existing UTF-8 resource, or pass selector for a format-defined edit with no line range. For a mind map, selector='/nodes' accepts content containing a JSON array of 1 to 50 add, edit, move or remove operations. Each operation supplies node_id, and add requires parent_id and title. Use the exact URI returned by file_read. Task edits require write authorization for that target. For HTML documents, start_line/end_line identify complete blocks returned by file_read, content is valid HTML, and expected_revision is mandatory. Use this for focused prose corrections or consolidation. Match the first and last replacement blocks to that numbered range. A heading outside the range is retained: do not repeat it in content. Check the replacement with its retained neighbours before editing. Preserve useful detail and sources; Galaris document-content changes retain prior revisions. data:// Datasets use actual lines and require expected_revision; the complete result must remain valid JSON. For example start_line=10 and end_line=14 rewrites lines 10 through 14. Binary resources are rejected. Pass expected_revision for galaris://skill/ when known. For Nextcloud, pass expected_etag from file_read when known. On a revision or ETag conflict, read again and locate the range in the current content before resubmitting the edit. If the history contains an omission marker, read the actual range and send the complete replacement content. Contact JSON at galaris://contact/<uuid> requires expected_etag from file_read/file_info; only display_name and coordinates are editable, and the result must remain valid JSON.",
+    "default": "ask",
+    "conversation_policy": "short"
+  },
+  {
+    "name": "file_copy",
+    "description": "Copy bytes between any two resource URIs with bounded memory. An existing collection or provider space keeps the source name even when its trailing / is omitted; use / to identify a collection that does not exist yet. Use console://... to copy files into or out of the local console filesystem. Copy JSON to data:// to create an independent Dataset and keep the returned data:// URI. The legacy JSON copy into document:// also returns data://. For HTML at document://, use the empty collection to create a Document, an existing UUID with overwrite=true, or document://<uuid>/attachments/ to add the source as an attachment.",
+    "default": "ask",
+    "conversation_policy": null
+  },
+  {
+    "name": "file_rename",
+    "description": "Rename one existing resource. On document://<uuid> and data://<uuid>, change only its title: the canonical URI, content, content revision, attachments and sharing stay unchanged. Read file_info first and pass its lock_version as expected_lock_version for either type. Goal-controlled titles remain protected. On mutable path-based files, change the basename within the same parent without overwriting another entry; use the returned URI afterward. Use file_edit for body changes and file_move for relocation.",
+    "default": "ask",
+    "conversation_policy": "short"
+  },
+  {
+    "name": "file_move",
+    "description": "Move or rename a local file, mutable connected-provider file, or an auxiliary file within the same authorized galaris://skill/<code>/ directory. A collection or provider-space destination keeps the source name, including when an existing collection is given without its trailing /. Cross-provider moves require deletion support; memory://, document://, Galaris business snapshots, SKILL.md, and Web sources must use file_copy instead. To change a Document or Dataset title, use file_rename.",
+    "default": "ask",
+    "conversation_policy": null
+  },
+  {
+    "name": "file_delete",
+    "description": "Delete one resource URI when its provider supports generic deletion. Memory, documents themselves, Messenger attachments, Galaris business snapshots, and SKILL.md require their domain tool. A document attachment can be deleted when the agent may edit its parent document. Authorized auxiliary galaris://skill/ files can also be deleted.",
+    "default": "ask",
+    "conversation_policy": null
+  },
+  {
+    "name": "dataset_query",
+    "description": "Query one accessible data:// UUID without downloading its complete JSON. Use RFC 6901 JSON pointers, empty for root; an array at query.path becomes rows. Filter with AND, project fields, sort, paginate and aggregate all matching rows. Use expected_revision from discovery to reject changed data. Numeric aggregates return decimal strings with missing/null counts; incompatible numeric types are errors. No expressions, SQL, inferred unit conversion or date parsing. ISO date strings can be ordered only when they share the same format and timezone. Read-only; does not grant access.",
+    "default": "enabled",
+    "conversation_policy": null
+  }
+]

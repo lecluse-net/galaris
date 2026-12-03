@@ -1,16 +1,11 @@
-"""Construct and authenticate MCP transports from database tool configuration."""
+"""Service-owned MCP tools."""
 
 from __future__ import annotations
 
-import base64
-import httpx2 as httpx
 from collections.abc import Awaitable, Callable
-from typing import Any, Dict, Optional, cast
-from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+from typing import Any, cast
 
-from fastmcp.client.transports import StdioTransport
 from loguru import logger
-from pydantic_ai.mcp import MCPToolset
 
 from app.services.mcp_loader import (
     McpToolContext,
@@ -18,18 +13,9 @@ from app.services.mcp_loader import (
     list_agent_mcp_tools,
     mcp_tool,
 )
-from app.services.schemas import McpAuth, McpConfig, Service
 from app.services.rest_contracts import RestError, RestToolRequest, RestRequestRejected, RestResponse
 from .rest_uploads import load_uploads, upload_preflight
-from app.services.secrets import (
-    MissingConnectionReference,
-    resolve_connection_references,
-    resolve_mapping_references,
-)
 from core.i18n import render_prompt, t
-
-_MCP_TOOL_MAX_RETRIES = 3
-
 
 @mcp_tool("rest", authorization_preflight=upload_preflight, approval="ask", approval_reason="A REST request may disclose data or change remote state",
     conversation_policy="deferred", effect_policy="non_idempotent", concurrency_policy="exclusive",
@@ -83,10 +69,6 @@ async def documentation_search(ctx: McpToolContext, query: str, language: str = 
     ), ensure_ascii=False)
 
 
-def _error(key: str, **values: Any) -> str:
-    return render_prompt(t(f"services.errors.{key}"), **values)
-
-
 def _message(language: str, key: str, **values: Any) -> str:
     return render_prompt(t(f"services.{key}", language), **values)
 
@@ -107,6 +89,8 @@ async def search_web(ctx: McpToolContext, query: str) -> str:
 @mcp_tool("service", approval="enabled", approval_reason="Governed bounded read or control without a new sensitive effect",
 
     name="services_list",
+    effect_policy="read",
+    concurrency_policy="safe",
     description=(
         "List authorized MCP functions and distinguish those present in this run from "
         "those requiring a new execution context, grouped by service and connection. "
@@ -157,195 +141,6 @@ async def list_mcp_tools(ctx: McpToolContext) -> str:
     else:
         lines.append(_message(language, "availability_hint"))
     return "\n".join(lines).rstrip()
-
-
-def _resolve_token(auth: McpAuth, connection_params: Dict[str, Any]) -> Optional[str]:
-    """Resolve a token with dynamic connection parameters taking priority."""
-    if auth.param:
-        value = connection_params.get(auth.param)
-        if value:
-            return str(value)
-
-    if auth.token_static:
-        return auth.token_static
-
-    return None
-
-
-def _build_auth_headers(
-    auth: McpAuth,
-    connection_params: Dict[str, Any],
-) -> Dict[str, str]:
-    """Build authentication headers for the configured auth type."""
-    headers: Dict[str, str] = {}
-
-    if auth.type == "none":
-        return headers
-
-    if auth.type == "oauth":
-        raise ValueError(t("connection_api.oauth.authorization_required"))
-
-    if auth.type == "basic":
-        login = connection_params.get(auth.login_param, "")
-        password = connection_params.get(auth.password_param, "")
-        if not login or not password:
-            raise ValueError(_error(
-                "basic_auth_parameters_required",
-                login_parameter=auth.login_param,
-                password_parameter=auth.password_param,
-            ))
-        credentials = base64.b64encode(f"{login}:{password}".encode()).decode()
-        headers["Authorization"] = f"Basic {credentials}"
-        return headers
-
-    token = _resolve_token(auth, connection_params)
-    if not token:
-        raise ValueError(_error(
-            "auth_token_missing",
-            auth_type=auth.type,
-            parameter=auth.param,
-            static_token_state=_error(
-                "static_token_set" if auth.token_static else "static_token_absent"
-            ),
-        ))
-
-    if auth.type == "bearer":
-        headers["Authorization"] = f"Bearer {token}"
-    elif auth.type == "header":
-        headers[auth.header_name] = token
-
-    return headers
-
-
-def _inject_url_param(url: str, auth: McpAuth, connection_params: Dict[str, Any]) -> str:
-    """Add the token to the query string when ``auth.url_param`` is set."""
-    if not auth.url_param:
-        return url
-
-    token = _resolve_token(auth, connection_params)
-    if not token:
-        return url
-
-    parsed = urlparse(url)
-    existing = parse_qs(parsed.query, keep_blank_values=True)
-    existing[auth.url_param] = [token]
-    new_query = urlencode({k: v[0] for k, v in existing.items()})
-    return urlunparse(parsed._replace(query=new_query))
-
-
-def build_mcp_server(
-    tool: Service,
-    connection_params: Optional[Dict[str, Any]] = None,
-    disabled_functions: Optional[set[str]] = None,
-    prefix_tools: bool = True,
-    *, http_client: httpx.AsyncClient | None = None, mcp_auth: httpx.Auth | None = None,
-) -> Any:
-    """Build a native Pydantic AI MCP toolset from service configuration.
-
-    Function names are prefixed by tool code unless disabled. ``disabled_functions`` is a
-    denylist; all other functions remain exposed by default.
-    """
-    if not tool.mcp:
-        return None
-
-    mcp: McpConfig = tool.mcp
-    params: Dict[str, Any] = connection_params if connection_params is not None else {}
-    from app.connection.facade import mcp_oauth_auth
-
-    try:
-        url = resolve_connection_references(mcp.url or "", params)
-    except MissingConnectionReference as exc:
-        raise ValueError(_error("connection_reference_missing", parameter=exc.parameter)) from exc
-    oauth = (mcp_auth if mcp_auth is not None else mcp_oauth_auth(params, url)) if mcp.auth.type == "oauth" else None
-
-    try:
-        auth_headers = {} if oauth is not None else _build_auth_headers(mcp.auth, params)
-    except ValueError as e:
-        raise ValueError(_error(
-            "tool_configuration_error", code=tool.code, error=e
-        )) from e
-
-    try:
-        headers = {
-            **resolve_mapping_references({key: value for key, value in mcp.headers.items()
-                                          if oauth is None or key.lower() != "authorization"}, params),
-            **auth_headers,
-        }
-        url = resolve_connection_references(mcp.url or "", params)
-        env = resolve_mapping_references(mcp.env, params)
-    except MissingConnectionReference as exc:
-        raise ValueError(
-            _error(
-                "connection_reference_missing",
-                parameter=exc.parameter,
-            )
-        ) from exc
-
-    if headers:
-        logger.info("Authentication headers for {}: {}", tool.code, list(headers.keys()))
-
-    if oauth is None and mcp.auth.url_param and url:
-        url = _inject_url_param(url, mcp.auth, params)
-
-    if mcp.type == "sse":
-        from fastmcp.client.transports.sse import SSETransport
-
-        def client_factory(headers: dict[str, str] | None = None, timeout: httpx.Timeout | None = None,
-                           auth: httpx.Auth | None = None) -> httpx.AsyncClient:
-            assert http_client is not None
-            http_client.headers.update(headers or {})
-            if oauth is not None:
-                http_client.auth = oauth
-            return http_client
-
-        transport = SSETransport(url, headers=headers, auth=oauth,
-            httpx_client_factory=client_factory if http_client is not None else None)
-        server = MCPToolset(transport, max_retries=_MCP_TOOL_MAX_RETRIES)
-    elif mcp.type == "http":
-        if http_client is not None:
-            http_client.headers.update(headers)
-            if oauth is not None:
-                http_client.auth = oauth
-            server = MCPToolset(url, max_retries=_MCP_TOOL_MAX_RETRIES, http_client=http_client)
-        else:
-            server = MCPToolset(url, headers=headers, auth=oauth, max_retries=_MCP_TOOL_MAX_RETRIES)
-    elif mcp.type == "stdio":
-        if not mcp.command:
-            raise ValueError(_error(
-                "tool_configuration_error",
-                code=tool.code,
-                error=_error("stdio_command_missing"),
-            ))
-        server = MCPToolset(
-            StdioTransport(
-                command=mcp.command,
-                args=mcp.args or [],
-                env=env or None,
-            ),
-            max_retries=_MCP_TOOL_MAX_RETRIES,
-        )
-    else:
-        raise ValueError(_error(
-            "tool_configuration_error",
-            code=tool.code,
-            error=render_prompt(t("services.errors.unsupported_mcp_type"), type=mcp.type),
-        ))
-
-    if disabled_functions:
-        from pydantic_ai import RunContext
-        from pydantic_ai.tools import ToolDefinition
-
-        blocked = set(disabled_functions)
-
-        def filter_func(ctx: RunContext[Any], tool_def: ToolDefinition) -> bool:
-            return tool_def.name not in blocked
-
-        server = server.filtered(filter_func)
-
-    if prefix_tools and tool.code:
-        server = server.prefixed(tool.code)
-
-    return server
 
 
 # ServiceAdmin's identity is injected by the native loader. All entry points also

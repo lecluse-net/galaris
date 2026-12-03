@@ -93,10 +93,10 @@ make tests
 ```
 
 Le backend et le frontend utilisent le hot reload en mode `dev`. Ne redémarrez pas toute la
-stack après une simple modification Vue ou Python. Après une modification de modèle SQLAlchemy,
-de privilège ou de donnée de référence, lancez `make sync-db` : la commande appelle
-`core.dbadmin` pour faire converger le schéma `public` et les datasets sans redémarrer. Utilisez
-les journaux du service concerné.
+stack après une simple modification Vue ou Python. Après une modification de privilège ou de
+donnée de référence, `make sync-db` applique les contributions sans redémarrage. Une modification
+du catalogue SQL embarqué nécessite une nouvelle image backend. Utilisez `make update` en
+développement pour la reconstruire et faire converger la base.
 
 Stack principale :
 
@@ -111,6 +111,9 @@ Stack principale :
 LangGraph et Alembic ne font pas partie de l’architecture.
 
 ### Santé et supervision du runtime
+
+`galaris-runtime serve` lance DbAdmin puis Uvicorn et transmet les signaux d'arrêt.
+Un échec de DbAdmin bloque le démarrage et le conteneur conserve son code de sortie.
 
 Le lifespan enregistre les boucles racines auprès de `core.runtime`. Le superviseur les démarre,
 les arrête dans l’ordre inverse et relance une racine terminée avec un backoff borné. Cette couche
@@ -1080,16 +1083,18 @@ Le parcours d’interface se trouve dans le [guide opérateur](../user/lab-ai.md
 
 ## 5. Base de données et synchronisation
 
-Les modèles SQLAlchemy constituent la cible déclarative de tout le schéma `public`.
+Le catalogue SQL de `back/core/dbadmin/schema/`, embarqué dans Rust, constitue la cible
+déclarative de tout le schéma `public`. Les modèles SQLAlchemy doivent rester compatibles
+tant qu’ils sont utilisés par les domaines Python.
 `core.dbadmin` calcule les transitions puis utilise Atlas en interne ; n’ajoutez pas Alembic,
 n’appelez pas Atlas directement et n’écrivez pas de DDL manuel dans un démarrage d’application.
 Le cycle complet, les actions conditionnelles et les patrons de transformation sont décrits dans
 la documentation dédiée [`core.dbadmin`](dbadmin.md).
 
-Après un changement de modèle :
+Après un changement du catalogue dans l’environnement de développement :
 
 ```bash
-make sync-db
+APP_ENV=dev make update
 git diff -- back/core/authorize/definitions.py front/core/authorize/definitions.ts
 ```
 
@@ -1100,17 +1105,13 @@ par le développeur.
 ### Actions conditionnelles a-versionnées
 
 DbAdmin ne rejoue pas une suite de migrations numérotées. À chaque synchronisation, il compare la
-base présente à la cible SQLAlchemy de la branche courante et produit un `SchemaTransitionSet`.
+base présente au catalogue Rust de la branche courante et produit un `SchemaTransitionSet`.
 Une `DbAdminAction` idempotente utilise son prédicat pour décider si ce delta courant la concerne.
 Les phases avant/après Atlas, les tables de sauvegarde hors `public`, la reprise et les tests sont
 décrits dans la [documentation dédiée à `core.dbadmin`](dbadmin.md).
 
-> **Limite de sécurité actuelle :** une erreur d’action `required=True` produit un verdict fatal,
-> mais n’interrompt pas immédiatement l’orchestrateur. La première application Atlas peut donc
-> encore retirer une ancienne table ou colonne après l’échec de sa sauvegarde `BEFORE_EXPAND`.
-> Tant que l’orchestrateur ne bloque pas Atlas dans ce cas, ne pas utiliser ce patron comme unique
-> protection d’une contraction destructive. Une telle évolution doit conserver l’ancien objet
-> dans la cible déclarative ou être livrée en plusieurs étapes non destructives.
+Une action indispensable en échec avant l’expansion bloque Atlas. Le passage d’expansion
+conserve les tables et colonnes source jusqu’à ce que leurs transformations soient vérifiées.
 
 Toute donnée permanente provient d’une `DbAdminDataSource` enregistrée depuis le fichier
 `<module>.dbadmin`. Sa factory produit un ou plusieurs `DbAdminDataset`, chacun avec une clé stable,
@@ -1155,7 +1156,6 @@ models.py       persistance
 schemas.py      entrées/sorties API
 service.py      logique métier et transactions
 router.py       HTTP et dépendances d’autorisation
-privileges.py   constantes RBAC
 tests/          tests du domaine
 ```
 
@@ -1163,9 +1163,12 @@ Les routeurs restent minces. Ils valident, autorisent, appellent un service et s
 réponse. Les erreurs HTTP visibles doivent passer par le catalogue i18n lorsqu’elles sont
 destinées à l’utilisateur.
 
-Déclarez les privilèges avec des codes stables. `make sync-db` régénère et synchronise les
-définitions backend/frontend. Ne renommez pas un code existant comme une simple traduction :
-les codes sont des identifiants persistés, les libellés sont traduisibles.
+Déclarez chaque code et son module propriétaire dans le
+[catalogue des privilèges](../../../back/core/authorize/privileges.catalog). En développement,
+`APP_ENV=dev make privileges-prepare` régénère les accès backend/frontend sans toucher à la
+base. Un changement du catalogue exige de reconstruire le binaire Rust avant `make sync-db`,
+ou de passer par `make update`. Un code est un identifiant persistant et ne change pas pour
+corriger une traduction.
 
 Les familles fonctionnelles et les réglages se délèguent séparément ; voir le
 [guide des privilèges](../admin/privileges.md). La politique par clé est exhaustive dans
@@ -1759,6 +1762,73 @@ L'activation du runner et des protections du distant GitLab est décrite dans
 
 Ne lancez pas pytest dans le backend de développement : l’ancien comportement pouvait créer
 des tâches et modifier des données réelles.
+
+#### Qualification ciblée sur un instantané
+
+`make qualify-backend` fige les sources, y compris les modifications non commitées et
+les nouveaux fichiers non ignorés. Il ne capture ni `.env`, ni les données de
+la stack, ni les surcharges Compose locales. Les images sont réutilisées par empreinte
+et par variante. Deux sessions qui demandent la même variante du même instantané ne
+relancent pas la construction en parallèle.
+
+Pour une qualification à plusieurs, regrouper les lots prêts sur un seul
+instantané. Le responsable prépare l'image `builder` une fois. Chaque lot
+réutilise l'empreinte affichée et ne lance que ses tests, sur son PostgreSQL
+isolé. En mode `REUSE_IMAGE=1`, une image absente ou non attestée bloque la
+commande sans déclencher de construction.
+
+```sh
+make qualify-backend MODE=prepare
+make qualify-backend MODE=pytest SNAPSHOT="$empreinte" REUSE_IMAGE=1 \
+  ARGS='--without-pydantic-ai core/dbadmin/tests/test_upgrade_preflight.py'
+```
+
+Si un lot doit aussi lancer des tests Cargo, préparer `native-runtime` à partir
+du même instantané après le `builder`. Ce mode prépare l'image sans exécuter les
+tests. Les deux modes utilisent les mêmes métadonnées de contexte pour que
+Docker puisse réutiliser la compilation Rust.
+
+```sh
+make qualify-backend MODE=prepare-native SNAPSHOT="$empreinte"
+```
+
+Pour qualifier l'empaquetage du serveur HTTP autonome, utiliser
+`make qualify-backend MODE=prepare-native-http SNAPSHOT="$empreinte"`.
+Le rapport vérifie hors réseau le point d'entrée Rust, la révision, l'UID et
+l'absence de Python dans l'image, puis enregistre l'empreinte du binaire.
+Cette vérification ne démarre pas le serveur ni PostgreSQL.
+
+Pour itérer sur du Python compatible avec l'image préparée, ajouter une liste
+explicite de chemins relatifs séparés par des espaces. Les noms de chemins
+eux-mêmes ne contiennent ni espace ni motif. Seuls des fichiers `.py` réguliers,
+non ignorés sous `back/`, sont acceptés. Chaque fichier indiqué est copié dans
+l'instantané de travail, jamais monté depuis le checkout.
+
+```sh
+make qualify-backend MODE=pytest SNAPSHOT="$empreinte" REUSE_IMAGE=1 \
+  PYTHON_OVERLAY='back/core/native_runtime.py back/core/tests/test_native_runtime.py' \
+  ARGS='--without-pydantic-ai core/tests/test_native_runtime.py'
+```
+
+Le rapport distingue l'empreinte de l'image préparée du manifeste
+`host-python.sha256` des fichiers substitués. Les autres fichiers, les
+dépendances et le binaire Rust restent ceux de l'instantané. Ce mode qualifie
+seulement cette combinaison, pas une image reconstruite avec le checkout entier.
+
+```sh
+make qualify-backend MODE=pytest ARGS='app/harness/tests/test_claude_runtime.py'
+make qualify-backend MODE=rust SNAPSHOT="$empreinte" ARGS='--bin galaris-claude-launch'
+make qualify-backend MODE=claude SNAPSHOT="$empreinte" ARGS=task
+```
+
+Le rapport indique la valeur `Source SHA256` à passer dans `SNAPSHOT`. Sans
+`SNAPSHOT`, la commande fige l’état courant. Pytest monte cet instantané en lecture
+seule, jamais le checkout vivant. La qualification Claude utilise la sonde du même
+instantané et l’image de production correspondante, localement. Les archives
+réutilisables et les rapports restent sous `artifacts/backend-qualification/`.
+Cette cible ne remplace pas `make validate` ni les suites à services optionnels.
+Si les plages automatiques Docker sont épuisées, `QUALIFICATION_SUBNET` permet
+de choisir un CIDR IPv4 libre pour le réseau interne jetable du mode `pytest`.
 
 Tests attendus pour une modification agentique :
 

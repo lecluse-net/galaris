@@ -11,12 +11,13 @@ from contextlib import contextmanager, asynccontextmanager
 from contextvars import ContextVar
 from collections.abc import Generator, AsyncGenerator
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Literal, cast, TYPE_CHECKING
 from uuid import UUID, uuid4
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic_core import to_jsonable_python
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from app.agent import authorization_policy
 from core import settings
@@ -26,6 +27,7 @@ from core.util import get_encryption_service
 from .authorization_models import ActionAuthorization, RuntimeRunGrant
 from .contracts import ToolCallRejectedError
 from . import authorization_metrics as metrics
+from . import native_authorization_storage
 
 AUTHORIZATION_META_KEY = "galaris.authorization/v1"
 UNSETTLED = ("pending", "approved", "executing", "outcome_unknown")
@@ -207,6 +209,7 @@ class PreparedAuthorization:
     request_id: UUID | None = None
     claimed: bool = False
     before_effect: Callable[[], Awaitable[None]] | None = None
+    on_dispatch: Callable[[], Awaitable[None]] | None = None
 
 
 _prepared_authorization: ContextVar[PreparedAuthorization | None] = ContextVar("prepared_authorization", default=None)
@@ -239,6 +242,10 @@ async def register_deferred_dispatch(payload: object) -> UUID | None:
     identifier = _authorized_request.get()
     if identifier is None:
         return None
+    if native_authorization_storage.supported():
+        if not await native_authorization_storage.reserve_dispatch(identifier, fingerprint(payload)):
+            raise ToolCallRejectedError("An authorization may prepare only one deferred dispatch")
+        return identifier
     async with get_db_session() as db:
         row = await db.scalar(select(ActionAuthorization).where(ActionAuthorization.id == identifier).with_for_update())
         if row is None or row.status != "executing" or row.dispatch_expected:
@@ -249,8 +256,84 @@ async def register_deferred_dispatch(payload: object) -> UUID | None:
     return identifier
 
 
+_DEFERRED_CONFIGURATION = text(
+    Path(__file__).with_name("deferred_configuration.sql").read_text(encoding="utf-8")
+    .replace("$1", ":connection").replace("$2", ":service")
+)
+
+
+class _ConfigurationChangedDuringProjection(Exception):
+    """Rebuild the snapshot rather than treating an intervening write as denial."""
+
+
+async def _deferred_dispatch_proof(
+    identifier: UUID, agent_id: int, continuation: bool,
+) -> dict[str, object] | None:
+    """Project only the host-owned configuration and context into the SQLx claim."""
+    from app.connection import facade as connections
+    from .service import get_service_by_id
+    from .mcp_loader import load_mcp_tools, native_service_codes_for_service
+
+    async with get_db_session() as db:
+        row = await db.get(ActionAuthorization, identifier)
+        if (row is None or row.agent_id != agent_id or row.connection_id is None or row.service_id is None
+                or row.status not in (("executing", "completed") if continuation else ("executing",))
+                or not row.dispatch_expected or (row.dispatch_claimed_at is not None) != continuation):
+            return None
+        identity = {"connection": row.connection_id, "service": row.service_id}
+        revision: object = await db.scalar(_DEFERRED_CONFIGURATION, identity)
+        if not isinstance(revision, str):
+            return None
+        connection = await connections.get_connection(row.connection_id)
+        tool = await get_service_by_id(row.service_id)
+        definitions = [definition for definition in load_mcp_tools() if definition.name == row.capability_name]
+        if connection is None or tool is None or not definitions:
+            return None
+        context = await _deferred_snapshot(agent_id, row.context_key)
+        if context is None:
+            return None
+        _, params = await connections.get_params_as_dict(connection.id)
+        if revision != await db.scalar(_DEFERRED_CONFIGURATION, identity):
+            raise _ConfigurationChangedDuringProjection()
+        families = native_service_codes_for_service(tool)
+        default = next((definition.default_state for definition in definitions
+                        if definition.service_code in families), "enabled")
+        return {
+            **identity, "configuration_revision": revision,
+            "context": row.context_key, "name": row.capability_name,
+            "configuration": fingerprint({
+                "tool": tool_authorization_configuration(tool), "params": params,
+                "classification": definitions[0].approval, "reason": definitions[0].approval_reason,
+                "context_snapshot": context, "runtime_grant": row.runtime_grant_ref,
+            }),
+            "software": default,
+            "snapshot": context if row.context_key.startswith("task:") else None,
+            "available": row.context_key.startswith("task:") or await _dispatch_available(agent_id, row.context_key),
+        }
+
+
 async def claim_deferred_dispatch(identifier: UUID, *, agent_id: int, payload: object, continuation: bool = False) -> None:
     """Revalidate and consume the worker permit immediately before the external start."""
+    if native_authorization_storage.deferred_claim_supported():
+        signature = fingerprint(payload)
+        state = "retry"
+        for _attempt in range(3):
+            try:
+                proof = await _deferred_dispatch_proof(identifier, agent_id, continuation)
+            except _ConfigurationChangedDuringProjection:
+                continue
+            state = await native_authorization_storage.claim_dispatch(
+                identifier, agent_id, signature, continuation=continuation, proof=proof,
+            )
+            if state != "retry":
+                break
+        if state == "current":
+            return
+        if state == "unavailable":
+            raise PermissionError("Agent is unavailable")
+        if state in {"suspended", "retry"}:
+            raise AuthorizationSuspended()
+        raise AuthorizationClosed(identifier, "invalidated" if state == "invalidated" else "outcome_unknown")
     from app.connection import facade as connections
     from .service import get_service_by_id
     from .mcp_loader import load_mcp_tools
@@ -299,6 +382,9 @@ async def claim_deferred_dispatch(identifier: UUID, *, agent_id: int, payload: o
 
 async def release_buffered_dispatch(identifier: UUID) -> None:
     """Only an engine's explicit no-effect admission deferral may release its reservation."""
+    if native_authorization_storage.supported():
+        await native_authorization_storage.release_dispatch(identifier)
+        return
     async with get_db_session() as db:
         row = await db.scalar(select(ActionAuthorization).where(ActionAuthorization.id == identifier).with_for_update())
         if row is not None and row.status == "executing" and row.dispatch_expected:
@@ -325,8 +411,9 @@ def current_prepared_authorization() -> PreparedAuthorization | None:
 @contextmanager
 def prepared_authorization(
     action: AuthorizationAction, *, before_effect: Callable[[], Awaitable[None]] | None = None,
+    on_dispatch: Callable[[], Awaitable[None]] | None = None,
 ) -> Generator[PreparedAuthorization]:
-    state = PreparedAuthorization(action, before_effect=before_effect)
+    state = PreparedAuthorization(action, before_effect=before_effect, on_dispatch=on_dispatch)
     token = _prepared_authorization.set(state)
     try:
         yield state
@@ -340,7 +427,7 @@ async def claim_prepared_action(*, snapshot: dict[str, Any], approver_user_id: i
         raise ToolCallRejectedError("No trusted authorization context for this prepared action")
     state.request_id = await claim_action(replace(state.action, arguments={**state.action.arguments, "prepared": snapshot},
         source="domain" if approver_user_id is not None else state.action.source,
-        approver_user_id=approver_user_id))
+        approver_user_id=approver_user_id), on_dispatch=state.on_dispatch)
     state.claimed = True
     if state.before_effect is not None:
         await state.before_effect()
@@ -599,10 +686,29 @@ async def claim_action(action: AuthorizationAction, *, enabled_only: bool = Fals
     return claimed
 
 
+def _settlement_receipt(receipt: object) -> str | None:
+    if receipt is not None:
+        try:
+            value = canonical(receipt)
+            if len(value.encode()) <= 1024 * 1024:
+                return value
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
 async def finish_action(request_id: UUID | None, *, receipt: object = None,
                         outcome: Literal["completed", "failed", "outcome_unknown"] = "completed",
                         deferred: bool = False) -> None:
     if request_id is None:
+        return
+    if native_authorization_storage.supported():
+        decision_source = await native_authorization_storage.settle(
+            request_id, outcome=outcome, deferred=deferred,
+            submitted_receipt=receipt is not None, receipt=_settlement_receipt(receipt),
+        )
+        if decision_source is not None:
+            metrics.transition(outcome, decision_source)
         return
     async with get_db_session():
         db = get_db()
@@ -618,13 +724,8 @@ async def finish_action(request_id: UUID | None, *, receipt: object = None,
         row.finished_at = datetime.now(timezone.utc)
         if outcome != "outcome_unknown":
             row.encrypted_arguments = None
-        if receipt is not None:
-            try:
-                value = canonical(receipt)
-                if len(value.encode()) <= 1024 * 1024:
-                    row.encrypted_receipt = get_encryption_service().encrypt(value)
-            except (TypeError, ValueError):
-                pass  # The operation is still consumed; unsupported receipts cannot trigger replay.
+        if (value := _settlement_receipt(receipt)) is not None:
+            row.encrypted_receipt = get_encryption_service().encrypt(value)
         await db.commit()
 
 

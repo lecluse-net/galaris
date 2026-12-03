@@ -1,0 +1,78 @@
+# Isolated, Python-free candidate. Network sharing preserves both the runtime's
+# loopback-only bind and the production proxy's secure localhost browser origin.
+services:
+  db:
+    image: ${NATIVE_CHAT_DATABASE_IMAGE:?local PostgreSQL + pgvector image required}
+    environment:
+      POSTGRES_USER: synthetic
+      POSTGRES_PASSWORD: synthetic-postgres-for-this-disposable-test
+      POSTGRES_DB: native_chat_e2e
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, synthetic, -d, native_chat_e2e]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  frontend:
+    image: ${NATIVE_CHAT_FRONTEND_IMAGE:?local production frontend image required}
+    environment:
+      APP_NAME: galaris
+    extra_hosts:
+      galaris-back: 127.0.0.1
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://127.0.0.1:8484/]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  backend:
+    image: ${NATIVE_CHAT_BACKEND_IMAGE:?local packaged native-http-stage image required}
+    command: [--bootstrap-compiled]
+    network_mode: service:frontend
+    depends_on:
+      db:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    environment:
+      APP_ENV: prod
+      APP_HOST: http://localhost:8484
+      POSTGRES_USER: synthetic
+      POSTGRES_PASSWORD: synthetic-postgres-for-this-disposable-test
+      POSTGRES_HOST: db
+      POSTGRES_DB: native_chat_e2e
+      ENCRYPTION_MASTER_KEY: synthetic-master-key-for-this-disposable-chat-test
+    volumes:
+      - native-data:/data
+    healthcheck:
+      test: [CMD, /usr/local/bin/galaris-runtime, healthcheck]
+      interval: 2s
+      timeout: 6s
+      retries: 80
+  runner:
+    image: ${NATIVE_CHAT_RUNNER_IMAGE:?local e2e/Dockerfile image required}
+    init: true
+    network_mode: service:frontend
+    shm_size: 1gb
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      NATIVE_CHAT_PROFILE: ${NATIVE_CHAT_PROFILE:-reader}
+      NATIVE_CHAT_TEST_EMAIL: native-chat-browser@example.com
+      NATIVE_CHAT_TEST_PASSWORD: ${NATIVE_CHAT_TEST_PASSWORD:?disposable test password required}
+    volumes:
+      - .:/tests/native-chat:ro
+      - ../playwright.config.mjs:/tests/playwright.config.mjs:ro
+      - ../notification-prompt.mjs:/tests/notification-prompt.mjs:ro
+      - ../page-errors.mjs:/tests/page-errors.mjs:ro
+      - ${NATIVE_CHAT_ARTIFACTS:?artifact directory required}:/artifacts
+
+networks:
+  default:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${NATIVE_CHAT_SUBNET:-10.232.168.32/29}
+volumes:
+  native-data:

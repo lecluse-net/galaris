@@ -1,0 +1,162 @@
+[
+  {
+    "id": "quote-body-19",
+    "source": "> > > > > > > > > > > > > > > > > > > Kept visible marker",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<p>Kept visible marker</p>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "quote-body-20",
+    "source": "> > > > > > > > > > > > > > > > > > > > Kept visible marker",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "",
+      "warnings": []
+    }
+  },
+  {
+    "id": "quote-sibling-21",
+    "source": "> > > > > > > > > > > > > > > > > > > > > Inner marker\n\nOutside marker",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote></blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote><p>Outside marker</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "quote-lazy-20",
+    "source": "> > > > > > > > > > > > > > > > > > > > Inner marker\nLazy continuation\n\nOutside marker",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote></blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote><p>Outside marker</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "quote-archived-list-19",
+    "source": "> > > > > > > > > > > > > > > > > > > - First item\n> > > > > > > > > > > > > > > > > > > - Second item\n\nOutside marker",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<ul><li></li></ul>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote><p>Outside marker</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "quote-definition-19",
+    "source": "> > > > > > > > > > > > > > > > > > > [historical]: https://example.test/a\n\n[Visible label][historical]",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote></blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote><p><a href=\"https://example.test/a\">Visible label</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "quote-definition-20",
+    "source": "> > > > > > > > > > > > > > > > > > > > [historical]: https://example.test/a\n\n[Visible label][historical]",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote></blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote><p>[Visible label][historical]</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "quote-image-19",
+    "source": "> > > > > > > > > > > > > > > > > > > ![Historical image](https://example.test/readme.png)",
+    "media_type": "text/markdown",
+    "expected": {
+      "error": "Element 'img' is not allowed in this content profile."
+    }
+  },
+  {
+    "id": "quote-image-20",
+    "source": "> > > > > > > > > > > > > > > > > > > > ![Historical image](https://example.test/readme.png)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "",
+      "warnings": []
+    }
+  },
+  {
+    "id": "quote-forbidden-link-19",
+    "source": "> > > > > > > > > > > > > > > > > > > [Review](/old/location)",
+    "media_type": "text/x-markdown",
+    "expected": {
+      "error": "Invalid link reference. Use an HTTP(S) or mailto link, or the exact canonical resource URI returned by File Sharing. Resource links are opened inside Galaris with the reader's current permissions."
+    }
+  },
+  {
+    "id": "quote-forbidden-link-20",
+    "source": "> > > > > > > > > > > > > > > > > > > > [Review](/old/location)",
+    "media_type": "text/x-markdown",
+    "expected": {
+      "html": "",
+      "warnings": []
+    }
+  },
+  {
+    "id": "quote-table-19",
+    "source": "> > > > > > > > > > > > > > > > > > > | A | B |\n> > > > > > > > > > > > > > > > > > > | :- | -: |\n> > > > > > > > > > > > > > > > > > > | C | D |\n\nOutside marker",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<table><thead><tr><th style=\"text-align: left\">A</th><th style=\"text-align: right\">B</th></tr></thead><tbody><tr><td style=\"text-align: left\">C</td><td style=\"text-align: right\">D</td></tr></tbody></table>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote><p>Outside marker</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "list-bullet-tight-9",
+    "source": "- Level 0\n  - Level 1\n    - Level 2\n      - Level 3\n        - Level 4\n          - Level 5\n            - Level 6\n              - Level 7\n                - Level 8\n\nOutside marker",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<ul><li>Level 0\n<ul><li>Level 1\n<ul><li>Level 2\n<ul><li>Level 3\n<ul><li>Level 4\n<ul><li>Level 5\n<ul><li>Level 6\n<ul><li>Level 7\n<ul><li>Level 8</li></ul>\n</li></ul>\n</li></ul>\n</li></ul>\n</li></ul>\n</li></ul>\n</li></ul>\n</li></ul>\n</li></ul><p>Outside marker</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "list-bullet-loose-10",
+    "source": "- Level 0\n\n  - Level 1\n\n    - Level 2\n\n      - Level 3\n\n        - Level 4\n\n          - Level 5\n\n            - Level 6\n\n              - Level 7\n\n                - Level 8\n\n                  - Level 9\n\nOutside marker",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<ul><li>\n<p>Level 0</p>\n<ul><li>\n<p>Level 1</p>\n<ul><li>\n<p>Level 2</p>\n<ul><li>\n<p>Level 3</p>\n<ul><li>\n<p>Level 4</p>\n<ul><li>\n<p>Level 5</p>\n<ul><li>\n<p>Level 6</p>\n<ul><li>\n<p>Level 7</p>\n<ul><li>\n<p>Level 8</p>\n<ul><li></li></ul>\n</li></ul>\n</li></ul>\n</li></ul>\n</li></ul>\n</li></ul>\n</li></ul>\n</li></ul>\n</li></ul>\n</li></ul>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "list-ordered-definition-10",
+    "source": "1. Level 0\n   1. Level 1\n      1. Level 2\n         1. Level 3\n            1. Level 4\n               1. Level 5\n                  1. Level 6\n                     1. Level 7\n                        1. Level 8\n                           1. Level 9\n\n                              [historical]: console://work/evidence.txt\n\n[Visible label][historical]",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<ol><li>Level 0\n<ol><li>Level 1\n<ol><li>Level 2\n<ol><li>Level 3\n<ol><li>Level 4\n<ol><li>Level 5\n<ol><li>Level 6\n<ol><li>Level 7\n<ol><li>Level 8\n<ol><li></li></ol>\n</li></ol>\n</li></ol>\n</li></ol>\n</li></ol>\n</li></ol>\n</li></ol>\n</li></ol>\n</li></ol>\n</li></ol>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "list-ordered-early-exit-22",
+    "source": "1. Level 0\n   1. Level 1\n      1. Level 2\n         1. Level 3\n            1. Level 4\n               1. Level 5\n                  1. Level 6\n                     1. Level 7\n                        1. Level 8\n                           1. Level 9\n                              1. Level 10\n                                 1. Level 11\n                                    1. Level 12\n                                       1. Level 13\n                                          1. Level 14\n                                             1. Level 15\n                                                1. Level 16\n                                                   1. Level 17\n                                                      1. Level 18\n                                                         1. Level 19\n                                                            1. Level 20\n                                                               1. Level 21\n   Sibling marker\n\nOutside marker",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<ol><li>Level 0\n<ol><li>Level 1\n<ol><li>Level 2\n<ol><li>Level 3\n<ol><li>Level 4\n<ol><li>Level 5\n<ol><li>Level 6\n<ol><li>Level 7\n<ol><li>Level 8\n<ol><li></li></ol>\n</li></ol>\n</li></ol>\n</li></ol>\n</li></ol>\n</li></ol>\n</li></ol>\n</li></ol>\n</li></ol>\n</li></ol>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "list-bullet-mixed-quote-9",
+    "source": "- Level 0\n  - Level 1\n    - Level 2\n      - Level 3\n        - Level 4\n          - Level 5\n            - Level 6\n              - Level 7\n                - Level 8\n                  > > Nested quote\n\nOutside marker",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<ul><li>Level 0\n<ul><li>Level 1\n<ul><li>Level 2\n<ul><li>Level 3\n<ul><li>Level 4\n<ul><li>Level 5\n<ul><li>Level 6\n<ul><li>Level 7\n<ul><li>Level 8\n<blockquote>\n<blockquote></blockquote>\n</blockquote>\n</li></ul>\n</li></ul>\n</li></ul>\n</li></ul>\n</li></ul>\n</li></ul>\n</li></ul>\n</li></ul>\n</li></ul><p>Outside marker</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "quote-archived-list-tab-17",
+    "source": ">\t>\t>\t>\t>\t>\t>\t>\t>\t>\t>\t>\t>\t>\t>\t>\t>\t- First item\r\n> > > > > > > > > > > > > > > > > - Second item\r\n\r\nOutside marker",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<blockquote>\n<ul><li>- First item</li><li>Second item</li></ul>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote>\n</blockquote><p>Outside marker</p>",
+      "warnings": []
+    }
+  }
+]

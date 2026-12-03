@@ -5,12 +5,15 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.dbadmin import DbAdminAction, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
+from core.dbadmin import DbAdminAction, DbAdminFatalError, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
 
 _ARCHIVE = "galaris_migration.typed_document_sources"
 _TRANSFERS = "galaris_migration.typed_document_transfers"
 _STATE = "galaris_migration.typed_document_state"
 _ROLES = "galaris_migration.typed_document_roles"
+_SOURCE_ACTION = "app.document.typed_sources"
+_TRANSFER_ACTION = "app.document.typed_documents"
+_ROLE_ACTION = "app.document.typed_role_capabilities"
 _SOURCES = ("datasets", "dataset_revisions", "dataset_tags", "dataset_tag_assignments",
             "dataset_appearances", "dataset_attachments", "dataset_app_consents",
             "dataset_write_budgets", "dataset_aliases")
@@ -258,18 +261,31 @@ async def roles_complete(session: AsyncSession, _delta: SchemaTransitionSet) -> 
     return await exists(session, _ROLES) and not await session.scalar(text(f"SELECT EXISTS(SELECT 1 FROM {_ROLES} WHERE NOT applied)"))
 
 
+def _register_compiled(registry: DbAdminRegistry, key: str) -> bool:
+    keys = registry.native_action_keys(key)
+    if not keys:
+        return False
+    if keys != frozenset({key}):
+        raise DbAdminFatalError(f"Compiled typed Document action has an unexpected catalogue group: {key}")
+    registry.register_native_actions(key)
+    return True
+
+
 def register(registry: DbAdminRegistry) -> None:
-    registry.register_action(DbAdminAction(key="app.document.typed_sources", phase=DbAdminPhase.BEFORE_EXPAND,
-        checksum="archive-dataset-sources-before-schema-expansion-v2",
-        compatible_checksums=frozenset({"preserve-and-verify-dataset-content-history-acls-v1"}), predicate=needed,
-        handler=preserve, postcondition=preserved))
-    registry.register_action(DbAdminAction(key="app.document.typed_documents", phase=DbAdminPhase.AFTER_EXPAND,
-        checksum="typed-documents-canonical-format-column-v3",
-        compatible_checksums=frozenset({"typed-documents-and-personal-classification-v1", "transfer-expanded-typed-documents-and-personal-classification-v2"}), predicate=needed,
-        handler=finalize, postcondition=complete,
-        requires_schema=frozenset({"documents.document_format", "documents.storage_kind", "documents.summary_generated",
-                                   "datasets.summary_content", "datasets.summary_generated",
-                                   "datasets.summary_pending", "datasets.summary_source_text"})))
-    registry.register_action(DbAdminAction(key="app.document.typed_role_capabilities", phase=DbAdminPhase.AFTER_DATASET,
-        checksum="dataset-roles-retain-equivalent-document-capabilities-v1", predicate=needed,
-        handler=restore_roles, postcondition=roles_complete))
+    if not _register_compiled(registry, _SOURCE_ACTION):
+        registry.register_action(DbAdminAction(key=_SOURCE_ACTION, phase=DbAdminPhase.BEFORE_EXPAND,
+            checksum="archive-dataset-sources-before-schema-expansion-v2",
+            compatible_checksums=frozenset({"preserve-and-verify-dataset-content-history-acls-v1"}), predicate=needed,
+            handler=preserve, postcondition=preserved))
+    if not _register_compiled(registry, _TRANSFER_ACTION):
+        registry.register_action(DbAdminAction(key=_TRANSFER_ACTION, phase=DbAdminPhase.AFTER_EXPAND,
+            checksum="typed-documents-canonical-format-column-v3",
+            compatible_checksums=frozenset({"typed-documents-and-personal-classification-v1", "transfer-expanded-typed-documents-and-personal-classification-v2"}), predicate=needed,
+            handler=finalize, postcondition=complete,
+            requires_schema=frozenset({"documents.document_format", "documents.storage_kind", "documents.summary_generated",
+                                       "datasets.summary_content", "datasets.summary_generated",
+                                       "datasets.summary_pending", "datasets.summary_source_text"})))
+    if not _register_compiled(registry, _ROLE_ACTION):
+        registry.register_action(DbAdminAction(key=_ROLE_ACTION, phase=DbAdminPhase.AFTER_DATASET,
+            checksum="dataset-roles-retain-equivalent-document-capabilities-v1", predicate=needed,
+            handler=restore_roles, postcondition=roles_complete))

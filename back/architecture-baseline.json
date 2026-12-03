@@ -57,10 +57,6 @@
       "target": "app.services.mcp_loader"
     },
     {
-      "source": "back/app/connection/router.py",
-      "target": "app.services.mcp"
-    },
-    {
       "source": "back/app/console/file_transport.py",
       "target": "app.file_share.file_contracts"
     },
@@ -265,10 +261,6 @@
       "target": "app.services.agent_registry"
     },
     {
-      "source": "back/app/harness/mcp_toolset.py",
-      "target": "app.services.metrics"
-    },
-    {
       "source": "back/app/harness/prompt.py",
       "target": "app.agent.prompt_tree"
     },
@@ -287,10 +279,6 @@
     {
       "source": "back/app/image/mcp.py",
       "target": "app.services.mcp_loader"
-    },
-    {
-      "source": "back/app/lab/analysis_service.py",
-      "target": "app.llm.pydantic_ai_utils"
     },
     {
       "source": "back/app/lab/dispatcher_evaluation_service.py",
@@ -343,10 +331,6 @@
     {
       "source": "back/app/lab/mechanism_registry.py",
       "target": "app.goal.evaluation"
-    },
-    {
-      "source": "back/app/lab/mechanism_registry.py",
-      "target": "app.llm.structured_service"
     },
     {
       "source": "back/app/lab/mechanism_registry.py",
@@ -1071,10 +1055,6 @@
     {
       "source": "back/core/user/user_service.py",
       "target": "core.authorize.models"
-    },
-    {
-      "source": "back/core/user/user_service.py",
-      "target": "core.authorize.update_admin_role"
     }
   ],
   "schema_version": 1,

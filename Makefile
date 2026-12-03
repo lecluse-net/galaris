@@ -303,8 +303,13 @@ sync-db: ## Development only: synchronize schema and reference data without rest
 		exit 2; \
 	fi
 	@echo "Synchronizing database schema and datasets with DbAdmin..."
-	@bash -c 'source bin/update-journal.sh; update_maintenance_lock || exit $$?; exec docker compose "$$@" exec backend python -m core.dbadmin synchronize --mode development' bash $(COMPOSE_FILES)
+	@bash -c 'source bin/update-journal.sh; update_maintenance_lock || exit $$?; exec docker compose "$$@" exec backend /usr/local/bin/galaris-runtime dbadmin-synchronize --mode development' bash $(COMPOSE_FILES)
 .PHONY: sync-db
+
+privileges-prepare: ## Development only: regenerate authorization accessors without a database
+	@if [ "$(APP_ENV)" != "dev" ]; then echo "make privileges-prepare requires APP_ENV=dev."; exit 2; fi
+	@docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint python backend -m core.authorize.generate_accessors
+.PHONY: privileges-prepare
 
 rebuild-source-memory: ## Rebuild Agent/Goal memory projections (ARGS='--all|--recreate --provider code')
 	docker compose $(COMPOSE_FILES) exec backend sh -c 'python scripts/rebuild_source_memories.py $(ARGS)'
@@ -486,6 +491,36 @@ tests-embedded-harness-image: ## Run Claude, Pydantic and a routing rollback on 
 tests-providers: ## Verify provider parameter contracts without external subscriptions or API calls
 	@PYTEST_ADDOPTS= $(MAKE) tests TEST_ARGS_BACK= ARGS='tests/test_provider_parameters.py tests/test_provider_catalog.py tests/test_pydantic_ai_internal_model.py tests/test_codex_provider.py tests/test_llm_call_trace.py app/llm/tests/test_structured_service.py app/conversation/tests/test_task_objective.py app/conversation/tests/test_task_admission.py app/conversation/tests/test_service.py --junitxml=/repo/artifacts/provider-contracts.xml'
 .PHONY: tests-providers
+
+tests-rust: ## Test the Rust backend workspace with the packaged toolchain
+	@image=$$(docker build --quiet --target native-runtime back) && \
+		docker run --rm --network none "$$image" cargo test --workspace --locked --offline --release
+.PHONY: tests-rust
+
+tests-dbadmin-native: ## Qualify native DbAdmin on disposable PostgreSQL 17 and Atlas without Python
+	@bash bin/test-dbadmin-native.sh
+.PHONY: tests-dbadmin-native
+
+qualify-backend: export BACKEND_QUALIFICATION_SNAPSHOT := $(SNAPSHOT)
+qualify-backend: export BACKEND_QUALIFICATION_SUBNET := $(QUALIFICATION_SUBNET)
+qualify-backend: export BACKEND_QUALIFICATION_REUSE_IMAGE := $(REUSE_IMAGE)
+qualify-backend: export BACKEND_QUALIFICATION_PYTHON_OVERLAY := $(PYTHON_OVERLAY)
+qualify-backend: export BACKEND_QUALIFICATION_CARGO_CACHE := $(CARGO_CACHE)
+qualify-backend: ## Qualify a frozen backend (MODE=prepare|prepare-native|prepare-native-http|rust|pytest|claude, CARGO_CACHE=1 for local builds, REUSE_IMAGE=1 requires SNAPSHOT, PYTHON_OVERLAY requires pytest)
+	@bash bin/qualify-backend.sh "$(MODE)" $(ARGS)
+.PHONY: qualify-backend
+
+tests-backend-qualification: ## Check the isolated backend snapshot and image reuse contract
+	@bash bin/test-backend-qualification.sh
+.PHONY: tests-backend-qualification
+
+qualify-rust-providers: ## Compare Pydantic AI and Rig on synthetic DeepSeek and Codex exchanges
+	@bash bin/qualify-rust-migration.sh providers
+.PHONY: qualify-rust-providers
+
+qualify-rust-checkpoints: ## Compare Task checkpoints saved by Python with the Rust recovery reader
+	@bash bin/qualify-rust-migration.sh checkpoints
+.PHONY: qualify-rust-checkpoints
 
 tests-dbadmin-load: ## Qualify nullable staging, backfill and indexing on 100k rows in isolation
 	DBADMIN_LOAD_TEST=1 $(MAKE) tests ARGS='core/dbadmin/tests/test_volume_transitions.py -v'

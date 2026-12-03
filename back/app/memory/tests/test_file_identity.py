@@ -154,63 +154,150 @@ async def test_equal_attachments_merge_within_parent_and_preserve_live_access(db
 
 
 @pytest.mark.asyncio
-async def test_reference_upgrade_preserves_locations_and_orphan_audit(console_catalogue, db):
-    from core.dbadmin import SchemaTransitionSet, SchemaObjectTransition
-    from app.memory.file_attributes_migration import (
-        needs_reference_preparation, prepare_references, references_prepared,
-        needs_file_attributes, backfill_file_attributes, attributes_backfilled,
-    )
+async def test_reference_upgrade_preserves_locations_and_orphan_audit(dbadmin_db, monkeypatch):
+    from datetime import datetime, timezone
+    from uuid import UUID
 
-    ctx, _transport, _connection, _peer = console_catalogue
-    await resource_service.resource_write_text(ctx, "console://legacy-attributes.txt", "Synthetic file")
-    entry = await db.scalar(select(FileCatalogEntry).where(FileCatalogEntry.uri == "console://legacy-attributes.txt"))
-    node_id, entry_id = entry.memory_node_id, entry.id
-    transition = SchemaTransitionSet(
-        added_columns=frozenset({"memory_items.file_media_type", "memory_items.file_size_bytes"}),
-        definitions=(SchemaObjectTransition("memory_urls", "uq_memory_urls_node_url", "index", None, "unique"),),
+    from core.dbadmin import DbAdminRegistry, DbAdminVerdict, orchestrator
+    from core.dbadmin.models import DbAdminActionRecord
+    from core.dbadmin.registry import DbAdminNativeAction
+    from core.user import UserModel
+    from .conftest import _seed_memory_agents
+
+    db = dbadmin_db
+    registry = DbAdminRegistry()
+    registry.register_native_actions("app.memory.references")
+    reference = next(action for action in registry.actions if action.key == "app.memory.reference_integrity")
+    assert isinstance(reference, DbAdminNativeAction) and reference.uses_schema_definitions
+    monkeypatch.setattr(orchestrator, "_load_contributions", lambda registry: None)
+
+    manager = UserModel(email="synthetic-memory-upgrade@example.test", hashed_password="unused", is_active=True)
+    db.add(manager)
+    await db.flush()
+    agent, peer = await _seed_memory_agents(db, manager)
+    valid_task = await create_memory_task(db, agent.id)
+    omitted_task, conflicting_task, usage_id = uuid4(), uuid4(), uuid4()
+    canonical, duplicate = UUID(int=1), UUID(int=2)
+    now = datetime.now(timezone.utc)
+    uri = "console://legacy-attributes.txt"
+    node = MemoryItem(
+        owner_agent_id=agent.id, node_kind="file", title="Synthetic file",
+        primary_url=uri, resource_id="synthetic-file", content_hash="0" * 64,
+        managed_source_kind="file_catalogue", managed_source_ref="synthetic:file",
+        source_managed=True, deletion_protected=True, read_only=True, media_type="text/html",
+        file_media_type="text/plain", file_size_bytes=999,
+        metadata_={"resource_media_type": "application/synthetic", "kept": ["Synthetic note"]},
     )
-    assert needs_reference_preparation(transition) and needs_file_attributes(transition)
-    assert not needs_reference_preparation(SchemaTransitionSet())
-    assert not needs_file_attributes(SchemaTransitionSet())
-    valid_task = await create_memory_task(db, ctx.agent_id)
-    orphan_task, usage_id, duplicate_url_id = uuid4(), uuid4(), uuid4()
-    async with db.begin_nested() as schema_savepoint:
-        await db.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
-        await db.execute(text("ALTER TABLE memory_items DROP CONSTRAINT fk_memory_items_primary_url"))
-        await db.execute(text("DROP INDEX uq_memory_urls_node_url"))
-        await db.execute(text("ALTER TABLE memory_usages DROP CONSTRAINT memory_usages_task_id_fkey"))
-        await db.execute(text("INSERT INTO memory_urls(id,memory_node_id,url) VALUES (:id,:node,:url)"),
-                         {"id": duplicate_url_id, "node": node_id, "url": entry.uri})
-        await db.execute(text("UPDATE file_catalog_entries SET memory_url_id=:url WHERE id=:entry"),
-                         {"url": duplicate_url_id, "entry": entry_id})
-        await db.execute(text("INSERT INTO memory_usages(id,item_id,agent_id,task_id,access_kind) VALUES (:id,:node,:agent,:task,'read')"),
-                         {"id": usage_id, "node": node_id, "agent": ctx.agent_id, "task": orphan_task})
-        db.add(MemoryUsage(item_id=node_id, agent_id=ctx.agent_id, task_id=valid_task, access_kind="search"))
-        await db.flush()
-        await db.execute(text("UPDATE memory_items SET file_media_type=NULL,file_size_bytes=NULL,metadata=metadata || jsonb_build_object('resource_media_type','text/plain','resource_size_bytes',14) WHERE id=:node"), {"node": node_id})
-        assert not await references_prepared(db, transition)
-        assert not await attributes_backfilled(db, transition)
-        async with db.begin_nested() as rollback:
-            await prepare_references(db, transition)
-            await backfill_file_attributes(db, transition)
-            assert await references_prepared(db, transition) and await attributes_backfilled(db, transition)
-            await rollback.rollback()
-        assert not await references_prepared(db, transition)
-        for _ in range(2):
-            await prepare_references(db, transition)
-            await backfill_file_attributes(db, transition)
-            assert await references_prepared(db, transition) and await attributes_backfilled(db, transition)
-        assert await db.scalar(text("SELECT task_ref FROM galaris_migration.memory_usage_orphan_tasks WHERE id=:usage"), {"usage": usage_id}) == orphan_task
-        await db.execute(text("ALTER TABLE galaris_migration.memory_usage_orphan_tasks RENAME COLUMN id TO usage_id"))
-        assert not await references_prepared(db, transition)
-        await prepare_references(db, transition)
-        assert await references_prepared(db, transition)
-        assert await db.scalar(text("SELECT task_ref FROM galaris_migration.memory_usage_orphan_tasks WHERE id=:usage"), {"usage": usage_id}) == orphan_task
-        assert await db.scalar(text("SELECT task_id FROM memory_usages WHERE id=:usage"), {"usage": usage_id}) is None
-        assert await db.scalar(select(MemoryUsage.task_id).where(MemoryUsage.access_kind == "search")) == valid_task
-        assert len(await memory_urls(node_id)) == 1
-        assert await db.scalar(text("SELECT location.memory_node_id FROM file_catalog_entries entry JOIN memory_urls location ON location.id=entry.memory_url_id WHERE entry.id=:entry"), {"entry": entry_id}) == node_id
-        await schema_savepoint.rollback()
+    ranked = MemoryItem(
+        owner_agent_id=peer.id, node_kind="file", title="Synthetic other owner's file",
+        primary_url=uri, resource_id="synthetic-other-file", content_hash="1" * 64,
+        managed_source_kind="file_catalogue", managed_source_ref="synthetic:ranked-file",
+        source_managed=True, deletion_protected=True, read_only=True, media_type="text/html",
+        metadata_={"kept": ["Read-only personal note"]},
+    )
+    db.add_all([node, ranked])
+    await db.flush()
+    ranked_primary, ranked_alternate = UUID(int=3), UUID(int=4)
+    alternate_uri = "console://legacy-alternate.txt"
+    db.add_all([
+        MemoryURL(id=canonical, memory_node_id=node.id, url=uri),
+        MemoryURL(id=ranked_primary, memory_node_id=ranked.id, url=uri),
+        MemoryURL(id=ranked_alternate, memory_node_id=ranked.id, url=alternate_uri),
+    ])
+    await db.commit()
+    await db.execute(text("ALTER TABLE memory_items DROP CONSTRAINT fk_memory_items_primary_url"))
+    await db.execute(text("DROP INDEX uq_memory_urls_node_url"))
+    await db.execute(text("ALTER TABLE memory_usages DROP CONSTRAINT memory_usages_task_id_fkey"))
+    await db.execute(text("ALTER TABLE memory_items DROP COLUMN file_size_bytes"))
+    await db.execute(text("INSERT INTO memory_urls(id,memory_node_id,url) VALUES (:id,:node,:url)"),
+                     {"id": duplicate, "node": node.id, "url": uri})
+    entry = FileCatalogEntry(
+        agent_id=agent.id, binding_stamp="0" * 64, runtime="synthetic", uri=uri, uri_key="1" * 64,
+        descriptor={"size": 21, "media_type": "application/other"}, memory_url_id=duplicate,
+        operation_started_at=now, last_seen_at=now,
+    )
+    # A missing or malformed attribute in the preferred observation cannot
+    # mask an independently valid size. Historical observations rank behind
+    # present ones, and ties have a stable ordering regardless of insert order.
+    ranked_entries = [
+        FileCatalogEntry(
+            id=UUID(int=ordinal), agent_id=peer.id, binding_stamp="2" * 64, runtime="synthetic",
+            uri=location, uri_key=f"{ordinal:064x}", memory_url_id=url_id,
+            descriptor=descriptor, present=present, operation_started_at=now, last_seen_at=now,
+        )
+        for ordinal, location, url_id, present, descriptor in [
+            (14, alternate_uri, ranked_alternate, True, {"media_type": "application/alternate", "size": 32}),
+            (11, uri, ranked_primary, False, {"media_type": "application/historical", "size": 99}),
+            (13, alternate_uri, ranked_alternate, True, {"media_type": "application/other", "size": 31}),
+            (12, uri, ranked_primary, True, {"media_type": "application/preferred", "size": "unknown"}),
+        ]
+    ]
+    db.add_all([entry, *ranked_entries,
+                MemoryUsage(item_id=node.id, agent_id=agent.id, task_id=valid_task, access_kind="search")])
+    await db.flush()
+    await db.execute(text("""
+        INSERT INTO memory_usages(id,item_id,agent_id,task_id,access_kind)
+        VALUES (:id,:node,:agent,:task,'read')
+    """), {"id": usage_id, "node": node.id, "agent": agent.id, "task": omitted_task})
+    await db.execute(text("CREATE SCHEMA IF NOT EXISTS galaris_migration"))
+    await db.execute(text("""
+        CREATE TABLE galaris_migration.memory_usage_orphan_tasks (usage_id uuid PRIMARY KEY, task_ref uuid NOT NULL)
+    """))
+    await db.execute(text("""
+        INSERT INTO galaris_migration.memory_usage_orphan_tasks VALUES (:usage, :task)
+    """), {"usage": usage_id, "task": conflicting_task})
+    await db.commit()
+
+    failure = await orchestrator.synchronize_database(target_registry=registry)
+    assert failure.verdict is not DbAdminVerdict.CONVERGED
+    assert any(issue.object_name == reference.key and "conflicting Task identity" in issue.message
+               for issue in failure.issues)
+    assert await db.scalar(text("SELECT memory_url_id FROM file_catalog_entries WHERE id=:entry"),
+                           {"entry": entry.id}) == duplicate
+    assert await db.scalar(text("SELECT task_id FROM memory_usages WHERE id=:id"), {"id": usage_id}) == omitted_task
+    # The legacy column rename must have rolled back with the data failure.
+    assert await db.scalar(text("SELECT task_ref FROM galaris_migration.memory_usage_orphan_tasks WHERE usage_id=:id"),
+                           {"id": usage_id}) == conflicting_task
+    await db.execute(text("DELETE FROM galaris_migration.memory_usage_orphan_tasks WHERE usage_id=:id"), {"id": usage_id})
+    before = await db.get(DbAdminActionRecord, reference.key)
+    assert before is not None and before.status == "failed"
+    current_checksum = before.checksum
+    before.checksum = "preserve-urls-and-orphan-task-audit-v1"
+    await db.commit()
+
+    resumed = await orchestrator.synchronize_database(target_registry=registry)
+    assert resumed.verdict is DbAdminVerdict.CONVERGED, resumed.issues
+    assert [(action.key, action.phase.value) for action in resumed.action_results] == [
+        ("app.memory.reference_integrity", "before_expand"), ("app.memory.file_attributes", "after_expand"),
+    ]
+    await db.refresh(before)
+    assert before.status == "applied" and before.checksum == current_checksum and before.last_error is None
+    assert await db.scalar(text("SELECT task_ref FROM galaris_migration.memory_usage_orphan_tasks WHERE id=:usage"),
+                           {"usage": usage_id}) == omitted_task
+    assert await db.scalar(text("SELECT task_id FROM memory_usages WHERE id=:id"), {"id": usage_id}) is None
+    assert await db.scalar(select(MemoryUsage.task_id).where(MemoryUsage.access_kind == "search")) == valid_task
+    assert await memory_urls(node.id) == [uri]
+    assert await db.scalar(text("SELECT memory_url_id FROM file_catalog_entries WHERE id=:entry"),
+                           {"entry": entry.id}) == canonical
+    await db.refresh(node)
+    assert (node.file_media_type, node.file_size_bytes, node.media_type, node.metadata_) == (
+        "text/plain", 21, "text/html", {"kept": ["Synthetic note"]},
+    )
+    await db.refresh(ranked)
+    assert (ranked.file_media_type, ranked.file_size_bytes, ranked.media_type, ranked.read_only, ranked.metadata_) == (
+        "application/preferred", 31, "text/html", True, {"kept": ["Read-only personal note"]},
+    )
+    assert set(await memory_urls(ranked.id)) == {uri, alternate_uri}
+    assert await db.scalar(text("SELECT memory_url_id FROM file_catalog_entries WHERE id=:entry"),
+                           {"entry": UUID(int=12)}) == ranked_primary
+    xmin = text("SELECT xmin::text FROM public.memory_items WHERE id = :id")
+    version = await db.scalar(xmin, {"id": node.id})
+    ranked_version = await db.scalar(xmin, {"id": ranked.id})
+    await db.commit()
+    replay = await orchestrator.synchronize_database(target_registry=registry)
+    assert replay.verdict is DbAdminVerdict.CONVERGED and replay.action_results == ()
+    assert await db.scalar(xmin, {"id": node.id}) == version
+    assert await db.scalar(xmin, {"id": ranked.id}) == ranked_version
 
 
 @pytest.mark.asyncio

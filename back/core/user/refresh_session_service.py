@@ -2,23 +2,23 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
-import hmac
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Annotated, Optional
 from uuid import uuid4
 
 from loguru import logger
-from sqlalchemy import delete, select, update
+from pydantic import Field, NonNegativeInt, TypeAdapter, ValidationError
+from sqlalchemy import select, update
 from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql.elements import ColumnElement
 
 from core import settings
+from core.database import get_db, run_postgres_command
+from core.native_runtime import RuntimeFeature, native_process, runtime_binary
 from core.secrets import auth_secret_key
-from core.database import get_db
 
 from .models import User, UserRefreshSession
 
@@ -48,15 +48,17 @@ def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def _derive_replacement_token(token: str) -> str:
-    """Derive a stable replacement so concurrent refreshes receive the same token."""
+_MICROSECOND = timedelta(microseconds=1)
+_ROTATED_TOKEN = TypeAdapter[str](Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{43}$")])
+_TOKEN_HASH = TypeAdapter[str](Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")])
+_PURGED_COUNT = TypeAdapter(NonNegativeInt)
 
-    digest = hmac.new(
-        auth_secret_key().encode("utf-8"),
-        f"galaris-refresh:{token}".encode("utf-8"),
-        hashlib.sha256,
-    ).digest()
-    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+def _read_native_credential(adapter: TypeAdapter[str], value: object) -> str:
+    try:
+        return adapter.validate_python(value, strict=True)
+    except ValidationError:
+        raise RuntimeError("The native refresh engine returned malformed credentials") from None
 
 
 def _normalized_user_agent(user_agent: Optional[str]) -> Optional[str]:
@@ -91,10 +93,10 @@ async def _lock_user_sessions(user_id: int) -> User | None:
     )
 
 
-async def _lock_token_owner(token: str) -> None:
+async def _lock_token_owner(token_hash: str) -> None:
     user_id = await get_db().scalar(
         select(UserRefreshSession.user_id)
-        .where(UserRefreshSession.token_hash == _hash_token(token))
+        .where(UserRefreshSession.token_hash == token_hash)
     )
     if user_id is not None:
         await _lock_user_sessions(user_id)
@@ -141,59 +143,81 @@ async def rotate_refresh_token(
 ) -> RefreshRotation:
     """Validate and rotate a refresh token, detecting reuse after a short grace."""
 
+    binary = runtime_binary(RuntimeFeature.USER_REFRESH_ROTATION)
+    if binary is None:
+        raise RuntimeError("The native refresh engine is unavailable")
     db = get_db()
-    await _lock_token_owner(token)
-    now = _utcnow()
-    result = await db.execute(
-        select(UserRefreshSession)
-        .where(UserRefreshSession.token_hash == _hash_token(token))
-        .with_for_update()
-    )
-    session = result.scalar_one_or_none()
-    if session is None:
-        raise InvalidRefreshTokenError("Unknown refresh token")
+    user = None
+    async with native_process(binary, "user-refresh-rotation") as process:
+        await process.send({
+            "token": token,
+            "secret": auth_secret_key(),
+            "grace_micros": settings.AUTH_REFRESH_TOKEN_REUSE_GRACE_SECONDS * 1_000_000,
+        })
+        lookup = await process.receive("lookup")
+        token_hash = _read_native_credential(_TOKEN_HASH, lookup.get("token_hash"))
+        await _lock_token_owner(token_hash)
+        now = _utcnow()
+        session = await db.scalar(
+            select(UserRefreshSession)
+            .where(UserRefreshSession.token_hash == token_hash)
+            .with_for_update()
+        )
+        await process.send({"session": None if session is None else {
+            "expires_in_micros": (session.expires_at - now) // _MICROSECOND,
+            "revoked_age_micros": None if session.revoked_at is None else (now - session.revoked_at) // _MICROSECOND,
+        }})
+        outcome = await process.receive("unknown", "expired", "replay", "inspect_replacement", "inspect_owner")
+        if session is not None and outcome["kind"] == "inspect_replacement":
+            replacement_hash = _read_native_credential(_TOKEN_HASH, outcome.get("token_hash"))
+            replacement = await db.scalar(
+                select(UserRefreshSession)
+                .where(UserRefreshSession.family_id == session.family_id)
+                .where(UserRefreshSession.token_hash == replacement_hash)
+                .where(UserRefreshSession.revoked_at.is_(None))
+                .where(UserRefreshSession.expires_at > now)
+            )
+            user = await _active_user(session.user_id)
+            await process.send({"replacement_exists": replacement is not None, "active_owner": user is not None})
+            outcome = await process.receive("reuse", "replay")
+        elif session is not None and outcome["kind"] == "inspect_owner":
+            user = await _active_user(session.user_id)
+            await process.send({"active_owner": user is not None})
+            outcome = await process.receive("rotate", "inactive")
+        if await process.wait():
+            raise RuntimeError("The native refresh engine did not finish")
 
-    if session.expires_at <= now:
+    kind = outcome["kind"]
+    if session is None and kind == "unknown":
+        raise InvalidRefreshTokenError("Unknown refresh token")
+    if session is None:
+        raise RuntimeError("The native refresh outcome requires a known session")
+    if kind == "expired":
         if session.revoked_at is None:
             session.revoked_at = now
             await db.commit()
         raise InvalidRefreshTokenError("Expired refresh token")
-
-    if session.revoked_at is not None:
-        grace = timedelta(seconds=settings.AUTH_REFRESH_TOKEN_REUSE_GRACE_SECONDS)
-        if now - session.revoked_at <= grace:
-            replacement_token = _derive_replacement_token(token)
-            replacement_result = await db.execute(
-                select(UserRefreshSession)
-                .where(UserRefreshSession.family_id == session.family_id)
-                .where(UserRefreshSession.token_hash == _hash_token(replacement_token))
-                .where(UserRefreshSession.revoked_at.is_(None))
-                .where(UserRefreshSession.expires_at > now)
+    if kind in {"replay", "inactive"}:
+        await _revoke_family(session.family_id, now)
+        await db.commit()
+        if kind == "replay":
+            logger.warning(
+                "Revoked browser session family after refresh-token replay for user {}",
+                session.user_id,
             )
-            replacement = replacement_result.scalar_one_or_none()
-            user = await _active_user(session.user_id)
-            if replacement is not None and user is not None:
-                return RefreshRotation(user=user, token=replacement_token, family=session.family_id)
-
-        await _revoke_family(session.family_id, now)
-        await db.commit()
-        logger.warning(
-            "Revoked browser session family after refresh-token replay for user {}",
-            session.user_id,
-        )
-        raise RefreshTokenReplayError("Refresh token replay detected")
-
-    user = await _active_user(session.user_id)
-    if user is None:
-        await _revoke_family(session.family_id, now)
-        await db.commit()
+            raise RefreshTokenReplayError("Refresh token replay detected")
         raise InvalidRefreshTokenError("Refresh session user is inactive or missing")
 
-    replacement_token = _derive_replacement_token(token)
+    if kind not in {"rotate", "reuse"} or user is None:
+        raise RuntimeError("The native refresh outcome has no active owner")
+    replacement_token = _read_native_credential(_ROTATED_TOKEN, outcome.get("token"))
+    if kind == "reuse":
+        return RefreshRotation(user=user, token=replacement_token, family=session.family_id)
+
     replacement = UserRefreshSession(
         user_id=session.user_id,
         family_id=session.family_id,
-        token_hash=_hash_token(replacement_token),
+        token_hash=_read_native_credential(_TOKEN_HASH, outcome.get("token_hash")),
         expires_at=_new_expiry(now),
         user_agent=_normalized_user_agent(user_agent) or session.user_agent,
     )
@@ -235,7 +259,7 @@ async def revoke_refresh_token(token: str) -> bool:
     """Revoke the complete session family represented by one refresh token."""
 
     db = get_db()
-    await _lock_token_owner(token)
+    await _lock_token_owner(_hash_token(token))
     result = await db.execute(
         select(UserRefreshSession).where(
             UserRefreshSession.token_hash == _hash_token(token)
@@ -275,11 +299,19 @@ async def purge_expired_sessions(*, preview: bool = False, batch_size: int = 500
     Rotation rejects expiry before replay handling. Keeping expired ancestors
     cannot revoke a family and would make continuously rotated families unbounded.
     """
-    db = get_db()
-    ids = list(await db.scalars(select(UserRefreshSession.id).where(
-        UserRefreshSession.expires_at < _utcnow() - timedelta(days=7),
-    ).order_by(UserRefreshSession.expires_at, UserRefreshSession.id).limit(max(1, min(batch_size, 500))).with_for_update(skip_locked=True)))
-    if ids and not preview:
-        await db.execute(delete(UserRefreshSession).where(UserRefreshSession.id.in_(ids)))
-        await db.commit()
-    return len(ids)
+    binary = runtime_binary(RuntimeFeature.USER_SESSION_RETENTION)
+    if binary is None:
+        raise RuntimeError("The native browser session retention runtime is unavailable")
+    limit = max(1, min(batch_size, 500))
+    result = await run_postgres_command(binary, "user-purge-sessions", {
+        "checked_at": _utcnow().isoformat(),
+        "batch_size": limit,
+        "preview": preview,
+    })
+    try:
+        count = _PURGED_COUNT.validate_json(result, strict=True)
+    except ValidationError:
+        raise RuntimeError("The native session retention runtime returned an invalid count") from None
+    if count > limit:
+        raise RuntimeError("The native session retention runtime exceeded the batch size")
+    return count

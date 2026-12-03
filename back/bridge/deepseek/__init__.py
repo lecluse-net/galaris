@@ -1,7 +1,7 @@
 """DeepSeek provider bridge registration."""
 
-from pydantic_ai.providers.deepseek import DeepSeekProvider
 from .parameters import model_parameter_policy
+from app.llm.facade import deepseek_wire_profile
 from app.llm.provider_facade import register_request_parameter_policy
 
 from app.llm.provider_catalog import ProviderProfile
@@ -34,7 +34,7 @@ register_request_parameter_policy(PROFILE.code, model_parameter_policy)
 register_responses_policy(
     PROFILE.code,
     ProviderResponsesPolicy(
-        model_profile=DeepSeekProvider.model_profile,
+        native_model_profile=lambda model: deepseek_wire_profile(model).wire,
         send_reasoning_ids=False,
     ),
 )

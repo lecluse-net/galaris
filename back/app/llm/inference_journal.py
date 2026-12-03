@@ -1,17 +1,131 @@
 """Inference journal persistence beside the existing gateway trace."""
 
-from collections.abc import Collection
+import asyncio
+from collections.abc import AsyncGenerator, Collection
+from contextlib import AsyncExitStack, asynccontextmanager
+from contextvars import ContextVar
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import anyio
 from sqlalchemy import insert, select
 from sqlalchemy.orm import load_only
 
 from app.agent.contracts import AgentUsage
-from core.database import get_db
+from core import settings
+from core.database import NativePostgresError, get_db, get_db_session, postgres_process
+from core.native_runtime import NativeProcess, RuntimeFeature, runtime_binary
+from core.util import as_dict, as_list
 from . import llm_call_service
+from .call_capture import InferenceOwner
 from .models import LLMCall, LLMCallEvent
-from .inference_notifications import notify_after_commit
+from .inference_notifications import notify, notify_after_commit
+
+
+class _AttemptJournal:
+    def __init__(self, binary: Path, owner: InferenceOwner, stack: AsyncExitStack) -> None:
+        self.binary = binary
+        self.owner = owner
+        self.stack = stack
+        self.lock = asyncio.Lock()
+        self.process: NativeProcess | None = None
+        self.failed = False
+
+    async def append(self, call_id: UUID, payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not payloads:
+            return []
+        async with self.lock:
+            if self.failed:
+                raise NativePostgresError("The inference journal connection was lost.")
+            try:
+                if self.process is None:
+                    self.process = await self.stack.enter_async_context(postgres_process(
+                        self.binary, "inference-journal", {
+                            "inference_id": str(self.owner.inference_id),
+                            "attempt_id": str(self.owner.attempt_id),
+                            "token": str(self.owner.token),
+                        },
+                    ))
+                    ready = await self.process.receive("ready", "error", timeout=15)
+                    if ready["kind"] == "error":
+                        raise NativePostgresError(str(ready["message"]))
+                await self.process.send({"call_id": str(call_id), "events": payloads})
+                reply = await self.process.receive(
+                    "committed", "error", timeout=15 + 3 * settings.DB_LOCK_TIMEOUT_MS / 1000,
+                )
+            except Exception:
+                # After sending an append, a lost reply leaves its outcome
+                # unknown. Never reuse that pipe or retry the write in Python.
+                self.failed = True
+                raise
+            if reply["kind"] == "error":
+                message = str(reply["message"])
+                match reply["code"]:
+                    case "lost_lease":
+                        from .inference_store import LostInferenceLease
+
+                        raise LostInferenceLease(message)
+                    case "missing":
+                        raise LookupError(message)
+                    case "invalid":
+                        raise ValueError(message)
+                    case _:
+                        self.failed = True
+                        raise NativePostgresError(message)
+            events = [as_dict(event) for event in as_list(reply["events"])]
+            # Keep the existing in-process SSE wakeups, but only on the Rust
+            # acknowledgement of PostgreSQL commit, never on a staged write.
+            if any(event["kind"] != "wire" for event in events):
+                notify("messages", self.owner.inference_id)
+            if any(event["kind"] == "wire" for event in events):
+                notify("wire", self.owner.inference_id)
+            return events
+
+
+_attempt_journal: ContextVar[_AttemptJournal | None] = ContextVar("attempt_journal", default=None)
+
+
+@asynccontextmanager
+async def attempt_journal(owner: InferenceOwner) -> AsyncGenerator[None]:
+    # Older development images can continue using their contextual writer.
+    # A configured Rust writer never falls back after attempting a write.
+    binary = runtime_binary(RuntimeFeature.INFERENCE_JOURNAL)
+    if binary is None:
+        yield
+        return
+    async with AsyncExitStack() as stack:
+        token = _attempt_journal.set(_AttemptJournal(binary, owner, stack))
+        try:
+            yield
+        finally:
+            _attempt_journal.reset(token)
+
+
+class CommittedJournalCancellation(asyncio.CancelledError):
+    def __init__(self, events: list[dict[str, Any]]) -> None:
+        super().__init__("Inference cancelled after its journal write")
+        self.events = events
+
+
+async def persist_events(call_id: UUID, payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    async def writer() -> list[dict[str, Any]]:
+        journal = _attempt_journal.get()
+        if journal is not None:
+            return await journal.append(call_id, payloads)
+        # A short-lived execution writer owns its session, never the Lab transaction.
+        async with get_db_session():
+            return await append_events(call_id, payloads)
+
+    task = asyncio.create_task(writer())
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # An AnyIO cancellation scope can cancel every subsequent await.
+        # Leave the journal write shielded until it has committed.
+        with anyio.CancelScope(shield=True):
+            await asyncio.shield(task)
+        raise CommittedJournalCancellation(task.result()) from None
 
 
 def call_usage(call: LLMCall) -> AgentUsage:

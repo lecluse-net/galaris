@@ -4,10 +4,10 @@ from app.document import resource_service as documents
 """Memory locations have one durable relation, independent of file format."""
 
 import hashlib
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select, text, delete
+from sqlalchemy import select, text
 
 from app.file_share import resource_service
 from app.file_share.models import FileCatalogEntry
@@ -35,47 +35,103 @@ async def test_file_urls_have_one_relation_and_node_byte_hash(console_catalogue,
 
 
 @pytest.mark.asyncio
-async def test_legacy_url_backfill_survives_contraction_and_replay(console_catalogue, db):
-    from core.dbadmin import SchemaTransitionSet
+async def test_legacy_url_backfill_survives_contraction_and_replay(dbadmin_db):
+    from app.agent.models import Agent, Title
+    from app.memory.dbadmin import register_dbadmin
     from app.memory.models import MemoryURL
-    from app.memory.url_migration import backfill_memory_urls, memory_urls_backfill_complete, needs_url_backfill
-    ctx, _transport, _connection, _peer = console_catalogue
-    await resource_service.resource_write_text(ctx, "console://legacy.txt", "Synthetic legacy file")
-    entry = await db.scalar(select(FileCatalogEntry).where(FileCatalogEntry.uri == "console://legacy.txt"))
-    node_id = entry.memory_node_id
+    from core.dbadmin import DbAdminActionStatus, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
+    from core.dbadmin.actions import run_actions, stage_actions
+    from core.user import UserModel
+
+    db = dbadmin_db
+    user = UserModel(email="synthetic-url-owner@example.test", hashed_password="unused", is_active=True)
+    title = Title(label="Synthetic memory URLs", gender="X")
+    db.add_all([user, title])
+    await db.flush()
+    agent = Agent(user_id=user.id, title_id=title.id, code="synthetic-url-owner",
+        first_name="Synthetic", last_name="Owner")
+    db.add(agent)
+    await db.flush()
+    live_uri = "console://legacy.txt"
+    stale_uri = "console://deleted.txt"
+    content = "<p>Synthetic legacy evidence</p>"
+    record = {
+        "owner_agent_id": agent.id, "provider_code": "native", "resource_id": "",
+        "content": content, "content_hash": hashlib.sha256(content.encode()).hexdigest(),
+        "content_type": "text", "media_type": "text/html",
+    }
+    catalogue = MemoryItem(
+        **record, node_kind="file", title="Synthetic catalogue node",
+        source_managed=True, managed_source_kind="file_catalogue", managed_source_ref="synthetic-legacy-file",
+        deletion_protected=True, metadata_={"resource_uri": stale_uri, "preserve": "catalogue"},
+    )
+    personal = MemoryItem(
+        **record, node_kind="memory", title="Synthetic personal node",
+        metadata_={"resource_uri": "document://preferred", "resource_uris": ["document://other"], "preserve": "personal"},
+    )
+    db.add_all([catalogue, personal])
+    await db.flush()
+    now = datetime.now(timezone.utc)
+    live, retired = [
+        FileCatalogEntry(agent_id=agent.id, runtime="internal", binding_stamp="synthetic-legacy",
+            uri=uri, uri_key=hashlib.sha256(uri.encode()).hexdigest(), present=present,
+            operation_started_at=now, last_seen_at=now)
+        for uri, present in [(live_uri, True), (stale_uri, False)]
+    ]
+    db.add_all([live, retired,
+        MemorySource(item_id=catalogue.id, source_kind="resource", source_ref=stale_uri),
+        MemorySource(item_id=personal.id, source_kind="attachment", source_ref="document://attachment"),
+        MemorySource(item_id=personal.id, source_kind="note", source_ref="Synthetic retained source",
+            metadata_={"resource_uri": "document://preferred", "preserve": "note"}),
+    ])
+    await db.flush()
+    await db.execute(text("ALTER TABLE public.file_catalog_entries ADD COLUMN memory_item_id uuid"))
+    await db.execute(text("UPDATE public.file_catalog_entries SET memory_item_id=:node WHERE id=ANY(:entries)"),
+        {"node": catalogue.id, "entries": [live.id, retired.id]})
+    await db.commit()
+    registry = DbAdminRegistry()
+    register_dbadmin(registry)
     transition = SchemaTransitionSet(removed_columns=frozenset({"file_catalog_entries.memory_item_id"}))
-    assert needs_url_backfill(transition)
-    assert needs_url_backfill(SchemaTransitionSet(added_tables=frozenset({"memory_urls"})))
-    assert not needs_url_backfill(SchemaTransitionSet())
-    await db.execute(text("ALTER TABLE file_catalog_entries ADD COLUMN memory_item_id uuid"))
-    try:
-        await db.execute(text("UPDATE file_catalog_entries SET memory_item_id=:node, memory_url_id=NULL WHERE id=:entry"),
-                         {"node": node_id, "entry": entry.id})
-        await db.execute(delete(MemoryURL).where(MemoryURL.memory_node_id == node_id))
-        await db.execute(text("UPDATE memory_items SET primary_url=NULL, metadata=metadata || jsonb_build_object('resource_uri', CAST(:uri AS text)) WHERE id=:node"),
-                         {"uri": entry.uri, "node": node_id})
-        db.add(MemorySource(item_id=node_id, source_kind="resource", source_ref=entry.uri))
-        await db.flush()
-        assert not await memory_urls_backfill_complete(db, transition)
-        async with db.begin_nested() as savepoint:
-            await backfill_memory_urls(db, transition)
-            assert await memory_urls_backfill_complete(db, transition)
-            await savepoint.rollback()
-        assert not await memory_urls_backfill_complete(db, transition)
-        for _ in range(2):
-            await backfill_memory_urls(db, transition)
-            assert await memory_urls_backfill_complete(db, transition)
-        rows = list(await db.scalars(select(MemoryURL).where(MemoryURL.memory_node_id == node_id)))
-        assert [row.url for row in rows] == ["console://legacy.txt"]
-        await db.execute(text("ALTER TABLE file_catalog_entries DROP COLUMN memory_item_id"))
-        await db.refresh(entry)
-        assert entry.memory_node_id == node_id and entry.memory_url_id == rows[0].id
-        assert await memory_urls_backfill_complete(db, transition)
-    except BaseException:
-        await db.rollback()
-        raise
-    finally:
-        await db.execute(text("ALTER TABLE file_catalog_entries DROP COLUMN IF EXISTS memory_item_id"))
+    absent = SchemaTransitionSet()
+    phase = DbAdminPhase.AFTER_EXPAND
+    key = "app.memory.url_associations"
+    assert await run_actions(registry, phase, absent) == ((), ())
+    await stage_actions(registry, transition)
+    await db.execute(text("""ALTER TABLE public.dbadmin_actions ADD CONSTRAINT synthetic_block_url_receipt
+        CHECK (key <> 'app.memory.url_associations' OR status <> 'applied')"""))
+    await db.commit()
+    failed, issues = await run_actions(registry, phase, absent)
+    assert [(result.key, result.status) for result in failed] == [(key, DbAdminActionStatus.FAILED)]
+    assert issues[0].fatal and "synthetic_block_url_receipt" in issues[0].message
+    nodes = (catalogue.id, personal.id)
+    urls = select(MemoryURL).where(MemoryURL.memory_node_id.in_(nodes))
+    sources = select(MemorySource).where(MemorySource.item_id.in_(nodes))
+    assert not list(await db.scalars(urls))
+    assert len(list(await db.scalars(sources))) == 3
+    await db.refresh(catalogue)
+    assert catalogue.primary_url is None and catalogue.metadata_["resource_uri"] == stale_uri
+    await db.refresh(live)
+    assert live.memory_url_id is None
+    await db.execute(text("ALTER TABLE public.dbadmin_actions DROP CONSTRAINT synthetic_block_url_receipt"))
+    await db.commit()
+    applied, issues = await run_actions(registry, phase, absent)
+    assert not issues and [(result.key, result.status) for result in applied] == [(key, DbAdminActionStatus.APPLIED)]
+    await db.execute(text("ALTER TABLE public.file_catalog_entries DROP COLUMN memory_item_id"))
+    await db.commit()
+    replay, issues = await run_actions(registry, phase, SchemaTransitionSet(added_tables=frozenset({"memory_urls"})))
+    assert not issues and [(result.key, result.status) for result in replay] == [(key, DbAdminActionStatus.ALREADY_SATISFIED)]
+    actual = {(row.memory_node_id, row.url): row.id for row in await db.scalars(urls)}
+    assert set(actual) == {(catalogue.id, live_uri), (personal.id, "document://preferred"),
+        (personal.id, "document://other"), (personal.id, "document://attachment")}
+    await db.refresh(live)
+    await db.refresh(retired)
+    assert live.memory_url_id == actual[catalogue.id, live_uri] and retired.memory_url_id is None
+    await db.refresh(catalogue)
+    await db.refresh(personal)
+    assert catalogue.primary_url == live_uri and catalogue.metadata_ == {"preserve": "catalogue"}
+    assert personal.primary_url == "document://preferred" and personal.metadata_ == {"preserve": "personal"}
+    note = (await db.scalars(sources.execution_options(populate_existing=True))).one()
+    assert note.source_kind == "note" and note.metadata_ == {"preserve": "note"}
 
 
 @pytest.mark.asyncio

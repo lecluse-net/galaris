@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source bin/update-journal.sh
+source bin/update-editor-maintenance.sh
 update_journal_start
 
 update_stage secrets
@@ -19,8 +20,12 @@ if [[ "${APP_ENV:-prod}" == dev ]]; then
 else
     docker compose "$@" build --pull
 fi
+update_stage backend-candidate
+update_editor_select '' "$@"
+update_editor_preflight "$@"
 update_stage data-volume
 bash bin/init-data-volume.sh "$@"
+update_native_database "$@"
 update_stage unused-services
 for service in ${GALARIS_UNUSED_SERVICES:-}; do
     containers=$(docker ps -aq --filter "label=com.docker.compose.project=${APP_NAME:-galaris}" --filter "label=com.docker.compose.service=$service")
@@ -42,6 +47,4 @@ bash bin/finalize-internal-secrets.sh "$@"
 update_stage documentation
 echo '📚 Updating the shared documentation search index...'
 bash bin/refresh-documentation.sh "$@"
-update_stage editors
-echo 'Checking configured external code editors...'
-docker compose "$@" exec -T backend python -m code_editor_update
+update_editor_maintain "$@"

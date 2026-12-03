@@ -95,6 +95,7 @@ async def test_http_controls_enforce_edit_privilege_agent_scope_and_execution_id
     from httpx import ASGITransport, AsyncClient
     from sqlalchemy import delete, select
     from app.agent.models import Agent, Title
+    from app.task import native_tree
     from core import settings
     from core.authorize import Assignment, Privilege, Role
     from core.database import get_db_session, middleware
@@ -102,6 +103,7 @@ async def test_http_controls_enforce_edit_privilege_agent_scope_and_execution_id
     from core.user.user_service import encrypt_password
     from main import app
 
+    assert native_tree.supported() and native_tree.retry_supported()
     monkeypatch.setattr(middleware, "AsyncSessionLocal", committed_database)
     monkeypatch.setattr(settings, "APP_HOST", "http://localhost")
     credentials = [{"email": f"recovery-{uuid4().hex}@example.com", "password": "Synthetic-call-recovery-42!"} for _ in range(2)]
@@ -131,6 +133,19 @@ async def test_http_controls_enforce_edit_privilege_agent_scope_and_execution_id
             outsider, _, outside_command = await running_task(db)
             outsider.agent_id = agents[1].id
             task_id, attempt_id, outsider_id = task.id, attempt.id, outsider.id
+            root = Task(label="Synthetic management tree", agent_id=agents[0].id, status=TaskStatus.PLAN)
+            db.add(root)
+            await db.flush()
+            child = Task(label="Synthetic delegated child", agent_id=agents[1].id, parent_id=root.id,
+                         status=TaskStatus.DISPATCH, paused=True, data={"pause_reasons": ["await"]})
+            db.add(child)
+            await db.flush()
+            root_id, child_id = root.id, child.id
+            failed = Task(label="Synthetic manually retryable task", agent_id=agents[0].id,
+                          status=TaskStatus.ERROR, data={"durable_receipt": "kept"})
+            db.add(failed)
+            await db.flush()
+            failed_id, failed_revision = failed.id, failed.revision
         headers = []
         for credential in credentials:
             http.cookies.clear()
@@ -180,3 +195,28 @@ async def test_http_controls_enforce_edit_privilege_agent_scope_and_execution_id
             attempt = await db.get(TaskAttempt, attempt_id)
             assert task.lease_token is None
             assert attempt.status == "CANCELLED"
+        # Manage the authorized tree through the normal HTTP and role boundary.
+        for action in ("pause", "resume"):
+            path = f"/api/tasks/{root_id}/{action}"
+            assert (await http.post(path, headers=headers[1])).status_code == 403
+            assert (await http.post(f"/api/tasks/{outsider_id}/{action}", headers=headers[0])).status_code == 404
+            result = await http.post(path, headers=headers[0])
+            assert result.status_code == 200 and result.json()["paused"] == (action == "pause"), result.text
+            async with get_db_session() as db:
+                root = await db.get(Task, root_id)
+                child = await db.get(Task, child_id)
+                outsider = await db.get(Task, outsider_id)
+                assert root.paused == (action == "pause")
+                assert child.paused and child.data["pause_reasons"] == (["await", "user"] if action == "pause" else ["await"])
+                assert not outsider.paused
+        retry = f"/api/tasks/{failed_id}/retry"
+        request = {"expected_revision": failed_revision}
+        assert (await http.post(retry, headers=headers[1], json=request)).status_code == 403
+        assert (await http.post(f"/api/tasks/{outsider_id}/retry", headers=headers[0], json=request)).status_code == 404
+        for stale_revision in (failed_revision + 1, 10**20):
+            stale = await http.post(retry, headers=headers[0], json={"expected_revision": stale_revision})
+            assert stale.status_code == 409
+        resumed = await http.post(retry, headers=headers[0], json=request)
+        assert resumed.status_code == 200 and resumed.json()["status"] == "DISPATCH", resumed.text
+        assert resumed.json()["data"]["durable_receipt"] == "kept"
+        assert (await http.post(retry, headers=headers[0], json=request)).status_code == 409

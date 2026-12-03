@@ -4,6 +4,9 @@ from typing import Literal, Protocol
 
 from app.agent import Agent
 
+# Persisted in agent configuration and signed checkpoints.
+RUST_HARNESS_CODE = "rust_task_pilot"
+
 
 type HarnessAction = Literal["start", "stop", "restart", "update"]
 type HarnessCapability = Literal[
@@ -37,4 +40,5 @@ __all__ = [
     "HarnessAction",
     "HarnessCapability",
     "HarnessSupervisor",
+    "RUST_HARNESS_CODE",
 ]

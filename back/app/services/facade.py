@@ -7,6 +7,7 @@ from .legacy_names import canonical_service_call as canonical_service_call
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 from collections.abc import Collection
+from pydantic import JsonValue
 from .schemas import ConnectedExternalService, Service
 
 if TYPE_CHECKING:
@@ -23,9 +24,9 @@ from .authorization_views import (
     AuthorizationReview as AuthorizationReview,
     authorization_reviews as authorization_reviews,
     pending_authorization_ids as pending_authorization_ids,
-    prepared_authorization_links as prepared_authorization_links,
 )
 from .admin_network import diagnostic_client as mcp_http_client
+from .metrics import observe_catalog_snapshot as observe_catalog_snapshot
 from .management_scope import (
     AdministrationScope as AdministrationScope,
     administration_level as administration_level,
@@ -39,6 +40,7 @@ from .service_catalog import (
     preset as preset,
     read_catalog as read_catalog,
     register_preset_source as register_preset_source,
+    validate_catalog_definitions as validate_catalog_definitions,
 )
 
 
@@ -46,8 +48,12 @@ from .rest_contracts import RestAuth, RestConfig, RestEffectIntent, RestError, R
 from .rest import execute_rest_request, find_rest_effect
 from .mcp_loader import (
     MountedAgentMcp as MountedAgentMcp,
+    VoiceMcpCatalog as VoiceMcpCatalog,
+    list_external_mcp_functions as list_external_mcp_functions,
     mcp_replay_arguments as mcp_replay_arguments,
+    prepare_voice_mcp_catalog as prepare_voice_mcp_catalog,
     request_mcp_presentation as request_mcp_presentation,
+    voice_mcp_catalog_matches as voice_mcp_catalog_matches,
 )
 from .task_mcp_receipts import (
     TaskMcpEffect as TaskMcpEffect,
@@ -58,6 +64,11 @@ from .task_mcp_receipts import (
     recover_task_mcp_receipt as recover_task_mcp_receipt,
     task_mcp_dispatch_status as task_mcp_dispatch_status,
     verify_task_mcp_effect as verify_task_mcp_effect,
+)
+from .native_task_effect_evidence import (
+    read_committed_conversation_authorization as read_committed_conversation_authorization,
+    read_committed_task_authorization as read_committed_task_authorization,
+    read_committed_task_dispatch as read_committed_task_dispatch,
 )
 
 
@@ -76,6 +87,31 @@ async def has_active_native_function(agent_id: int, function: str) -> bool:
     if len(definitions) != 1:
         return False
     return await has_active_service_function(agent_id, definitions[0].service_code, function)
+
+
+async def local_task_read_names(
+    agent_id: int, task_id: UUID, *, qualified: Collection[str], plan_receipts: bool = False,
+) -> tuple[str, ...] | None:
+    """Prove the entire legacy Task catalogue fits the qualified local read cohort."""
+    from .mcp_loader import active_service_bindings, list_enabled_native_mcp_definitions
+
+    bindings = await active_service_bindings(agent_id)
+    if any(service.mcp is not None for _, service in bindings):
+        # A nonempty mount can expose tools not listed in a locally cached schema.
+        return None
+    definitions = await list_enabled_native_mcp_definitions(
+        agent_id, runtime="internal", task_id=task_id, _bindings=bindings,
+    )
+    if any(tool.name not in qualified or tool.effect_policy != "read" or tool.authorization_boundary != "native"
+           or (plan_receipts and tool.name != "task_get" and tool.task_read_reuse is None)
+           for tool in definitions):
+        return None
+    return tuple(sorted(tool.name for tool in definitions))
+
+
+async def task_tool_catalog_is_empty(agent_id: int, task_id: UUID) -> bool:
+    """Prove the full legacy Task catalogue is empty without contacting external MCP."""
+    return await local_task_read_names(agent_id, task_id, qualified=()) == ()
 
 
 async def get_service_by_id(service_id: int) -> Service | None:
@@ -118,6 +154,7 @@ async def get_runtime_global_params(
 
 from .administration_lock import lock_services, finish_write
 from .admin_contracts import AdministrationContext, AdministrationError, HUMAN_ONLY_SERVICE_CODES
+
 
 from . import admin_service as administration
 from .runtime_authorization import (
@@ -178,6 +215,7 @@ __all__ = [
     "ServiceDeletionSelection",
     "AfterServiceDeletion",
     "mcp_http_client",
+    "observe_catalog_snapshot",
     "resolve_connection_references",
     "RestAuth",
     "RestConfig",
@@ -219,7 +257,6 @@ __all__ = [
     "AuthorizationReview",
     "authorization_reviews",
     "pending_authorization_ids",
-    "prepared_authorization_links",
     "claim_action",
     "answer_action",
     "finish_action",
@@ -273,6 +310,149 @@ async def record_recovered_file_creation(agent_id: int, task_id: UUID, receipt: 
     from .resource_effects import record_recovered_file_creation as record
 
     await record(agent_id, task_id, receipt)
+
+
+async def can_reuse_native_read(
+    agent_id: int, task_id: UUID, name: str, arguments: dict[str, Any], operation_id: UUID, *,
+    recheck_task_scope: bool = False, plan_receipt: JsonValue = None,
+) -> bool:
+    """Reauthorize a recorded native read without opening another tool operation."""
+    from .task_mcp_receipts import recover_task_mcp_receipt
+
+    if await recover_task_mcp_receipt(agent_id, task_id, name, operation_id) is None:
+        return False
+    return await _reauthorize_enabled_native_read(
+        agent_id, task_id, name, arguments, operation_id, recheck_task_scope=recheck_task_scope, plan_receipt=plan_receipt,
+    )
+
+
+async def _reauthorize_enabled_native_read(
+    agent_id: int, task_id: UUID, name: str, arguments: dict[str, Any], operation_id: UUID, *,
+    recheck_task_scope: bool, plan_receipt: JsonValue = None,
+) -> bool:
+    from .authorization import resolve_action_mode
+    from .contracts import ToolCallRejectedError
+    from .mcp_loader import McpToolContext, list_enabled_native_mcp_definitions
+    definitions = await list_enabled_native_mcp_definitions(
+        agent_id, runtime="internal", task_id=task_id, allowed_tool_names={name},
+    )
+    definition = next((tool for tool in definitions if tool.effect_policy == "read"), None)
+    if definition is None:
+        return False
+    ctx = McpToolContext(agent_id=agent_id, runtime="internal", task_id=task_id)
+    try:
+        action = await bind_native_action(ctx, definition, arguments)
+        mode, _ = await resolve_action_mode(action, lock=False)
+    except (PermissionError, ToolCallRejectedError):
+        return False
+    if mode != "enabled":
+        return False
+    if recheck_task_scope or plan_receipt is not None:
+        from app.agent import record_scope_preflight
+        from core.database import release_db_transaction
+
+        # The Task port records the current scope in an independent transaction.
+        await release_db_transaction()
+        decision = await record_scope_preflight(
+            task_id, agent_id=agent_id, descriptor=definition.effect_descriptor, tool_name=name,
+            arguments=arguments, operation_id=operation_id,
+        )
+        if decision.decision in {"deny", "clarify"}:
+            return False
+    if plan_receipt is not None:
+        probe = definition.task_read_reuse
+        return probe is not None and await probe(ctx, arguments, plan_receipt)
+    return True
+
+
+async def can_reuse_native_task_get(
+    agent_id: int, task_id: UUID, operation_id: UUID, arguments: dict[str, Any], *,
+    saved_id: str, saved_uri: str,
+) -> bool:
+    """Reauthorize the exact acknowledged read and its Task, without dispatching it."""
+    from app.task.facade import can_reuse_task_get
+
+    return (
+        isinstance(selector := arguments.get("task_id"), str)
+        and await can_reuse_native_read(
+            agent_id, task_id, "task_get", arguments, operation_id, recheck_task_scope=True,
+        )
+        and await can_reuse_task_get(agent_id, selector, saved_id=saved_id, saved_uri=saved_uri)
+    )
+
+
+async def can_release_legacy_task_get(
+    agent_id: int, task_id: UUID, operation_id: UUID, arguments: dict[str, JsonValue], *,
+    saved_id: str, saved_uri: str,
+) -> bool:
+    """Reauthorize only an already verified historical Task read result.
+
+    The v5 SDK read did not issue a separate MCP ACK. The original effect
+    and both provider exchanges must already have been verified by the caller.
+    """
+    from app.task.facade import can_reuse_task_get
+
+    return (
+        isinstance(selector := arguments.get("task_id"), str)
+        and await _reauthorize_enabled_native_read(
+            agent_id, task_id, "task_get", arguments, operation_id, recheck_task_scope=True,
+        )
+        and await can_reuse_task_get(agent_id, selector, saved_id=saved_id, saved_uri=saved_uri)
+    )
+
+
+async def can_release_legacy_document_read(
+    agent_id: int, task_id: UUID, operation_id: UUID, arguments: dict[str, JsonValue], *,
+    saved_id: str, saved_uri: str, revision: int, content_sha256: str,
+    document_page: dict[str, JsonValue] | None = None,
+) -> bool:
+    """Reauthorize a verified historical file_read without dispatching the tool again."""
+    from app.file_share.facade import authorize_native_document_read_receipt
+
+    try:
+        document_id = UUID(saved_id)
+    except ValueError:
+        return False
+    requested_revision = arguments.get("revision", revision)
+    pagination = {"offset", "max_chars"}
+    allowed_arguments = {"uri", "revision"}
+    if document_page is not None:
+        offset, limit = arguments.get("offset", 0), arguments.get("max_chars", 20_000)
+        if (not pagination & arguments.keys() or type(offset) is not int or type(limit) is not int
+                or document_page.get("offset") != offset or document_page.get("max_chars") != limit):
+            return False
+        allowed_arguments |= pagination
+    return (
+        saved_uri == f"document://{document_id}" == arguments.get("uri")
+        and type(requested_revision) is int and requested_revision == revision
+        and arguments.keys() <= allowed_arguments
+        and await _reauthorize_enabled_native_read(
+            agent_id, task_id, "file_read", arguments, operation_id, recheck_task_scope=True,
+        )
+        and await authorize_native_document_read_receipt(
+            agent_id, document_id, revision, content_sha256, document_page=document_page,
+        )
+    )
+
+
+async def require_enabled_conversation_read(
+    agent_id: int, name: str, arguments: dict[str, Any], *, resources: dict[str, Any],
+) -> None:
+    """Reauthorize a native conversation read before reusing its saved receipt."""
+    from app.agent import effective_capabilities
+    from .mcp_authorization import authorize_native_call
+    from .mcp_loader import McpToolContext, list_enabled_native_mcp_definitions
+
+    definitions = await list_enabled_native_mcp_definitions(
+        agent_id, runtime="internal", allowed_tool_names={name}, conversation_only=True, resources=resources,
+    )
+    definition = next((tool for tool in definitions if tool.effect_policy == "read"
+                       and tool.authorization_boundary != "prepared"), None)
+    capabilities = await effective_capabilities(agent_id, "internal")
+    if definition is None or "execute" not in capabilities or not definition.required_capabilities <= capabilities:
+        raise PermissionError("The conversation read is no longer authorized.")
+    context = McpToolContext(agent_id=agent_id, runtime="internal", resources=resources, conversation_only=True)
+    await authorize_native_call(context, definition, arguments, enabled_only=True)
 
 
 async def recover_authorized_task_file_creation(

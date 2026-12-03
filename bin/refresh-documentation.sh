@@ -7,4 +7,4 @@ if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
   echo 'Could not determine the prepared documentation revision.' >&2
   exit 1
 fi
-docker compose "$@" exec -T backend python -m app.documentation refresh --expected-revision "$expected"
+docker compose "$@" exec -T backend /usr/local/bin/galaris-runtime documentation refresh --expected-revision "$expected"

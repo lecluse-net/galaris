@@ -70,11 +70,12 @@ async def test_task_fixtures_follow_the_selected_function_and_reject_unavailable
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_structured_output")
 async def test_native_contract_rejects_incomplete_calls_without_consuming_success(monkeypatch):
     import json
     from pydantic_ai import UsageLimits
     from pydantic_ai.models.function import DeltaToolCall, FunctionModel
-    from app.llm import structured_service
+    from app.llm import legacy_inference, structured_service
     from app.lab.mechanism_registry import evaluate_mechanism, get_mechanism
 
     schema = {"type": "object", "properties": {"expected_revision": {"type": "integer"}, "uri": {"type": "string"}},
@@ -94,9 +95,9 @@ async def test_native_contract_rejects_incomplete_calls_without_consuming_succes
     async def build(*_args, **_kwargs):
         return FunctionModel(stream_function=stream)
 
-    monkeypatch.setattr(structured_service, "build_model_for_llm", build)
-    monkeypatch.setattr(structured_service, "estimate_cost_from_usage", lambda *_: 0)
-    monkeypatch.setattr(structured_service, "UsageLimits", lambda **kw: UsageLimits(**{**kw, "count_tokens_before_request": False}))
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", build)
+    monkeypatch.setattr(legacy_inference, "estimate_cost_from_usage", lambda *_: 0)
+    monkeypatch.setattr(legacy_inference, "UsageLimits", lambda **kw: UsageLimits(**{**kw, "count_tokens_before_request": False}))
     native = {"message": "Correct revision 7.", "available_tools": ["file_edit"], "tool_calls_limit": 4,
               "tool_catalog": [{"name": "file_edit", "parameters": schema}],
               "tool_responses": {"file_edit": [{"success": True, "revision": 8}]},
@@ -306,12 +307,13 @@ def test_an_unrelated_tool_receipt_is_not_evidence_of_the_claimed_effect():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_structured_output")
 async def test_persisted_lab_verdict_rejects_missing_work_even_with_a_perfect_judge(db, monkeypatch):
     from uuid import uuid4
     from sqlalchemy import select
     from pydantic_ai import ModelResponse, TextPart, ToolCallPart, UsageLimits
     from pydantic_ai.models.function import FunctionModel
-    from app.llm import LLM, LLMProvider, structured_service
+    from app.llm import LLM, LLMProvider, legacy_inference
     from app.lab import mechanism_evaluation_service as service
     from app.lab.mechanism_rubrics import get_rubric
     from app.lab.models import LabEvaluationRunCase
@@ -332,9 +334,9 @@ async def test_persisted_lab_verdict_rejects_missing_work_even_with_a_perfect_ju
             yield "Everything is complete."
         return FunctionModel(model, stream_function=stream)
 
-    monkeypatch.setattr(structured_service, "build_model_for_llm", build)
-    monkeypatch.setattr(structured_service, "estimate_cost_from_usage", lambda *_: 0)
-    monkeypatch.setattr(structured_service, "UsageLimits", lambda **kw: UsageLimits(**{**kw, "count_tokens_before_request": False}))
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", build)
+    monkeypatch.setattr(legacy_inference, "estimate_cost_from_usage", lambda *_: 0)
+    monkeypatch.setattr(legacy_inference, "UsageLimits", lambda **kw: UsageLimits(**{**kw, "count_tokens_before_request": False}))
     provider = LLMProvider(name="synthetic-" + uuid4().hex, base_url="https://example.test/v1", is_active=True)
     db.add(provider)
     await db.flush()

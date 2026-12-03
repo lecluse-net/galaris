@@ -9,7 +9,7 @@ import pytest
 from app.agent import Agent, Title
 from app.harnesses import service
 from app.harnesses.contracts import HarnessProvisioningResult
-from app.harnesses.dbadmin import _backfill_selected_harnesses
+from app.harnesses.dbadmin import register_dbadmin
 from app.harnesses.models import AgentHarness, Harness
 from app.harnesses.registry import get_provider
 from app.harnesses.schemas import (
@@ -19,13 +19,16 @@ from app.harnesses.schemas import (
     HarnessSelectionUpdate,
 )
 from app.task import Task, TaskStatus
+from core.dbadmin import DbAdminRegistry
+from core.dbadmin.actions import run_reconcilers
 from core.params import Params, params_service
 from core.user.models import User
 from sqlalchemy import select
 
 
 @pytest.mark.asyncio
-async def test_retired_claude_is_absent_from_catalogue_and_existing_agent_can_switch(db, monkeypatch):
+async def test_retired_claude_is_absent_from_catalogue_and_existing_agent_can_switch(dbadmin_db, monkeypatch):
+    db = dbadmin_db
     assert await params_service.set(Params.HARNESS_CLAUDE_AGENT_ENABLED, "true")
     retired = get_provider("claude_agent")
     cleanup_runtime = AsyncMock()
@@ -34,14 +37,17 @@ async def test_retired_claude_is_absent_from_catalogue_and_existing_agent_can_sw
         code=f"retired-claude-{uuid4().hex}", first_name="Synthetic", last_name="Agent",
         agent_driver="openai_messages",
         title_id=await db.scalar(select(Title.id).limit(1)),
+        user=User(email=f"retired-claude-{uuid4()}@example.test", hashed_password="unused"),
     )
     db.add(agent)
     await db.flush()
     db.add(AgentHarness(agent_id=agent.id, provider_code=retired.code, lifecycle_status="ready"))
     await db.commit()
 
-    await _backfill_selected_harnesses(db)
-    await db.commit()
+    registry = DbAdminRegistry()
+    register_dbadmin(registry)
+    assert not await run_reconcilers(registry)
+    await db.refresh(agent)
     old_selection = await service.get_for_agent(agent.id)
     assert old_selection.provider_code == "claude_agent" and old_selection.harness_id is not None
     assert "claude_agent" not in {entry.provider_code for entry in await service.list_catalogue()}
@@ -57,7 +63,8 @@ async def test_retired_claude_is_absent_from_catalogue_and_existing_agent_can_sw
 
 
 @pytest.mark.asyncio
-async def test_embedded_selection_survives_reconciliation_and_external_cleanup(db):
+async def test_embedded_selection_survives_reconciliation_and_external_cleanup(dbadmin_db):
+    db = dbadmin_db
     owner = User(email=f"harness-owner-{uuid4()}@example.test", hashed_password="unused")
     db.add(owner)
     await db.flush()
@@ -75,8 +82,10 @@ async def test_embedded_selection_survives_reconciliation_and_external_cleanup(d
     assert (await service.get_for_agent(agent.id)).driver_code == "internal"
     selection, cleanup = await service.select_internal(agent.id, "claude_embedded")
     assert selection.internal and selection.lifecycle_status == "ready" and cleanup is None
-    await _backfill_selected_harnesses(db)
-    await db.commit()
+    registry = DbAdminRegistry()
+    register_dbadmin(registry)
+    assert not await run_reconcilers(registry)
+    await db.refresh(agent)
     assert (await service.get_for_agent(agent.id)).driver_code == "claude_embedded"
 
     task = Task(agent_id=agent.id, label="Synthetic open task", objective="Test the selection guard.")
@@ -92,8 +101,9 @@ async def test_embedded_selection_survives_reconciliation_and_external_cleanup(d
     selection, cleanup = await service.select_internal(agent.id, "claude_embedded")
     assert selection.internal and cleanup is not None
     for _ in range(2):
-        await _backfill_selected_harnesses(db)
-        await db.commit()
+        await db.commit()  # The native worker uses an independent connection.
+        assert not await run_reconcilers(registry)
+        await db.refresh(agent)
         assert (await service.get_for_agent(agent.id)).driver_code == "claude_embedded"
         assert await service.resolve_target(agent) is None
     await service.cleanup_previous_runtime(cleanup)

@@ -14,6 +14,11 @@ from .management_scope import AgentManagementScope, management_scope_for
 from .models import Agent
 
 
+def require_other_agent(caller_id: int, agent_id: int) -> None:
+    if agent_id == caller_id:
+        raise PermissionError("An administrator agent cannot modify itself")
+
+
 @dataclass(frozen=True)
 class AdminDelegation:
     caller_id: int
@@ -23,8 +28,7 @@ class AdminDelegation:
     manager_is_global: bool = False
 
     async def target(self, agent_id: int) -> Agent:
-        if agent_id == self.caller_id:
-            raise PermissionError("An administrator agent cannot modify itself")
+        require_other_agent(self.caller_id, agent_id)
         self.scope.require(agent_id)
         agent = await get_db().scalar(select(Agent).where(Agent.id == agent_id)
                                      .execution_options(populate_existing=True))

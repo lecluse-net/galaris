@@ -1,6 +1,9 @@
 """A generated transcript must never become authority for a real tool effect."""
 
+import subprocess
+import sys
 from dataclasses import replace
+from textwrap import dedent
 
 import pytest
 from pydantic_ai import Agent
@@ -9,6 +12,29 @@ from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCall
 from pydantic_ai.models.function import FunctionModel
 
 from app.harness.conversation_protocol import ConversationTurnProtocol
+
+
+def test_native_conversation_consumers_import_without_pydantic_ai():
+    result = subprocess.run(
+        [sys.executable, "-c", dedent("""
+            import sys
+            from importlib.abc import MetaPathFinder
+
+            class WithoutPydanticAI(MetaPathFinder):
+                def find_spec(self, fullname, path=None, target=None):
+                    if fullname == "pydantic_ai" or fullname.startswith("pydantic_ai."):
+                        raise ImportError("Unexpected SDK dependency: " + fullname)
+
+            sys.meta_path.insert(0, WithoutPydanticAI())
+            from app.harness.conversation import HarnessConversationController
+            from app.harness.rust_reply import try_rust_reply
+            from app.harness.rust_tool_turn import has_rust_tool_checkpoint
+
+            assert callable(HarnessConversationController().run)
+        """)],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.asyncio

@@ -34,7 +34,6 @@ from .connection_service import (
     ActiveConnectionRef as ActiveConnectionRef,
     active_connection_refs as active_connection_refs,
     clear_service_param_values as clear_service_param_values,
-    services_with_mcp_oauth_grants as services_with_mcp_oauth_grants,
     count_connections_by_service,
     get_management_scope as get_management_scope,
     tool_connection_options,
@@ -70,6 +69,7 @@ from .connection_service import (
     delete_param,
     set_connection_function_state,
     set_service_function_state,
+    has_uncommitted_function_policy,
     resolve_function,
     resolve_function_states_many,
 )
@@ -115,4 +115,5 @@ __all__ += [
     "get_agent_ids_by_tool", "get_or_create_connection", "create_connection", "set_connection_active", "delete_connection",
     "get_params_for_api", "set_management_scope", "set_voice_auto_answer", "set_params_bulk", "delete_param", "set_connection_function_state",
     "set_service_function_state", "resolve_function", "resolve_function_states_many",
+    "has_uncommitted_function_policy",
 ]

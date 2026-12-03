@@ -1,11 +1,52 @@
 """DbAdmin conversion of task editorial fields, preserving exact legacy sources."""
 
+from typing import Annotated, Literal
+
+from loguru import logger
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from core.dbadmin import DbAdminAction, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
-from core.util import convert_legacy_to_html, RichTextError
-from loguru import logger
+
+from core.database import run_postgres_command
+from core.dbadmin import DbAdminAction, DbAdminFatalError, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
+from core.native_runtime import RuntimeFeature, runtime_binary
+from core.settings import settings
+from core.user import get_current_user_id
+from core.util import RichTextError, convert_legacy_to_html
+
 from .models import Task
+
+
+class _Applied(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    status: Literal["applied"]
+    converted: Annotated[int, Field(ge=0, le=500)]
+
+
+class _LegacyRequired(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    status: Literal["legacy_required"]
+
+
+_PAGE_RECEIPT = TypeAdapter(_Applied | _LegacyRequired)
+
+
+async def _convert_native_page() -> bool:
+    # DbAdmin has no acting user. Keep the contextual HistoryMixin write path
+    # if an embedded caller supplies a user for its audit fields.
+    binary = runtime_binary(RuntimeFeature.TASK_EDITORIAL_PLAIN)
+    if binary is None or get_current_user_id() is not None:
+        return False
+    output = await run_postgres_command(
+        binary, "dbadmin-task-editorial-plain", {}, timeout=settings.DBADMIN_COMMAND_TIMEOUT_SECONDS,
+    )
+    try:
+        receipt = _PAGE_RECEIPT.validate_json(output)
+    except ValidationError:
+        # A transport/protocol failure may follow a committed page. Do not
+        # enter the historical handler on an unknown result.
+        raise DbAdminFatalError("Native Task editorial migration returned an invalid receipt") from None
+    return isinstance(receipt, _Applied)
 
 
 def needs_conversion(transitions: SchemaTransitionSet) -> bool:
@@ -23,6 +64,8 @@ async def complete(session: AsyncSession, _transitions: SchemaTransitionSet) -> 
 
 
 async def convert_batch(session: AsyncSession, _transitions: SchemaTransitionSet) -> None:
+    if await _convert_native_page():
+        return
     rows = (
         await session.scalars(
             select(Task)

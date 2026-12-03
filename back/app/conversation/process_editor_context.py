@@ -8,16 +8,19 @@ from app.messenger import Message
 from app.messenger.contracts import PROCESS_EDITOR_CONTEXT_KEY, ProcessEditorContext
 
 
-def process_editor_prompt(message: Message) -> str:
+def process_editor_snapshot(message: Message) -> ProcessEditorContext | None:
     if message.platform != "internal" or message.direction != "inbound":
-        return ""
+        return None
     raw = (message.metadata_ or {}).get(PROCESS_EDITOR_CONTEXT_KEY)
     if raw is None:
-        return ""
+        return None
     try:
-        snapshot = ProcessEditorContext.model_validate(raw)
+        return ProcessEditorContext.model_validate(raw)
     except ValidationError:
-        return ""
+        return None
+
+
+def process_editor_prompt(snapshot: ProcessEditorContext) -> str:
     resource = (
         f"Saved process: galaris://processes/{quote(snapshot.code, safe='')}. "
         "The canvas may contain unsaved changes. Check the current revision and your write access "

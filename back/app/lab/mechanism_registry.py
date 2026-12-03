@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from typing import Any, Literal, cast
 
 from pydantic import BaseModel
-from pydantic_ai import Tool as RecordingTool
 from core.util import validate_schema, YAMLValidationError
 
 from app.agent import (
@@ -34,14 +33,8 @@ from app.dream.evaluation import (
     outcome_reflection_system_prompt,
 )
 from app.goal.evaluation import GoalDecision, evaluate_goal, goal_tracking_system_prompt, goal_cycle_work_instructions
-from app.llm import LLM, LLMCallPurpose, model_usages
+from app.llm import LLM, LLMCallPurpose, RecordingTool, model_usages, run_prompted, run_structured, run_text, run_text_with_tools
 from app.llm.facade import record_text_inferences
-from app.llm.structured_service import (
-    run_prompted,
-    run_structured,
-    run_text,
-    run_text_with_tools,
-)
 from app.topic.evaluation import (
     TOPIC_CONTINUITY_SYSTEM_PROMPT,
     TopicDetectionLabConfiguration,
@@ -630,7 +623,7 @@ def _catalog_recording_tools(catalog: list[dict[str, Any]], available: list[str]
         raise ValueError("Simulated tool contracts must match the declared available inventory")
     simulation = ExecutorToolResponses(responses, response_arguments)
 
-    def build(spec: dict[str, Any]) -> RecordingTool[None]:
+    def build(spec: dict[str, Any]) -> RecordingTool:
         name = str(spec["name"])
         schema = cast(dict[str, Any], spec["parameters"])
 
@@ -644,8 +637,7 @@ def _catalog_recording_tools(catalog: list[dict[str, Any]], available: list[str]
             transcript.append({"name": name, "arguments": arguments, "result": result})
             return result
 
-        return RecordingTool.from_schema(recorded, name=name, description=str(spec.get("description", "")),
-                                         json_schema=schema, sequential=True)
+        return RecordingTool(name=name, description=str(spec.get("description", "")), parameters=schema, function=recorded)
 
     return [build(spec) for spec in catalog]
 

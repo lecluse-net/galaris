@@ -1163,6 +1163,7 @@ class AgentDriverSpec:
     supports_streaming: bool = True
     supports_cancellation: bool = False
     supports_call_recovery: bool = False
+    retains_run_limits: bool = False
     standard_execution_strategy: str = "direct"
     high_execution_strategy: str = "direct"
     execution_capabilities: frozenset[str] = frozenset()
@@ -1174,6 +1175,11 @@ class AgentDriverSpec:
     checkpoint_policy_path: str | None = None
     deep_model_source: Literal["galaris", "harness", "managed_gateway"] | None = None
     scoped_inference: bool = False
+    native_voice_turns: bool = False
+    replaces_legacy_voice: bool = False
+    legacy_task_admission: (
+        Callable[[int, UUID, ResolvedModel, Mapping[str, object]], Awaitable[LegacyTaskSurface | None]] | None
+    ) = None
     retains_authorization_run: bool = False
 
     def __post_init__(self) -> None:
@@ -1203,6 +1209,70 @@ class AgentDriverSpec:
             if effort == "high"
             else self.standard_execution_strategy
         )
+
+
+# Server-owned execution-attempt provenance; never infer it from Task.data alone.
+LEGACY_TEXT_TASK_ADMISSION = "legacy-text-task/v1"
+LEGACY_LOCAL_READ_TASK_ADMISSION = "legacy-local-read-task/v1"
+LEGACY_NATIVE_TASK_ADMISSIONS = (LEGACY_TEXT_TASK_ADMISSION, LEGACY_LOCAL_READ_TASK_ADMISSION)
+LEGACY_TASK_CATALOGUE_TRACE_KEY = "legacy_read_catalogue"
+LEGACY_TASK_FALLBACK_TRACE_KEY = "legacy_fallback_sha256"
+LEGACY_TASK_ATTACHMENT_TRACE_KEY = "legacy_attachment_sha256"
+LEGACY_TASK_SKILL_TRACE_KEY = "legacy_skill_sha256"
+LEGACY_PLAN_RELEASE_TRACE_KEY = "legacy_plan_release_attempt"
+LEGACY_DISPATCH_RELEASE_TRACE_KEY = "legacy_dispatch_attempt"
+
+# These local read-only handlers make up the complete qualified legacy
+# catalogue for both a Dispatcher Task and an explicitly scoped PLAN leaf.
+LEGACY_TASK_LOCAL_READS = frozenset({
+    "agent_get", "agent_list", "dataset_query", "document_chart", "document_revision_compare",
+    "document_revision_list", "document_sharing", "task_get", "team_list", "team_members",
+})
+
+
+def legacy_plan_local_read_names(value: object) -> tuple[str, ...] | None:
+    if not isinstance(value, list) or not 1 <= len(value) <= len(LEGACY_TASK_LOCAL_READS):
+        return None
+    names = cast(list[object], value)
+    if any(not isinstance(name, str) or name not in LEGACY_TASK_LOCAL_READS for name in names):
+        return None
+    strings = cast(list[str], names)
+    return tuple(sorted(strings)) if len(set(strings)) == len(strings) else None
+
+
+class LegacyTaskCatalogue(BaseModel):
+    """Canonical identity of the complete legacy catalogue admitted for one Task."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    names: tuple[str, ...] = Field(max_length=32)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+    @field_validator("names")
+    @classmethod
+    def sorted_names(cls, names: tuple[str, ...]) -> tuple[str, ...]:
+        if sorted(set(names)) != list(names):
+            raise ValueError("The native Task tool names must be distinct and sorted.")
+        return names
+
+
+class LegacyTaskSurface(BaseModel):
+    """Only newly admitted legacy surfaces receive new optional binding fields."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    reads: LegacyTaskCatalogue | None = None
+    fallback_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
+    attachment_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
+    skill_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
+
+    @model_validator(mode="after")
+    def supported_combination(self) -> Self:
+        if self.reads is not None and (not self.reads.names or self.fallback_sha256 is not None):
+            raise ValueError("The admitted legacy Task cannot combine local reads with a profile fallback.")
+        if self.attachment_sha256 is not None and (self.reads is not None or self.fallback_sha256 is not None):
+            raise ValueError("The admitted legacy Task cannot combine an attachment with tools or a profile fallback.")
+        if self.skill_sha256 is not None and any((self.fallback_sha256, self.attachment_sha256)):
+            raise ValueError("The admitted legacy Galaris Skill cannot combine with fallback or attachments.")
+        return self
 
 
 @dataclass(frozen=True)
@@ -1511,6 +1581,7 @@ class AgentRunControl:
 
     save_progress: Callable[[ExecutionResult], Awaitable[None]] | None = None
     save_checkpoint: Callable[[AgentRunCheckpoint], Awaitable[None]] | None = None
+    save_private_checkpoint: Callable[[AgentRunCheckpoint, Mapping[str, Any]], Awaitable[None]] | None = None
     publish_event: Callable[[AgentRunEventV1], Awaitable[None]] | None = None
     save_native_history: Callable[[str], None] | None = None
     record_activity: Callable[[], Awaitable[None]] | None = None

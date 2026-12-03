@@ -1,0 +1,35 @@
+{
+  "category": "Galaris",
+  "drivers": [
+    "claude_embedded",
+    "hermes",
+    "internal",
+    "openai_messages",
+    "rust_task_pilot"
+  ],
+  "installation_agent_marker": "galaris.agent_id",
+  "lock": 1741533121,
+  "plugin_development": "galaris-plugin-development",
+  "skills": [
+    {
+      "code": "galaris",
+      "default_enabled": true,
+      "label": "Galaris"
+    },
+    {
+      "code": "galaris-lab",
+      "default_enabled": false,
+      "label": "Galaris Lab"
+    },
+    {
+      "code": "galaris-knowledge",
+      "default_enabled": false,
+      "label": "Connaissance de Galaris"
+    },
+    {
+      "code": "galaris-plugin-development",
+      "default_enabled": false,
+      "label": "Développement de plugins Galaris"
+    }
+  ]
+}

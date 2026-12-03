@@ -69,6 +69,21 @@ Voir [0097](../../../project/decisions/0097-durable-inference-lifecycle.md).
 
 ## Harness d'agent
 
+### Reprise d'une soumission Deep avec le Harnais Rust
+
+| Événement | Source | Cible |
+|---|---|---|
+| Accord requis, checkpoint lié à l'appel | `running` | `waiting_approval`, bail libéré |
+| Décision d'accord appliquée ou refus | `waiting_approval` | `queued`, même soumission |
+| Fin du worker ou bail expiré, checkpoint sans écriture incertaine | `running` | `queued`, même rang |
+| Bail expiré avec écriture incertaine | `running` | `interrupted` |
+| Arrêt pendant l'attente | `waiting_approval` | `cancelled`, demande d'accord invalidée |
+
+Une réponse déjà inscrite dans Messenger conserve la priorité. La reprise
+vérifie l'identité de la soumission et le checkpoint avant de rétablir les flux.
+
+### Provisionnement
+
 États persistés de `AgentHarness.lifecycle_status` : `absent`, `provisioning`, `ready`,
 `deprovisioning`, `error`. L'absence de ligne sélectionne le harnais interne.
 
@@ -124,6 +139,18 @@ Le résultat métier est exposé via `outcome`. Voir [0299](../../../project/dec
 
 Actions du scheduler : `CREATE → dispatch`, `DISPATCH → execute`, `PLAN → advance_plan`.
 Une tâche suspendue conserve sa phase sans être exécutée.
+
+La pause utilisateur d’un arbre ajoute `user` sans effacer les autres raisons.
+Une tentative qui possède un bail reçoit une demande d’arrêt durable.
+Si elle est en `EXEC`, elle revient à `DISPATCH` sans libérer le bail.
+Une reprise reçue avant l’acquittement de l’arrêt ne révoque pas cette demande
+et n’ouvre pas une nouvelle tentative. La clôture de l’ancien bail reste
+nécessaire.
+
+La relance manuelle exige la clôture du bail de chaque tâche qu’elle doit
+réouvrir. Pour une reprise de livraison, le parent repasse à `PLAN` suspendu
+et l’enfant à `DISPATCH` dans le même commit. Le reçu déjà enregistré reste
+attaché à l’enfant.
 
 Dans la file automatique, les tâches d’agenda et celles liées à un objectif restent en
 arrière-plan, derrière le travail issu des discussions. Leur ancienneté et la présence d’un

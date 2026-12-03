@@ -26,7 +26,7 @@ from devtools import debug
 sys.path.insert(0, "/app")
 
 from app.llm import llm_provider_service, llm_service, model_usages
-from app.harness.mcp_toolset import get_agent_mcp_servers
+from app.harness.mcp_toolset import build_agent_mcp_toolset
 from app.services.search_tool import search_web
 from app.agent import agent_service
 
@@ -256,13 +256,7 @@ async def test_run_with_local_tools(agent: Agent, llm: Any, model: OpenAIChatMod
 
 
 async def test_run_with_mcp_tools(model: OpenAIChatModel, llm: Any) -> None:
-    """
-    Test the native Pydantic AI MCP tools for agent 1.
-
-    The function loads agent 1, lists its MCP connections, creates an authenticated Pydantic AI
-    MCP server for each connection, starts an agent with those toolsets, and asks it to send a
-    Nextcloud message to Nicolas.
-    """
+    """Test the legacy model's access to the agent's canonical MCP catalogue."""
     from pydantic_ai import (
         AgentRunResultEvent,
         FunctionToolCallEvent,
@@ -286,37 +280,21 @@ async def test_run_with_mcp_tools(model: OpenAIChatModel, llm: Any) -> None:
         return
     print(f"✅ Agent found: {agent.first_name} {agent.last_name}")
 
-    # 2. Load the native Pydantic AI MCP servers.
-    print("\n🔧 Loading Pydantic AI MCP servers...")
-    servers = await get_agent_mcp_servers(agent.id)
-    print(f"✅ {len(servers)} MCP server(s) ready")
+    # 2. Use the same mounted MCP server as the legacy harness.
+    toolset = await build_agent_mcp_toolset(agent.id)
 
-    if not servers:
-        print("   ⚠️ No MCP connection is configured.")
-        return
-
-    if not servers:
-        print("❌ No MCP server is available; aborting.")
-        return
-
-    # 4. Create the agent with MCP servers as toolsets.
+    # 3. Expose only the read-only catalogue function for this diagnostic.
     mcp_agent = Agent(
         model,
         system_prompt=(
-            "You are a friendly, concise, and slightly sarcastic AI assistant. "
-            "You have access to external tools through Model Context Protocol. "
-            "Use them whenever necessary to fulfill the user's request. "
-            "Never invent data; call the appropriate tool instead."
+            "Use services_list to inspect the available services. "
+            "Report only the service codes and do not invent entries."
         ),
-        toolsets=servers,
+        toolsets=[toolset.filtered(lambda _ctx, definition: definition.name == "services_list")],
     )
 
-    # 5. Ask the agent to send Nicolas a greeting through Nextcloud.
-    prompt = (
-        "Use the nextcloud_talk_send_message tool to send Nicolas a greeting through Nextcloud."
-    )
+    prompt = "List my available service codes."
     print(f"\n👤 Prompt: {prompt}")
-    print("   The agent should decide to call nextcloud_talk_send_message.")
 
     print("\n📡 Real-time events:")
     print("-" * 40)

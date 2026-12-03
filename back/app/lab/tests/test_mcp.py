@@ -645,16 +645,12 @@ async def test_async_task_diagnosis_uses_real_evidence_and_persisted_diagnosis(d
     db.add(task)
     await db.commit()
     await mcp.lab_task_add(ctx, task.id, "register")
-    class FakeAgent:
-        def __init__(self, *args, **kwargs):
-            pass
-        async def run(self, prompt):
-            assert "Report observatory opening hours" in prompt
-            return SimpleNamespace(output=TaskAnalysisContent(verdict="success", confidence=0.8, summary="Opening hours supplied.",
-                goal_assessment="Objective met.", observed_outcome="Hours reported.", findings=[], root_causes=[], recommendations=[]))
-    monkeypatch.setattr(analysis_service, "PydanticAgent", FakeAgent)
-    monkeypatch.setattr(analysis_service, "build_model_for_llm", AsyncMock(return_value=object()))
-    monkeypatch.setattr(analysis_service, "estimate_cost_from_usage", lambda *args: 0.02)
+    async def infer(*, prompt, **_kwargs):
+        assert "Report observatory opening hours" in prompt
+        return SimpleNamespace(output=TaskAnalysisContent(verdict="success", confidence=0.8, summary="Opening hours supplied.",
+            goal_assessment="Objective met.", observed_outcome="Hours reported.", findings=[], root_causes=[], recommendations=[]),
+            cost=0.02)
+    monkeypatch.setattr(analysis_service, "run_structured", infer)
     operation = await mcp.lab_task_analyze(ctx, task.id, TaskAnalysisRequest(language="en", user_context="Check the available evidence."), "diagnosis")
     await operations.advance(UUID(operation["operation_id"]))
     result = await mcp.lab_operation_get(ctx, UUID(operation["operation_id"]))

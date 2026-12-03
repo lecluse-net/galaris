@@ -10,7 +10,7 @@ import traceback
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, aclosing
 from dataclasses import replace
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID, uuid4
 
 from loguru import logger
@@ -37,9 +37,21 @@ from .contracts import (
     AgentDriverError,
     AgentDriver,
     HarnessCancellationReceipt,
+    LEGACY_LOCAL_READ_TASK_ADMISSION,
+    LEGACY_NATIVE_TASK_ADMISSIONS,
+    LEGACY_DISPATCH_RELEASE_TRACE_KEY,
+    LEGACY_PLAN_RELEASE_TRACE_KEY,
+    LEGACY_TASK_CATALOGUE_TRACE_KEY,
+    LEGACY_TASK_ATTACHMENT_TRACE_KEY,
+    LEGACY_TASK_SKILL_TRACE_KEY,
+    LEGACY_TASK_FALLBACK_TRACE_KEY,
+    LEGACY_TEXT_TASK_ADMISSION,
+    LegacyTaskSurface,
+    legacy_plan_local_read_names,
     DriverTargetProvider,
     DriverPipelinePolicy,
     DriverStatus,
+    DispatchResult,
     DriverConfigurationProvider,
     DeepSteeringControl,
     AgentEvent,
@@ -54,15 +66,17 @@ from .contracts import (
     StaleAgentRunError,
     UnknownAgentDriverError,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from .conversation_context import (
     LeadingMessageMetadataFilter as _LeadingMessageMetadataFilter,
     strip_leading_message_metadata,
 )
 from .registry import (
+    INTERNAL_HARNESS,
     all_driver_specs,
     all_driver_statuses,
     create_driver,
+    driver_status,
     get_driver_spec,
     pipeline_policy_for,
     require_available_driver,
@@ -74,6 +88,11 @@ from .run_control import has_prepared_runtime_run as has_prepared_runtime_run, m
 from .checkpoints import assess_checkpoint, checkpoint_tool_history, rebase_checkpoint, prepare_retry_checkpoint
 from .capabilities import MANAGEMENT_CAPABILITIES, driver_capabilities, negotiate_capabilities
 from .execution_errors import HarnessCheckpointError, classify_execution_error
+
+if TYPE_CHECKING:
+    from app.services.facade import VoiceMcpCatalog
+    from .models import Agent
+    from .task_port import TaskExecutionAdmission
 
 
 RUN_CHECKPOINT_DATA_KEY = "_agent_run_checkpoint"
@@ -511,15 +530,86 @@ async def resolve_conversation_model(agent: Any, language: str = "en") -> Resolv
     return await resolve(agent, language)
 
 
-async def conversation_driver_for_agent(agent_id: int) -> str:
-    """Resolve the shared conversation driver for an existing agent."""
+async def _native_voice_route(agent: Agent) -> tuple[AgentDriverSpec, bool] | None:
+    """Close provider and driver capability checks before looking at Voice tools."""
+    from .registry import INTERNAL_HARNESS, driver_status
+
+    try:
+        spec = resolve_driver(agent.agent_driver)
+    except AgentDriverError:
+        return None
+
+    legacy = spec.code == INTERNAL_HARNESS.code
+    if legacy:
+        candidates = tuple(candidate for candidate in all_driver_specs()
+                           if candidate.replaces_legacy_voice and candidate.native_voice_turns
+                           and driver_status(candidate).available)
+        if len(candidates) != 1:
+            return None
+        (spec,) = candidates
+    if not spec.native_voice_turns:
+        return None
+
+    from app.llm import LLMCallPurpose, llm_service, model_usages
+    from app.llm.facade import (
+        native_fallback_protocol_available, rust_voice_turn_protocol, rust_voice_uses_chat_gateway,
+        rust_voice_uses_portable_responses,
+        voice_bound_profile_fallback_available, voice_cross_protocol_fallback_available,
+    )
+    from core.native_runtime import RuntimeFeature, runtime_binary
+
+    binary = runtime_binary(RuntimeFeature.PRODUCTION_EMBEDDED_HARNESS)
+    if binary is None:
+        return None
+    llm = await llm_service.get_profile_llm(model_usages.CONVERSATION, agent=agent)
+    if llm is None or (protocol := rust_voice_turn_protocol(llm, binary)) is None:
+        return None
+    fallback = await llm_service.get_agent_fallback_model(
+        agent.id, llm.id, model_field=model_usages.CONVERSATION, purpose=LLMCallPurpose.CONVERSATION_AUDIO,
+    )
+    if fallback is not None:
+        secondary = fallback[1]
+        if rust_voice_uses_chat_gateway(llm, binary) or rust_voice_uses_portable_responses(llm, binary):
+            supported = voice_bound_profile_fallback_available(llm, secondary, binary, protocol)
+        else:
+            supported = (native_fallback_protocol_available(secondary, binary, protocol)
+                         or voice_cross_protocol_fallback_available(llm, secondary, binary))
+        if not supported:
+            return None
+    return spec, legacy
+
+
+async def prepare_voice_mcp_admission(agent_id: int) -> VoiceMcpCatalog | None:
+    """Discover the external Voice catalogue without a live call's database lock."""
+    from app.services.facade import prepare_voice_mcp_catalog
+    from core.database import get_db_session
+    from .agent_service import get
+
+    async with get_db_session():
+        agent = await get(agent_id)
+        route = await _native_voice_route(agent) if agent is not None else None
+    return await prepare_voice_mcp_catalog(agent_id) if route is not None and route[1] else None
+
+
+async def conversation_driver_for_agent(
+    agent_id: int, *, voice: bool = False, voice_mcp_admission: VoiceMcpCatalog | None = None,
+) -> str:
+    """Resolve the runtime to freeze for a fresh conversation round without external I/O."""
     from .agent_service import get
     from .registry import INTERNAL_HARNESS
 
     agent = await get(agent_id)
     if agent is None:
         raise LookupError(f"Agent {agent_id} not found.")
-    return INTERNAL_HARNESS.code
+    if not voice or (route := await _native_voice_route(agent)) is None:
+        return INTERNAL_HARNESS.code
+    spec, legacy = route
+    if legacy:
+        from app.services.facade import voice_mcp_catalog_matches
+
+        if not await voice_mcp_catalog_matches(agent_id, voice_mcp_admission):
+            return INTERNAL_HARNESS.code
+    return spec.code
 
 
 def _serialize_message(message: object) -> dict[str, Any]:
@@ -630,13 +720,167 @@ async def build_task_context(
     )
 
 
+async def _legacy_task_driver(
+    task: AgentTask, data: Mapping[str, Any], configured: AgentDriverSpec, model: ResolvedModel,
+    dispatch: DispatchResult | None, checkpoint: AgentRunCheckpoint | None, objective_fingerprint: str,
+    *, explicit_harness: bool,
+) -> tuple[AgentDriverSpec, TaskExecutionAdmission | None, LegacyTaskSurface | None]:
+    """Choose only a freshly qualified Task, or reopen its exact recorded lane."""
+    from core.native_runtime import RuntimeFeature, runtime_binary
+
+    from .harness_port import harness_selection_port
+    from .task_port import task_port
+
+    plan_read_names = legacy_plan_local_read_names(data.get("plan_tools"))
+    plan_read_feature = (
+        RuntimeFeature.LEGACY_GALARIS_SKILL_LOCAL_READ_PLAN_LEAF if plan_read_names == ("task_get",)
+        else RuntimeFeature.LEGACY_GALARIS_SKILL_FULL_LOCAL_READ_PLAN_LEAF
+    )
+    raw_identity = _string_keyed_dict(data.get(RUN_IDENTITY_DATA_KEY))
+    child_task = getattr(task, "parent_id", None) is not None
+    plan_candidate = child_task and data.get("plan_depth") == 1
+    explicit_direct = (
+        getattr(task, "forced_route", None) == "EXEC" and getattr(task, "forced_effort", None) == "standard"
+    )
+    direct_dispatch = dispatch is not None and (
+        dispatch.success and dispatch.driver_code == configured.code
+        and dispatch.decision.route == "EXEC" and dispatch.decision.effort == "standard"
+        and dispatch.decision.organization == "direct"
+    )
+    if not (
+        explicit_direct
+        or plan_candidate
+        or (not child_task and configured == INTERNAL_HARNESS and direct_dispatch)
+        or raw_identity.get("task_admission") in LEGACY_NATIVE_TASK_ADMISSIONS
+    ):
+        return configured, None, None
+    if not isinstance(getattr(task, "lease_token", None), UUID):
+        return configured, None, None
+    active = await task_port.execution_admission(task)
+    if active is None:
+        return configured, None, None
+    prior = active.latest_run
+    if prior is not None and prior.get("task_admission") in LEGACY_NATIVE_TASK_ADMISSIONS:
+        driver = prior.get("driver_code")
+        run_id = prior.get("request_run_id")
+        if (
+            explicit_harness or configured.code != prior.get("configured_driver_code")
+            or not isinstance(driver, str) or not isinstance(run_id, str)
+            or checkpoint is None or checkpoint.driver_code != driver or checkpoint.runtime_run_id != run_id
+            or prior.get("task_id") != str(task.id)
+            or prior.get("objective_fingerprint") != objective_fingerprint
+            or prior.get("model_id") != model.id or prior.get("model_code") != model.code
+            or prior.get("reasoning_effort") != model.reasoning_effort
+            or str(_persisted_request_run_id(data, driver_code=driver)) != run_id
+        ):
+            raise HarnessCheckpointError("The admitted native Task cannot reopen with another driver, model, or checkpoint.")
+        restored_driver = resolve_driver(driver)
+        if restored_driver.legacy_task_admission is None:
+            raise HarnessCheckpointError("The admitted native Task driver no longer provides its frozen surface.")
+        read_lane = prior.get("task_admission") == LEGACY_LOCAL_READ_TASK_ADMISSION
+        try:
+            surface = LegacyTaskSurface.model_validate({
+                "reads": prior.get(LEGACY_TASK_CATALOGUE_TRACE_KEY),
+                "fallback_sha256": prior.get(LEGACY_TASK_FALLBACK_TRACE_KEY),
+                "attachment_sha256": prior.get(LEGACY_TASK_ATTACHMENT_TRACE_KEY),
+                "skill_sha256": prior.get(LEGACY_TASK_SKILL_TRACE_KEY),
+            })
+        except ValidationError:
+            raise HarnessCheckpointError("The native Task surface could not be restored.") from None
+        if read_lane != (surface.reads is not None or surface.skill_sha256 is not None):
+            raise HarnessCheckpointError("The native Task tool catalogue does not match its saved route.")
+        prior_plan = prior.get(LEGACY_PLAN_RELEASE_TRACE_KEY)
+        if surface.reads is not None and prior_plan:
+            if (
+                not plan_candidate or not surface.skill_sha256 or surface.reads.names != plan_read_names
+                or runtime_binary(plan_read_feature) is None
+            ):
+                raise HarnessCheckpointError("The native PLAN read cannot resume with a different surface or runtime.")
+        elif (surface.skill_sha256 and surface.reads
+              and runtime_binary(RuntimeFeature.LEGACY_GALARIS_SKILL_LOCAL_READ_TASK_ADMISSION) is None):
+            raise HarnessCheckpointError("The native Task Skill and local reads need their original runtime.")
+        if (surface.skill_sha256 and prior_plan
+                and runtime_binary(RuntimeFeature.LEGACY_GALARIS_SKILL_PLAN_LEAF) is None):
+            raise HarnessCheckpointError("The native PLAN Skill cannot resume with the installed runtime.")
+        return restored_driver, active, surface
+
+    plan_leaf = plan_candidate and active.plan_release_attempt_id is not None
+    plan_read = (
+        plan_leaf and plan_read_names is not None and runtime_binary(plan_read_feature) is not None
+    )
+    task_fields = {"_original_demand", "execution_scope", "language", "organization", "resource_uris"}
+    if plan_leaf:
+        task_fields = (task_fields - {"resource_uris"}) | {
+            "plan_depth", "plan_step", "plan_mission", "plan_root_steps", "plan_path", "plan_results", "plan_context",
+            "artifact_policy", "delivery_policy", "tool_catalog_version",
+        }
+        if plan_read:
+            task_fields.add("plan_tools")
+    # Planner leaves already have an assigned effort and bypass dispatch.
+    # Their private release supplies the provenance that a direct Task
+    # would provide through an explicit dispatch decision.
+    witnessed_direct = not child_task and direct_dispatch and (
+        active.dispatch_release_attempt_id is not None
+        or (explicit_direct and dispatch is not None and dispatch.decision_inference is None)
+    )
+    witnessed_plan = plan_leaf and (dispatch is None or (
+        dispatch.success and dispatch.driver_code == configured.code and dispatch.decision.route == "EXEC"
+        and dispatch.decision.effort == model.requested_effort and dispatch.decision.organization == "direct"
+        and dispatch.decision_inference is None
+    ))
+    if (
+        explicit_harness or configured != INTERNAL_HARNESS or not active.first_execution or checkpoint is not None
+        or set(data) - task_fields
+        or (child_task and not plan_leaf)
+        or not getattr(task, "requester_user_id", None)
+        or any(getattr(task, attr, None) for attr in (
+            "source_task_id", "requester_agent_id", "goal_id", "plan", "messages",
+            "messenger_connection_id", "message_platform", "message_group_id", "contact_memory_item_id",
+            "ai", "last_error", "consecutive_failures",
+        ))
+        or not (witnessed_direct or witnessed_plan)
+        or (not witnessed_plan and model.requested_effort != "standard")
+    ):
+        return configured, None, None
+    candidates = tuple(
+        spec for spec in all_driver_specs()
+        if spec.legacy_task_admission is not None and driver_status(spec).available
+    )
+    if len(candidates) != 1:
+        return configured, None, None
+    candidate = candidates[0]
+    legacy_policy, _ = await harness_selection_port.configuration(configured.code)
+    candidate_policy, _ = await harness_selection_port.configuration(candidate.code)
+    if (
+        "execute" not in negotiate_capabilities(driver_capabilities(configured), policy=legacy_policy).effective
+        or not {"execute", "resume"} <= negotiate_capabilities(
+            driver_capabilities(candidate), policy=candidate_policy,
+        ).effective
+    ):
+        return configured, None, None
+    qualify = candidate.legacy_task_admission
+    assert qualify is not None
+    if (surface := await qualify(int(task.agent_id or 0), task.id, model, data)) is not None:
+        if plan_leaf:
+            if surface.fallback_sha256 or surface.attachment_sha256:
+                return configured, None, None
+            if plan_read:
+                if not surface.skill_sha256 or surface.reads is None or surface.reads.names != plan_read_names:
+                    return configured, None, None
+            elif surface.reads is not None:
+                return configured, None, None
+            if surface.skill_sha256 and runtime_binary(RuntimeFeature.LEGACY_GALARIS_SKILL_PLAN_LEAF) is None:
+                return configured, None, None
+        return candidate, active, surface
+    return configured, None, None
+
+
 async def build_run_request(task: AgentTask) -> AgentRunRequest:
     """Freeze a persisted task into a DTO before crossing the driver boundary."""
     agent = getattr(task, "agent", None)
     if agent is None:
         raise RuntimeError(f"Task {getattr(task, 'id', '?')} has no associated agent.")
-    driver_code = validate_agent_driver(getattr(agent, "agent_driver", None))
-    driver_spec = resolve_driver(driver_code)
+    configured = resolve_driver(getattr(agent, "agent_driver", None))
     effort = "high" if getattr(task, "effort", None) == "high" else "standard"
     data = dict(task.data or {})
     objective = str(getattr(task, "objective", "") or "")
@@ -646,6 +890,31 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
         objective_fingerprint=objective_fingerprint,
         amended=bool(data.get("amendment_count")),
     )
+    language = str(data.get("language") or "en").strip().lower()
+    model = await resolve_execution_model(
+        agent,
+        effort,
+        language,
+        getattr(task, "reasoning_effort_override", None),
+    )
+    # An explicit persisted Harness always owns the route. Embedded cutover
+    # applies only to a newly admitted equivalence, never to a stored selection.
+    from .harness_port import harness_selection_port
+
+    selected_harness = await harness_selection_port.resolve(agent)
+    dispatch_result = task.get_dispatch_result() if callable(getattr(task, "get_dispatch_result", None)) else None
+    driver_spec, native_admission, native_surface = await _legacy_task_driver(
+        task, data, configured, model, dispatch_result, resume_checkpoint, objective_fingerprint,
+        explicit_harness=selected_harness is not None,
+    )
+    admitted_attempt_id = native_admission.attempt_id if native_admission is not None else None
+    read_catalogue = native_surface.reads if native_surface is not None else None
+    fallback_sha256 = native_surface.fallback_sha256 if native_surface is not None else None
+    attachment_sha256 = native_surface.attachment_sha256 if native_surface is not None else None
+    skill_sha256 = native_surface.skill_sha256 if native_surface is not None else None
+    plan_release = native_admission.plan_release_attempt_id if native_admission is not None else None
+    dispatch_release = native_admission.dispatch_release_attempt_id if native_admission is not None else None
+    driver_code = driver_spec.code
     execution_strategy = driver_spec.execution_strategy_for(effort)
     if resume_checkpoint is not None:
         if resume_checkpoint.driver_code != driver_code:
@@ -654,13 +923,6 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
         if not assessment.resumable:
             raise HarnessCheckpointError(f"The driver cannot resume this checkpoint: {assessment.reason}")
         execution_strategy = assessment.execution_strategy
-    language = str(data.get("language") or "en").strip().lower()
-    model = await resolve_execution_model(
-        agent,
-        effort,
-        language,
-        getattr(task, "reasoning_effort_override", None),
-    )
     title = getattr(agent, "title", None)
     gender = "F" if getattr(title, "gender", None) == "F" else "M"
     driver_config = await _execution_driver_configuration(agent, driver_code)
@@ -671,9 +933,6 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
     )
     # The persisted Harness selection is authoritative. Drivers still contribute
     # execution mechanics, but they cannot silently target another runtime.
-    from .harness_port import harness_selection_port
-
-    selected_harness = await harness_selection_port.resolve(agent)
     if selected_harness is None:
         # Existing Hermes rows predate Harness persistence. They keep their legacy
         # target until the DbAdmin backfill or the first explicit Harness switch.
@@ -747,7 +1006,10 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
         _serialize_message(message)
         for message in (getattr(task, "messages", None) or ())
     )
-    contributed_context = await _build_task_run_context(
+    # The durable text journal already owns the exact prompt. Resuming must
+    # neither recall fresh model-backed context nor change what was submitted.
+    frozen_native = native_admission is not None and native_admission.latest_run is not None
+    contributed_context = AgentRunContext() if frozen_native else await _build_task_run_context(
         task,
         AgentContextRequest(
             task_id=getattr(task, "id", None),
@@ -799,12 +1061,14 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
     request_limit = runtime_settings.TASK_AGENT_MAX_REQUESTS
     tool_call_limit = runtime_settings.TASK_AGENT_MAX_TOOL_CALLS
     budget_trace: dict[str, int] = {}
-    if driver_code == "claude_embedded":
+    if driver_code == "claude_embedded" or driver_spec.retains_run_limits:
         request_limit = _persisted_run_limit(
             data, driver_code=driver_code, run_id=request_run_id, limit_key="request_limit",
         ) or request_limit
+        if admitted_attempt_id is not None and read_catalogue is None and skill_sha256 is None:
+            request_limit = 1
         budget_trace["request_limit"] = request_limit
-    if driver_code in {"internal", "claude_embedded"}:
+    if driver_code in {"internal", "claude_embedded"} or driver_spec.retains_run_limits:
         tool_call_limit = _persisted_run_limit(
             data, driver_code=driver_code, run_id=request_run_id, limit_key="tool_call_limit",
         ) or tool_call_limit
@@ -814,32 +1078,46 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
         tool_call_limit=tool_call_limit,
         tool_parallelism=4,
     )
-    attempt_id = await task_port.activate_agent_run(
-        task,
-        {
-            "schema_version": "galaris.agent-run-identity/v1",
-            "task_id": str(getattr(task, "id", "") or ""),
-            "request_run_id": str(request_run_id),
-            "driver_code": driver_code,
-            "provider_code": target.provider_code,
-            "target_ref": target.target_ref,
-            "target_revision": target.revision,
-            "transport": target.transport,
-            "local_interrupt": bool(target.descriptor and "local_interrupt" in target.descriptor.effective),
-            "call_recovery": bool(
-                driver_spec.supports_call_recovery and target.descriptor
-                and {"local_interrupt", "cancellation"} <= target.descriptor.effective
-            ),
-            "model_id": model.id,
-            "model_code": model.code,
-            "executor_profile_effort": model.executor_profile_effort,
-            "reasoning_effort": model.reasoning_effort,
-            "effort": effort,
-            "execution_strategy": execution_strategy,
-            "objective_fingerprint": objective_fingerprint,
-            **budget_trace,
-        },
-    )
+    route_trace = ({
+        "task_admission": LEGACY_LOCAL_READ_TASK_ADMISSION if read_catalogue or skill_sha256 else LEGACY_TEXT_TASK_ADMISSION,
+        "configured_driver_code": configured.code,
+        **({LEGACY_TASK_CATALOGUE_TRACE_KEY: read_catalogue.model_dump(mode="json")} if read_catalogue else {}),
+        **({LEGACY_TASK_FALLBACK_TRACE_KEY: fallback_sha256} if fallback_sha256 else {}),
+        **({LEGACY_TASK_ATTACHMENT_TRACE_KEY: attachment_sha256} if attachment_sha256 else {}),
+        **({LEGACY_TASK_SKILL_TRACE_KEY: skill_sha256} if skill_sha256 else {}),
+        **({LEGACY_PLAN_RELEASE_TRACE_KEY: str(plan_release)} if plan_release is not None else {}),
+        **({LEGACY_DISPATCH_RELEASE_TRACE_KEY: str(dispatch_release)} if dispatch_release is not None else {}),
+    } if admitted_attempt_id is not None else {})
+    run_trace: dict[str, object] = {
+        "schema_version": "galaris.agent-run-identity/v1",
+        "task_id": str(getattr(task, "id", "") or ""),
+        "request_run_id": str(request_run_id),
+        "driver_code": driver_code,
+        "provider_code": target.provider_code,
+        "target_ref": target.target_ref,
+        "target_revision": target.revision,
+        "transport": target.transport,
+        "local_interrupt": bool(target.descriptor and "local_interrupt" in target.descriptor.effective),
+        "call_recovery": bool(
+            admitted_attempt_id is None and driver_spec.supports_call_recovery and target.descriptor
+            and {"local_interrupt", "cancellation"} <= target.descriptor.effective
+        ),
+        "model_id": model.id,
+        "model_code": model.code,
+        "executor_profile_effort": model.executor_profile_effort,
+        "reasoning_effort": model.reasoning_effort,
+        "effort": effort,
+        "execution_strategy": execution_strategy,
+        "objective_fingerprint": objective_fingerprint,
+        **route_trace,
+        **budget_trace,
+    }
+    if native_admission is not None and (frozen := native_admission.latest_run) is not None:
+        if {**run_trace, "attempt_id": frozen.get("attempt_id")} != frozen:
+            raise HarnessCheckpointError("The admitted native Task execution settings changed.")
+    attempt_id = await task_port.activate_agent_run(task, run_trace)
+    if admitted_attempt_id is not None and attempt_id != admitted_attempt_id:
+        raise StaleAgentRunError("The native admission no longer owns this Task attempt.")
 
     async def save_progress(result: ExecutionResult) -> None:
         """Publish an observable partial result without declaring it resumable."""
@@ -858,7 +1136,9 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
     previous_checkpoint: CheckpointIndex | None = None
     checkpoint_revision: int | None = None
 
-    async def save_checkpoint(checkpoint: AgentRunCheckpoint) -> None:
+    async def save_checkpoint(
+        checkpoint: AgentRunCheckpoint, private_journal: Mapping[str, Any] | None = None,
+    ) -> None:
         """Persist resumable driver state without exposing the task implementation."""
 
         nonlocal previous_checkpoint, checkpoint_revision
@@ -893,6 +1173,7 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
             data_patch={RUN_CHECKPOINT_DATA_KEY: checkpoint_payload},
             execution_result=checkpoint.result,
             checkpoint_base=base,
+            **({"private_journal": private_journal} if private_journal is not None else {}),
         )
         previous_checkpoint, checkpoint_revision = index, revision
 
@@ -932,11 +1213,7 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
         requester_agent_id=getattr(task, "requester_agent_id", None),
         sender_is_ai=bool(getattr(task, "ai", False)),
         task_data=data,
-        dispatch_result=(
-            task.get_dispatch_result()
-            if callable(getattr(task, "get_dispatch_result", None))
-            else None
-        ),
+        dispatch_result=dispatch_result,
         last_error=getattr(task, "last_error", None),
         consecutive_failures=int(getattr(task, "consecutive_failures", 0) or 0),
         approval_action=approval,
@@ -951,6 +1228,7 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
             "delegated": bool(data.get(task_port.DELEGATED_KEY)),
             **dict(contributed_context.metadata),
             _CHECKPOINT_OBJECTIVE_FINGERPRINT_KEY: objective_fingerprint,
+            **route_trace,
         },
         resume_checkpoint=resume_checkpoint,
         limits=limits,
@@ -958,6 +1236,7 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
             save_progress=save_progress,
             record_activity=record_activity if attempt_id is not None else None,
             save_checkpoint=save_checkpoint,
+            save_private_checkpoint=save_checkpoint if attempt_id is not None else None,
             publish_event=publish_event,
         ),
     )
@@ -1037,7 +1316,13 @@ def _validate_run_request(request: AgentRunRequest, spec: AgentDriverSpec) -> No
     effective = descriptor.effective if descriptor is not None else driver_capabilities(spec)
     if "execute" not in effective:
         raise ValueError("Execution is disabled for this Harness.")
-    if request.task_id is None and request.deep_session_id is None and "taskless_runs" not in effective:
+    admitted_voice = (
+        spec.native_voice_turns and request.task_data.get("conversation_only") is True
+        and request.task_data.get("voice_session_id") is not None
+        and request.control.admit_conversation_inference is not None
+    )
+    if (request.task_id is None and request.deep_session_id is None
+            and "taskless_runs" not in effective and not admitted_voice):
         raise ValueError(f"Driver {spec.code!r} requires a durable Task.")
     if request.target is not None and not request.target.ready:
         raise ValueError("The frozen Harness target is not ready.")
@@ -1281,15 +1566,26 @@ def deep_execution_target(target: ResolvedExecutionTarget) -> ResolvedExecutionT
     }})
 
 
-async def deep_harness_target(agent_id: int, *, admitted_claude: bool = False) -> tuple[str, ResolvedExecutionTarget]:
-    """Resolve the assigned harness, honoring work already admitted to embedded Claude."""
+def scoped_deep_driver(code: str) -> bool:
+    """Whether Deep owns the model and tool admission of this embedded driver."""
+    try:
+        spec = get_driver_spec(code)
+    except UnknownAgentDriverError:
+        return False
+    return spec.transport == "embedded" and spec.scoped_inference and spec.deep_model_source is not None
+
+
+async def deep_harness_target(agent_id: int, *, admitted_driver: str | None = None) -> tuple[str, ResolvedExecutionTarget]:
+    """Resolve the assigned harness, honoring the embedded driver of an admitted submission."""
     from .agent_service import get
     from .harness_port import harness_selection_port
 
     agent = await get(agent_id)
     if agent is None:
         raise PermissionError("The conversation agent is unavailable.")
-    spec = resolve_driver("claude_embedded" if admitted_claude else agent.agent_driver)
+    if admitted_driver is not None and not scoped_deep_driver(admitted_driver):
+        raise PermissionError("The admitted Deep driver no longer supports scoped execution.")
+    spec = resolve_driver(admitted_driver or agent.agent_driver)
     if spec.deep_model_source is None:
         raise PermissionError("The selected harness does not expose direct Deep sessions.")
     selected = await harness_selection_port.resolve(agent)
@@ -1329,8 +1625,8 @@ async def stream_deep_submission(
     agent = await get(agent_id)
     if agent is None:
         raise PermissionError("The conversation agent is unavailable.")
-    admitted_claude = driver_code == "claude_embedded" and admit_inference is not None
-    if (driver_code, target) != await deep_harness_target(agent_id, admitted_claude=admitted_claude):
+    admitted_driver = driver_code if admit_inference is not None and scoped_deep_driver(driver_code) else None
+    if (driver_code, target) != await deep_harness_target(agent_id, admitted_driver=admitted_driver):
         raise PermissionError("The Deep session's harness assignment has changed.")
     spec = resolve_driver(driver_code)
     external_model = target.metadata.get("model")
@@ -1575,7 +1871,7 @@ async def stream_conversation_turn_events(
     control: AgentRunControl | None = None,
     round_driver_code: str | None = None,
 ) -> AsyncGenerator[AgentEvent, None]:
-    """Execute one voice turn through the internal conversation runtime.
+    """Execute one voice turn through its admitted conversation runtime.
 
     A conversational turn is not a durable Task. It bypasses the Task scheduler and
     dispatcher while retaining personality, context providers, trace, and conversation
@@ -1599,9 +1895,14 @@ async def stream_conversation_turn_events(
 
     from .registry import INTERNAL_HARNESS
 
-    if round_driver_code not in (None, INTERNAL_HARNESS.code):
-        raise PermissionError("The previous voice conversation harness was retired.")
     driver_spec = INTERNAL_HARNESS
+    if round_driver_code not in (None, INTERNAL_HARNESS.code):
+        try:
+            driver_spec = resolve_driver(round_driver_code)
+        except AgentDriverError as exc:
+            raise PermissionError("The admitted voice conversation harness is unavailable.") from exc
+        if not driver_spec.native_voice_turns:
+            raise PermissionError("The previous voice conversation harness was retired.")
     driver_code = driver_spec.code
     effort: Literal["standard"] = "standard"
     model = await resolve_conversation_model(agent, language)

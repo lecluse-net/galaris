@@ -30,6 +30,7 @@ from .bpmn import (ACTIVITY_KINDS, ATTACHED_EVENT_KINDS, BOUNDARY_KINDS, GALARIS
 from .bpmn_xpath import AssociationContext, evaluate_condition, evaluate_loop_condition
 from .bpmn_calls import CallOutputs, MissingCallInputs, resolve_called_process
 from .bpmn_collaboration import MessageRoute
+from .bpmn_convergence import ConvergenceUnavailable, can_reset_complex_gateway, join_active_inputs
 from .activity_prompts import build_activity_prompt
 from .llm_decisions import simple_llm, observe_decision, stop_decision
 from .values import (MAX_NODES, MAX_VALUE_BYTES, Variable, normalize_patch, validate_values, loads_values, unwrap,
@@ -347,33 +348,6 @@ def can_report_unmatched_convergence(run: ProcessRun, occurrence: ProcessNodeRun
     return (node.kind in {"parallel", "subprocess", "for", "while", "foreach"}
         or graph.typed and graph.token_semantics == "galaris"
         and len(graph.incoming(node.id, include_loop_returns=False)) > 1 and not context.get("converged"))
-
-
-def inclusive_merge_blockers(graph: Workflow, gateway: str, occupied_flows: set[str], *, include_shared_paths: bool = False) -> set[str]:
-    """Find sources that can reach an empty input before crossing the gateway."""
-    arrivals = graph.incoming(gateway)
-    if all(flow.id in occupied_flows for flow in arrivals):
-        return set()
-    boundaries = {node.id for node in graph.nodes if node.kind in BOUNDARY_KINDS}
-    upstream: dict[str, list[str]] = {}
-    for flow in graph.flows:
-        if flow.source != gateway and flow.target != gateway and flow.target not in boundaries:
-            upstream.setdefault(flow.target, []).append(flow.source)
-    for source, target in graph.link_targets().items():
-        upstream.setdefault(target, []).append(source)
-
-    def predecessors(occupied: bool) -> set[str]:
-        pending = [flow.source for flow in arrivals if (flow.id in occupied_flows) == occupied]
-        seen: set[str] = set()
-        while pending:
-            source = pending.pop()
-            if source not in seen:
-                seen.add(source)
-                pending.extend(upstream.get(source, ()))
-        return seen
-
-    # A qualifying path must stop at an incoming flow without crossing this gateway.
-    return predecessors(False) if include_shared_paths else predecessors(False) - predecessors(True)
 
 
 def conditional_flows(flows: list[Flow], node: Node, data: dict[str, Any], *, allow_empty: bool = False,
@@ -870,6 +844,13 @@ class NativeProcessEngine:
             return None
         return record
 
+    async def _prepare_advance_failure(self, error: Exception) -> None:
+        if isinstance(error, ConvergenceUnavailable):
+            # The worker can retry the same untouched marking when native execution returns.
+            raise error
+        if isinstance(error, SQLAlchemyError) or not get_db().is_active:
+            await get_db().rollback()
+
     async def _advance(self, run: ProcessRun, occurrence: ProcessNodeRun, claim: str) -> None:
         graph = local_graph(run, occurrence)
         node = graph.node(occurrence.node_key)
@@ -1119,8 +1100,7 @@ class NativeProcessEngine:
                     values = input_workspace(node, values)
             await self._complete(run, occurrence, graph, values, claim, forward=not instance)
         except Exception as error:
-            if isinstance(error, SQLAlchemyError) or not get_db().is_active:
-                await get_db().rollback()
+            await self._prepare_advance_failure(error)
             current = await self._fenced(run_id, claim)
             if current is None:
                 return
@@ -1609,6 +1589,17 @@ class NativeProcessEngine:
                 return None
             async with task_service.workflow_operation(attempt.task_id) as admitted:
                 if not admitted:
+                    return None
+                # Task admission commits the staging transaction. Before recording
+                # or sending any effect, revalidate this Process lease and stop state.
+                current = await self._fenced(run.id, claim)
+                if current is None:
+                    await task_service.suspend_workflow_operation(attempt.task_id)
+                    return None
+                await get_db().refresh(occurrence)
+                if current.engine_metadata.get("native", {}).get("cancel_requested") or occurrence.stopping:
+                    await get_db().commit()
+                    await task_service.suspend_workflow_operation(attempt.task_id)
                     return None
                 attempt.status = "started"
                 await get_db().commit()
@@ -2165,11 +2156,10 @@ class NativeProcessEngine:
                 queued.append(item)
 
         starting = reset is None
-        if reset is not None:
-            blocking_nodes = inclusive_merge_blockers(graph, node.id, consumed | oldest.keys(),
-                include_shared_paths=rule is not None) - {node.id}
-            if any(item.node_key in blocking_nodes and "complex_consumed" not in item.context for item in active):
-                return
+        if reset is not None and not await can_reset_complex_gateway(
+            graph, node, active, consumed | oldest.keys(), include_shared_paths=rule is not None,
+        ):
+            return
 
         arrivals = [item for identity, item in oldest.items() if identity not in consumed]
         latest = arrivals[-1] if arrivals else occurrence
@@ -2211,42 +2201,14 @@ class NativeProcessEngine:
                                   *, node: Node, admit_activity: bool) -> bool:
         active = [item for item in await self._active_gateway_frame(run, occurrence, node_only=graph.synchronizes_all_inputs(node))
             if "complex_consumed" not in item.context]
-        links = graph.link_targets()
-
-        def reaches_target(source: str) -> bool:
-            pending, seen = [source], set[str]()
-            while pending:
-                node_key = pending.pop()
-                if node_key == occurrence.node_key:
-                    return True
-                if node_key not in seen:
-                    seen.add(node_key)
-                    if node_key in links:
-                        pending.append(links[node_key])
-                    pending.extend(flow.target for flow in graph.outgoing(node_key, include_loop_returns=False)
-                        if graph.node(flow.target).kind not in BOUNDARY_KINDS)
-            return False
-
-        oldest: dict[str, ProcessNodeRun] = {}
-        for item in active:
-            if item.node_key == occurrence.node_key and not item.context.get("converged"):
-                oldest.setdefault(item.context["incoming_flow"], item)
-        if graph.synchronizes_all_inputs(node):
-            blocked = any(flow.id not in oldest for flow in graph.incoming(occurrence.node_key))
-        elif node.kind == "inclusive":
-            blocking_nodes = inclusive_merge_blockers(graph, node.id, set(oldest))
-            blocked = any(item.node_key in blocking_nodes for item in active)
-        else:
-            # A typed implicit join waits only for active predecessors, including undecided choices.
-            blocked = any(item.node_key != occurrence.node_key and reaches_target(item.node_key) for item in active)
-        if blocked:
+        joined = await join_active_inputs(graph, node, active)
+        if joined is None:
             occurrence.status = "waiting"
             await get_db().commit()
             return False
-        arrivals = list(oldest.values())
+        arrivals, canonical = joined
         if not any(item.id == occurrence.id for item in arrivals):
             occurrence.status = "waiting"
-        canonical = max(arrivals, key=lambda item: item.admission_order)
         merged = merged_gateway_context(arrivals, canonical)
         for arrival in arrivals:
             if arrival is not canonical:

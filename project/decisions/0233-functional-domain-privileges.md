@@ -79,7 +79,8 @@ eight retired private imports are removed. No new private import is accepted.
 
 ## One-time preservation of existing roles
 
-The explicitly approved mapping is owned by `core.authorize.domain_projection`:
+The explicitly approved mapping is owned by the Rust Authorize
+[`privilege_projection`](../../back/core/authorize/privilege_projection.rs) module:
 
 | Existing grant | Initial additional grants |
 |---|---|

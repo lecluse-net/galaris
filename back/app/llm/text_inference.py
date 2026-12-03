@@ -27,33 +27,9 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 
 from app.agent.contracts import AIMessage, AIResult
-from core.database import get_db_session
 from .call_capture import TextCallCapture
-from .inference_journal import append_events
+from .inference_journal import CommittedJournalCancellation, persist_events
 from .thinking import thinking_content
-
-
-class _CommittedCancellation(asyncio.CancelledError):
-    def __init__(self, events: list[dict[str, Any]]) -> None:
-        super().__init__("Inference cancelled after its journal write")
-        self.events = events
-
-
-async def persist_events(call_id: UUID, payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    async def writer() -> list[dict[str, Any]]:
-        # A short-lived execution writer owns its session, never the Lab transaction.
-        async with get_db_session():
-            return await append_events(call_id, payloads)
-
-    task = asyncio.create_task(writer())
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        # Pydantic AI's AnyIO scope can cancel every subsequent await. Waiting
-        # unshielded here would propagate that second cancellation to the writer.
-        with anyio.CancelScope(shield=True):
-            await asyncio.shield(task)
-        raise _CommittedCancellation(task.result()) from None
 
 
 def message_for_part(call_id: UUID, index: int, part: object) -> AIMessage | None:
@@ -159,10 +135,10 @@ class RecordedTextModel(WrapperModel):
                 pending.clear()
                 pending_size = 0
                 return
-            cancellation: _CommittedCancellation | None = None
+            cancellation: CommittedJournalCancellation | None = None
             try:
                 events = await persist_events(capture.call_id, payloads)
-            except _CommittedCancellation as exc:
+            except CommittedJournalCancellation as exc:
                 events = exc.events
                 cancellation = exc
             for message in updates:

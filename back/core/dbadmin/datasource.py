@@ -3,12 +3,35 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from .dataset import DbAdminDataset
+from .dataset import DbAdminAfterMerge, DbAdminDataset
 
 
-DbAdminDatasetFactory = Callable[[], tuple[DbAdminDataset, ...]]
+@dataclass(frozen=True, slots=True)
+class DbAdminNativeDataset:
+    """Reference to a permanent contribution declared and executed in Rust."""
+
+    key: str
+    depends_on: tuple[str, ...] = ()
+    required: bool = True
+    protected_environment: Callable[[], dict[str, str]] | None = field(default=None, repr=False, compare=False)
+    # Transitional caches only. The native dataset already committed its database effect.
+    after_commit: DbAdminAfterMerge | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass(frozen=True, slots=True)
+class DbAdminNativeReconciler:
+    """Reference to a Rust-owned derived-state repair."""
+
+    key: str
+    depends_on: tuple[str, ...] = ()
+    required: bool = True
+    protected_environment: Callable[[], dict[str, str]] | None = field(default=None, repr=False, compare=False)
+
+
+type DatasetContribution = DbAdminDataset | DbAdminNativeDataset
+DbAdminDatasetFactory = Callable[[], tuple[DatasetContribution, ...]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,5 +46,5 @@ class DbAdminDataSource:
     key: str
     factory: DbAdminDatasetFactory
 
-    def compile(self) -> tuple[DbAdminDataset, ...]:
+    def compile(self) -> tuple[DatasetContribution, ...]:
         return self.factory()

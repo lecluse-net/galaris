@@ -1,0 +1,24 @@
+[package]
+name = "galaris-params"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+base64 = "0.22"
+fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"] }
+galaris-authorize = { path = "../authorize" }
+galaris-database = { path = "../database" }
+galaris-dbadmin = { path = "../dbadmin" }
+galaris-runtime-protocol.workspace = true
+hex = "0.4"
+p256 = { version = "0.13.2", default-features = false, features = ["arithmetic", "pkcs8"] }
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
+tokio.workspace = true
+unicode-normalization = "0.1.26"

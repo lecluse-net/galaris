@@ -115,6 +115,38 @@ async def test_replay_compares_effective_arguments_and_allows_a_prior_rejection(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "arguments"), [
+    ("services_list", {}),
+    ("skills_list", {"include_unavailable": True}),
+    ("skill_read", {"skill_id": 1}),
+])
+async def test_resumed_catalogue_reads_recheck_live_results_after_legacy_effect(name, arguments):
+    from app.services.contracts import current_tool_execution
+    from app.services.mcp_loader import execution_policy_for_tool
+
+    save = AsyncMock()
+    original = ClaudeEffectJournal(driver_code="claude_embedded", run_id=uuid4(), save=save)
+    await original.start(operation_id=uuid4(), tool_id="previous", name=name,
+                         arguments=arguments, effect_policy="non_idempotent")
+    await original.finish("completed", receipt={"catalogue": "previous"})
+    journal = ClaudeEffectJournal(driver_code=original.driver_code, run_id=original.run_id,
+                                  save=save, previous=save.await_args.args[0])
+
+    async def read_live(tool_name, tool_arguments):
+        assert (tool_name, tool_arguments) == (name, arguments)
+        assert current_tool_execution().require_read_only
+        return SimpleNamespace(content=[], structured_content={"catalogue": "current"}, is_error=False)
+
+    client = SimpleNamespace(call_tool=AsyncMock(side_effect=read_live), tracks_dispatch=lambda _: False)
+    policy, _ = execution_policy_for_tool(name)
+    bridge = ClaudeMcp(client, {name: Tool(name=name, inputSchema={})}, authorize=AsyncMock(),
+                       tool_limit=3, policies={name: policy}, journal=journal)
+    result = await _invoke_task_tool(bridge, name, "current", arguments)
+    assert not result.is_error and result.structured_content == {"catalogue": "current"}
+    client.call_tool.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("state", "enabled"), [
     ("started", True), ("outcome_unknown", True), ("outcome_unknown", False), ("waiting_for_authorization", True),
 ])

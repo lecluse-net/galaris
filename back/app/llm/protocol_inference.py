@@ -1,4 +1,4 @@
-"""Durable protocol requests; SDK and harness loops remain with their callers."""
+"""Durable provider exchanges shared by the SDK and native harnesses."""
 
 from __future__ import annotations
 
@@ -6,8 +6,10 @@ import asyncio
 import base64
 import json
 import re
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
-from contextlib import suppress
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Generator
+from contextlib import aclosing, contextmanager, suppress
+from pathlib import Path
+from time import monotonic
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -15,37 +17,35 @@ import anyio
 import httpx
 import httpx2
 from fastapi.responses import JSONResponse, StreamingResponse
-from openai import AsyncOpenAI
-from pydantic_ai.messages import ModelMessagesTypeAdapter
-from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.models import ModelRequestParameters
-from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
-from pydantic_ai.providers.openai import OpenAIProvider
 from sqlalchemy import and_, or_, select
 
-from app.agent.contracts import AIResult, ChildWaitRequested, ConsoleReceiptRequired, ToolAuthorizationPending
+from app.agent.contracts import AIMessage, AIResult, ChildWaitRequested, ConsoleReceiptRequired, ToolAuthorizationPending
 from core.database import get_db, release_db_transaction
+from core.native_runtime import RuntimeFeature, runtime_binary
 from core.util import as_dict, as_list
-from . import inference_execution as execution, inference_store, llm_service, model_usages, proxy_service
+from . import inference_execution as execution, inference_reader, inference_store, llm_service, model_usages, proxy_service
 from .accounting_scope import record_persisted_call_cost
 from .call_capture import TextCallCapture, text_call_capture
 from .budget import BudgetUnavailable
-from .contracts import InferenceEvent, ProtocolInferenceRequest
+from .contracts import InferenceEvent, ProtocolInferenceRequest, TaskProtocolRejection
 from .embedded_runtime import (
-    EmbeddedDeepInference, EmbeddedInferenceOrigin, EmbeddedRequestLimitExceeded, EmbeddedTaskInference, bind_embedded_call,
-    current_media_inference_origin,
+    EmbeddedDeepInference, EmbeddedInferenceOrigin, EmbeddedRequestLimitExceeded, EmbeddedRoundInference,
+    EmbeddedTaskInference, bind_embedded_call, current_media_inference_origin,
 )
-from .correlation import current_deep_session
-from .models import LLMCall, LLMCallEvent, LLMInferenceAttempt
+from .inference_journal import persist_events
+from .correlation import current_conversation_rust_transport, current_deep_session
+from .models import LLMCall, LLMInferenceAttempt
 from .provider_models import LLM
+from .purposes import LLMCallPurpose
 from .subscription_policy import (
     MailSubscriptionAccessError, SubscriptionAccessError, allows_automatic_subscription_fallback,
 )
 from .provider_facade import ProviderAuthenticationError, ProviderUnavailableError, ReasoningEffort
 from .profile_gateway import profile_error, resolve_profile_model
-from .text_inference import RecordedTextModel, persist_events, message_for_part
+from .rust_wire import record_completion, record_stream
+from .provider_errors import NativeTurnStreamError, ProviderHTTPError
 from .trace import extract_prompts
-from .profile_fallback import (
+from .profile_route import (
     ProfileFallbackRoute, fallback_route_scope, profile_fallback_route,
     profile_fallback_reason,
     provider_failure_allows_fallback,
@@ -151,16 +151,24 @@ class _WireStream(httpx2.AsyncByteStream):
             if self._producer is producer:
                 self._producer = None
                 self._producer_scope = None
+        if isinstance(self.response, proxy_service.OwnedResponsesStream):
+            await self.response.aclose()
+            return
         close = getattr(self.response.body_iterator, "aclose", None)
         if close is not None:
             await close()
 
 
 class _ProtocolTransport(httpx2.AsyncBaseTransport):
-    def __init__(self, request: ProtocolInferenceRequest, llm: LLM, capture: TextCallCapture) -> None:
+    def __init__(
+        self, request: ProtocolInferenceRequest, llm: LLM, capture: TextCallCapture, *, native_responses: bool,
+        native_chat: bool = False,
+    ) -> None:
         self.request = request
         self.llm = llm
         self.capture = capture
+        self.native_responses = native_responses
+        self.native_chat = native_chat
         self.used = False
         self.failure: BaseException | None = None
 
@@ -176,6 +184,9 @@ class _ProtocolTransport(httpx2.AsyncBaseTransport):
             raise RuntimeError("A protocol attempt must execute exactly one provider request.")
         self.used = True
         source = self.request
+        from .task_fallback import require_task_fallback_authority
+
+        await require_task_fallback_authority(source, self.llm)
         options: dict[str, Any] = dict(
             llm_override=self.llm, task_id=source.task_id, agent_id=source.agent_id,
             task_attempt_id=source.task_attempt_id,
@@ -187,21 +198,45 @@ class _ProtocolTransport(httpx2.AsyncBaseTransport):
             managed_runtime_request=source.managed_runtime_request,
             request_timeout=source.request_timeout,
         )
+        if source.rust_transport:
+            from .rust_chat import rust_protocol_transport
+
+            options["upstream_transport"] = rust_protocol_transport(self.llm, responses_codec=self.native_responses)
         body = source.model_copy(deep=True).body
+        if source.task_attachments is not None:
+            from inference_composition import compose_task_attachment_body
+
+            options["trace_request_body"] = body
+            body = await compose_task_attachment_body(source, self.llm)
+            await require_task_fallback_authority(source, self.llm)
+        elif source.round_attachments is not None:
+            from inference_composition import compose_round_attachment_body
+
+            options["trace_request_body"] = body
+            body = await compose_round_attachment_body(source, self.llm)
         if source.protocol == "chat":
             response = await proxy_service.proxy_chat_completion(
                 body, unwrap_deferred_tools=source.unwrap_deferred_tools,
                 preserve_message_history=source.preserve_message_history,
-                retain_image_preview=source.retain_image_preview, **options,
+                retain_image_preview=source.retain_image_preview,
+                native_text_only=not self.native_chat, native_gateway=source.rust_chat_gateway, **options,
             )
         else:
             response = await proxy_service.proxy_responses(
-                body, operation="compact" if source.protocol == "compact" else "create", **options,
+                body, operation="compact" if source.protocol == "compact" else "create",
+                stream_arguments_normalized=self.native_responses, **options,
             )
-        await _wire(self.capture, {
-            "phase": "headers", "status": response.status_code,
-            "headers": dict(response.headers), "stream": isinstance(response, StreamingResponse),
-        })
+        try:
+            await _wire(self.capture, {
+                "phase": "headers", "status": response.status_code,
+                "headers": dict(response.headers), "stream": isinstance(response, StreamingResponse),
+            })
+        except BaseException:
+            # The consumer has not received its stream. Keep ownership of any
+            # already-open upstream until journal failure/cancellation closes it.
+            if isinstance(response, proxy_service.OwnedResponsesStream):
+                await response.aclose()
+            raise
         if isinstance(response, StreamingResponse):
             return httpx2.Response(response.status_code, headers=dict(response.headers),
                                    stream=_WireStream(response, self.capture), request=request)
@@ -209,6 +244,121 @@ class _ProtocolTransport(httpx2.AsyncBaseTransport):
         await _wire(self.capture, {"phase": "body", "data": base64.b64encode(content).decode()})
         return httpx2.Response(response.status_code, headers=dict(response.headers), content=content,
                                request=request)
+
+
+async def _run_native_stream(
+    binary: Path, transport: _ProtocolTransport, result: AIResult,
+    *, gateway: bool = False, chat_thinking_tags: tuple[str, str] | None = None,
+    responses_structured: bool = False,
+    chat_progressive_tools: bool = False,
+) -> dict[str, Any]:
+    started = monotonic()
+    protocol = transport.request.protocol
+    if protocol == "compact":
+        raise ValueError("Compaction does not have a native stream.")
+    endpoint = "responses" if protocol == "responses" else "chat/completions"
+    request = httpx2.Request("POST", f"http://inference.invalid/{endpoint}")
+    response = await transport.handle_async_request(request)
+    try:
+        if not response.is_success:
+            await response.aread()
+            try:
+                body = response.json()
+            except ValueError:
+                body = response.text
+            raise ProviderHTTPError(response.status_code, transport.llm.llm_name, body)
+        if not isinstance(response.stream, _WireStream):
+            raise RuntimeError("The provider did not return a stream.")
+        async with aclosing(response.aiter_raw()) as stream:
+            return await record_stream(
+                binary, protocol, stream, transport.capture, result,
+                chat_gateway=protocol == "chat" and (gateway or transport.request.rust_chat_gateway),
+                responses_gateway=protocol == "responses" and gateway,
+                chat_thinking_tags=chat_thinking_tags,
+                chat_progressive_tools=chat_progressive_tools,
+                responses_structured=responses_structured,
+            )
+    finally:
+        result.execution_time = monotonic() - started
+        with anyio.CancelScope(shield=True):
+            await response.aclose()
+
+
+async def _run_completion(
+    transport: _ProtocolTransport, result: AIResult, *, codec: Path | None = None,
+) -> None:
+    started = monotonic()
+    protocol = transport.request.protocol
+    if protocol != "compact" and codec is None:
+        raise RuntimeError("The admitted Rust completion codec is unavailable.")
+    endpoint = {"chat": "chat/completions", "responses": "responses", "compact": "responses/compact"}[protocol]
+    response = await transport.handle_async_request(httpx2.Request("POST", f"http://inference.invalid/{endpoint}"))
+    try:
+        await response.aread()
+        if protocol == "compact":
+            result.success = response.is_success
+            result.result = response.text
+            return
+        if not response.is_success:
+            try:
+                body = response.json()
+            except ValueError:
+                body = response.text
+            raise ProviderHTTPError(response.status_code, transport.llm.llm_name, body)
+        assert codec is not None
+        await record_completion(codec, protocol, response.json(), transport.capture, result)
+    finally:
+        result.execution_time = monotonic() - started
+        with anyio.CancelScope(shield=True):
+            await response.aclose()
+
+
+@contextmanager
+def _fence_native_fragments(result: AIResult) -> Generator[None, None, None]:
+    """Forbid switching providers after any model fragment has been recorded."""
+    try:
+        yield
+    except Exception as exc:
+        # record_stream accumulates each committed fragment before notifying observers.
+        if result.messages and not isinstance(exc, NativeTurnStreamError):
+            raise NativeTurnStreamError(str(exc) or type(exc).__name__) from exc
+        raise
+
+
+async def run_native_wire_call(
+    binary: Path, request: ProtocolInferenceRequest, llm: LLM, capture: TextCallCapture,
+    *, plain_text: bool = False, gateway_projection: bool = False,
+    chat_thinking_tags: tuple[str, str] | None = None,
+) -> dict[str, Any]:
+    """Run one provider turn under the existing inference owner and call budget."""
+    transport = _ProtocolTransport(
+        request, llm, capture, native_responses=request.protocol == "responses" and request.rust_transport,
+        native_chat=request.protocol == "chat",
+    )
+    capture.call_id = None
+    capture.request = {**capture.request, "wire_request": request.body, "wire_protocol": request.protocol}
+    result = AIResult(prompt=request.prompt, system_prompt=request.system_prompt)
+    try:
+        with _fence_native_fragments(result):
+            reply = await _run_native_stream(
+                binary, transport, result, gateway=plain_text or gateway_projection, chat_thinking_tags=chat_thinking_tags,
+                responses_structured=gateway_projection and request.protocol == "responses",
+                chat_progressive_tools=gateway_projection and request.protocol == "chat",
+            )
+        if plain_text and (not isinstance(reply.get("text"), str) or not reply["text"] or reply.get("calls")):
+            raise RuntimeError("The provider did not return a plain text answer.")
+        return reply
+    except BaseException as exc:
+        result.success = False
+        result.metadata.update(error=str(exc) or type(exc).__name__, error_type=type(exc).__name__)
+        raise
+    finally:
+        if capture.call_id is not None:
+            result.metadata.update(llm_call_id=str(capture.call_id), stream_decoder="rust")
+            with anyio.CancelScope(shield=True):
+                events = await persist_events(capture.call_id, [{"kind": "result", "result": result.model_dump(mode="json")}])
+                capture.results.append(events[0]["result"])
+                await capture.publish_event(events[0])
 
 
 async def run_protocol(
@@ -236,47 +386,90 @@ async def run_protocol(
     capture.embedded_origin = origin
     token = text_call_capture.set(capture)
     result = AIResult(prompt=request.prompt, system_prompt=request.system_prompt)
-    native = None
-    transport = _ProtocolTransport(request, llm, capture)
+    sdk_response: object = None
+    protocol = request.protocol
+    codec = runtime_binary(RuntimeFeature.DURABLE_PROTOCOL_CODEC) if protocol != "compact" else None
+    admitted_response_codec = (
+        runtime_binary(RuntimeFeature.RESPONSES_CODEC)
+        if request.rust_transport and not request.sdk_request and request.protocol == "responses"
+        and request.body.get("stream") is True
+        else None
+    )
+    admitted_chat_codec = runtime_binary(RuntimeFeature.NATIVE_TURN) if request.rust_chat_stream else None
+    transport = _ProtocolTransport(
+        request, llm, capture, native_responses=admitted_response_codec is not None,
+        native_chat=request.rust_chat_stream or request.rust_structured_turn,
+    )
+    classify_failure: Callable[[Exception], bool] = provider_failure_allows_fallback
     try:
         await release_db_transaction()
-        client = httpx2.AsyncClient(transport=transport)
-        async with AsyncOpenAI(api_key="internal", base_url="http://inference.invalid",
-                              http_client=client, max_retries=0) as sdk:
-            provider = OpenAIProvider(openai_client=sdk)
-            model = (OpenAIChatModel(llm.llm_name, provider=provider) if request.protocol == "chat"
-                     else OpenAIResponsesModel(llm.llm_name, provider=provider))
-            if request.protocol == "compact":
-                # Compaction is a protocol operation with an opaque state, not token generation.
-                compact = await client.post("http://inference.invalid/responses/compact", json={})
-                result.success = compact.is_success
-                result.result = compact.text
-            elif request.body.get("stream"):
-                native = await RecordedTextModel(model, capture).request([], None, ModelRequestParameters())
-            else:
-                native = await model.request([], None, ModelRequestParameters())
-                assert capture.call_id is not None
-                for index, part in enumerate(native.parts):
-                    message = message_for_part(capture.call_id, index, part)
-                    if message is not None:
-                        result.add_message(message)
-                        events = await persist_events(capture.call_id, [{
-                            "kind": "message", "message": message.model_dump(mode="json"),
-                        }])
-                        await publish(events[0])
+        if request.rust_chat_stream:
+            if (admitted_chat_codec is None or request.protocol != "chat" or request.sdk_request
+                    or request.body.get("stream") is not True):
+                raise RuntimeError("The admitted Rust Chat stream is unavailable.")
+            if not request.rust_transport:
+                from .rust_chat import uses_configured_chat_gateway, uses_configured_voice_chat_gateway
+
+                gateway_context = isinstance(origin, EmbeddedTaskInference) or (
+                    isinstance(origin, EmbeddedRoundInference) and not origin.audio and request.round_attachments is None
+                )
+                voice_context = (isinstance(origin, EmbeddedRoundInference) and origin.audio
+                                 and request.purpose == origin.purpose and request.llm_id == origin.model_id
+                                 and request.profile_fallback_resolved and not request.allow_profile_fallback
+                                 and request.round_attachments is None and (
+                                     request.profile_fallback is None or (request.profile_fallback.from_llm_id is None
+                                                                         and request.profile_fallback.reason is None)
+                                 ))
+                if not (gateway_context and uses_configured_chat_gateway(llm, admitted_chat_codec)
+                        or voice_context and uses_configured_voice_chat_gateway(llm, admitted_chat_codec)):
+                    raise RuntimeError("The admitted Chat gateway transport is unavailable.")
+        if request.rust_structured_turn:
+            scoped_codec = runtime_binary(RuntimeFeature.SCOPED_STRUCTURED_OUTPUT)
+            if (scoped_codec is None or request.protocol == "compact" or request.sdk_request
+                    or request.rust_chat_stream or request.body.get("stream") is not True):
+                raise RuntimeError("The admitted Rust structured exchange is unavailable.")
+            with _fence_native_fragments(result):
+                reply = await _run_native_stream(
+                    scoped_codec, transport, result, gateway=True,
+                    chat_thinking_tags=(request.structured_thinking_tags or ("<think>", "</think>"))
+                    if request.protocol == "chat" else None,
+                    chat_progressive_tools=request.protocol == "chat",
+                    responses_structured=request.protocol == "responses",
+                )
+            result.metadata["structured_reply"] = reply
+        elif protocol == "compact":
+            # Compaction returns opaque continuation data, not a model turn.
+            await _run_completion(transport, result)
+        elif codec is not None and not request.body.get("stream"):
+            await _run_completion(transport, result, codec=codec)
+        elif binary := codec or admitted_chat_codec or admitted_response_codec:
+            await _run_native_stream(
+                binary, transport, result,
+                gateway=codec is not None and not request.rust_chat_stream,
+                chat_thinking_tags=request.native_chat_thinking_tags if request.rust_chat_stream else None,
+            )
+        else:
+            from .legacy_protocol_decoder import decode_protocol
+            from .profile_fallback import provider_failure_allows_fallback as classify_legacy_failure
+
+            classify_failure = classify_legacy_failure
+            sdk_response = await decode_protocol(transport, protocol, model_name=llm.llm_name,
+                                                 stream=bool(request.body.get("stream")), capture=capture,
+                                                 result=result, publish=publish)
     except BaseException as exc:
-        exc = transport.failure or exc
+        if not isinstance(exc, NativeTurnStreamError):
+            exc = transport.failure or exc
         result.success = False
         result.metadata.update(error=str(exc) or type(exc).__name__, error_type=type(exc).__name__)
         if isinstance(exc, BudgetUnavailable):
             result.metadata["inference_budget"] = exc.detail()
-        if isinstance(exc, Exception) and provider_failure_allows_fallback(exc):
+        if isinstance(exc, Exception) and classify_failure(exc):
             # SDK wrappers retain typed causes only in-process. Preserve the
             # availability classification before the durable JSON boundary.
             result.metadata["provider_unavailable"] = True
         if isinstance(exc, ProviderAuthenticationError):
             result.metadata["error_status"] = exc.status_code
-        if isinstance(exc, ModelHTTPError):
+        if isinstance(exc, ProviderHTTPError):
             result.metadata.update(model_http_error=True, error_status=exc.status_code, error_model_name=exc.model_name)
         if isinstance(exc, asyncio.CancelledError):
             raise
@@ -294,18 +487,9 @@ async def run_protocol(
                 await publish(events[0])
         finally:
             text_call_capture.reset(token)
-    if native is not None:
-        result.metadata["sdk_response"] = ModelMessagesTypeAdapter.dump_python([native], mode="json")
+    if sdk_response is not None:
+        result.metadata["sdk_response"] = sdk_response
     return result
-
-
-async def _read_wire(attempt_id: UUID, cursor: int) -> list[tuple[int, dict[str, Any]]]:
-    rows = await get_db().scalars(select(LLMCallEvent).join(LLMCall).where(
-        LLMCall.inference_attempt_id == attempt_id,
-        LLMCallEvent.inference_sequence > cursor,
-        LLMCallEvent.payload["kind"].astext == "wire",
-    ).order_by(LLMCallEvent.inference_sequence).limit(500).execution_options(include_historized=True))
-    return [(row.inference_sequence or 0, row.payload["wire"]) for row in rows]
 
 
 async def _generation_completed(attempt_id: UUID | None) -> bool:
@@ -322,6 +506,8 @@ def _raise_failure(result: AIResult | None) -> None:
     metadata = result.metadata if result is not None else {}
     message = str(metadata.get("error", "The inference was interrupted."))
     kind = metadata.get("error_type")
+    if kind == "NativeTurnStreamError":
+        raise NativeTurnStreamError(message)
     if kind == "BudgetUnavailable":
         raise BudgetUnavailable([], detail=as_dict(metadata.get("inference_budget")))
     if kind == "MailSubscriptionAccessError":
@@ -330,8 +516,8 @@ def _raise_failure(result: AIResult | None) -> None:
         raise SubscriptionAccessError(message)
     if kind == "ProviderAuthenticationError":
         raise ProviderAuthenticationError(message, status_code=int(metadata.get("error_status", 401)))
-    if kind == "ModelHTTPError" or metadata.get("model_http_error") is True:
-        raise ModelHTTPError(status_code=int(metadata.get("error_status", 500)),
+    if kind in {"ModelHTTPError", "ProviderHTTPError"} or metadata.get("model_http_error") is True:
+        raise ProviderHTTPError(status_code=int(metadata.get("error_status", 500)),
             model_name=str(metadata.get("error_model_name", "")), body=message)
     if kind in {"TimeoutException", "ReadTimeout", "ConnectTimeout", "PoolTimeout", "WriteTimeout", "APITimeoutError"}:
         raise httpx.TimeoutException(message)
@@ -354,8 +540,124 @@ def _raise_failure(result: AIResult | None) -> None:
     raise RuntimeError(message)
 
 
-async def protocol_response(request: ProtocolInferenceRequest) -> JSONResponse | StreamingResponse:
-    key = uuid4()
+async def run_structured_turn(
+    request: ProtocolInferenceRequest, *, on_message: Callable[[AIMessage], None] | None = None,
+) -> dict[str, Any]:
+    """Persist only the physical exchange of a caller-owned output loop."""
+    origin = current_media_inference_origin(request.purpose)
+    deep_session_id = current_deep_session()
+    request = request.model_copy(update={"deep_session_id": deep_session_id, "rust_structured_turn": True})
+    if origin is not None:
+        lineage = bind_embedded_call(
+            origin, task_id=request.task_id, task_attempt_id=request.task_attempt_id, agent_id=request.agent_id,
+            agent_run_id=request.agent_run_id, conversation_round_id=request.conversation_round_id,
+            process_run_id=request.process_run_id, deep_session_id=deep_session_id,
+        )
+        request = request.model_copy(update={
+            "embedded_origin": origin, "agent_id": origin.agent_id, "agent_run_id": origin.run_id,
+            "task_id": lineage.task_id, "task_attempt_id": lineage.task_attempt_id,
+            "conversation_round_id": lineage.round_id, "deep_session_id": lineage.deep_session_id,
+            "correlation_ref": origin.correlation_ref,
+        })
+    async with execution.completed_inference(request, on_message=on_message) as (_, result):
+        if not result.success:
+            _raise_failure(result)
+        reply = result.metadata.get("structured_reply")
+        if not isinstance(reply, dict):
+            raise RuntimeError("The durable Rust structured exchange has no model reply.")
+        return as_dict(reply)
+
+
+async def read_task_protocol_rejection(
+    key: UUID, origin: EmbeddedTaskInference, allowed_statuses: tuple[int, ...],
+    *, model: tuple[int, str] | None = None, route: ProfileFallbackRoute | None = None,
+) -> TaskProtocolRejection | None:
+    """Prove a single, owned Responses rejection before any stream opened."""
+    try:
+        saved = await execution.read(key)
+    except LookupError:
+        return None
+    request = saved.request
+    model_id, model_code = model or (origin.model_id, origin.model_code)
+    if model is not None and (
+        model_id == origin.model_id or route is None or route.from_llm_id != origin.model_id or not route.reason
+    ):
+        return None
+    if (saved.status != "failed" or saved.replay_of_id is not None or len(saved.attempts) != 1
+            or not isinstance(request, ProtocolInferenceRequest)
+            or request.protocol != "responses" or not request.rust_transport or request.sdk_request
+            or request.embedded_origin != origin or request.llm_id != model_id
+            or (model is not None and request.profile_fallback != route)
+            or request.agent_id != origin.agent_id or request.agent_run_id != origin.run_id
+            or request.task_id != origin.task_id or request.task_attempt_id != origin.attempt_id
+            or request.purpose != origin.purpose or request.body.get("model") != model_code
+            or request.allow_profile_fallback or not request.profile_fallback_resolved
+            or request.body.get("stream") is not True):
+        return None
+    [attempt] = saved.attempts
+    result = attempt.result
+    if (attempt.status != "failed" or len(attempt.call_ids) != 1 or result is None
+            or result.success or result.messages or result.result or result.metadata.get("model_http_error") is not True):
+        return None
+    status, frames, _ = await inference_reader.wire(key, attempt.id, 0)
+    if status != "failed" or len(frames) != 2:
+        return None
+    [(_, headers), (_, body)] = frames
+    code = headers.get("status")
+    if (headers.get("phase") != "headers" or headers.get("stream") is not False or body.get("phase") != "body"
+            or not isinstance(code, int) or isinstance(code, bool) or code not in allowed_statuses
+            or result.metadata.get("error_status") != code):
+        return None
+    return TaskProtocolRejection(code, attempt.call_ids[0], saved.cost, result)
+
+
+async def read_completed_protocol_stream(
+    key: UUID, request: ProtocolInferenceRequest,
+) -> tuple[AIResult, AsyncGenerator[bytes, None]]:
+    """Reopen the retained stream of one exact successful request, without submitting work."""
+    snapshot = await execution.read(key)
+    if (snapshot.request != request or snapshot.replay_of_id is not None
+            or snapshot.status != "completed" or len(snapshot.attempts) != 1
+            or request.body.get("stream") is not True):
+        raise RuntimeError("The saved protocol inference does not match the completed request.")
+    attempt = snapshot.attempts[0]
+    result = attempt.result
+    if (attempt.status != "completed" or result is None or not result.success or len(attempt.call_ids) != 1
+            or result.metadata.get("llm_call_id") != str(attempt.call_ids[0])
+            or not await execution.transaction(lambda: _generation_completed(attempt.id))):
+        raise RuntimeError("The saved protocol inference has no single confirmed provider call.")
+
+    async def chunks() -> AsyncGenerator[bytes, None]:
+        cursor = 0
+        has_headers = False
+        has_data = False
+        while True:
+            _, batch, _ = await inference_reader.wire(key, attempt.id, cursor)
+            if not batch:
+                break
+            for cursor, item in batch:
+                if not has_headers:
+                    status = item.get("status")
+                    if (item.get("phase") != "headers" or item.get("stream") is not True
+                            or not isinstance(status, int) or not 200 <= status < 300):
+                        raise RuntimeError("The saved protocol stream has no successful headers.")
+                    has_headers = True
+                    continue
+                data = item.get("data")
+                if item.get("phase") != "chunk" or not isinstance(data, str):
+                    raise RuntimeError("The saved protocol stream contains an invalid frame.")
+                has_data = True
+                yield base64.b64decode(data, validate=True)
+        if not has_data:
+            raise RuntimeError("The saved protocol stream is unavailable.")
+
+    return result, chunks()
+
+
+async def protocol_response(
+    request: ProtocolInferenceRequest, *, inference_id: UUID | None = None,
+) -> JSONResponse | StreamingResponse:
+    key = inference_id or uuid4()
     attempt_id: UUID | None = None
     completed = False
     terminal_received = False
@@ -373,7 +675,7 @@ async def protocol_response(request: ProtocolInferenceRequest) -> JSONResponse |
                             await execution.command(key, "stop", uuid4())
                         async for _ in execution.events(key):
                             pass
-                _, costs = await execution.transaction(lambda: inference_store.execution_details(key))
+                costs = await execution.transaction(lambda: inference_store.execution_costs(key))
                 for call_id, cost in costs.items():
                     record_persisted_call_cost(call_id, cost)
 
@@ -384,21 +686,15 @@ async def protocol_response(request: ProtocolInferenceRequest) -> JSONResponse |
         selected_attempt = attempt_id
         cursor = 0
 
-        async def read_batch() -> tuple[str, list[tuple[int, dict[str, Any]]]]:
-            status = await inference_store.read_attempt_status(key, selected_attempt)
-            return status, await _read_wire(selected_attempt, cursor)
-
         with notifications.subscribe("wire", key) as changed:
             while True:
                 changed.clear()
-                status, batch = await execution.transaction(read_batch)
+                status, batch, result = await inference_reader.wire(key, selected_attempt, cursor)
                 for cursor, payload in batch:
                     yield payload
                 if status in inference_store.TERMINAL_ATTEMPTS and not batch:
-                    snapshot = await execution.read(key)
-                    attempt = next(item for item in snapshot.attempts if item.id == selected_attempt)
-                    if attempt.result is None or not attempt.result.success:
-                        _raise_failure(attempt.result)
+                    if result is None or not result.success:
+                        _raise_failure(result)
                     return
                 if not batch:
                     await notifications.wait(changed)
@@ -485,9 +781,20 @@ async def _fallback_response(
 ) -> JSONResponse | StreamingResponse:
     profile_id, secondary, effort = fallback
     route = ProfileFallbackRoute(profile_id=profile_id, from_llm_id=request.llm_id, reason=reason)
+    from .rust_chat import rust_protocol_transport_available, uses_native_chat_profile
+
+    native_profile = uses_native_chat_profile(secondary)
+    native_chat = request.protocol == "chat" and native_profile
+    rust_transport = native_chat or (
+        not native_profile and request.rust_transport
+        and rust_protocol_transport_available(secondary, protocol=request.protocol)
+    )
     with fallback_route_scope(route):
         return await protocol_response(request.model_copy(update={
             "llm_id": secondary.id, "reasoning_effort": effort, "profile_fallback": route,
+            "rust_transport": rust_transport,
+            "rust_chat_stream": native_chat and not request.sdk_request and request.body.get("stream") is True,
+            "rust_chat_gateway": native_chat and not request.sdk_request,
         }, deep=True))
 
 
@@ -547,6 +854,18 @@ async def _request(
 
     llm, effort = await execution.transaction(resolve)
     from .message_cleanup import clean_request_messages
+    from .rust_chat import rust_protocol_transport_available, uses_native_chat_profile
+
+    native_profile = uses_native_chat_profile(llm)
+    native_chat = protocol == "chat" and native_profile
+    rust_transport = native_chat
+    rust_conversation = (purpose == LLMCallPurpose.CONVERSATION_TEXT and conversation_round_id is not None
+                         and current_conversation_rust_transport())
+    rust_planner = task_id is not None and purpose in (
+        LLMCallPurpose.AGENT_PLANNING, LLMCallPurpose.AGENT_PLANNING_RECOVERY, LLMCallPurpose.AGENT_SYNTHESIS,
+    )
+    if not native_profile and sdk_request and not managed_runtime_request and protocol != "compact" and (rust_conversation or rust_planner):
+        rust_transport = rust_protocol_transport_available(llm, protocol=protocol)
 
     async def send(payload: dict[str, Any]) -> JSONResponse | StreamingResponse:
         if protocol == "chat":
@@ -566,6 +885,9 @@ async def _request(
             prompt=prompt, system_prompt=system_prompt, purpose=purpose or "",
             reasoning_effort=effort, body=payload, protocol=protocol,
             sdk_request=sdk_request, managed_runtime_request=managed_runtime_request,
+            rust_transport=rust_transport,
+            rust_chat_stream=native_chat and not sdk_request and payload.get("stream") is True,
+            rust_chat_gateway=native_chat and not sdk_request,
             force_reasoning_effort=force_reasoning_effort, unwrap_deferred_tools=unwrap_deferred_tools,
             retain_image_preview=retain_image_preview,
             preserve_message_history=preserve_message_history,
@@ -602,7 +924,7 @@ async def _request(
         try:
             response = await protocol_response(request)
             if isinstance(response, JSONResponse) and response.status_code >= 400:
-                failure = ModelHTTPError(response.status_code, llm.llm_name, json.loads(bytes(response.body)))
+                failure = ProviderHTTPError(response.status_code, llm.llm_name, json.loads(bytes(response.body)))
                 if fallback is None or not provider_failure_allows_fallback(failure):
                     return response
             else:

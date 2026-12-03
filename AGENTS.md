@@ -178,10 +178,12 @@ make restore FILE=...       # Verified offline restore; keep services stopped af
 - The backend and frontend support hot reload: do not restart after a simple edit.
 - Backend tests use an ephemeral PostgreSQL database. Never run `pytest` in the development
   container.
-- The `public` schema is declarative and derived from SQLAlchemy models by `core.dbadmin`,
-  which wraps Atlas. There is no Alembic, handwritten migration, or `make migration` target.
-  In development, `make sync-db` applies changes without restarting the stack; in production,
-  `make update` applies them when the backend restarts and waits until it is healthy.
+- The declarative `public` schema lives in `back/core/dbadmin/schema/` and is embedded in the
+  Rust runtime. Keep SQLAlchemy mappings compatible where Python still uses them. They do not
+  define the schema. `core.dbadmin` wraps Atlas and does not use Alembic or numbered migrations.
+  Rebuild the development backend image for changes to the embedded schema. `make sync-db`
+  uses the catalog in the running image. `make update` rebuilds, converges the database, and
+  waits until the backend is healthy.
 - `make clean` deletes volumes and is never a routine diagnostic step.
 
 Reference stack: Python 3.14, FastAPI, Pydantic 2, SQLAlchemy 2 async, PostgreSQL 17 and
@@ -288,6 +290,9 @@ immutable. Consult the `galaris-process-services` skill.
 - Business logic belongs in domain functions/services; routers validate, authorize,
   and delegate.
 - Protect endpoints with the existing RBAC mechanism and test denials as well as successes.
+- Declare privilege codes and their owning modules in `back/core/authorize/privileges.catalog`.
+  Rust embeds this catalogue for database synchronization. Use `APP_ENV=dev make privileges-prepare`
+  to regenerate the Python and TypeScript accessors without changing the database.
 - Use Loguru for application logs; do not leave `print` calls in production.
 
 ### Frontend

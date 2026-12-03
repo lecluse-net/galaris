@@ -6,17 +6,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services import ServiceModel
 from core.dbadmin import DbAdminAction, DbAdminPhase, DbAdminReconciler, DbAdminRegistry
 
+from .document_analysis_migration import move_document_analyses
 from .models import ProcessDefinition, ProcessRun
 from .process_service import TERMINAL_STATUSES, apply_engine_snapshot, refresh_run
 from .schemas import EngineError, EngineRunSnapshot
+from .technical_retirement import retire_technical
+
+_AVATAR_KEY = "app.process.remove_avatar_workflows"
+_TECHNICAL_RETIREMENT = "app.process.technical_retirement"
+_DOCUMENT_ANALYSIS_MIGRATION = "app.process.document_analysis_migration"
+_MOVE_ANALYSES = "app.process.move_document_analyses"
 
 
 async def _purge_avatar_processes(session: AsyncSession) -> None:
+    if await retire_technical("avatar"):
+        return
     await _purge_technical_processes(session, "agent", "agent_admin", "avatar",
         "Avatar generation now uses a direct function; this obsolete workflow was removed.")
 
 
 async def _purge_catalog_refresh_processes(session: AsyncSession) -> None:
+    if await retire_technical("catalog_refresh"):
+        return
     await _purge_technical_processes(session, "service", "service_admin", "catalog_refresh",
         "Catalogue refresh now uses direct app.services functions; retry the unfinished agents there.")
 
@@ -55,47 +66,43 @@ async def _purge_technical_processes(session: AsyncSession, service_code: str, e
 def register_dbadmin(registry: DbAdminRegistry) -> None:
     from .document_format_migration import register as register_document_formats
     register_document_formats(registry)
-    from .definition_migration import needs_transfer, transfer_complete, transfer_definitions
+    from .definition_migration import needs_transfer, transfer_complete, transfer_with_compatibility
     registry.register_action(DbAdminAction(
         key="app.process.native_definition_storage", phase=DbAdminPhase.AFTER_EXPAND,
         checksum="process-owned-bpmn-and-history-v1", predicate=needs_transfer,
-        handler=transfer_definitions, postcondition=transfer_complete,
+        handler=transfer_with_compatibility, postcondition=transfer_complete,
     ))
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.process.run_participants", handler=_backfill_run_participants,
-    ))
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.process.remove_catalog_refresh_workflows", handler=_purge_catalog_refresh_processes,
-        depends_on=("app.services.mandatory.services",),
-    ))
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.process.remove_avatar_workflows", handler=_purge_avatar_processes,
-        depends_on=("app.services.mandatory.services",),
-    ))
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.process.move_document_analyses", handler=_move_document_analyses,
-        depends_on=("app.services.mandatory.services",),
-    ))
-
-
-async def _backfill_run_participants(session: AsyncSession) -> None:
-    """Rebuild missing access snapshots in bounded batches, without changing the frozen graph."""
-    from .run_participants import participant_agents
-
-    while True:
-        runs = list(await session.scalars(select(ProcessRun).where(
-            ProcessRun.engine_code == "galaris", ProcessRun.launch_snapshot["participant_agents"].astext.is_(None),
-        ).order_by(ProcessRun.id).limit(200).with_for_update().execution_options(include_historized=True)))
-        if not runs:
-            return
-        for run in runs:
-            run.launch_snapshot = {**run.launch_snapshot,
-                "participant_agents": participant_agents(run.launch_snapshot, run.launcher_agent_id)}
-        await session.flush()
+    registry.register_native_reconcilers("app.process.participants")
+    compiled = registry.native_reconciler_keys(_TECHNICAL_RETIREMENT)
+    if compiled:
+        registry.register_native_reconcilers(_TECHNICAL_RETIREMENT)
+    if "app.process.remove_catalog_refresh_workflows" not in compiled:
+        registry.register_reconciler(DbAdminReconciler(
+            key="app.process.remove_catalog_refresh_workflows", handler=_purge_catalog_refresh_processes,
+            depends_on=("app.services.mandatory.services",),
+        ))
+    if _AVATAR_KEY not in compiled:
+        registry.register_reconciler(DbAdminReconciler(
+            key=_AVATAR_KEY, handler=_purge_avatar_processes,
+            depends_on=("app.services.mandatory.services",),
+        ))
+    if _MOVE_ANALYSES in registry.native_reconciler_keys(_DOCUMENT_ANALYSIS_MIGRATION):
+        registry.register_native_reconcilers(_DOCUMENT_ANALYSIS_MIGRATION)
+    else:
+        registry.register_reconciler(DbAdminReconciler(
+            key=_MOVE_ANALYSES, handler=_move_document_analyses,
+            depends_on=("app.services.mandatory.services",),
+        ))
 
 
 async def _move_document_analyses(session: AsyncSession) -> None:
     """Transfer exact internal workflows atomically, leaving business workflows alone."""
+    if await move_document_analyses():
+        return
+    await _move_document_analyses_legacy(session)
+
+
+async def _move_document_analyses_legacy(session: AsyncSession) -> None:
     from app.llm.facade import import_document_analysis
 
     definitions = list(await session.scalars(select(ProcessDefinition).where(

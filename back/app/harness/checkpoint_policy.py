@@ -5,7 +5,9 @@ from dataclasses import replace
 from typing import cast
 
 from app.agent.contracts import AIMessage, AgentRunCheckpoint, CheckpointAssessment
+from core.native_runtime import RuntimeFeature
 
+from .native_checkpoint_policy import assess_native_checkpoint
 from .tool_results import decode_tool_result, mcp_dispatch_attempt, mcp_receipt_operation, native_document_creation_operation
 
 
@@ -15,6 +17,17 @@ RECORDED_TOOL_STATUSES = frozenset({"completed", "error_reported", "failed"})
 
 class InternalCheckpointPolicy:
     def assess(self, checkpoint: AgentRunCheckpoint) -> CheckpointAssessment:
+        assessment = self._assess_existing(checkpoint)
+        if (assessment.state == "unsafe" and assessment.reason == "Unacknowledged effects require reconciliation."
+                and checkpoint.data.get("message_history")):
+            # The restored journal still needs a durable repair under its
+            # original run identity before it can permit any new effects.
+            native = assess_native_checkpoint(checkpoint, feature=RuntimeFeature.INTERNAL_CHECKPOINT_REPAIR)
+            if native is not None and native.state == "reconcile":
+                return native
+        return assessment
+
+    def _assess_existing(self, checkpoint: AgentRunCheckpoint) -> CheckpointAssessment:
         data = checkpoint.data
         version = data.get("version")
         if type(version) is not int or version not in {1, 2, 3, 4, 5}:
@@ -81,7 +94,9 @@ class InternalCheckpointPolicy:
         )
 
     def rebase(self, checkpoint: AgentRunCheckpoint) -> AgentRunCheckpoint | None:
-        if not self.assess(checkpoint).resumable:
+        # An amendment drops history. It cannot consume a recovery verdict
+        # whose entire proof is in that history.
+        if not self._assess_existing(checkpoint).resumable:
             return None
         return replace(checkpoint, result=None, data={
             **checkpoint.data, "message_history": [], AMENDMENT_RESUME_KEY: True,

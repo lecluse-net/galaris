@@ -5,7 +5,7 @@ import pytest
 
 from app.agent import AIMessage, AgentLiveEvent, ExecutionResult
 from app.agent.models import Agent, Title
-from app.task import live_checkpoint, task_service
+from app.task import live_checkpoint, native_live, task_service
 from app.task.activity_snapshot import activity_snapshots, readable_activity_tasks
 from app.task.models import Task, TaskAmendment, TaskAttempt, TaskStatus
 from app.task.schemas import TaskCreate
@@ -73,13 +73,17 @@ async def test_task_run_broadcasts_cumulative_progress_without_sending_each_frag
     from app.task import run_events
     from core.database import get_db_session
 
+    assert native_live.supported()
     runs: list[tuple[UUID, UUID, UUID]] = []
     async with get_db_session() as db:
         for _ in range(run_count):
             task_id, run_id, attempt_id = uuid4(), uuid4(), uuid4()
-            db.add(Task(id=task_id, label="Synthetic streaming task", status=TaskStatus.EXEC))
+            lease = uuid4()
+            identity = {"request_run_id": str(run_id)}
+            db.add(Task(id=task_id, label="Synthetic streaming task", status=TaskStatus.EXEC,
+                        lease_token=lease, data={"_agent_run_identity": identity}))
             db.add(TaskAttempt(id=attempt_id, task_id=task_id, attempt_number=1, phase="EXEC", status="CLAIMED",
-                worker_id="synthetic-worker", lease_token=uuid4(), data={"agent_run": {"request_run_id": str(run_id)}}))
+                worker_id="synthetic-worker", lease_token=lease, data={"agent_run": identity}))
             runs.append((task_id, run_id, attempt_id))
     clock = [100.0]
     monkeypatch.setattr(live_checkpoint, "time", SimpleNamespace(monotonic=lambda: clock[0]))
@@ -144,7 +148,15 @@ async def test_task_run_broadcasts_cumulative_progress_without_sending_each_frag
 
 
 @pytest.mark.asyncio
-async def test_reconnect_recovers_current_attempt_without_leaking_payloads_or_replaying_effects(db):
+async def test_reconnect_recovers_current_attempt_without_leaking_payloads_or_replaying_effects(committed_database):
+    from core.database import get_db_session
+
+    assert native_live.supported()
+    async with get_db_session() as db:
+        await _reconnect_activity(db)
+
+
+async def _reconnect_activity(db):
     run_id, lease = uuid4(), uuid4()
     identity = {"request_run_id": str(run_id), "execution_target": {"metadata": {"streams_ai_messages": False}}}
     task = Task(id=uuid4(), label="Task", objective="Deliver report", status=TaskStatus.EXEC,
@@ -153,20 +165,22 @@ async def test_reconnect_recovers_current_attempt_without_leaking_payloads_or_re
                           worker_id="worker", lease_token=lease,
                           data={"agent_run": identity, "effect_checkpoint": {"receipt": "delivered"}})
     db.add_all([task, attempt])
-    await db.flush()
-    first = AgentLiveEvent(task_id=task.id, run_id=run_id, sequence=1, kind="message",
+    await db.commit()
+    first = AgentLiveEvent(task_id=task.id, run_id=run_id, attempt_id=attempt.id, sequence=1, kind="message",
                            message=AIMessage(type="tool", tool_name="search", content="Found", stream_id="tool",
-                                             tool_arguments={"query": "synthetic report", "secret": "hidden"},
+                                             tool_arguments={"query": "synthetic report", "secret": "hidden",
+                                                             "description": "BEARER hidden.token"},
                                              tool_result={"count": 3, "token": "hidden"}))
     await live_checkpoint.checkpoint_live_event(first)
     # A second completed tool can arrive before the text checkpoint interval.
     await live_checkpoint.checkpoint_live_event(AgentLiveEvent(
-        task_id=task.id, run_id=run_id, sequence=2, kind="message",
+        task_id=task.id, run_id=run_id, attempt_id=attempt.id, sequence=2, kind="message",
         message=AIMessage(type="tool", tool_name="lookup", content="Denied", success=False,
                           tool_call_external_id="second-tool", tool_result={"error": "Synthetic denial"})))
-    live_checkpoint._cache.clear()  # Simulate a new worker after a reconnect/restart.
+    await native_live.stop()
+    native_live.start()  # Replace the actual native worker and its volatile cache.
     await live_checkpoint.checkpoint_live_event(AgentLiveEvent(
-        task_id=task.id, run_id=run_id, sequence=3, kind="message",
+        task_id=task.id, run_id=run_id, attempt_id=attempt.id, sequence=3, kind="message",
         message=AIMessage(type="text", content="Hello", stream_id="text")))
     await db.refresh(attempt)
     snapshot = (await activity_snapshots([task]))[0]
@@ -174,7 +188,9 @@ async def test_reconnect_recovers_current_attempt_without_leaking_payloads_or_re
     assert snapshot.attempt_number == 1 and not snapshot.streams_ai_messages
     assert [message.content for message in snapshot.live.result.messages] == ["Found", "Denied", "Hello"]
     assert "hidden" not in snapshot.model_dump_json()
-    assert snapshot.live.result.messages[0].tool_arguments == {"query": "synthetic report", "secret": "[REDACTED]"}
+    assert snapshot.live.result.messages[0].tool_arguments == {
+        "query": "synthetic report", "secret": "[REDACTED]", "description": "Bearer [REDACTED]",
+    }
     assert snapshot.live.result.messages[0].tool_result == {"count": 3, "token": "[REDACTED]"}
     assert attempt.data["effect_checkpoint"] == {"receipt": "delivered"}
     # Duplicate and old sequences cannot concatenate a second copy.
@@ -185,14 +201,80 @@ async def test_reconnect_recovers_current_attempt_without_leaking_payloads_or_re
     resumed = await live_checkpoint.checkpoint_live_event(observed, track_fragments=True)
     assert resumed.result.messages[-1].content == "x" * 3997 + "END"
     await live_checkpoint.checkpoint_live_event(AgentLiveEvent(
-        task_id=task.id, run_id=run_id, sequence=6, kind="result",
+        task_id=task.id, run_id=run_id, attempt_id=attempt.id, sequence=6, kind="result",
         result=ExecutionResult(prompt="private prompt", system_prompt="private system", result="Done")))
     await db.refresh(attempt)
     assert attempt.data["live_activity"]["result"]["prompt"] == ""
     assert attempt.data["effect_checkpoint"]["receipt"] == "delivered"
+    await native_live.stop()
+    native_live.start()
+    late = first.model_copy(update={"sequence": 7})
+    assert await live_checkpoint.checkpoint_live_event(late) is None
+    await db.refresh(attempt)
+    assert attempt.data["live_activity"]["sequence"] == 6
     task.data = {"_agent_run_identity": {"request_run_id": str(uuid4())}}
     await db.flush()
     assert (await activity_snapshots([task]))[0].live is None
+
+
+@pytest.mark.asyncio
+async def test_native_progress_rebases_on_the_other_writer_and_fences_a_replaced_attempt(committed_database, monkeypatch):
+    from unittest.mock import Mock
+
+    from app.task import scheduler
+    from core.database import NativePostgresCommand, get_db_session
+    from core.native_runtime import RuntimeFeature
+
+    assert native_live.supported()
+    run, lease, next_lease = uuid4(), uuid4(), uuid4()
+    identity = {"request_run_id": str(run)}
+    async with get_db_session() as db:
+        task = Task(label="Synthetic competing stream", status=TaskStatus.EXEC, lease_token=lease,
+                    data={"_agent_run_identity": identity})
+        db.add(task)
+        await db.flush()
+        attempt = TaskAttempt(task_id=task.id, attempt_number=1, phase="EXEC", status="CLAIMED", lease_token=lease,
+                              worker_id="synthetic", data={"agent_run": identity})
+        db.add(attempt)
+    task_id, attempt_id = task.id, attempt.id
+
+    def event(sequence, content, *, complete=False, owner=attempt_id):
+        return AgentLiveEvent(task_id=task_id, run_id=run, attempt_id=owner, sequence=sequence, kind="message",
+                              message=AIMessage(type="text", content=content, stream_id="text", stream_complete=complete))
+
+    assert await native_live.project(event(1, "First"), tick=0.0, observed=True) is not None
+    assert await native_live.project(event(2, " abandoned"), tick=0.1, observed=False) is None
+    other_writer = NativePostgresCommand("task-live-projection", RuntimeFeature.TASK_LIVE_PROJECTION, capacity=1)
+    body = event(3, " committed", complete=True).model_dump_json().encode()
+
+    async def ack(process):
+        return await process.receive("settled", "error", timeout=10)
+
+    response = await other_writer.call({"tick": 0.2, "observed": True, "size": len(body)}, ack, body=body)
+    assert response["outcome"]["state"] == "snapshot"
+    projected = await native_live.project(event(4, " next", complete=True), tick=0.4, observed=True)
+    assert projected.result.result == "First committed next"
+    assert await native_live.project(event(3, " late", complete=True), tick=0.5, observed=True) is None
+
+    async with get_db_session() as db:
+        task = await db.get(Task, task_id)
+        task.lease_token = next_lease
+        attempt = await db.get(TaskAttempt, attempt_id)
+        attempt.status = "CANCELLED"
+        successor = TaskAttempt(task_id=task_id, attempt_number=2, phase="EXEC", status="CLAIMED",
+                                lease_token=next_lease, worker_id="replacement", data={"agent_run": identity})
+        db.add(successor)
+    heartbeat = Mock()
+    monkeypatch.setattr(scheduler, "notify_task_activity", heartbeat)
+    assert await native_live.project(event(5, " stale"), tick=1.5, observed=False) is None
+    heartbeat.assert_not_called()
+    answer = await native_live.project(event(0, "Replacement", owner=successor.id), tick=1.6, observed=True)
+    assert answer.attempt_id == successor.id and answer.result.result == "Replacement"
+    assert await native_live.project(event(6, " late", complete=True), tick=1.7, observed=True) is None
+    async with get_db_session() as db:
+        archived = await db.get(TaskAttempt, attempt_id)
+        assert archived.data["live_activity"]["sequence"] == 4
+        assert archived.data["live_activity"]["result"]["result"] == "First committed next"
 
 
 @pytest.mark.asyncio

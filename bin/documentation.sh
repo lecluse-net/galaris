@@ -32,6 +32,7 @@ selected() {
   # Match the corpus loader's case-insensitive formats in every shipped root.
   case "$1" in
     code-executor/compose.external.yaml) return 0 ;;
+    back/core/authorize/privileges.catalog|back/core/i18n/native_catalog.json) return 0 ;;
     docs/*|project/decisions/*|project/plans/*)
       case "${1,,}" in *.md|*.json|*.html) return 0 ;; esac ;;
   esac
@@ -43,6 +44,7 @@ selected() {
   case "$1" in
     AGENTS.md|.env.example|Makefile|back/modules.py|back/pyproject.toml|back/uv.lock|back/architecture.toml|back/architecture-baseline.json|front/architecture-baseline.json|front/package.json|front/package-lock.json|front/modules.ts|front/scripts/navigation-context.mjs) return 0 ;;
     back/core/*.py|back/app/*.py|back/bridge/*.py|back/scripts/*.py|back/tests/*.py|back/tests/*.md|front/*.mjs|project/audits/*.md|.agents/skills/*/SKILL.md|.agents/skills/*/agents/openai.yaml) return 0 ;;
+    back/main.rs|back/core/*.rs|back/app/*.rs|back/bridge/*.rs) return 0 ;;
   esac
   return 1
 }
@@ -143,6 +145,7 @@ maps_check() {
   run node no scripts/navigation-context.mjs --root /repo --check
 }
 architecture_check() {
+  run python no back/core/i18n/catalog.py --check
   run python no back/scripts/architecture_check.py --root /repo
   run node no scripts/frontend-cycles.mjs
 }

@@ -37,7 +37,6 @@ async def test_process_evidence_reaches_provider_payload_before_and_after_launch
     import json
     from fastapi.responses import StreamingResponse
     from pydantic_ai.capabilities import Hooks
-    from pydantic_ai.profiles.openai import openai_model_profile
     from app.harness.conversation import _process_launch_evidence
     from app.llm.pydantic_ai_utils import InternalLLMChatModel, InternalLLMResponsesModel
     from app.llm.provider_facade import ProviderResponsesPolicy
@@ -79,7 +78,7 @@ async def test_process_evidence_reaches_provider_payload_before_and_after_launch
         base_url="https://synthetic.invalid", configuration={},
     )))
     model = (InternalLLMChatModel(llm) if protocol == "chat" else InternalLLMResponsesModel(llm,
-        responses_policy=ProviderResponsesPolicy(model_profile=openai_model_profile)))
+        responses_policy=ProviderResponsesPolicy()))
 
     async def build_model(*args, **kwargs):
         return model

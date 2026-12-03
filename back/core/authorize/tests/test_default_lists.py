@@ -1,19 +1,22 @@
 """Default categories initialize once; subsequent organization belongs to admins."""
 
-from dataclasses import replace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, select, update
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import delete, select, text, update
 
-from core.authorize.dbadmin import datasets
-from core.authorize.default_lists import DEFAULT_PRIVILEGE_LISTS
+from core.authorize.dbadmin import register_dbadmin
 from core.authorize.models import Assignment, Privilege, PrivilegeList, PrivilegeListDefault, Role, RolePrivilege
 from core.database import get_db_session
-from core.dbadmin import DbAdminDatasetResult, reconcile_dataset
+from core.database import middleware as database_middleware
+from core.dbadmin import DbAdminRegistry
+from core.dbadmin.actions import run_datasets
 
 from core.user import UserModel
 from core.user.auth_service import create_access_token
+from main import app
 
 
 async def actor(codes):
@@ -28,8 +31,21 @@ async def actor(codes):
         return {"Authorization": f"Bearer {token}"}, user.id
 
 
-def default_dataset():
-    return next(item for item in datasets() if item.key == "core.authorize.default_privilege_lists")
+FIRST_CATEGORY = "authorize.privilegeLists.defaults.functionalSettings"
+
+
+async def synchronize():
+    registry = DbAdminRegistry()
+    register_dbadmin(registry)
+    return await run_datasets(registry)
+
+
+@pytest_asyncio.fixture
+async def category_client(committed_database, monkeypatch):
+    """Expose committed HTTP edits to the DbAdmin process on its own connection."""
+    monkeypatch.setattr(database_middleware, "AsyncSessionLocal", committed_database)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as client:
+        yield client
 
 
 async def reset_defaults(db):
@@ -38,42 +54,43 @@ async def reset_defaults(db):
     await db.execute(delete(PrivilegeListDefault))
 
 
-def test_default_organization_assigns_each_privilege_to_one_category():
-    codes = [code for item in DEFAULT_PRIVILEGE_LISTS for code in item.privilege_codes]
-    assert len(codes) == len(set(codes))
-
-
 @pytest.mark.asyncio
-async def test_installation_assigns_defaults_and_repeated_sync_preserves_admin_changes(db):
+async def test_installation_assigns_defaults_and_repeated_sync_preserves_admin_changes(dbadmin_db):
+    db = dbadmin_db
     await reset_defaults(db)
-    dataset = default_dataset()
-    assert (await reconcile_dataset(db, dataset)).inserted == len(DEFAULT_PRIVILEGE_LISTS)
+    await db.commit()
+    assert not await synchronize()
     categories = {item.display_name: item for item in await db.scalars(select(PrivilegeList))}
     assignments = dict((await db.execute(select(Privilege.code, Privilege.privilege_list_id))).all())
     unassigned = sorted(code for code, category_id in assignments.items() if category_id is None)
     assert unassigned == []
-    for default in DEFAULT_PRIVILEGE_LISTS:
-        category = categories[default.display_name]
-        assert category.translation_key == default.display_name
-        assert all(assignments[code] == category.id for code in default.privilege_codes if code in assignments)
-    receipts = {item.code: item.initialized_at for item in await db.scalars(select(PrivilegeListDefault))}
-    assert all(receipts.values())
+    assert len(categories) == 15
+    assert all(category.translation_key == category.display_name for category in categories.values())
+    receipt_fields = select(PrivilegeListDefault.code, PrivilegeListDefault.initialized_at)
+    receipts = dict((await db.execute(receipt_fields)).all())
+    assert len(receipts) == len(categories) and all(receipts.values())
+    assert assignments["LANGUAGE_CONFIG_ACCESS"] == categories[FIRST_CATEGORY].id
+    assert assignments["MAIL_ACCESS"] == categories["authorize.privilegeLists.defaults.mailCalendars"].id
+    assert assignments["LLM_BUDGET_EDIT_OWN"] == categories["authorize.privilegeLists.defaults.administration"].id
 
-    category = categories[DEFAULT_PRIVILEGE_LISTS[0].display_name]
+    category = categories[FIRST_CATEGORY]
     category.display_name = "Synthetic customized category"
     await db.execute(update(Privilege).where(Privilege.code == "TASK_ACCESS").values(privilege_list_id=category.id))
     await db.execute(update(Privilege).where(Privilege.code == "GOAL_ACCESS").values(privilege_list_id=None))
-    await db.flush()
-    assert await reconcile_dataset(db, dataset) == DbAdminDatasetResult()
-    assert category.display_name == "Synthetic customized category"
+    await db.commit()
+    assert not await synchronize()
+    assert await db.scalar(select(PrivilegeList.display_name).where(
+        PrivilegeList.id == category.id,
+    )) == "Synthetic customized category"
     assert await db.scalar(select(Privilege.privilege_list_id).where(Privilege.code == "TASK_ACCESS")) == category.id
     assert await db.scalar(select(Privilege.privilege_list_id).where(Privilege.code == "GOAL_ACCESS")) is None
-    assert {item.code: item.initialized_at for item in await db.scalars(select(PrivilegeListDefault))} == receipts
+    assert dict((await db.execute(receipt_fields)).all()) == receipts
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("existing_plugins_category", [False, True])
-async def test_upgrade_groups_only_plugin_privileges_once(db, existing_plugins_category):
+async def test_upgrade_groups_only_plugin_privileges_once(dbadmin_db, existing_plugins_category):
+    db = dbadmin_db
     plugins_key = "authorize.privilegeLists.defaults.plugins"
     await db.execute(delete(PrivilegeList).where(PrivilegeList.display_name == plugins_key))
     await db.execute(delete(PrivilegeListDefault).where(PrivilegeListDefault.code == "plugins"))
@@ -96,8 +113,8 @@ async def test_upgrade_groups_only_plugin_privileges_once(db, existing_plugins_c
     before = dict((await db.execute(assignments_query)).all())
     grants_before = set((await db.execute(grants_query)).all())
 
-    dataset = default_dataset()
-    assert (await reconcile_dataset(db, dataset)).inserted == 1
+    await db.commit()
+    assert not await synchronize()
     plugins = await db.scalar(select(PrivilegeList).where(PrivilegeList.translation_key == plugins_key))
     assert plugins is not None
     if existing is not None:
@@ -111,7 +128,8 @@ async def test_upgrade_groups_only_plugin_privileges_once(db, existing_plugins_c
 
     await db.execute(update(Privilege).where(Privilege.code == "PLUGIN_ACCESS").values(privilege_list_id=custom.id))
     await db.execute(delete(PrivilegeList).where(PrivilegeList.id == plugins.id))
-    assert await reconcile_dataset(db, dataset) == DbAdminDatasetResult()
+    await db.commit()
+    assert not await synchronize()
     assert await db.scalar(select(PrivilegeList.id).where(PrivilegeList.translation_key == plugins_key)) is None
     assignments = dict((await db.execute(assignments_query)).all())
     assert assignments["PLUGIN_ACCESS"] == custom.id
@@ -119,40 +137,51 @@ async def test_upgrade_groups_only_plugin_privileges_once(db, existing_plugins_c
 
 
 @pytest.mark.asyncio
-async def test_existing_categories_are_adopted_without_moving_custom_assignments(db):
+async def test_existing_categories_are_adopted_without_moving_custom_assignments(dbadmin_db):
+    db = dbadmin_db
     await reset_defaults(db)
-    default = DEFAULT_PRIVILEGE_LISTS[0]
-    existing = PrivilegeList(display_name=default.legacy_name)
+    existing = PrivilegeList(display_name="Réglages par fonction")
     custom = PrivilegeList(display_name="Synthetic custom organization")
     db.add_all([existing, custom])
     await db.flush()
     existing_id = existing.id
     await db.execute(update(Privilege).where(Privilege.code == "PARAMS_ACCESS").values(privilege_list_id=custom.id))
     await db.execute(update(Privilege).where(Privilege.code == "GOAL_ACCESS").values(privilege_list_id=existing_id))
-    await reconcile_dataset(db, default_dataset())
-    assert existing.id == existing_id
-    assert existing.display_name == default.display_name
+    await db.commit()
+    assert not await synchronize()
+    assert await db.scalar(select(PrivilegeList.id).where(PrivilegeList.display_name == FIRST_CATEGORY)) == existing_id
     assert await db.scalar(select(Privilege.privilege_list_id).where(Privilege.code == "PARAMS_ACCESS")) == custom.id
     assert await db.scalar(select(Privilege.privilege_list_id).where(Privilege.code == "GOAL_ACCESS")) == existing_id
     assert await db.scalar(select(PrivilegeList.display_name).where(PrivilegeList.id == custom.id)) == custom.display_name
 
 
 @pytest.mark.asyncio
-async def test_initialization_failure_rolls_back_categories_assignments_and_receipts(db):
+async def test_initialization_failure_rolls_back_categories_assignments_and_receipts(dbadmin_db):
+    db = dbadmin_db
     await reset_defaults(db)
-    dataset = default_dataset()
-
-    async def fail_after_initialization(session, result):
-        await dataset.after_merge(session, result)
-        raise RuntimeError("Synthetic initialization failure")
-
-    with pytest.raises(RuntimeError, match="Synthetic initialization failure"):
-        async with db.begin_nested():
-            await reconcile_dataset(db, replace(dataset, after_merge=fail_after_initialization))
+    await db.execute(text("""
+        CREATE FUNCTION public.fail_privilege_category_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF NEW.code = 'usersAccess' THEN RAISE EXCEPTION 'Synthetic initialization failure'; END IF;
+            RETURN NEW;
+        END
+        $$
+    """))
+    await db.execute(text("""
+        CREATE TRIGGER reject_test_category_receipt BEFORE UPDATE OF initialized_at
+        ON public.privilege_list_defaults FOR EACH ROW EXECUTE FUNCTION public.fail_privilege_category_receipt()
+    """))
+    await db.commit()
+    issues = await synchronize()
+    assert len(issues) == 1 and issues[0].object_name == "core.authorize.default_privilege_lists"
+    assert issues[0].fatal and "P0001" in issues[0].message
     assert list(await db.scalars(select(PrivilegeList.id))) == []
     assert list(await db.scalars(select(PrivilegeListDefault.id))) == []
     assert set(await db.scalars(select(Privilege.privilege_list_id))) == {None}
-    assert (await reconcile_dataset(db, dataset)).inserted == len(DEFAULT_PRIVILEGE_LISTS)
+    await db.execute(text("DROP TRIGGER reject_test_category_receipt ON public.privilege_list_defaults"))
+    await db.commit()
+    assert not await synchronize()
+    assert len((await db.scalars(select(PrivilegeListDefault.id))).all()) == 15
 
 
 @pytest.mark.asyncio
@@ -189,34 +218,40 @@ async def test_role_editor_catalogue_and_privilege_changes(client):
 
 
 @pytest.mark.asyncio
-async def test_admin_can_delete_a_default_without_recreation_or_reassignment(client):
+async def test_admin_can_delete_a_default_without_recreation_or_reassignment(category_client):
+    client = category_client
     reader, _ = await actor(["READ_PRIVILEGE"])
     admin, _ = await actor(["MANAGE_PRIVILEGE"])
     listed = await client.get("/api/authorize/privilege-lists", headers=reader)
     assert listed.status_code == 200
-    default = DEFAULT_PRIVILEGE_LISTS[0]
-    category = next(item for item in listed.json() if item["display_name"] == default.display_name)
+    category = next(item for item in listed.json() if item["display_name"] == FIRST_CATEGORY)
+    async with get_db_session() as db:
+        formerly_assigned = tuple(await db.scalars(select(Privilege.code).where(
+            Privilege.privilege_list_id == category["id"],
+        )))
+    assert formerly_assigned
     endpoint = f"/api/authorize/privilege-lists/{category['id']}"
     assert (await client.delete(endpoint, headers=reader)).status_code == 403
     assert (await client.delete(endpoint, headers=admin)).status_code == 204
 
+    assert not await synchronize()
     async with get_db_session() as db:
-        assert await reconcile_dataset(db, default_dataset()) == DbAdminDatasetResult()
-        assert await db.scalar(select(PrivilegeList.id).where(PrivilegeList.display_name == default.display_name)) is None
-        assert set(await db.scalars(select(Privilege.privilege_list_id).where(Privilege.code.in_(default.privilege_codes)))) == {None}
+        assert await db.scalar(select(PrivilegeList.id).where(PrivilegeList.display_name == FIRST_CATEGORY)) is None
+        assert set(await db.scalars(select(Privilege.privilege_list_id).where(Privilege.code.in_(formerly_assigned)))) == {None}
     assert (await client.delete(endpoint, headers=admin)).status_code == 404
 
     # Reusing the software's literal key is still a user-created label.
-    recreated = await client.post("/api/authorize/privilege-lists", headers=admin, json={"display_name": default.display_name})
+    recreated = await client.post("/api/authorize/privilege-lists", headers=admin, json={"display_name": FIRST_CATEGORY})
     assert recreated.status_code == 201
     assert recreated.json()["translation_key"] is None
 
 
 @pytest.mark.asyncio
-async def test_renaming_a_default_turns_its_label_into_user_text(client):
+async def test_renaming_a_default_turns_its_label_into_user_text(category_client):
+    client = category_client
     admin, _ = await actor(["MANAGE_PRIVILEGE"])
     listed = (await client.get("/api/authorize/privilege-lists", headers=admin)).json()
-    category = next(item for item in listed if item["display_name"] == DEFAULT_PRIVILEGE_LISTS[0].display_name)
+    category = next(item for item in listed if item["display_name"] == FIRST_CATEGORY)
     endpoint = f"/api/authorize/privilege-lists/{category['id']}"
     unchanged = await client.put(endpoint, headers=admin, json={"display_name": category["display_name"]})
     assert unchanged.status_code == 200
@@ -224,7 +259,6 @@ async def test_renaming_a_default_turns_its_label_into_user_text(client):
     renamed = await client.put(endpoint, headers=admin, json={"display_name": "Synthetic renamed default"})
     assert renamed.status_code == 200
     assert renamed.json()["translation_key"] is None
-    async with get_db_session() as db:
-        await reconcile_dataset(db, default_dataset())
+    assert not await synchronize()
     updated = (await client.get("/api/authorize/privilege-lists", headers=admin)).json()
     assert next(item for item in updated if item["id"] == category["id"])["display_name"] == "Synthetic renamed default"

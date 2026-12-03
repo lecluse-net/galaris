@@ -15,7 +15,7 @@ from core.params import runtime_settings
 from app.file_share import ResourceContext, recover_native_file_creation
 from app.llm import LLM, LLMCallPurpose, llm_service
 from app.llm.facade import EmbeddedTaskInference
-from app.agent import HarnessCheckpointError, aggregate_llm_run_usage, assess_checkpoint
+from app.agent import HarnessCheckpointError, aggregate_llm_run_usage
 from app.agent.contracts import (
     AgentEvent,
     AgentRunRequest,
@@ -40,7 +40,7 @@ from .tool_results import (
     mcp_receipt_operation, native_document_creation_operation,
 )
 from .runtime import AgentRuntime, create_agent
-from .checkpoint import HarnessRunCheckpoint
+from .checkpoint import HarnessRunCheckpoint, completed_internal_result
 from .run_control import RunResources
 from .prompt import build_harness_system_prompt
 from .skills import build_internal_skill_capabilities
@@ -331,14 +331,14 @@ async def _stream(
 
     durable_task = task.task_id is not None and task.attempt_id is not None and task.save_checkpoint is not None
     previous = task.resume_checkpoint
-    if (durable_task and previous is not None and previous.driver_code == "internal"
-            and previous.status == "completed" and previous.result is not None and previous.result.success):
-        if previous.runtime_run_id != str(task.run_id) or not assess_checkpoint(previous).resumable:
-            raise HarnessCheckpointError("The internal Task checkpoint does not permit recovery.")
-        yield AgentEvent.from_result(previous.result.model_copy(deep=True))
+    if (result := completed_internal_result(task)) is not None:
+        yield AgentEvent.from_result(result)
         return
 
     checkpoint = HarnessRunCheckpoint(task)
+    # Local validation rejections have no remote receipt. Resolve that proof
+    # before selecting effects that need an original operation to be observed.
+    checkpoint.repair_recorded_rejections()
     recorded_documents = {
         receipt[0]: (effect, receipt[1])
         for effect in checkpoint.effects

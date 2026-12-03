@@ -4,7 +4,10 @@
 
 ## Embedded Claude Agent
 
-The backend installs the Python SDK and starts its local executable. **Claude Agent** is
+For Tasks, the Rust transport starts Claude Code in a run-scoped environment, drives
+its stream, and forwards tool callbacks to Galaris. Galaris still owns authorization,
+the MCP server, and the effect journal. If the worker is killed, the CLI stops and
+releases its slot. `@deep` sessions still use the Python SDK turn client. **Claude Agent** is
 preselected under **General → Harness** when you create an agent. The API and the
 `agent_create` MCP tool use the same default. You can select Pydantic AI for Tasks.
 Existing agents keep their assigned harness.
@@ -62,6 +65,9 @@ further inference requires no slot.
 With `EMBEDDED_HARNESS_MODE=smoke`, it runs one Task with the real CLI and verifies
 that the provider call is linked to its Task attempt. CI runs this scenario when the
 harness, gateway, or relevant dependencies change.
+`EMBEDDED_HARNESS_MODE=task` checks that cancellation stops the CLI and the provider
+stream. It also checks that another Task waits for approval before creating a
+document, then resumes after worker loss without creating a duplicate.
 Release qualification also runs this probe against the exact image in the bundle.
 The probe uses isolated PostgreSQL and a simulated model provider. It checks physical
 LLM calls for two concurrent Pydantic AI rounds during a Task harness change, then checks that

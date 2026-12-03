@@ -26,7 +26,11 @@ def enabled() -> bool:
 
 
 def _message(task: Task, reason: str) -> str:
-    language = str((task.data or {}).get("language") or default_language())
+    return admission_message(str((task.data or {}).get("language") or ""), reason)
+
+
+def admission_message(language: str | None, reason: str) -> str:
+    language = language or default_language()
     return render_prompt(
         t("task_scheduler.budget_exhausted", language),
         reason=t(f"task_scheduler.budget_{reason}", language),

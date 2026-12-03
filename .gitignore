@@ -25,6 +25,7 @@ Thumbs.db
 .coverage.*
 htmlcov/
 /artifacts/
+/back/target/
 # Local diagnostics can contain live conversation and connection data.
 /back/tests/manual/*.log
 /back/tests/manual/*.jsonl

@@ -8,3 +8,4 @@
 .ruff_cache
 .coverage
 coverage.xml
+target/

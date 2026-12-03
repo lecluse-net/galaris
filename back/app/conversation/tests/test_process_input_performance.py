@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 
 from app.conversation.mcp import process_prepare, process_start_conversation
 from app.conversation.tests.test_process_inputs import assessment, context, human, human_turn, workflow
-from app.llm import llm_service, structured_service
+from app.llm import legacy_inference, llm_service
 from app.file_share import ResourceContext, resource_create
 from app.process.models import ProcessRun, ProcessStartJob
 from app.process.tests.test_native_bpmn import native as native  # noqa: F401
@@ -23,6 +23,7 @@ from tests.sql_reads import measured_reads
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_structured_output")
 async def test_one_human_request_collects_verified_inputs_and_replays_without_repeated_inference(db, native, monkeypatch):
     owner, _ = native
     user = await human(db)
@@ -41,8 +42,8 @@ async def test_one_human_request_collects_verified_inputs_and_replays_without_re
             payload["single_launch"] = True
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, payload)])
     monkeypatch.setattr(llm_service, "get_profile_llm", AsyncMock(return_value=SimpleNamespace(id=987)))
-    monkeypatch.setattr(structured_service, "build_model_for_llm", AsyncMock(return_value=FunctionModel(respond)))
-    monkeypatch.setattr(structured_service, "estimate_cost_from_usage", lambda *_: 0.0)
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", AsyncMock(return_value=FunctionModel(respond)))
+    monkeypatch.setattr(legacy_inference, "estimate_cost_from_usage", lambda *_: 0.0)
     turn, _ = await human_turn(db, owner, "Launch one synthetic dossier for Synthetic, born 2000-02-29, with this portrait.", user, files=[file.uri])
     started = time.perf_counter()
     async with measured_reads(db, "input-collection-replay") as reads:

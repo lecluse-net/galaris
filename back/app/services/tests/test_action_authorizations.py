@@ -2,13 +2,19 @@
 
 import asyncio
 import json
+import socket
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 from dataclasses import replace
 from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
+import uvicorn
+from sse_starlette.sse import AppStatus
 from sqlalchemy import select
+from starlette.types import ASGIApp
 
 from app.agent import Agent, Title
 from app.harnesses.registry import all_providers
@@ -47,6 +53,39 @@ async def pending(action):
     with pytest.raises(AuthorizationRequired) as caught:
         await claim_action(action)
     return caught.value.request_id
+
+
+@pytest.fixture
+def mcp_loopback(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[socket.socket, str]]:
+    # Both the FastMCP client and the Rust discovery subprocess must reach
+    # this same synthetic server through the URL stored in the connection.
+    for key in ("http_proxy", "https_proxy", "all_proxy", "ssl_cert_file", "ssl_cert_dir"):
+        monkeypatch.delenv(key, raising=False)
+        monkeypatch.delenv(key.upper(), raising=False)
+    monkeypatch.setattr(AppStatus, "should_exit", False)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        yield listener, f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+
+@asynccontextmanager
+async def _serve_mcp(application: ASGIApp, listener: socket.socket) -> AsyncIterator[None]:
+    server = uvicorn.Server(uvicorn.Config(
+        application, log_level="error", lifespan="on", timeout_graceful_shutdown=1,
+    ))
+    worker = asyncio.create_task(server.serve(sockets=[listener]))
+    try:
+        async with asyncio.timeout(10):
+            while not server.started:
+                if worker.done():
+                    await worker
+                    raise AssertionError("Synthetic MCP server stopped at startup")
+                await asyncio.sleep(0.01)
+        yield
+    finally:
+        server.should_exit = True
+        await asyncio.wait_for(worker, 10)
 
 
 @pytest.mark.asyncio
@@ -106,11 +145,8 @@ async def test_task_approval_resolves_only_targets_the_reviewer_can_read(action,
 
 
 @pytest.mark.asyncio
-async def test_streamable_http_mcp_app_captures_and_filters_only_an_enabled_read_tool(action, monkeypatch):
-    from contextlib import asynccontextmanager
-    import httpx
+async def test_streamable_http_mcp_app_captures_and_filters_only_an_enabled_read_tool(action, mcp_loopback):
     from fastmcp import Client
-    from fastmcp.client.transports import StreamableHttpTransport
 
     from app.connection import facade as connections
     from app.connection.models import Connection
@@ -127,13 +163,8 @@ async def test_streamable_http_mcp_app_captures_and_filters_only_an_enabled_read
 
     application = create_app(lifespan)
     mount(application)
-
-    def client_factory(**kwargs):
-        return httpx.AsyncClient(transport=httpx.ASGITransport(app=application), **kwargs)
-
-    endpoint = "http://localhost/api/plugin-samples/mcp/"
-    transport = StreamableHttpTransport(endpoint, httpx_client_factory=client_factory)
-    monkeypatch.setattr(mcp_loader, "_external_transport", lambda *_args: transport)
+    listener, origin = mcp_loopback
+    endpoint = f"{origin}/api/plugin-samples/mcp/"
     presentations = []
     room_id = uuid4()
     async with get_db_session() as db:
@@ -164,7 +195,7 @@ async def test_streamable_http_mcp_app_captures_and_filters_only_an_enabled_read
             action.agent_id, conversation_only=True, resources={"mcp_presentation_sink": presentations.append},
         )
 
-    async with application.router.lifespan_context(application):
+    async with _serve_mcp(application, listener):
         async with Client(restricted_server) as client:
             assert "test_inventory_sample_inventory" not in {tool.name for tool in await client.list_tools()}
             assert (await client.call_tool("test_inventory_sample_inventory", raise_on_error=False)).is_error
@@ -983,6 +1014,9 @@ async def test_notification_failure_stays_visible_and_retries_without_dispatch(a
     import app.services.authorization_notifications as outbox
     from app.connection import Connection
     from app.services.models import Service
+    from app.services import native_authorization_storage
+
+    assert native_authorization_storage.outbox_supported()
     async with get_db_session() as db:
         chat = await db.scalar(select(Service).where(Service.code == "chat"))
         db.add(Connection(agent_id=action.agent_id, service_id=chat.id, active=True))
@@ -1005,18 +1039,76 @@ async def test_notification_failure_stays_visible_and_retries_without_dispatch(a
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wake", [False, True], ids=["notification", "wake"])
+async def test_outbox_late_worker_cannot_acknowledge_newer_lease(action, wake):
+    from datetime import datetime, timedelta, timezone
+    from app.services import native_authorization_storage as storage
+
+    identifier = await pending(action)
+    if wake:
+        async with get_db_session() as db:
+            row = await db.get(ActionAuthorization, identifier)
+            assert await answer_action(identifier, user_id=row.approver_user_id, approved=False)
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        await db.get(ActionAuthorization, identifier, with_for_update=True)
+        assert await storage.next_outbox(now, wake=wake) is None
+
+    decisions = await asyncio.gather(storage.next_outbox(now, wake=wake), storage.next_outbox(now, wake=wake))
+    leases = [lease for lease in decisions if lease is not None]
+    assert len(leases) == 1 and leases[0].id == identifier
+    original = leases[0]
+    due = "wake_due_at" if wake else "notification_due_at"
+    async with get_db_session() as db:
+        row = await db.get(ActionAuthorization, identifier)
+        setattr(row, due, now - timedelta(seconds=1))
+    successor = await storage.next_outbox(datetime.now(timezone.utc), wake=wake)
+    assert successor is not None and successor.id == identifier and successor.lease != original.lease
+
+    if wake:
+        assert not await storage.finish_wake(original, acknowledged=True)
+        assert await storage.finish_wake(successor, acknowledged=True)
+    else:
+        assert not await storage.notification_current(original)
+        assert not await storage.finish_notification(original, "invalidated")
+        assert await storage.notification_current(successor)
+        assert await storage.finish_notification(successor, "failed")
+    async with get_db_session() as db:
+        row = await db.get(ActionAuthorization, identifier)
+        assert row.claimed_at is None
+        if wake:
+            assert row.status == "denied" and row.wake_due_at is None
+        else:
+            assert row.status == "pending" and row.notification_failed_at is not None
+
+
+@pytest.mark.asyncio
 async def test_retention_preserves_unknown_evidence_and_accepts_late_authoritative_receipt(action):
     from datetime import datetime, timedelta, timezone
+    from app.services import native_authorization_storage
     from app.services.authorization_notifications import reconcile_authorizations
+    from core.util import get_encryption_service
+
+    assert native_authorization_storage.supported()
     unknown = await approve_and_claim(action)
     closed = await approve_and_claim(replace(action, callback_key=str(uuid4()), arguments={"command": "other synthetic command"}))
+    abandoned = await approve_and_claim(replace(action, callback_key=str(uuid4()), arguments={"command": "abandoned synthetic command"}))
     await finish_action(unknown, outcome="outcome_unknown", receipt={"delivery": "unknown"})
     await finish_action(closed, receipt={"delivery": "confirmed"})
+    now = datetime.now(timezone.utc)
     async with get_db_session() as db:
         for identifier in (unknown, closed):
-            (await db.get(ActionAuthorization, identifier)).finished_at = datetime.now(timezone.utc) - timedelta(days=91)
+            (await db.get(ActionAuthorization, identifier)).finished_at = now - timedelta(days=91)
+        (await db.get(ActionAuthorization, abandoned)).claimed_at = now - timedelta(hours=25)
+    async with get_db_session() as db:
+        held = await db.get(ActionAuthorization, abandoned, with_for_update=True)
+        await native_authorization_storage.maintain(now)
+        await db.refresh(held)
+        assert held.status == "executing"
     await reconcile_authorizations()
     async with get_db_session() as db:
+        row = await db.get(ActionAuthorization, abandoned)
+        assert row.status == "outcome_unknown" and row.encrypted_arguments
         row = await db.get(ActionAuthorization, unknown)
         assert row.status == "outcome_unknown" and row.encrypted_arguments and row.encrypted_receipt
         row = await db.get(ActionAuthorization, closed)
@@ -1027,7 +1119,37 @@ async def test_retention_preserves_unknown_evidence_and_accepts_late_authoritati
     # A late conflicting callback cannot rewrite a reconciled terminal result.
     await finish_action(unknown, outcome="failed", receipt={"external_receipt": "conflicting-proof"})
     async with get_db_session() as db:
-        assert (await db.get(ActionAuthorization, unknown)).status == "completed"
+        row = await db.get(ActionAuthorization, unknown)
+        assert row.status == "completed" and row.encrypted_arguments is None
+        assert json.loads(get_encryption_service().decrypt(row.encrypted_receipt)) == {
+            "external_receipt": "synthetic-proof",
+        }
+
+
+@pytest.mark.asyncio
+async def test_deferred_reservation_does_not_accept_inline_completion(action):
+    from app.services.authorization import authorized_request, register_deferred_dispatch
+    from app.services.contracts import ToolCallRejectedError
+
+    identifier = await approve_and_claim(action)
+    with authorized_request(identifier):
+        replies = await asyncio.gather(
+            register_deferred_dispatch({"job": "synthetic"}),
+            register_deferred_dispatch({"job": "other synthetic"}),
+            return_exceptions=True,
+        )
+    assert replies.count(identifier) == 1
+    assert sum(isinstance(reply, ToolCallRejectedError) for reply in replies) == 1
+
+    await finish_action(identifier, receipt={"status": "queued"})
+    async with get_db_session() as db:
+        row = await db.get(ActionAuthorization, identifier)
+        assert row.status == "executing" and row.encrypted_receipt is None
+
+    await finish_action(identifier, receipt={"status": "done"}, deferred=True)
+    async with get_db_session() as db:
+        row = await db.get(ActionAuthorization, identifier)
+        assert row.status == "completed" and row.encrypted_arguments is None
 
 
 @pytest.mark.asyncio
@@ -1756,28 +1878,41 @@ def test_native_function_software_defaults():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize(("changed", "managed_source"), [(False, False), (True, False), (False, True)],
+    ids=["unchanged-console", "changed-console", "managed-file"])
 @pytest.mark.parametrize("remember", [False, True])
 @pytest.mark.parametrize("internal_harness", [False, True])
-async def test_file_copy_approval_is_bound_to_the_observed_source_bytes(action, tmp_path, monkeypatch, changed, remember, internal_harness):
+async def test_file_copy_approval_is_bound_to_the_observed_source_bytes(action, tmp_path, monkeypatch, changed, managed_source, remember, internal_harness):
     from fastmcp import Client
     from app.file_share import resource_service
+    from app.file_share.resource_contracts import ResourceContext
     from app.file_share.tests.local_file_transport import TemporaryFileTransport
     from app.connection import Connection
     from app.services import ServiceModel, build_agent_galaris_fastmcp
     transport = TemporaryFileTransport(tmp_path / "console")
     source = transport.resolve_path("source.txt")
-    source.write_text("approved source")
+    content = b"approved source"
+    source_uri = "console://source.txt"
     async def resolve(_context):
         return transport
     monkeypatch.setattr(resource_service, "_console_transport", resolve)
     async with get_db_session() as db:
         tool = await db.scalar(select(ServiceModel).where(ServiceModel.code == "file_sharing"))
         db.add(Connection(agent_id=action.agent_id, service_id=tool.id, active=True))
+    if managed_source:
+        content = b"\x00\xffsynthetic payload"
+        async with get_db_session():
+            created = await resource_service.resource_create(
+                ResourceContext(agent_id=action.agent_id, runtime="internal"), "file://", content, name="source.bin",
+            )
+        source_uri = created.uri
+    else:
+        source.write_bytes(content)
     async with get_db_session():
         server = await build_agent_galaris_fastmcp(action.agent_id, allowed_tool_names={"file_copy"},
             resources={"console": object()})
-    arguments = {"source": "console://source.txt", "destination": "console://destination.txt", "unused": "private"}
+    destination = transport.resolve_path("destination.txt")
+    arguments = {"source": source_uri, "destination": "console://destination.txt", "unused": "private"}
     operation = str(uuid4())
     meta = {"galaris.execution/v1": {"operation_id": operation}}
     if internal_harness:
@@ -1806,6 +1941,7 @@ async def test_file_copy_approval_is_bound_to_the_observed_source_bytes(action, 
             wrapped = wrap_toolsets([boundary], journal)[0]
             with pytest.raises(ApprovalRequired):
                 await wrapped.call_tool("file_copy", arguments, context, None)
+            assert not destination.exists()
             checkpoint = save.await_args.args[0]
             identifier = UUID(checkpoint.data["effects"][0]["authorization_request_id"])
             continuation = checkpoint.data["effects"][0]["authorization_continuation"]
@@ -1821,12 +1957,11 @@ async def test_file_copy_approval_is_bound_to_the_observed_source_bytes(action, 
             assert approvals is not None and approvals.approvals["copy-call"] is True
             context.messages = resumed.restored_messages()
             result = await wrap_toolsets([boundary], resumed)[0].call_tool("file_copy", arguments, context, None)
-            destination = transport.resolve_path("destination.txt")
             assert destination.exists() is (not changed)
             if changed:
                 assert result["authorization_status"] == "invalidated"
             else:
-                assert destination.read_text() == "approved source"
+                assert destination.read_bytes() == content
             assert "authorization_continuation" not in save.await_args.args[0].data["effects"][0]
             # A later recovery must reuse the receipt, never dispatch the copy twice.
             recovered = HarnessRunCheckpoint(replace(request, resume_checkpoint=save.await_args.args[0]))
@@ -1838,6 +1973,7 @@ async def test_file_copy_approval_is_bound_to_the_observed_source_bytes(action, 
         result = await client.call_tool("file_copy", arguments, meta=meta, raise_on_error=False)
         control = result.meta["galaris.authorization/v1"]
         assert control["disposition"] == "authorization_required"
+        assert not destination.exists()
         identifier = UUID(control["request_id"])
         if changed:
             source.write_text("changed source")
@@ -1848,12 +1984,169 @@ async def test_file_copy_approval_is_bound_to_the_observed_source_bytes(action, 
         # Approval remains bound to the effective call, not discarded arguments.
         arguments["unused"] = "different-private-value"
         result = await client.call_tool("file_copy", arguments, meta=meta, raise_on_error=False)
-        destination = transport.resolve_path("destination.txt")
         assert destination.exists() is (not changed)
         if changed:
             assert result.is_error and result.meta["galaris.authorization/v1"]["status"] == "invalidated"
         else:
-            assert not result.is_error and destination.read_text() == "approved source"
+            assert not result.is_error and destination.read_bytes() == content
+            async with get_db_session() as db:
+                row = await db.get(ActionAuthorization, identifier)
+                assert row.status == "completed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["goal_update_suivi", "file_append"])
+async def test_stale_resource_revision_is_rejected_without_writing_and_can_be_corrected(action, name):
+    from fastmcp import Client
+    from app.connection import facade as connections
+    from app.file_share import ResourceContext, resource_create, resource_read
+    from app.goal import goal_service
+    from app.goal.tests.factories import make_goal
+    from app.services import build_agent_galaris_fastmcp
+    from app.services.contracts import EXECUTION_META_KEY
+    from app.services.mandatory_services import sync_integrated_service_connections
+    from app.connection.models import Connection
+    from app.services.models import Service
+
+    original = "<p>Synthetic initial content.</p>"
+    replacement = "<p>Synthetic current update.</p>"
+    resource_context = ResourceContext(action.agent_id, "internal")
+    async with get_db_session() as db:
+        await sync_integrated_service_connections(action.agent_id)
+        if name == "goal_update_suivi":
+            goal = await make_goal(title="Synthetic goal", description="<p>Check updates.</p>",
+                                   agent_id=action.agent_id, tracking_content=original)
+            db.add(goal)
+            await db.flush()
+            goal_id = goal.id
+            service_code = "goal"
+            arguments = {"goal_id": str(goal_id), "tracking_content": replacement}
+
+            async def current():
+                value = await goal_service.get_read(goal_id, owner_agent_id=action.agent_id)
+                return value.revision, value.tracking_content
+        else:
+            doc = await resource_create(resource_context, "document://", original.encode(), name="Synthetic notes")
+            service_code = "file_sharing"
+            arguments = {"uri": doc.uri, "content": replacement}
+
+            async def current():
+                value = await resource_read(resource_context, doc.uri)
+                return value.revision, value.content
+
+        connection = await db.scalar(select(Connection).join(Service).where(
+            Connection.agent_id == action.agent_id, Service.code == service_code))
+        await connections.set_connection_function_state(connection.id, name, "enabled")
+        revision, previous_content = await current()
+        server = await build_agent_galaris_fastmcp(action.agent_id, allowed_tool_names={name})
+
+    async with Client(server) as client:
+        rejected = await client.call_tool(
+            name, {**arguments, "expected_revision": revision + 1}, raise_on_error=False,
+            meta={EXECUTION_META_KEY: {"operation_id": str(uuid4())}},
+        )
+        assert rejected.is_error and "revision" in rejected.content[0].text
+        assert rejected.meta[EXECUTION_META_KEY]["outcome"] == "rejected"
+        async with get_db_session():
+            assert await current() == (revision, previous_content)
+        accepted = await client.call_tool(name, {**arguments, "expected_revision": revision})
+        assert not accepted.is_error
+        async with get_db_session():
+            updated_revision, content = await current()
+            assert updated_revision > revision and "Synthetic current update." in content
+
+
+@pytest.mark.asyncio
+async def test_approved_file_edit_without_document_write_access_is_rejected_without_effect(action):
+    from fastmcp import Client
+    from app.connection import facade as connections
+    from app.connection.models import Connection
+    from app.document import resource_service as documents
+    from app.document.schemas import DocumentGrantUpdate
+    from app.file_share import ResourceContext, resource_create, resource_read
+    from app.services import build_agent_galaris_fastmcp
+    from app.services.authorization import AUTHORIZATION_META_KEY
+    from app.services.contracts import EXECUTION_META_KEY
+    from app.services.mandatory_services import sync_integrated_service_connections
+    from app.services.models import Service
+
+    original = "<p>Synthetic original paragraph.</p>"
+    reader_context = ResourceContext(action.agent_id, "internal")
+    async with get_db_session() as db:
+        reader = await db.get(Agent, action.agent_id)
+        owner_user = UserModel(email=f"document-owner-{uuid4().hex}@example.test", hashed_password="synthetic")
+        db.add(owner_user)
+        await db.flush()
+        owner = Agent(user_id=owner_user.id, title_id=reader.title_id, code=f"document-owner-{uuid4().hex}",
+                      first_name="Synthetic", last_name="Owner")
+        db.add(owner)
+        await db.flush()
+        owner_context = ResourceContext(owner.id, "internal")
+        document = await resource_create(owner_context, "document://", original.encode(), name="Synthetic draft")
+        document_id = UUID(document.uri.removeprefix("document://"))
+        await documents.set_item_grant(document_id, action.agent_id, DocumentGrantUpdate(can_write=False),
+                                       actor_agent_id=owner.id)
+        before = await resource_read(reader_context, document.uri)
+        assert before.content == original
+        await sync_integrated_service_connections(action.agent_id)
+        connection = await db.scalar(select(Connection).join(Service).where(
+            Connection.agent_id == action.agent_id, Service.code == "file_sharing"))
+        await connections.set_connection_function_state(connection.id, "file_edit", "ask")
+        server = await build_agent_galaris_fastmcp(action.agent_id, allowed_tool_names={"file_edit"})
+
+    arguments = {"uri": document.uri, "start_line": 1, "end_line": 1,
+                 "expected_revision": before.revision, "content": "<p>Synthetic forbidden replacement.</p>"}
+    meta = {EXECUTION_META_KEY: {"operation_id": str(uuid4())}}
+    async with Client(server) as client:
+        pending = await client.call_tool("file_edit", arguments, meta=meta, raise_on_error=False)
+        control = pending.meta[AUTHORIZATION_META_KEY]
+        assert control["status"] == "pending"
+        request_id = UUID(control["request_id"])
+        async with get_db_session() as db:
+            row = await db.get(ActionAuthorization, request_id)
+            assert await answer_action(request_id, user_id=row.approver_user_id, approved=True)
+        meta[AUTHORIZATION_META_KEY] = {"continuation": control["continuation"]}
+        rejected = await client.call_tool("file_edit", arguments, meta=meta, raise_on_error=False)
+        assert rejected.is_error
+        assert rejected.meta[EXECUTION_META_KEY]["outcome"] == "rejected"
+        assert rejected.meta[EXECUTION_META_KEY]["permission_rejected"]
+        assert "No edit was made" in rejected.content[0].text
+    async with get_db_session() as db:
+        row = await db.get(ActionAuthorization, request_id)
+        unchanged = await resource_read(owner_context, document.uri)
+        assert row.status == "failed"
+        assert (unchanged.revision, unchanged.content) == (before.revision, original)
+
+
+@pytest.mark.asyncio
+async def test_file_copy_rejects_a_malformed_source_without_starting_a_transfer(action, tmp_path, monkeypatch):
+    from fastmcp import Client
+    from app.connection import facade as connections
+    from app.connection.models import Connection
+    from app.file_share import resource_service
+    from app.file_share.tests.local_file_transport import TemporaryFileTransport
+    from app.services import build_agent_galaris_fastmcp
+    from app.services.contracts import EXECUTION_META_KEY
+    from app.services.mandatory_services import sync_integrated_service_connections
+    from app.services.models import Service
+
+    transport = TemporaryFileTransport(tmp_path / "console")
+    monkeypatch.setattr(resource_service, "_console_transport", AsyncMock(return_value=transport))
+    async with get_db_session() as db:
+        await sync_integrated_service_connections(action.agent_id)
+        connection = await db.scalar(select(Connection).join(Service).where(
+            Connection.agent_id == action.agent_id, Service.code == "file_sharing"))
+        await connections.set_connection_function_state(connection.id, "file_copy", "enabled")
+        server = await build_agent_galaris_fastmcp(action.agent_id, allowed_tool_names={"file_copy"},
+                                                  resources={"console": object()})
+    async with Client(server) as client:
+        result = await client.call_tool(
+            "file_copy", {"source": "file://not-a-uuid", "destination": "console://copy.txt"},
+            meta={EXECUTION_META_KEY: {"operation_id": str(uuid4())}}, raise_on_error=False,
+        )
+    assert result.is_error and "managed file UUID" in result.content[0].text
+    assert result.meta[EXECUTION_META_KEY]["outcome"] == "rejected"
+    assert not (transport.root_path() / "copy.txt").exists()
 
 
 @pytest.mark.asyncio
@@ -2032,7 +2325,7 @@ async def test_native_system_mutation_has_no_effect_until_exact_approval(action,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("remember", [False, True])
-async def test_external_proxy_guards_dispatch_and_keeps_capability_kinds_separate(action, tmp_path, monkeypatch, remember):
+async def test_external_proxy_guards_dispatch_and_keeps_capability_kinds_separate(action, mcp_loopback, remember):
     from fastmcp import Client, FastMCP
     from app.connection import facade as connections
     from app.connection.models import Connection
@@ -2060,9 +2353,10 @@ async def test_external_proxy_guards_dispatch_and_keeps_capability_kinds_separat
     def prompt() -> str:
         return "prompt"
 
-    monkeypatch.setattr(mcp_loader, "_external_transport", lambda *_args: remote)
+    listener, origin = mcp_loopback
+    path = "/mcp"
     async with get_db_session() as db:
-        tool = Service(code="file", label="Synthetic MCP", mcp_config={"type": "http", "url": "https://mcp.example.test/mcp"})
+        tool = Service(code="file", label="Synthetic MCP", mcp_config={"type": "http", "url": f"{origin}{path}"})
         db.add(tool)
         await db.flush()
         connection = Connection(service_id=tool.id, agent_id=action.agent_id, active=True)
@@ -2073,7 +2367,7 @@ async def test_external_proxy_guards_dispatch_and_keeps_capability_kinds_separat
         await connections.set_connection_function_state(connection_id, "same", "disabled", capability_kind="prompt")
         server = await mcp_loader.build_agent_mcp(action.agent_id, resources={"mcp_principal": "synthetic-caller"},
                                                   allowed_tool_names=())
-    async with Client(server) as client:
+    async with _serve_mcp(remote.http_app(path=path), listener), Client(server) as client:
         # The external `file/create` pair must never impersonate the native
         # `file_create`, even in a projection that only exposes other native tools.
         assert "file_create" not in {tool.name for tool in await client.list_tools()}

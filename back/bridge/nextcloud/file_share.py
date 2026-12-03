@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from loguru import logger
 
 from app.file_share import (
+    builtin_file_indexing_modes,
     FileShareBridge,
     FileShareParamInfo,
     FileEntry,
@@ -721,7 +722,7 @@ NEXTCLOUD_FILE_SHARE_BRIDGE = FileShareBridge(
     service="nextcloud",
     label="Nextcloud (WebDAV + sharing)",
     supports_share=True,
-    indexing_modes=("excluded", "known_uris", "recursive"),
+    indexing_modes=builtin_file_indexing_modes("nextcloud"),
     params=(
         FileShareParamInfo(key="login", label="Login", type="string"),
         FileShareParamInfo(

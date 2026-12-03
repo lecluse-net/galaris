@@ -1,0 +1,27 @@
+[package]
+name = "galaris-task"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+galaris-checkpoint.workspace = true
+galaris-database = { path = "../../core/database" }
+galaris-dbadmin = { path = "../../core/dbadmin" }
+galaris-document = { path = "../document" }
+galaris-editorial = { path = "../../core/editorial" }
+galaris-i18n = { path = "../../core/i18n" }
+galaris-llm.workspace = true
+galaris-params = { path = "../../core/params" }
+galaris-runtime-protocol.workspace = true
+galaris-user = { path = "../../core/user" }
+html5ever = "=0.39.0"
+regex = "=1.12.3"
+serde.workspace = true
+serde_json.workspace = true
+sha1 = "0.11"
+tokio.workspace = true

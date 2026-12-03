@@ -659,6 +659,11 @@ async def test_documentation_access_can_exclude_audits_and_is_revoked_live(db, s
     await db.flush()
     await mandatory_services.sync_integrated_service_connections(agent.id)
     connection = await db.scalar(select(Connection).join(Service).where(Connection.agent_id == agent.id, Service.code == "galaris"))
+    assert connection is not None
+    # This bounded read is enabled by default. Exercise an explicit denial,
+    # then the grant and revocation without changing installation policy.
+    await set_connection_function_state(connection.id, "documentation_catalog", "disabled", commit=False)
+    await db.flush()
     ctx = ResourceContext(agent_id=agent.id, runtime="internal")
     uri = "galaris://documentation/docs/fr/user/documents.md"
     with pytest.raises(PermissionError):

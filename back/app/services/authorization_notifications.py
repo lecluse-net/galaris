@@ -19,6 +19,7 @@ from .authorization_models import ActionAuthorization
 from .authorization_presentation import ApprovalPresentation, approval_scope, approval_title, notification_content, present_authorization
 from .contracts import ToolCallRejectedError
 from . import authorization_metrics as metrics
+from . import native_authorization_storage
 
 KIND = "tool_action_authorization"
 
@@ -54,7 +55,9 @@ register_choice_handler(KIND, _answer, required_privileges=("PERMISSION_DECIDE",
 
 
 @asynccontextmanager
-async def _isolated_delivery(identifier: UUID | None = None) -> AsyncGenerator[AsyncSession]:
+async def _isolated_delivery(
+    identifier: UUID | None = None, *, lease: native_authorization_storage.OutboxLease | None = None,
+) -> AsyncGenerator[AsyncSession]:
     async with get_db_session() as db:
         try:
             yield db
@@ -62,7 +65,9 @@ async def _isolated_delivery(identifier: UUID | None = None) -> AsyncGenerator[A
             await db.rollback()
             metrics.delivery_failures.add(1, {"error_type": type(error).__name__})
             logger.warning("Authorization outbox entry failed; the bounded lease will retry ({})", type(error).__name__)
-            if identifier is not None:
+            if lease is not None:
+                await native_authorization_storage.finish_notification(lease, "failed")
+            elif identifier is not None:
                 await db.execute(update(ActionAuthorization).where(ActionAuthorization.id == identifier,
                     ActionAuthorization.status == "pending").values(notification_failed_at=datetime.now(timezone.utc)))
                 await db.commit()
@@ -96,6 +101,16 @@ async def _still_usable(row: ActionAuthorization) -> bool:
 
 async def deliver_authorization_notifications() -> None:
     now = datetime.now(timezone.utc)
+    if native_authorization_storage.outbox_supported():
+        for _ in range(20):
+            lease = await native_authorization_storage.next_outbox(now)
+            if lease is None:
+                return
+            async with _isolated_delivery(lease=lease) as db:
+                row = await db.get(ActionAuthorization, lease.id)
+                if row is not None and row.status == "pending":
+                    await _deliver_notification(db, row, now, lease=lease)
+        return
     async with get_db_session() as db:
         ids = list((await db.scalars(select(ActionAuthorization.id).where(
             ActionAuthorization.status == "pending", ActionAuthorization.unexpired_at(now),
@@ -111,58 +126,76 @@ async def deliver_authorization_notifications() -> None:
             if claimed is None:
                 continue
             row = await db.get(ActionAuthorization, identifier)
-            if row is None:
-                continue
-            if not await _still_usable(row):
-                row.status = "invalidated"
-                row.encrypted_arguments = None
-                row.finished_at = row.wake_due_at = now
-                row.notification_due_at = None
-                await db.commit()
-                continue
-            from core.authorize import check_assigned_privilege
-            if not await check_assigned_privilege(row.approver_user_id, "PERMISSION_DECIDE", db):
-                continue
-            language = await current_language(user_id=row.approver_user_id)
-            options = [ChoiceOption(id="allow", label=t("permissions.allow_once", language)),
-                       ChoiceOption(id="deny", label=t("permissions.deny_once", language))]
-            can_remember = await can_remember_action(row)
-            if can_remember:
-                runtime = row.source == "runtime"
-                options.append(ChoiceOption(id="allow_always", label=t(
-                    "permissions.allow_runtime_action" if runtime else "permissions.allow_function", language)))
-                options.append(ChoiceOption(id="deny_always", label=t(
-                    "permissions.deny_runtime_action" if runtime else "permissions.deny_function", language)))
-            scope = approval_scope(row, language=language, can_remember=can_remember)
-            presentation: ApprovalPresentation
-            if row.encrypted_arguments is not None:
-                import json
-                from core.util import get_encryption_service
-                arguments = json.loads(get_encryption_service().decrypt(row.encrypted_arguments))
-                presentation = await present_authorization(row, arguments=arguments, language=language)
-            else:
-                from .service import get_service_by_id
-                service = await get_service_by_id(row.service_id) if row.service_id is not None else None
-                presentation = {"title": approval_title(row, language, service), "fields": []}
-            body, body_html = notification_content(presentation, language=language, scope=scope)
-            interaction = await request_user_choice(
-                agent_id=row.agent_id, user_id=row.approver_user_id,
-                request=ChoiceRequest(
-                    kind=KIND, title=t("permissions.title", language),
-                    body=body, body_html=body_html,
-                    options=options,
-                    metadata={"authorization_request_id": str(row.id)},
-                    timeout_seconds=(max(1, int((row.expires_at - now).total_seconds()))
-                                     if row.expires_at is not None else None), language=language,
-                ), idempotency_key=f"authorization:{row.id}",
-            )
-            attached = await db.scalar(update(ActionAuthorization).where(
-                ActionAuthorization.id == identifier, ActionAuthorization.status == "pending",
-            ).values(interaction_id=interaction.id, notification_due_at=None, notification_failed_at=None).returning(ActionAuthorization.id))
+            if row is not None and row.status == "pending":
+                await _deliver_notification(db, row, now)
+
+
+async def _deliver_notification(
+    db: AsyncSession, row: ActionAuthorization, now: datetime,
+    *, lease: native_authorization_storage.OutboxLease | None = None,
+) -> None:
+    if not await _still_usable(row):
+        if lease is not None:
+            await native_authorization_storage.finish_notification(lease, "invalidated")
+        else:
+            row.status = "invalidated"
+            row.encrypted_arguments = None
+            row.finished_at = row.wake_due_at = now
+            row.notification_due_at = None
             await db.commit()
-            if attached is None:
-                await db.refresh(row)
-                await sync_authorization_choice(row)
+        return
+    from core.authorize import check_assigned_privilege
+    if not await check_assigned_privilege(row.approver_user_id, "PERMISSION_DECIDE", db):
+        return
+    language = await current_language(user_id=row.approver_user_id)
+    options = [ChoiceOption(id="allow", label=t("permissions.allow_once", language)),
+               ChoiceOption(id="deny", label=t("permissions.deny_once", language))]
+    can_remember = await can_remember_action(row)
+    if can_remember:
+        runtime = row.source == "runtime"
+        options.append(ChoiceOption(id="allow_always", label=t(
+            "permissions.allow_runtime_action" if runtime else "permissions.allow_function", language)))
+        options.append(ChoiceOption(id="deny_always", label=t(
+            "permissions.deny_runtime_action" if runtime else "permissions.deny_function", language)))
+    scope = approval_scope(row, language=language, can_remember=can_remember)
+    presentation: ApprovalPresentation
+    if row.encrypted_arguments is not None:
+        import json
+        from core.util import get_encryption_service
+        arguments = json.loads(get_encryption_service().decrypt(row.encrypted_arguments))
+        presentation = await present_authorization(row, arguments=arguments, language=language)
+    else:
+        from .service import get_service_by_id
+        service = await get_service_by_id(row.service_id) if row.service_id is not None else None
+        presentation = {"title": approval_title(row, language, service), "fields": []}
+    body, body_html = notification_content(presentation, language=language, scope=scope)
+    if lease is not None and not await native_authorization_storage.notification_current(lease):
+        return
+    interaction = await request_user_choice(
+        agent_id=row.agent_id, user_id=row.approver_user_id,
+        request=ChoiceRequest(
+            kind=KIND, title=t("permissions.title", language),
+            body=body, body_html=body_html,
+            options=options,
+            metadata={"authorization_request_id": str(row.id)},
+            timeout_seconds=(max(1, int((row.expires_at - datetime.now(timezone.utc)).total_seconds()))
+                             if row.expires_at is not None else None), language=language,
+        ), idempotency_key=f"authorization:{row.id}",
+    )
+    if lease is not None:
+        await db.commit()
+        attached = await native_authorization_storage.finish_notification(lease, "attached", interaction=interaction.id)
+    else:
+        attached = await db.scalar(update(ActionAuthorization).where(
+            ActionAuthorization.id == row.id, ActionAuthorization.status == "pending",
+        ).values(interaction_id=interaction.id, notification_due_at=None, notification_failed_at=None).returning(ActionAuthorization.id)) is not None
+        await db.commit()
+    if not attached:
+        await db.refresh(row)
+        # A newer notification worker still owns a pending request and may
+        # reuse the same idempotent Messenger choice. Do not expire its prompt.
+        if row.status != "pending":
+            await sync_authorization_choice(row)
 
 
 async def reconcile_authorizations() -> None:
@@ -185,31 +218,25 @@ async def reconcile_authorizations() -> None:
                     row.finished_at = row.wake_due_at = now
                     row.notification_due_at = None
             await db.commit()
+    if native_authorization_storage.supported():
+        metrics.backlog.set(await native_authorization_storage.maintain(now))
+    else:
+        metrics.backlog.set(await _maintain_in_context(now))
+    if native_authorization_storage.outbox_supported():
+        wake_cutoff = datetime.now(timezone.utc)
+        for _ in range(50):
+            lease = await native_authorization_storage.next_outbox(wake_cutoff, wake=True)
+            if lease is None:
+                return
+            async with _isolated_delivery() as db:
+                row = await db.get(ActionAuthorization, lease.id, populate_existing=True)
+                if row is not None:
+                    await sync_authorization_choice(row)
+                acknowledged = await wake_authorization_context(lease.agent, lease.context)
+                await db.commit()
+                await native_authorization_storage.finish_wake(lease, acknowledged=acknowledged)
+        return
     async with get_db_session() as db:
-        await db.execute(update(ActionAuthorization).where(
-            ActionAuthorization.id.in_(select(ActionAuthorization.id).where(
-                ActionAuthorization.status.in_(("pending", "approved")), ActionAuthorization.expires_at <= now,
-            ).order_by(ActionAuthorization.expires_at).limit(200)),
-        ).values(status="expired", encrypted_arguments=None, notification_due_at=None,
-                 wake_due_at=now, finished_at=now))
-        await db.execute(update(ActionAuthorization).where(
-            ActionAuthorization.id.in_(select(ActionAuthorization.id).where(
-                ActionAuthorization.status == "executing", ActionAuthorization.claimed_at < now - timedelta(hours=24),
-            ).order_by(ActionAuthorization.claimed_at).limit(200)),
-        ).values(status="outcome_unknown", finished_at=now))
-        # Unknown outcomes retain their reconciliation evidence until resolved.
-        # Closed requests keep only the minimal deduplication record after 90 days.
-        await db.execute(update(ActionAuthorization).where(
-            ActionAuthorization.id.in_(select(ActionAuthorization.id).where(
-                ActionAuthorization.status.in_(("completed", "failed", "denied", "expired", "invalidated")),
-                ActionAuthorization.finished_at < now - timedelta(days=90),
-                or_(ActionAuthorization.encrypted_arguments.is_not(None), ActionAuthorization.encrypted_receipt.is_not(None), ActionAuthorization.preview != ""),
-            ).order_by(ActionAuthorization.finished_at).limit(200)),
-        ).values(encrypted_arguments=None, encrypted_receipt=None, preview=""))
-        count = await db.scalar(select(func.count()).select_from(ActionAuthorization).where(
-            ActionAuthorization.status.in_(("pending", "approved", "executing", "outcome_unknown"))))
-        metrics.backlog.set(int(count or 0))
-        await db.commit()
         wakes = (await db.execute(select(ActionAuthorization.id, ActionAuthorization.agent_id, ActionAuthorization.context_key).where(
             ActionAuthorization.wake_due_at <= now,
         ).order_by(ActionAuthorization.wake_due_at).limit(50))).all()
@@ -229,3 +256,30 @@ async def reconcile_authorizations() -> None:
                 wake_due_at=None if acknowledged else now + timedelta(seconds=5),
             ))
             await db.commit()
+
+
+async def _maintain_in_context(now: datetime) -> int:
+    async with get_db_session() as db:
+        await db.execute(update(ActionAuthorization).where(
+            ActionAuthorization.id.in_(select(ActionAuthorization.id).where(
+                ActionAuthorization.status.in_(("pending", "approved")), ActionAuthorization.expires_at <= now,
+            ).order_by(ActionAuthorization.expires_at).limit(200).with_for_update(skip_locked=True)),
+        ).values(status="expired", encrypted_arguments=None, notification_due_at=None,
+                 wake_due_at=now, finished_at=now))
+        await db.execute(update(ActionAuthorization).where(
+            ActionAuthorization.id.in_(select(ActionAuthorization.id).where(
+                ActionAuthorization.status == "executing", ActionAuthorization.claimed_at < now - timedelta(hours=24),
+            ).order_by(ActionAuthorization.claimed_at).limit(200).with_for_update(skip_locked=True)),
+        ).values(status="outcome_unknown", finished_at=now))
+        # Unknown outcomes retain their reconciliation evidence until resolved.
+        # Closed requests keep only the minimal deduplication record after 90 days.
+        await db.execute(update(ActionAuthorization).where(
+            ActionAuthorization.id.in_(select(ActionAuthorization.id).where(
+                ActionAuthorization.status.in_(("completed", "failed", "denied", "expired", "invalidated")),
+                ActionAuthorization.finished_at < now - timedelta(days=90),
+                or_(ActionAuthorization.encrypted_arguments.is_not(None), ActionAuthorization.encrypted_receipt.is_not(None), ActionAuthorization.preview != ""),
+            ).order_by(ActionAuthorization.finished_at).limit(200).with_for_update(skip_locked=True)),
+        ).values(encrypted_arguments=None, encrypted_receipt=None, preview=""))
+        count = await db.scalar(select(func.count()).select_from(ActionAuthorization).where(
+            ActionAuthorization.status.in_(("pending", "approved", "executing", "outcome_unknown"))))
+        return int(count or 0)

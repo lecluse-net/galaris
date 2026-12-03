@@ -1,0 +1,504 @@
+from pathlib import Path
+
+import pytest
+
+from core.native_runtime import NATIVE_RUNTIME_BINARY, RuntimeFeature, runtime_binary
+
+
+_LEGACY_READ = Path("/opt/galaris-rust-task-pilot-v7")
+_LEGACY_TEXT = Path("/opt/galaris-rust-task-pilot")
+_RUNTIME_V1 = Path("/opt/galaris/runtime-v1/galaris-runtime")
+_RUNTIME_V2 = Path("/opt/galaris/runtime-v2/galaris-runtime")
+_RUNTIME_V3 = Path("/opt/galaris/runtime-v3/galaris-runtime")
+_RUNTIME_V4 = Path("/opt/galaris/runtime-v4/galaris-runtime")
+_RUNTIME_V5 = Path("/opt/galaris/runtime-v5/galaris-runtime")
+_RUNTIME_V6 = Path("/opt/galaris/runtime-v6/galaris-runtime")
+_RUNTIME_V7 = Path("/opt/galaris/runtime-v7/galaris-runtime")
+_RUNTIME_V8 = Path("/opt/galaris/runtime-v8/galaris-runtime")
+_RUNTIME_V9 = Path("/opt/galaris/runtime-v9/galaris-runtime")
+_RUNTIME_V10 = Path("/opt/galaris/runtime-v10/galaris-runtime")
+_RUNTIME_V11 = Path("/opt/galaris/runtime-v11/galaris-runtime")
+_RUNTIME_V12 = Path("/opt/galaris/runtime-v12/galaris-runtime")
+_RUNTIME_V13 = Path("/opt/galaris/runtime-v13/galaris-runtime")
+_RUNTIME_V15 = Path("/opt/galaris/runtime-v15/galaris-runtime")
+_RUNTIME_V17 = Path("/opt/galaris/runtime-v17/galaris-runtime")
+_RUNTIME_V20 = Path("/opt/galaris/runtime-v20/galaris-runtime")
+_RUNTIME_V21 = Path("/opt/galaris/runtime-v21/galaris-runtime")
+_RUNTIME_V22 = Path("/opt/galaris/runtime-v22/galaris-runtime")
+_RUNTIME_V23 = Path("/opt/galaris/runtime-v23/galaris-runtime")
+_RUNTIME_V24 = Path("/opt/galaris/runtime-v24/galaris-runtime")
+_RUNTIME_V25 = Path("/opt/galaris/runtime-v25/galaris-runtime")
+_RUNTIME_V26 = Path("/opt/galaris/runtime-v26/galaris-runtime")
+_RUNTIME_V27 = Path("/opt/galaris/runtime-v27/galaris-runtime")
+_RUNTIME_V28 = Path("/opt/galaris/runtime-v28/galaris-runtime")
+_RUNTIME_V29 = Path("/opt/galaris/runtime-v29/galaris-runtime")
+_RUNTIME_V30 = Path("/opt/galaris/runtime-v30/galaris-runtime")
+_RUNTIME_V31 = Path("/opt/galaris/runtime-v31/galaris-runtime")
+_RUNTIME_V32 = Path("/opt/galaris/runtime-v32/galaris-runtime")
+_RUNTIME_V33 = Path("/opt/galaris/runtime-v33/galaris-runtime")
+_RUNTIME_V34 = Path("/opt/galaris/runtime-v34/galaris-runtime")
+_RUNTIME_V35 = Path("/opt/galaris/runtime-v35/galaris-runtime")
+_RUNTIME_V36 = Path("/opt/galaris/runtime-v36/galaris-runtime")
+_RUNTIME_V37 = Path("/opt/galaris/runtime-v37/galaris-runtime")
+_RUNTIME_V38 = Path("/opt/galaris/runtime-v38/galaris-runtime")
+_RUNTIME_V39 = Path("/opt/galaris/runtime-v39/galaris-runtime")
+_RUNTIME_V40 = Path("/opt/galaris/runtime-v40/galaris-runtime")
+_RUNTIME_V41 = Path("/opt/galaris/runtime-v41/galaris-runtime")
+_RUNTIME_V42 = Path("/opt/galaris/runtime-v42/galaris-runtime")
+_RUNTIME_V43 = Path("/opt/galaris/runtime-v43/galaris-runtime")
+_RUNTIME_V44 = Path("/opt/galaris/runtime-v44/galaris-runtime")
+_RUNTIME_V45 = Path("/opt/galaris/runtime-v45/galaris-runtime")
+_RUNTIME_V46 = Path("/opt/galaris/runtime-v46/galaris-runtime")
+_RUNTIME_V47 = Path("/opt/galaris/runtime-v47/galaris-runtime")
+_RUNTIME_V48 = Path("/opt/galaris/runtime-v48/galaris-runtime")
+_RUNTIME_V49 = Path("/opt/galaris/runtime-v49/galaris-runtime")
+_RUNTIME_V50 = Path("/opt/galaris/runtime-v50/galaris-runtime")
+_RUNTIME_V51 = Path("/opt/galaris/runtime-v51/galaris-runtime")
+_RUNTIME_V52 = Path("/opt/galaris/runtime-v52/galaris-runtime")
+_RUNTIME_V53 = Path("/opt/galaris/runtime-v53/galaris-runtime")
+_RUNTIME_V54 = Path("/opt/galaris/runtime-v54/galaris-runtime")
+_RUNTIME_V55 = Path("/opt/galaris/runtime-v55/galaris-runtime")
+_RUNTIME_V56 = Path("/opt/galaris/runtime-v56/galaris-runtime")
+_RUNTIME_V57 = Path("/opt/galaris/runtime-v57/galaris-runtime")
+_RUNTIME_V58 = Path("/opt/galaris/runtime-v58/galaris-runtime")
+_RUNTIME_V59 = Path("/opt/galaris/runtime-v59/galaris-runtime")
+_RUNTIME_V60 = Path("/opt/galaris/runtime-v60/galaris-runtime")
+_RUNTIME_V61 = Path("/opt/galaris/runtime-v61/galaris-runtime")
+_RUNTIME_V62 = Path("/opt/galaris/runtime-v62/galaris-runtime")
+_RUNTIME_V63 = Path("/opt/galaris/runtime-v63/galaris-runtime")
+_RUNTIME_V64 = Path("/opt/galaris/runtime-v64/galaris-runtime")
+_RUNTIME_V65 = Path("/opt/galaris/runtime-v65/galaris-runtime")
+_RUNTIME_V66 = Path("/opt/galaris/runtime-v66/galaris-runtime")
+_RUNTIME_V67 = Path("/opt/galaris/runtime-v67/galaris-runtime")
+_RUNTIME_V68 = Path("/opt/galaris/runtime-v68/galaris-runtime")
+_RUNTIME_V69 = Path("/opt/galaris/runtime-v69/galaris-runtime")
+_RUNTIME_V70 = Path("/opt/galaris/runtime-v70/galaris-runtime")
+_RUNTIME_V71 = Path("/opt/galaris/runtime-v71/galaris-runtime")
+_RUNTIME_V72 = Path("/opt/galaris/runtime-v72/galaris-runtime")
+_RUNTIME_V73 = Path("/opt/galaris/runtime-v73/galaris-runtime")
+_RUNTIME_V74 = Path("/opt/galaris/runtime-v74/galaris-runtime")
+_RUNTIME_V75 = Path("/opt/galaris/runtime-v75/galaris-runtime")
+_RUNTIME_V76 = Path("/opt/galaris/runtime-v76/galaris-runtime")
+_RUNTIME_V77 = Path("/opt/galaris/runtime-v77/galaris-runtime")
+_RUNTIME_V78 = Path("/opt/galaris/runtime-v78/galaris-runtime")
+_RUNTIME_V79 = Path("/opt/galaris/runtime-v79/galaris-runtime")
+_RUNTIME_V80 = Path("/opt/galaris/runtime-v80/galaris-runtime")
+_RUNTIME_V81 = Path("/opt/galaris/runtime-v81/galaris-runtime")
+_RUNTIME_V82 = Path("/opt/galaris/runtime-v82/galaris-runtime")
+_RUNTIME_V83 = Path("/opt/galaris/runtime-v83/galaris-runtime")
+_RUNTIME_V84 = Path("/opt/galaris/runtime-v84/galaris-runtime")
+_RUNTIME_V85 = Path("/opt/galaris/runtime-v85/galaris-runtime")
+_RUNTIME_V86 = Path("/opt/galaris/runtime-v86/galaris-runtime")
+_RUNTIME_V87 = Path("/opt/galaris/runtime-v87/galaris-runtime")
+_RUNTIME_V88 = Path("/opt/galaris/runtime-v88/galaris-runtime")
+_RUNTIME_V89 = Path("/opt/galaris/runtime-v89/galaris-runtime")
+_RUNTIME_V90 = Path("/opt/galaris/runtime-v90/galaris-runtime")
+_RUNTIME_V91 = Path("/opt/galaris/runtime-v91/galaris-runtime")
+_RUNTIME_V92 = Path("/opt/galaris/runtime-v92/galaris-runtime")
+_RUNTIME_V93 = Path("/opt/galaris/runtime-v93/galaris-runtime")
+_RUNTIME_V94 = Path("/opt/galaris/runtime-v94/galaris-runtime")
+_RUNTIME_V95 = Path("/opt/galaris/runtime-v95/galaris-runtime")
+_RUNTIME_V96 = Path("/opt/galaris/runtime-v96/galaris-runtime")
+_RUNTIME_V97 = Path("/opt/galaris/runtime-v97/galaris-runtime")
+_RUNTIME_V98 = Path("/opt/galaris/runtime-v98/galaris-runtime")
+_RUNTIME_V99 = Path("/opt/galaris/runtime-v99/galaris-runtime")
+_RUNTIME_V100 = Path("/opt/galaris/runtime-v100/galaris-runtime")
+_RUNTIME_V101 = Path("/opt/galaris/runtime-v101/galaris-runtime")
+_RUNTIME_V102 = Path("/opt/galaris/runtime-v102/galaris-runtime")
+_RUNTIME_V103 = Path("/opt/galaris/runtime-v103/galaris-runtime")
+_RUNTIME_V104 = Path("/opt/galaris/runtime-v104/galaris-runtime")
+_RUNTIME_V105 = Path("/opt/galaris/runtime-v105/galaris-runtime")
+_RUNTIME_V106 = Path("/opt/galaris/runtime-v106/galaris-runtime")
+_RUNTIME_V107 = Path("/opt/galaris/runtime-v107/galaris-runtime")
+_RUNTIME_V108 = Path("/opt/galaris/runtime-v108/galaris-runtime")
+_RUNTIME_V109 = Path("/opt/galaris/runtime-v109/galaris-runtime")
+_RUNTIME_V110 = Path("/opt/galaris/runtime-v110/galaris-runtime")
+_RUNTIME_V111 = Path("/opt/galaris/runtime-v111/galaris-runtime")
+_RUNTIME_V112 = Path("/opt/galaris/runtime-v112/galaris-runtime")
+_RUNTIME_V113 = Path("/opt/galaris/runtime-v113/galaris-runtime")
+_RUNTIME_V114 = Path("/opt/galaris/runtime-v114/galaris-runtime")
+_RUNTIME_V115 = Path("/opt/galaris/runtime-v115/galaris-runtime")
+_RUNTIME_V116 = Path("/opt/galaris/runtime-v116/galaris-runtime")
+_RUNTIME_V117 = Path("/opt/galaris/runtime-v117/galaris-runtime")
+_RUNTIME_V118 = Path("/opt/galaris/runtime-v118/galaris-runtime")
+_RUNTIME_V119 = Path("/opt/galaris/runtime-v119/galaris-runtime")
+_RUNTIME_V120 = Path("/opt/galaris/runtime-v120/galaris-runtime")
+_RUNTIME_V121 = Path("/opt/galaris/runtime-v121/galaris-runtime")
+_RUNTIME_V19 = Path("/opt/galaris/runtime-v19/galaris-runtime")
+_RUNTIME_V18 = Path("/opt/galaris/runtime-v18/galaris-runtime")
+_RUNTIME_V16 = Path("/opt/galaris/runtime-v16/galaris-runtime")
+_RUNTIME_V14 = Path("/opt/galaris/runtime-v14/galaris-runtime")
+
+
+@pytest.mark.parametrize(("installed", "feature", "expected"), [
+    ({NATIVE_RUNTIME_BINARY, _LEGACY_READ}, RuntimeFeature.CONVERSATION_READ, NATIVE_RUNTIME_BINARY),
+    ({_LEGACY_READ, _LEGACY_TEXT}, RuntimeFeature.CONVERSATION_READ, _LEGACY_READ),
+    ({_LEGACY_READ}, RuntimeFeature.CONVERSATION_COMPARE, None),
+    ({_LEGACY_TEXT}, RuntimeFeature.TEXT_CONFIRMATION, _LEGACY_TEXT),
+    ({_RUNTIME_V1}, RuntimeFeature.DISPATCH, _RUNTIME_V1),
+    ({_RUNTIME_V1}, RuntimeFeature.PLANNER, None),
+    ({_RUNTIME_V2}, RuntimeFeature.PLANNER, _RUNTIME_V2),
+    ({_RUNTIME_V2}, RuntimeFeature.TASK_TOOL_LOOP, None),
+    ({_RUNTIME_V3}, RuntimeFeature.TASK_TOOL_LOOP, _RUNTIME_V3),
+    ({_RUNTIME_V3}, RuntimeFeature.RESPONSES_CODEC, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V3}, RuntimeFeature.RESPONSES_CODEC, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V4}, RuntimeFeature.RESPONSES_CODEC, _RUNTIME_V4),
+    ({_RUNTIME_V4}, RuntimeFeature.STRUCTURED_WIRE, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V4}, RuntimeFeature.STRUCTURED_WIRE, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V5}, RuntimeFeature.STRUCTURED_WIRE, _RUNTIME_V5),
+    ({_RUNTIME_V5}, RuntimeFeature.NATIVE_TURN, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V5}, RuntimeFeature.NATIVE_TURN, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V6}, RuntimeFeature.NATIVE_TURN, _RUNTIME_V6),
+    ({_RUNTIME_V6}, RuntimeFeature.CONVERSATION_TOOLS, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V6}, RuntimeFeature.CONVERSATION_TOOLS, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V7}, RuntimeFeature.CONVERSATION_TOOLS, _RUNTIME_V7),
+    ({_RUNTIME_V7}, RuntimeFeature.TASK_MCP_EFFECTS, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V7}, RuntimeFeature.TASK_MCP_EFFECTS, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V8}, RuntimeFeature.TASK_MCP_EFFECTS, _RUNTIME_V8),
+    ({_RUNTIME_V8}, RuntimeFeature.CORE_FOUNDATIONS, None),
+    ({_RUNTIME_V9}, RuntimeFeature.CORE_FOUNDATIONS, _RUNTIME_V9),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V9}, RuntimeFeature.CORE_FOUNDATIONS, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V9}, RuntimeFeature.INFERENCE_RECOVERY, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V9}, RuntimeFeature.INFERENCE_RECOVERY, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V10}, RuntimeFeature.INFERENCE_RECOVERY, _RUNTIME_V10),
+    ({_RUNTIME_V10}, RuntimeFeature.USER_REFRESH_ROTATION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V10}, RuntimeFeature.USER_REFRESH_ROTATION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V11}, RuntimeFeature.USER_REFRESH_ROTATION, _RUNTIME_V11),
+    ({_RUNTIME_V11}, RuntimeFeature.MFA_AND_ROLE_ASSIGNMENTS, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V11}, RuntimeFeature.MFA_AND_ROLE_ASSIGNMENTS, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V12}, RuntimeFeature.MFA_AND_ROLE_ASSIGNMENTS, _RUNTIME_V12),
+    ({_RUNTIME_V13}, RuntimeFeature.HARNESS_SKILLS, _RUNTIME_V13),
+    ({_RUNTIME_V13}, RuntimeFeature.DBADMIN_RUN_JOURNAL, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V13}, RuntimeFeature.DBADMIN_RUN_JOURNAL, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V12}, RuntimeFeature.HARNESS_SKILLS, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V12}, RuntimeFeature.HARNESS_SKILLS, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V15}, RuntimeFeature.HARNESS_EXTERNAL_READS, _RUNTIME_V15),
+    ({_RUNTIME_V15}, RuntimeFeature.USER_SESSION_RETENTION, None),
+    ({_RUNTIME_V16}, RuntimeFeature.USER_SESSION_RETENTION, _RUNTIME_V16),
+    ({_RUNTIME_V16}, RuntimeFeature.MCP_HTTP_TRANSPORT, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V16}, RuntimeFeature.MCP_HTTP_TRANSPORT, NATIVE_RUNTIME_BINARY),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V15}, RuntimeFeature.USER_SESSION_RETENTION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V14}, RuntimeFeature.DBADMIN_RUN_JOURNAL, _RUNTIME_V14),
+    ({_RUNTIME_V14}, RuntimeFeature.HARNESS_EXTERNAL_READS, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V14}, RuntimeFeature.HARNESS_EXTERNAL_READS, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V17}, RuntimeFeature.DBADMIN_ATLAS_TARGET, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V17}, RuntimeFeature.DBADMIN_ATLAS_TARGET, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V18}, RuntimeFeature.DBADMIN_ATLAS_TARGET, _RUNTIME_V18),
+    ({_RUNTIME_V18}, RuntimeFeature.DBADMIN_CATALOG_TYPES, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V18}, RuntimeFeature.DBADMIN_CATALOG_TYPES, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V19}, RuntimeFeature.DBADMIN_ATLAS_EXECUTION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V19}, RuntimeFeature.DBADMIN_ATLAS_EXECUTION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V20}, RuntimeFeature.DBADMIN_ATLAS_EXECUTION, _RUNTIME_V20),
+    ({_RUNTIME_V20}, RuntimeFeature.MCP_TOOL_DISCOVERY, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V20}, RuntimeFeature.MCP_TOOL_DISCOVERY, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V21}, RuntimeFeature.MCP_TOOL_DISCOVERY, _RUNTIME_V21),
+    ({_RUNTIME_V21}, RuntimeFeature.MCP_TOOL_INVOCATION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V21}, RuntimeFeature.MCP_TOOL_INVOCATION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V22}, RuntimeFeature.MCP_TOOL_INVOCATION, _RUNTIME_V22),
+    ({_RUNTIME_V22}, RuntimeFeature.PLUGIN_VERIFICATION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V22}, RuntimeFeature.PLUGIN_VERIFICATION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V23}, RuntimeFeature.PLUGIN_VERIFICATION, _RUNTIME_V23),
+    ({_RUNTIME_V23}, RuntimeFeature.PLUGIN_REGISTRY, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V23}, RuntimeFeature.PLUGIN_REGISTRY, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V24}, RuntimeFeature.PLUGIN_REGISTRY, _RUNTIME_V24),
+    ({_RUNTIME_V24}, RuntimeFeature.PLUGIN_REGISTRY_READ, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V24}, RuntimeFeature.PLUGIN_REGISTRY_READ, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V25}, RuntimeFeature.PLUGIN_REGISTRY_READ, _RUNTIME_V25),
+    ({_RUNTIME_V25}, RuntimeFeature.PLUGIN_WASM_PREVIEW, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V25}, RuntimeFeature.PLUGIN_WASM_PREVIEW, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V26}, RuntimeFeature.PLUGIN_WASM_PREVIEW, _RUNTIME_V26),
+    ({_RUNTIME_V26}, RuntimeFeature.PLUGIN_PROVIDER_PROFILE, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V26}, RuntimeFeature.PLUGIN_PROVIDER_PROFILE, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V27}, RuntimeFeature.PLUGIN_PROVIDER_PROFILE, _RUNTIME_V27),
+    ({_RUNTIME_V27}, RuntimeFeature.PLUGIN_FILE_PROVIDER, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V27}, RuntimeFeature.PLUGIN_FILE_PROVIDER, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V28}, RuntimeFeature.PLUGIN_FILE_PROVIDER, _RUNTIME_V28),
+    ({_RUNTIME_V28}, RuntimeFeature.DOCUMENT_CODEC, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V28}, RuntimeFeature.DOCUMENT_CODEC, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V29}, RuntimeFeature.DOCUMENT_CODEC, _RUNTIME_V29),
+    ({_RUNTIME_V29}, RuntimeFeature.PLUGIN_WASM_DOCUMENT, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V29}, RuntimeFeature.PLUGIN_WASM_DOCUMENT, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V30}, RuntimeFeature.PLUGIN_WASM_DOCUMENT, _RUNTIME_V30),
+    ({_RUNTIME_V30}, RuntimeFeature.PLUGIN_REMOTE_CATALOGUE, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V30}, RuntimeFeature.PLUGIN_REMOTE_CATALOGUE, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V31}, RuntimeFeature.PLUGIN_REMOTE_CATALOGUE, _RUNTIME_V31),
+    ({_RUNTIME_V31}, RuntimeFeature.PLUGIN_MANIFEST, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V31}, RuntimeFeature.PLUGIN_MANIFEST, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V32}, RuntimeFeature.PLUGIN_MANIFEST, _RUNTIME_V32),
+    ({_RUNTIME_V32}, RuntimeFeature.PLUGIN_NATIVE_EXECUTION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V32}, RuntimeFeature.PLUGIN_NATIVE_EXECUTION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V33}, RuntimeFeature.PLUGIN_NATIVE_EXECUTION, _RUNTIME_V33),
+    ({_RUNTIME_V33}, RuntimeFeature.PLUGIN_PUBLICATION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V33}, RuntimeFeature.PLUGIN_PUBLICATION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V34}, RuntimeFeature.PLUGIN_PUBLICATION, _RUNTIME_V34),
+    ({_RUNTIME_V34}, RuntimeFeature.SERVICE_CATALOG_YAML, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V34}, RuntimeFeature.SERVICE_CATALOG_YAML, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V35}, RuntimeFeature.SERVICE_CATALOG_YAML, _RUNTIME_V35),
+    ({_RUNTIME_V35}, RuntimeFeature.INFERENCE_JOURNAL, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V35}, RuntimeFeature.INFERENCE_JOURNAL, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V36}, RuntimeFeature.INFERENCE_JOURNAL, _RUNTIME_V36),
+    ({_RUNTIME_V36}, RuntimeFeature.INFERENCE_CURSOR, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V36}, RuntimeFeature.INFERENCE_CURSOR, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V37}, RuntimeFeature.INFERENCE_CURSOR, _RUNTIME_V37),
+    ({_RUNTIME_V37}, RuntimeFeature.INFERENCE_LIFECYCLE, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V37}, RuntimeFeature.INFERENCE_LIFECYCLE, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V38}, RuntimeFeature.INFERENCE_LIFECYCLE, _RUNTIME_V38),
+    ({_RUNTIME_V38}, RuntimeFeature.INFERENCE_ADMISSION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V38}, RuntimeFeature.INFERENCE_ADMISSION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V39}, RuntimeFeature.INFERENCE_ADMISSION, _RUNTIME_V39),
+    ({_RUNTIME_V39}, RuntimeFeature.PHYSICAL_CALL_LIFECYCLE, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V39}, RuntimeFeature.PHYSICAL_CALL_LIFECYCLE, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V40}, RuntimeFeature.PHYSICAL_CALL_LIFECYCLE, _RUNTIME_V40),
+    ({_RUNTIME_V40}, RuntimeFeature.PHYSICAL_CALL_INCIDENTS, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V40}, RuntimeFeature.PHYSICAL_CALL_INCIDENTS, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V41}, RuntimeFeature.PHYSICAL_CALL_INCIDENTS, _RUNTIME_V41),
+    ({_RUNTIME_V41}, RuntimeFeature.PHYSICAL_CALL_ADMISSION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V41}, RuntimeFeature.PHYSICAL_CALL_ADMISSION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V42}, RuntimeFeature.PHYSICAL_CALL_ADMISSION, _RUNTIME_V42),
+    ({_RUNTIME_V42}, RuntimeFeature.SCOPED_CALL_ADMISSION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V42}, RuntimeFeature.SCOPED_CALL_ADMISSION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V43}, RuntimeFeature.SCOPED_CALL_ADMISSION, _RUNTIME_V43),
+    ({_RUNTIME_V43}, RuntimeFeature.CONVERSATION_CALL_ADMISSION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V43}, RuntimeFeature.CONVERSATION_CALL_ADMISSION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V44}, RuntimeFeature.CONVERSATION_CALL_ADMISSION, _RUNTIME_V44),
+    ({_RUNTIME_V44}, RuntimeFeature.CONVERSATION_CHECKPOINT_CODEC, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V44}, RuntimeFeature.CONVERSATION_CHECKPOINT_CODEC, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V45}, RuntimeFeature.CONVERSATION_CHECKPOINT_CODEC, _RUNTIME_V45),
+    ({_RUNTIME_V45}, RuntimeFeature.CONVERSATION_CHECKPOINT_WRITE, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V45}, RuntimeFeature.CONVERSATION_CHECKPOINT_WRITE, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V46}, RuntimeFeature.CONVERSATION_CHECKPOINT_WRITE, _RUNTIME_V46),
+    ({_RUNTIME_V46}, RuntimeFeature.TASK_RUN_WRITE, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V46}, RuntimeFeature.TASK_RUN_WRITE, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V47}, RuntimeFeature.TASK_RUN_WRITE, _RUNTIME_V47),
+    ({_RUNTIME_V47}, RuntimeFeature.TASK_RUN_CONTROL, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V47}, RuntimeFeature.TASK_RUN_CONTROL, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V48}, RuntimeFeature.TASK_RUN_CONTROL, _RUNTIME_V48),
+    ({_RUNTIME_V48}, RuntimeFeature.TASK_LIVE_PROJECTION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V48}, RuntimeFeature.TASK_LIVE_PROJECTION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V49}, RuntimeFeature.TASK_LIVE_PROJECTION, _RUNTIME_V49),
+    ({_RUNTIME_V49}, RuntimeFeature.TASK_SCHEDULER, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V49}, RuntimeFeature.TASK_SCHEDULER, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V50}, RuntimeFeature.TASK_SCHEDULER, _RUNTIME_V50),
+    ({_RUNTIME_V50}, RuntimeFeature.TASK_SCHEDULER_OUTCOME, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V50}, RuntimeFeature.TASK_SCHEDULER_OUTCOME, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V51}, RuntimeFeature.TASK_SCHEDULER_OUTCOME, _RUNTIME_V51),
+    ({_RUNTIME_V51}, RuntimeFeature.TASK_WORKFLOW_OPERATION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V51}, RuntimeFeature.TASK_WORKFLOW_OPERATION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V52}, RuntimeFeature.TASK_WORKFLOW_OPERATION, _RUNTIME_V52),
+    ({_RUNTIME_V52}, RuntimeFeature.TASK_TREE_CONTROL, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V52}, RuntimeFeature.TASK_TREE_CONTROL, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V53}, RuntimeFeature.TASK_TREE_CONTROL, _RUNTIME_V53),
+    ({_RUNTIME_V53}, RuntimeFeature.TASK_MANUAL_RETRY, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V53}, RuntimeFeature.TASK_MANUAL_RETRY, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V54}, RuntimeFeature.TASK_MANUAL_RETRY, _RUNTIME_V54),
+    ({_RUNTIME_V54}, RuntimeFeature.TASK_CHECKPOINT_POLICY, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V54}, RuntimeFeature.TASK_CHECKPOINT_POLICY, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V55}, RuntimeFeature.TASK_CHECKPOINT_POLICY, _RUNTIME_V55),
+    ({_RUNTIME_V55}, RuntimeFeature.HARNESS_CHECKPOINT_POLICY, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V55}, RuntimeFeature.HARNESS_CHECKPOINT_POLICY, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V56}, RuntimeFeature.HARNESS_CHECKPOINT_POLICY, _RUNTIME_V56),
+    ({_RUNTIME_V56}, RuntimeFeature.HARNESS_LOOP_REPLAY, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V56}, RuntimeFeature.HARNESS_LOOP_REPLAY, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V57}, RuntimeFeature.HARNESS_LOOP_REPLAY, _RUNTIME_V57),
+    ({_RUNTIME_V57}, RuntimeFeature.TASK_PRIVATE_CHECKPOINT, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V57}, RuntimeFeature.TASK_PRIVATE_CHECKPOINT, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V58}, RuntimeFeature.TASK_PRIVATE_CHECKPOINT, _RUNTIME_V58),
+    ({_RUNTIME_V58}, RuntimeFeature.TASK_EFFECT_CONTROL, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V58}, RuntimeFeature.TASK_EFFECT_CONTROL, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V59}, RuntimeFeature.TASK_EFFECT_CONTROL, _RUNTIME_V59),
+    ({_RUNTIME_V59}, RuntimeFeature.CONVERSATION_EFFECT_CONTROL, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V59}, RuntimeFeature.CONVERSATION_EFFECT_CONTROL, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V60}, RuntimeFeature.CONVERSATION_EFFECT_CONTROL, _RUNTIME_V60),
+    ({_RUNTIME_V60}, RuntimeFeature.CONVERSATION_REPLY_PROJECTION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V60}, RuntimeFeature.CONVERSATION_REPLY_PROJECTION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V61}, RuntimeFeature.CONVERSATION_REPLY_PROJECTION, _RUNTIME_V61),
+    ({_RUNTIME_V61}, RuntimeFeature.CONVERSATION_TURN_ADMISSION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V61}, RuntimeFeature.CONVERSATION_TURN_ADMISSION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V62}, RuntimeFeature.CONVERSATION_TURN_ADMISSION, _RUNTIME_V62),
+    ({_RUNTIME_V62}, RuntimeFeature.CONVERSATION_SCHEDULER, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V62}, RuntimeFeature.CONVERSATION_SCHEDULER, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V63}, RuntimeFeature.CONVERSATION_SCHEDULER, _RUNTIME_V63),
+    ({_RUNTIME_V63}, RuntimeFeature.CONVERSATION_SCHEDULER_CHECKPOINTS, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V63}, RuntimeFeature.CONVERSATION_SCHEDULER_CHECKPOINTS, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V64}, RuntimeFeature.CONVERSATION_SCHEDULER_CHECKPOINTS, _RUNTIME_V64),
+    ({_RUNTIME_V64}, RuntimeFeature.MESSENGER_CONTACT_AUTHORITY, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V64}, RuntimeFeature.MESSENGER_CONTACT_AUTHORITY, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V65}, RuntimeFeature.MESSENGER_CONTACT_AUTHORITY, _RUNTIME_V65),
+    ({_RUNTIME_V65}, RuntimeFeature.MESSENGER_INHERITED_IDENTITY, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V65}, RuntimeFeature.MESSENGER_INHERITED_IDENTITY, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V66}, RuntimeFeature.MESSENGER_INHERITED_IDENTITY, _RUNTIME_V66),
+    ({_RUNTIME_V66}, RuntimeFeature.MAIL_INBOUND_RECEIPTS, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V66}, RuntimeFeature.MAIL_INBOUND_RECEIPTS, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V67}, RuntimeFeature.MAIL_INBOUND_RECEIPTS, _RUNTIME_V67),
+    ({_RUNTIME_V67}, RuntimeFeature.MAIL_COMMITTED_FUNCTION_POLICY, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V67}, RuntimeFeature.MAIL_COMMITTED_FUNCTION_POLICY, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V68}, RuntimeFeature.MAIL_COMMITTED_FUNCTION_POLICY, _RUNTIME_V68),
+    ({_RUNTIME_V68}, RuntimeFeature.SERVICE_AUTHORIZATION_STORAGE, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V68}, RuntimeFeature.SERVICE_AUTHORIZATION_STORAGE, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V69}, RuntimeFeature.SERVICE_AUTHORIZATION_STORAGE, _RUNTIME_V69),
+    ({_RUNTIME_V69}, RuntimeFeature.DEFERRED_AUTHORIZATION_CLAIM, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V69}, RuntimeFeature.DEFERRED_AUTHORIZATION_CLAIM, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V70}, RuntimeFeature.DEFERRED_AUTHORIZATION_CLAIM, _RUNTIME_V70),
+    ({_RUNTIME_V70}, RuntimeFeature.DEFERRED_CONFIGURATION_REVISION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V70}, RuntimeFeature.DEFERRED_CONFIGURATION_REVISION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V71}, RuntimeFeature.DEFERRED_CONFIGURATION_REVISION, _RUNTIME_V71),
+    ({_RUNTIME_V71}, RuntimeFeature.SERVICE_AUTHORIZATION_OUTBOX, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V71}, RuntimeFeature.SERVICE_AUTHORIZATION_OUTBOX, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V72}, RuntimeFeature.SERVICE_AUTHORIZATION_OUTBOX, _RUNTIME_V72),
+    ({_RUNTIME_V72}, RuntimeFeature.DURABLE_PROTOCOL_CODEC, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V72}, RuntimeFeature.DURABLE_PROTOCOL_CODEC, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V73}, RuntimeFeature.DURABLE_PROTOCOL_CODEC, _RUNTIME_V73),
+    ({_RUNTIME_V73}, RuntimeFeature.TEXT_WIRE, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V73}, RuntimeFeature.TEXT_WIRE, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V74}, RuntimeFeature.TEXT_WIRE, _RUNTIME_V74),
+    ({_RUNTIME_V74}, RuntimeFeature.STRUCTURED_OUTPUT, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V74}, RuntimeFeature.STRUCTURED_OUTPUT, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V75}, RuntimeFeature.STRUCTURED_OUTPUT, _RUNTIME_V75),
+    ({_RUNTIME_V75}, RuntimeFeature.SCOPED_STRUCTURED_OUTPUT, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V75}, RuntimeFeature.SCOPED_STRUCTURED_OUTPUT, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V76}, RuntimeFeature.SCOPED_STRUCTURED_OUTPUT, _RUNTIME_V76),
+    ({_RUNTIME_V76}, RuntimeFeature.RECORDING_TOOL_LOOP, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V76}, RuntimeFeature.RECORDING_TOOL_LOOP, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V77}, RuntimeFeature.RECORDING_TOOL_LOOP, _RUNTIME_V77),
+    ({_RUNTIME_V77}, RuntimeFeature.CONVERSATION_PROCESS_EVIDENCE, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V77}, RuntimeFeature.CONVERSATION_PROCESS_EVIDENCE, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V78}, RuntimeFeature.CONVERSATION_PROCESS_EVIDENCE, _RUNTIME_V78),
+    ({_RUNTIME_V78}, RuntimeFeature.CONVERSATION_PROFILE_FALLBACK, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V78}, RuntimeFeature.CONVERSATION_PROFILE_FALLBACK, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V79}, RuntimeFeature.CONVERSATION_PROFILE_FALLBACK, _RUNTIME_V79),
+    ({_RUNTIME_V79}, RuntimeFeature.CONVERSATION_REPLY_PROFILE, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V79}, RuntimeFeature.CONVERSATION_REPLY_PROFILE, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V80}, RuntimeFeature.CONVERSATION_REPLY_PROFILE, _RUNTIME_V80),
+    ({_RUNTIME_V80}, RuntimeFeature.OPENAI_RESPONSES_TURNS, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V80}, RuntimeFeature.OPENAI_RESPONSES_TURNS, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V81}, RuntimeFeature.OPENAI_RESPONSES_TURNS, _RUNTIME_V81),
+    ({_RUNTIME_V81}, RuntimeFeature.OPENAI_WIRE_PROFILE, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V81}, RuntimeFeature.OPENAI_WIRE_PROFILE, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V82}, RuntimeFeature.OPENAI_WIRE_PROFILE, _RUNTIME_V82),
+    ({_RUNTIME_V82}, RuntimeFeature.PROVIDER_WIRE_PROFILE, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V82}, RuntimeFeature.PROVIDER_WIRE_PROFILE, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V83}, RuntimeFeature.PROVIDER_WIRE_PROFILE, _RUNTIME_V83),
+    ({_RUNTIME_V83}, RuntimeFeature.PROVIDER_ENDPOINT_PROFILES, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V83}, RuntimeFeature.PROVIDER_ENDPOINT_PROFILES, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V84}, RuntimeFeature.PROVIDER_ENDPOINT_PROFILES, _RUNTIME_V84),
+    ({_RUNTIME_V84}, RuntimeFeature.INFERENCE_TRANSCRIPT, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V84}, RuntimeFeature.INFERENCE_TRANSCRIPT, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V85}, RuntimeFeature.INFERENCE_TRANSCRIPT, _RUNTIME_V85),
+    ({_RUNTIME_V85}, RuntimeFeature.PRODUCTION_EMBEDDED_HARNESS, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V85}, RuntimeFeature.PRODUCTION_EMBEDDED_HARNESS, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V86}, RuntimeFeature.PRODUCTION_EMBEDDED_HARNESS, _RUNTIME_V86),
+    ({_RUNTIME_V86}, RuntimeFeature.TASK_SECONDARY_PROTOCOL_FALLBACK, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V86}, RuntimeFeature.TASK_SECONDARY_PROTOCOL_FALLBACK, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V87}, RuntimeFeature.TASK_SECONDARY_PROTOCOL_FALLBACK, _RUNTIME_V87),
+    ({_RUNTIME_V87}, RuntimeFeature.NATIVE_DBADMIN_CATALOGUES, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V87}, RuntimeFeature.NATIVE_DBADMIN_CATALOGUES, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V88}, RuntimeFeature.NATIVE_DBADMIN_CATALOGUES, _RUNTIME_V88),
+    ({_RUNTIME_V88}, RuntimeFeature.TASK_PLAN_RECURSIVE_BOOTSTRAP, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V88}, RuntimeFeature.TASK_PLAN_RECURSIVE_BOOTSTRAP, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V89}, RuntimeFeature.TASK_PLAN_RECURSIVE_BOOTSTRAP, _RUNTIME_V89),
+    ({_RUNTIME_V89}, RuntimeFeature.TASK_PLAN_DESCENDANT_MATERIALIZATION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V89}, RuntimeFeature.TASK_PLAN_DESCENDANT_MATERIALIZATION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V90}, RuntimeFeature.TASK_PLAN_DESCENDANT_MATERIALIZATION, _RUNTIME_V90),
+    ({_RUNTIME_V90}, RuntimeFeature.SERVICE_NAMING_MIGRATION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V90}, RuntimeFeature.SERVICE_NAMING_MIGRATION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V91}, RuntimeFeature.SERVICE_NAMING_MIGRATION, _RUNTIME_V91),
+    ({_RUNTIME_V91}, RuntimeFeature.TASK_PLAN_INITIAL_COLLECTION_WAVE, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V91}, RuntimeFeature.TASK_PLAN_INITIAL_COLLECTION_WAVE, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V92}, RuntimeFeature.TASK_PLAN_INITIAL_COLLECTION_WAVE, _RUNTIME_V92),
+    ({_RUNTIME_V92}, RuntimeFeature.TASK_PLAN_NEXT_COLLECTION_WAVE, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V92}, RuntimeFeature.TASK_PLAN_NEXT_COLLECTION_WAVE, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V93}, RuntimeFeature.TASK_PLAN_NEXT_COLLECTION_WAVE, _RUNTIME_V93),
+    ({_RUNTIME_V93}, RuntimeFeature.LEGACY_TEXT_TASK_ADMISSION_CAS, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V93}, RuntimeFeature.LEGACY_TEXT_TASK_ADMISSION_CAS, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V94}, RuntimeFeature.LEGACY_TEXT_TASK_ADMISSION_CAS, _RUNTIME_V94),
+    ({_RUNTIME_V94}, RuntimeFeature.TASK_PLAN_FINALIZE_SUCCESS, None),
+    ({_RUNTIME_V95}, RuntimeFeature.TASK_PLAN_FINALIZE_SUCCESS, _RUNTIME_V95),
+    ({_RUNTIME_V95}, RuntimeFeature.LEGACY_LOCAL_READ_TASK_ADMISSION_CAS, None),
+    ({_RUNTIME_V96}, RuntimeFeature.LEGACY_LOCAL_READ_TASK_ADMISSION_CAS, _RUNTIME_V96),
+    ({_RUNTIME_V96}, RuntimeFeature.PROCESS_DOCUMENT_ANALYSIS_MIGRATION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V96}, RuntimeFeature.PROCESS_DOCUMENT_ANALYSIS_MIGRATION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V97}, RuntimeFeature.TASK_PLAN_ADVANCE_LEAF, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V97}, RuntimeFeature.TASK_PLAN_ADVANCE_LEAF, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V98}, RuntimeFeature.SKILL_LEARNING_FILE_WRITER, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V98}, RuntimeFeature.SKILL_LEARNING_FILE_WRITER, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V99}, RuntimeFeature.FILE_SHARE_ROOT_TITLE_PUBLICATION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V99}, RuntimeFeature.FILE_SHARE_ROOT_TITLE_PUBLICATION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V100}, RuntimeFeature.FILE_SHARE_ROOT_TITLE_PUBLICATION, _RUNTIME_V100),
+    ({_RUNTIME_V100}, RuntimeFeature.TASK_EDITORIAL_PLAIN, None),
+    ({_RUNTIME_V100}, RuntimeFeature.TASK_PLAN_BLOCKED_RECOVERY, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V100}, RuntimeFeature.TASK_EDITORIAL_PLAIN, NATIVE_RUNTIME_BINARY),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V100}, RuntimeFeature.TASK_PLAN_BLOCKED_RECOVERY, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V101}, RuntimeFeature.TASK_PLAN_BLOCKED_RECOVERY, _RUNTIME_V101),
+    ({_RUNTIME_V101}, RuntimeFeature.LEGACY_PNG_TASK_COMPLETION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V101}, RuntimeFeature.LEGACY_PNG_TASK_COMPLETION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V102}, RuntimeFeature.LEGACY_PNG_TASK_COMPLETION, _RUNTIME_V102),
+    ({_RUNTIME_V102}, RuntimeFeature.PROCESS_LEGACY_DEFINITION_STORAGE, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V102}, RuntimeFeature.PROCESS_LEGACY_DEFINITION_STORAGE, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V103}, RuntimeFeature.PROCESS_LEGACY_DEFINITION_STORAGE, _RUNTIME_V103),
+    ({_RUNTIME_V103}, RuntimeFeature.SKILL_LEARNING_TRANSFER, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V103}, RuntimeFeature.SKILL_LEARNING_TRANSFER, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V104}, RuntimeFeature.SKILL_LEARNING_TRANSFER, _RUNTIME_V104),
+    ({_RUNTIME_V104}, RuntimeFeature.VOICE_SECONDARY_PROTOCOL_FALLBACK, None),
+    ({_RUNTIME_V104}, RuntimeFeature.LEGACY_PNG_GROUP_TASK_COMPLETION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V104}, RuntimeFeature.VOICE_SECONDARY_PROTOCOL_FALLBACK, NATIVE_RUNTIME_BINARY),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V104}, RuntimeFeature.LEGACY_PNG_GROUP_TASK_COMPLETION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V105}, RuntimeFeature.LEGACY_PNG_GROUP_TASK_COMPLETION, _RUNTIME_V105),
+    ({_RUNTIME_V105}, RuntimeFeature.LEGACY_PLAN_LEAF_TASK_ADMISSION, None),
+    ({_RUNTIME_V105}, RuntimeFeature.LEGACY_MIXED_DOCUMENT_IMAGE_TASK_COMPLETION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V105}, RuntimeFeature.LEGACY_PLAN_LEAF_TASK_ADMISSION, NATIVE_RUNTIME_BINARY),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V105}, RuntimeFeature.LEGACY_MIXED_DOCUMENT_IMAGE_TASK_COMPLETION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V106}, RuntimeFeature.LEGACY_MIXED_DOCUMENT_IMAGE_TASK_COMPLETION, _RUNTIME_V106),
+    ({_RUNTIME_V106}, RuntimeFeature.AGENT_EDITORIAL_HTML, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V106}, RuntimeFeature.AGENT_EDITORIAL_HTML, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V107}, RuntimeFeature.AGENT_EDITORIAL_HTML, _RUNTIME_V107),
+    ({_RUNTIME_V107}, RuntimeFeature.LEGACY_DIRECT_DISPATCH_ADMISSION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V107}, RuntimeFeature.LEGACY_DIRECT_DISPATCH_ADMISSION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V108}, RuntimeFeature.LEGACY_DIRECT_DISPATCH_ADMISSION, _RUNTIME_V108),
+    ({_RUNTIME_V108}, RuntimeFeature.MESSENGER_CONTACT_REPLAY, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V108}, RuntimeFeature.MESSENGER_CONTACT_REPLAY, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V109}, RuntimeFeature.MESSENGER_CONTACT_REPLAY, _RUNTIME_V109),
+    ({_RUNTIME_V109}, RuntimeFeature.LEGACY_GALARIS_SKILL_TASK_ADMISSION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V109}, RuntimeFeature.LEGACY_GALARIS_SKILL_TASK_ADMISSION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V110}, RuntimeFeature.LEGACY_GALARIS_SKILL_TASK_ADMISSION, _RUNTIME_V110),
+    ({_RUNTIME_V110}, RuntimeFeature.LEGACY_GALARIS_SKILL_PLAN_LEAF, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V110}, RuntimeFeature.LEGACY_GALARIS_SKILL_PLAN_LEAF, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V111}, RuntimeFeature.LEGACY_GALARIS_SKILL_PLAN_LEAF, _RUNTIME_V111),
+    ({_RUNTIME_V111}, RuntimeFeature.MESSENGER_MAIL_CONTACT_REPLAY, None),
+    ({_RUNTIME_V112}, RuntimeFeature.MESSENGER_MAIL_CONTACT_REPLAY, _RUNTIME_V112),
+    ({_RUNTIME_V112}, RuntimeFeature.LEGACY_GALARIS_SKILL_LOCAL_READ_TASK_ADMISSION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V112}, RuntimeFeature.LEGACY_GALARIS_SKILL_LOCAL_READ_TASK_ADMISSION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V113}, RuntimeFeature.LEGACY_GALARIS_SKILL_LOCAL_READ_TASK_ADMISSION, _RUNTIME_V113),
+    ({_RUNTIME_V113}, RuntimeFeature.MESSENGER_TELEGRAM_CONTACT_REPLAY, None),
+    ({_RUNTIME_V114}, RuntimeFeature.MESSENGER_TELEGRAM_CONTACT_REPLAY, _RUNTIME_V114),
+    ({_RUNTIME_V114}, RuntimeFeature.LEGACY_GALARIS_SKILL_LOCAL_READ_PLAN_LEAF, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V114}, RuntimeFeature.LEGACY_GALARIS_SKILL_LOCAL_READ_PLAN_LEAF, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V115}, RuntimeFeature.LEGACY_GALARIS_SKILL_LOCAL_READ_PLAN_LEAF, _RUNTIME_V115),
+    ({_RUNTIME_V115}, RuntimeFeature.SKILL_LEARNING_NATIVE_VALIDATOR, None),
+    ({_RUNTIME_V115}, RuntimeFeature.MESSENGER_OPAQUE_CONTACT_REPLAY, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V115}, RuntimeFeature.SKILL_LEARNING_NATIVE_VALIDATOR, NATIVE_RUNTIME_BINARY),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V115}, RuntimeFeature.MESSENGER_OPAQUE_CONTACT_REPLAY, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V116}, RuntimeFeature.MESSENGER_OPAQUE_CONTACT_REPLAY, _RUNTIME_V116),
+    ({_RUNTIME_V116}, RuntimeFeature.MESSENGER_PROVEN_INSTANCE_CONTACT_REPLAY, None),
+    ({_RUNTIME_V117}, RuntimeFeature.MESSENGER_PROVEN_INSTANCE_CONTACT_REPLAY, _RUNTIME_V117),
+    ({_RUNTIME_V117}, RuntimeFeature.LEGACY_GALARIS_SKILL_FULL_LOCAL_READ_PLAN_LEAF, None),
+    ({_RUNTIME_V118}, RuntimeFeature.LEGACY_GALARIS_SKILL_FULL_LOCAL_READ_PLAN_LEAF, _RUNTIME_V118),
+    ({_RUNTIME_V118}, RuntimeFeature.LEGACY_TASK_READ_COMPLETION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V118}, RuntimeFeature.LEGACY_TASK_READ_COMPLETION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V119}, RuntimeFeature.LEGACY_TASK_READ_COMPLETION, _RUNTIME_V119),
+    ({_RUNTIME_V119}, RuntimeFeature.LEGACY_CHAT_TASK_READ_COMPLETION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V119}, RuntimeFeature.LEGACY_CHAT_TASK_READ_COMPLETION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V120}, RuntimeFeature.LEGACY_CHAT_TASK_READ_COMPLETION, _RUNTIME_V120),
+    ({_RUNTIME_V120}, RuntimeFeature.LEGACY_DOCUMENT_TASK_READ_COMPLETION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V120}, RuntimeFeature.LEGACY_DOCUMENT_TASK_READ_COMPLETION, NATIVE_RUNTIME_BINARY),
+    ({_RUNTIME_V121}, RuntimeFeature.LEGACY_DOCUMENT_TASK_READ_COMPLETION, _RUNTIME_V121),
+    ({_RUNTIME_V121}, RuntimeFeature.LEGACY_DOCUMENT_TASK_READ_PAGE_COMPLETION, None),
+    ({NATIVE_RUNTIME_BINARY, _RUNTIME_V121}, RuntimeFeature.LEGACY_DOCUMENT_TASK_READ_PAGE_COMPLETION, NATIVE_RUNTIME_BINARY),
+])
+def test_selects_an_installed_runtime_with_the_requested_feature(
+    monkeypatch: pytest.MonkeyPatch,
+    installed: set[Path],
+    feature: RuntimeFeature,
+    expected: Path | None,
+) -> None:
+    monkeypatch.setattr(Path, "is_file", lambda path: path in installed)
+    assert runtime_binary(feature) == expected

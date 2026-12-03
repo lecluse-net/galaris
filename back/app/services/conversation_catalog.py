@@ -1,11 +1,10 @@
 """Service-level inventory of tools that can be enabled for conversation."""
 
 import asyncio
-from typing import Any, cast
+from typing import Any
 
 import httpx2 as httpx
 from loguru import logger
-from pydantic_ai.mcp import MCPToolset
 
 from core.authorize import check_privilege
 from core.database import get_db, release_db_transaction
@@ -14,8 +13,7 @@ from core.user import get_current_user
 from . import service
 from .admin_network import diagnostic_client
 from .assertions import service_can_edit
-from .mcp import build_mcp_server
-from .mcp_diagnostics import list_mcp_tools_bounded
+from .mcp_client import build_mcp_client, list_mcp_tools_bounded
 from .mcp_loader import conversation_tool_names, mcp_tools_by_service_code, native_service_codes_for_service
 from .schemas import ConversationToolCatalog, ConversationToolEntry, Service
 from .secrets import resolve_connection_references
@@ -55,11 +53,9 @@ async def _discover_mcp_tools(service_id: int, tool: Service, params: dict[str, 
         async with asyncio.timeout(25), _DISCOVERY_SLOTS:
             async with await diagnostic_client(url, allow_private=True) as client:
                 client.event_hooks["request"].append(remember_credentials)
-                # Keep the effective parameter mapping so the builder can resolve OAuth.
-                server = build_mcp_server(tool, params, prefix_tools=False, http_client=client)
-                assert isinstance(server, MCPToolset)
-                async with server:
-                    entries, truncated = await list_mcp_tools_bounded(cast(MCPToolset[Any], server))
+                # Keep the effective parameters for OAuth and the pinned client for every request.
+                async with build_mcp_client(tool, params, http_client=client) as session:
+                    entries, truncated = await list_mcp_tools_bounded(session)
         names = {
             entry.name for entry in entries
             if 0 < len(entry.name.encode("utf-8")) <= 255 and "\x00" not in entry.name

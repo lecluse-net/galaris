@@ -72,11 +72,14 @@ from .embedding_facade import (
 from .embedding_service import EmbeddingError
 from .image_generation_service import generate_image_native
 from .handlers import get_handler_for_url
+from .recording_tool import RecordingTool
+from .contracts import StructuredInferenceResult
 from .structured_service import (
-    StructuredInferenceResult,
     StructuredOutputRetry,
     run_prompted,
     run_structured,
+    run_text,
+    run_text_with_tools,
     reasoning_effort_scope,
 )
 from .events import register_events as _register_events
@@ -161,6 +164,7 @@ __all__ = [
     "PreparedChatRequest",
     "ProviderConnection",
     "ReasoningEffort",
+    "RecordingTool",
     "ResponsesOperation",
     "StructuredOutputRetry",
     "aggregate_agent_run_usage",
@@ -186,6 +190,8 @@ __all__ = [
     "resolve_runtime_process_run_id",
     "run_prompted",
     "run_structured",
+    "run_text",
+    "run_text_with_tools",
     "StructuredInferenceResult",
     "reasoning_effort_scope",
     "register_scheduler_jobs",

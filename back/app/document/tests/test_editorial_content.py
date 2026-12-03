@@ -114,6 +114,45 @@ async def test_file_mutation_diagnostics_preserve_document_content_and_revision(
 
 
 @pytest.mark.asyncio
+async def test_counted_document_read_does_not_change_its_mutation_identity(agents, memory_storage, db):
+    from datetime import datetime, timezone
+
+    from sqlalchemy import update
+
+    from app.document.models import Document
+    from app.file_share import ResourceContext, resource_info, resource_read
+
+    owner, _ = agents
+    document = await create_document(owner_agent_id=owner.id, title="Synthetic approval draft",
+        content="<p>Synthetic draft body.</p>", task_id=None)
+    # Make the old edit time distinct even inside PostgreSQL's one test transaction.
+    modified = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    await db.execute(update(Document).where(Document.id == document.id).values(updated_at=modified))
+    scope, uri = ResourceContext(owner.id, "internal"), f"document://{document.id}"
+
+    def usage():
+        return select(Document.access_count, Document.last_accessed_at).where(Document.id == document.id)
+
+    before = await resource_info(scope, uri, include_checksum=True)
+    count, _ = (await db.execute(usage())).one()
+    read = await resource_read(scope, uri)
+    after = await resource_info(scope, uri, include_checksum=True)
+    updated_count, accessed = (await db.execute(usage())).one()
+
+    assert read.content == "<p>Synthetic draft body.</p>" and updated_count == count + 1 and accessed is not None
+    assert (after.modified_at, after.revision, after.lock_version, after.checksum) == (
+        before.modified_at, before.revision, before.lock_version, before.checksum,
+    )
+    assert before.modified_at == modified.isoformat()
+
+    await service.update_item(document.id, DocumentUpdate(expected_revision=read.revision,
+        payload=DocumentPayload(text="<p>Synthetic updated body.</p>")), actor_agent_id=owner.id)
+    changed = await resource_info(scope, uri, include_checksum=True)
+    assert changed.revision == before.revision + 1 and changed.modified_at != before.modified_at
+    assert changed.checksum != before.checksum
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("media_type,source", [
     ("image/png", png()),
     ("image/svg+xml", b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect width="4" height="4" fill="blue"/></svg>'),

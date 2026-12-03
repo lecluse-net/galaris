@@ -12,7 +12,7 @@ from core.params import runtime_settings
 from .contracts import AgentTask
 from .planner_contracts import PlanCollection, PlanStep
 from .planner_inventory_port import read_plan_inventory
-from .task_port import task_port
+from .task_port import InitialCollectionWave, task_port
 
 
 MAX_COLLECTION_ITEMS = 1_000
@@ -87,8 +87,8 @@ def inventory_step(task: AgentTask) -> dict[str, Any]:
     ).model_dump()
 
 
-async def freeze_inventory(task: AgentTask, discovery: AgentTask) -> None:
-    """Read one acknowledged Dataset under the agent's ACLs, then freeze its manifest."""
+async def freeze_inventory(task: AgentTask, discovery: AgentTask, *, initial_wave: bool = False) -> bool:
+    """Freeze an authorized Dataset. Return true when the first wave also committed."""
     result = discovery.get_execution_result()
     if result is None or not result.success:
         raise ValueError("Collection discovery has no successful terminal result")
@@ -109,23 +109,55 @@ async def freeze_inventory(task: AgentTask, discovery: AgentTask) -> None:
     inventory = CollectionInventory.model_validate_json(content)
     if inventory.collection_task != f"galaris://task/{task.id}":
         raise ValueError("Collection inventory belongs to another task")
-    task.plan = {
+    manifest = inventory.model_dump()
+    frozen = {
         **(task.plan or {}),
-        "inventory": inventory.model_dump(),
+        "inventory": manifest,
         "inventory_uri": receipt.inventory_uri,
         "inventory_revision": revision,
     }
+    steps = cast(list[dict[str, Any]], frozen.get("steps", []))
+    if initial_wave and len(steps) == 1 and frozen.get("cursor", 0) == 0:
+        candidate = dict(frozen)
+        wave_size = runtime_settings.TASK_PLAN_MAX_LEAVES
+        _append_item_wave(candidate, wave_size)
+        wave = InitialCollectionWave(manifest, receipt.inventory_uri, revision, wave_size,
+                                     cast(list[dict[str, object]], candidate["steps"])[1:])
+        if await task_port.install_initial_collection_wave(task, discovery, wave):
+            return True
+    task.plan = frozen
     await task_port.save(task)
+    return False
 
 
 def append_item_wave(task: AgentTask) -> bool:
     """Append a bounded wave; the persisted step count is the allocation checkpoint."""
     plan = dict(task.plan or {})
+    appended = _append_item_wave(plan, runtime_settings.TASK_PLAN_MAX_LEAVES)
+    task.plan = plan
+    return appended
+
+
+async def advance_collection_wave(task: AgentTask, completed: AgentTask, cursor: int) -> bool:
+    """Append the next wave without changing the frozen inventory or its receipt."""
+    plan = dict(task.plan or {})
+    uri = plan.get("inventory_uri")
+    if not isinstance(uri, str) or not uri.startswith("data://"):
+        return False
+    wave_size = runtime_settings.TASK_PLAN_MAX_LEAVES
+    if not _append_item_wave(plan, wave_size):
+        return False
+    return await task_port.advance_collection_wave(
+        task, completed, cursor=cursor, wave_size=wave_size,
+        items=cast(list[dict[str, object]], plan["steps"])[cursor + 1:],
+    )
+
+
+def _append_item_wave(plan: dict[str, Any], wave_size: int) -> bool:
     inventory = CollectionInventory.model_validate(plan["inventory"])
     spec = PlanCollection.model_validate(plan["collection"])
     steps = list(cast(list[dict[str, Any]], plan.get("steps", [])))
     allocated = sum("collection_key" in step for step in steps)
-    wave_size = runtime_settings.TASK_PLAN_MAX_LEAVES
     items = inventory.items[allocated : allocated + wave_size]
     for item in items:
         inputs = escape(item.model_dump_json())
@@ -141,5 +173,4 @@ def append_item_wave(task: AgentTask) -> bool:
         step["collection_key"] = item.key
         steps.append(step)
     plan["steps"] = steps
-    task.plan = plan
     return bool(items)

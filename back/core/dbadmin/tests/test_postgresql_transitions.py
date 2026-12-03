@@ -8,11 +8,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from core.database import AsyncSessionLocal, engine
 from core.dbadmin._internal.atlas import apply_target
-from core.dbadmin._internal.enums import (
-    prepare_enum_transitions,
-    validate_enum_transitions,
-)
-from core.dbadmin._internal.target import (
+from core.dbadmin._internal.native_postgres import SchemaTarget
+from core.dbadmin._internal.enums import prepare_enum_transitions
+from core.dbadmin.tests.enum_probe import enum_context
+from core.dbadmin.tests.schema_fixtures import (
     load_target_metadata,
     render_target_sql,
     staged_metadata,
@@ -24,29 +23,67 @@ from core.dbadmin.orchestrator import synchronize_database
 from core.dbadmin.registry import DbAdminEnumMapping, DbAdminRegistry
 from core.dbadmin.registry import DbAdminAction
 from core.dbadmin.scope import DbAdminDdlFilters
-from core.dbadmin.snapshot import compute_transitions, inspect_public_schema
+from core.dbadmin.tests.schema_snapshot import compute_transitions, inspect_public_schema
 
 
 @pytest.mark.asyncio
-async def test_snapshot_preserves_postgresql_check_and_exclusion_definitions() -> None:
+async def test_snapshot_preserves_public_catalog_and_constraint_validation() -> None:
     from sqlalchemy import CheckConstraint
     from sqlalchemy.dialects.postgresql import ExcludeConstraint, TSRANGE
     canonical = load_target_metadata()
     target = _copy_metadata(canonical)
     Table("dbadmin_constraint_probe", target, Column("id", Integer, primary_key=True),
-          Column("period", TSRANGE), CheckConstraint("id > 0", name="ck_probe_positive"),
+          Column("period", TSRANGE),
+          Column("state", Enum("zèbre", "alpha", name="dbadmin_catalog_state")),
+          CheckConstraint("id > 0", name="ck_probe_positive"),
           ExcludeConstraint(("period", "&&"), name="ex_probe_period"))
     scope = DbAdminDdlFilters()
+    reader_created = False
     try:
         await apply_target(render_target_sql(target), scope=scope)
+        async with engine.begin() as connection:
+            await connection.execute(text("CREATE SCHEMA dbadmin_catalog_scope"))
+            await connection.execute(text("CREATE TABLE dbadmin_catalog_scope.dbadmin_hidden_probe (id integer)"))
+            await connection.execute(text("CREATE TYPE dbadmin_catalog_scope.dbadmin_hidden_state AS ENUM ('hidden')"))
+            await connection.execute(text(
+                "ALTER TABLE public.dbadmin_constraint_probe "
+                "ADD CONSTRAINT ck_probe_pending CHECK (id < 999) NOT VALID"
+            ))
+            await connection.execute(text("CREATE ROLE dbadmin_catalog_reader NOLOGIN"))
+            await connection.execute(text("GRANT USAGE ON SCHEMA public TO dbadmin_catalog_reader"))
+            await connection.execute(text(
+                "GRANT SELECT (state) ON public.dbadmin_constraint_probe TO dbadmin_catalog_reader"
+            ))
+        reader_created = True
         async with engine.connect() as connection:
             snapshot = await inspect_public_schema(connection)
-        constraints = snapshot.tables["dbadmin_constraint_probe"].constraints
+            await connection.execute(text("SET LOCAL ROLE dbadmin_catalog_reader"))
+            restricted = await inspect_public_schema(connection)
+        probe = snapshot.tables["dbadmin_constraint_probe"]
+        assert probe.columns == {"id", "period", "state"}
+        assert probe.nullable_columns == {"period", "state"}
+        assert snapshot.enums["dbadmin_catalog_state"] == ("zèbre", "alpha")
+        assert "dbadmin_hidden_probe" not in snapshot.tables
+        assert "dbadmin_hidden_state" not in snapshot.enums
+        assert restricted.tables["dbadmin_constraint_probe"].columns == {"state"}
+        assert {
+            key: value
+            for key, value in restricted.tables["dbadmin_constraint_probe"].definitions.items()
+            if key[0] == "column_type"
+        } == {("column_type", "state"): "DBADMIN_CATALOG_STATE"}
+        constraints = probe.constraints
         assert constraints["ck_probe_positive"].kind == "check"
         assert "id > 0" in constraints["ck_probe_positive"].definition
+        assert constraints["ck_probe_positive"].validated
+        assert not constraints["ck_probe_pending"].validated
         assert constraints["ex_probe_period"].kind == "exclusion"
         assert "period WITH &&" in constraints["ex_probe_period"].definition
     finally:
+        async with engine.begin() as connection:
+            if reader_created:
+                await connection.execute(text("DROP OWNED BY dbadmin_catalog_reader"))
+                await connection.execute(text("DROP ROLE dbadmin_catalog_reader"))
+            await connection.execute(text("DROP SCHEMA IF EXISTS dbadmin_catalog_scope CASCADE"))
         await apply_target(render_target_sql(canonical), scope=scope)
         await engine.dispose()
 
@@ -66,7 +103,7 @@ async def test_schema_modified_by_postprocessing_cannot_be_reported_converged(mo
     target = _copy_metadata(load_target_metadata())
     probe = Table("dbadmin_final_probe", target, Column("id", Integer, primary_key=True))
     Index("ix_dbadmin_final_probe", probe.c.id)
-    monkeypatch.setattr(orchestrator, "load_target_metadata", lambda: target)
+    monkeypatch.setattr(orchestrator, "SchemaTarget", lambda: SchemaTarget(render_target_sql(target)))
     monkeypatch.setattr(orchestrator, "_load_contributions", lambda registry: None)
     done = False
 
@@ -145,9 +182,8 @@ async def test_enum_preflight_failure_preserves_data_before_upgrade_actions(monk
     restricted = create_async_engine(engine.url, connect_args={
         "server_settings": {"role": "dbadmin_runtime_probe"},
     })
-    monkeypatch.setattr(orchestrator, "engine", restricted)
     monkeypatch.setattr(database, "AsyncSessionLocal", async_sessionmaker(restricted, expire_on_commit=False))
-    monkeypatch.setattr(orchestrator, "load_target_metadata", lambda: target)
+    monkeypatch.setattr(orchestrator, "SchemaTarget", lambda: SchemaTarget(render_target_sql(target)))
     monkeypatch.setattr(orchestrator, "_load_contributions", lambda registry: None)
 
     async def purge(session, transitions):
@@ -164,7 +200,9 @@ async def test_enum_preflight_failure_preserves_data_before_upgrade_actions(monk
         handler=purge, postcondition=purged,
     ))
     try:
-        result = await synchronize_database(target_registry=registry, dry_run=dry_run)
+        async with restricted.connect() as connection:
+            context = await enum_context(connection)
+        result = await synchronize_database(target_registry=registry, dry_run=dry_run, _enum_context=context)
         async with engine.connect() as connection:
             row = (await connection.execute(text(
                 "SELECT state::text, legacy_payload FROM dbadmin_ownership_probe WHERE id=1"
@@ -208,10 +246,8 @@ async def test_enum_additions_preserve_rows_order_and_quoted_labels_on_replay():
         await connection.execute(text("CREATE TABLE dbadmin_enum_additions (id integer PRIMARY KEY, state dbadmin_added_labels)"))
         await connection.execute(text("INSERT INTO dbadmin_enum_additions VALUES (1, 'middle'), (2, NULL)"))
     try:
-        validate_enum_transitions((transition,), registry)
         for _ in range(2):
-            async with engine.begin() as connection:
-                await prepare_enum_transitions(connection, (transition,), registry)
+            await prepare_enum_transitions((transition,), registry)
         async with engine.begin() as connection:
             labels = await connection.scalar(text("SELECT enum_range(NULL::dbadmin_added_labels)::text"))
             assert labels == '{before,middle,after,"quote\'s value"}'
@@ -252,14 +288,16 @@ async def test_enum_changes_respect_effective_owner_privileges(change, identity)
                 await connection.execute(text("GRANT dbadmin_enum_owner TO dbadmin_enum_actor WITH INHERIT TRUE"))
             elif identity == "set_only":
                 await connection.execute(text("GRANT dbadmin_enum_owner TO dbadmin_enum_actor WITH INHERIT FALSE, SET TRUE"))
+        async with engine.connect() as connection:
             if identity != "superuser":
                 await connection.execute(text("SET LOCAL ROLE dbadmin_enum_actor"))
+            context = await enum_context(connection)
             if allowed:
-                await prepare_enum_transitions(connection, (transition,), registry)
+                await prepare_enum_transitions((transition,), registry, context=context)
             else:
                 with pytest.raises(DbAdminFatalError, match="ownership preflight"):
-                    await prepare_enum_transitions(connection, (transition,), registry)
-            # Denials leave both the transaction and its rows untouched.
+                    await prepare_enum_transitions((transition,), registry, context=context)
+            # Confirm data and types from a separate session after the native command.
             rows = (await connection.execute(text(
                 "SELECT state::text FROM dbadmin_privilege_probe ORDER BY state NULLS LAST"
             ))).scalars().all()
@@ -372,11 +410,8 @@ async def test_enum_replacement_maps_data_atomically() -> None:
     registry.register_enum_mapping(
         DbAdminEnumMapping(enum_name, {"closed": "archived"})
     )
-    validate_enum_transitions((transition,), registry)
-
     try:
-        async with engine.begin() as connection:
-            await prepare_enum_transitions(connection, (transition,), registry)
+        await prepare_enum_transitions((transition,), registry)
         async with engine.connect() as connection:
             value = await connection.scalar(
                 text(f'SELECT state::text FROM "{table_name}" WHERE id = 1')
@@ -409,7 +444,7 @@ async def test_enum_upgrade_converges_through_atlas_and_restarts(monkeypatch):
     target = _copy_metadata(load_target_metadata())
     Table("dbadmin_upgrade_probe", target, Column("id", Integer, primary_key=True),
           Column("state", Enum("current", name="dbadmin_upgrade_state"), nullable=False, server_default="current"))
-    monkeypatch.setattr(orchestrator, "load_target_metadata", lambda: target)
+    monkeypatch.setattr(orchestrator, "SchemaTarget", lambda: SchemaTarget(render_target_sql(target)))
     monkeypatch.setattr(orchestrator, "_load_contributions", lambda registry: None)
     registry = DbAdminRegistry()
     registry.register_enum_mapping(DbAdminEnumMapping("dbadmin_upgrade_state", {"retired": "current"}))
@@ -553,7 +588,7 @@ async def test_incomplete_backfill_blocks_startup_and_can_resume(monkeypatch):
     async with engine.begin() as connection:
         await connection.execute(text("CREATE TABLE dbadmin_operational_probe (id integer PRIMARY KEY)"))
         await connection.execute(text("INSERT INTO dbadmin_operational_probe VALUES (1)"))
-    monkeypatch.setattr(orchestrator, "load_target_metadata", lambda: evolved)
+    monkeypatch.setattr(orchestrator, "SchemaTarget", lambda: SchemaTarget(render_target_sql(evolved)))
     monkeypatch.setattr(orchestrator, "_load_contributions", lambda registry: None)
     try:
         first = await synchronize_database(target_registry=DbAdminRegistry())
@@ -587,7 +622,7 @@ async def test_unfinished_backup_preserves_source_data(monkeypatch, failure):
     async with engine.begin() as connection:
         await connection.execute(text("CREATE TABLE dbadmin_source_probe (id integer PRIMARY KEY, payload text)"))
         await connection.execute(text("INSERT INTO dbadmin_source_probe VALUES (1, 'valuable')"))
-    monkeypatch.setattr(orchestrator, "load_target_metadata", lambda: evolved)
+    monkeypatch.setattr(orchestrator, "SchemaTarget", lambda: SchemaTarget(render_target_sql(evolved)))
     monkeypatch.setattr(orchestrator, "_load_contributions", lambda registry: None)
     ready = False
 
@@ -609,8 +644,8 @@ async def test_unfinished_backup_preserves_source_data(monkeypatch, failure):
         assert first.verdict is (DbAdminVerdict.FATAL if failure == "exception" else DbAdminVerdict.DEGRADED)
         async with engine.connect() as connection:
             assert await connection.scalar(text("SELECT payload FROM dbadmin_source_probe WHERE id=1")) == "valuable"
-            if failure == "deferred":
-                assert await connection.scalar(text("SELECT to_regclass('dbadmin_new_probe')")) is not None
+            expanded = await connection.scalar(text("SELECT to_regclass('dbadmin_new_probe')")) is not None
+            assert expanded is (failure == "deferred")
         ready = True
         second = await synchronize_database(target_registry=registry)
         assert second.verdict is DbAdminVerdict.CONVERGED
@@ -630,7 +665,7 @@ async def test_failed_contraction_blocks_startup_without_discarding_expansion(mo
 
     evolved = _copy_metadata(load_target_metadata())
     Table("dbadmin_contract_probe", evolved, Column("id", Integer, primary_key=True))
-    monkeypatch.setattr(orchestrator, "load_target_metadata", lambda: evolved)
+    monkeypatch.setattr(orchestrator, "SchemaTarget", lambda: SchemaTarget(render_target_sql(evolved)))
     monkeypatch.setattr(orchestrator, "_load_contributions", lambda registry: None)
     calls = 0
 
@@ -642,9 +677,8 @@ async def test_failed_contraction_blocks_startup_without_discarding_expansion(mo
             raise DbAdminFatalError("simulated constraint lock timeout")
         return await apply_target(*args, **kwargs)
 
-    monkeypatch.setattr(orchestrator, "apply_target", fail_contract)
     try:
-        result = await synchronize_database(target_registry=DbAdminRegistry())
+        result = await synchronize_database(target_registry=DbAdminRegistry(), _atlas_effect=fail_contract)
         assert result.verdict is DbAdminVerdict.FATAL
         assert result.exit_code == 1
         assert any(issue.phase == "contract" and issue.fatal for issue in result.issues)
@@ -665,7 +699,7 @@ async def test_post_expansion_failure_preserves_sources_and_resumes(monkeypatch,
 
     evolved = _copy_metadata(load_target_metadata())
     Table("dbadmin_phase_destination", evolved, Column("id", Integer, primary_key=True))
-    monkeypatch.setattr(orchestrator, "load_target_metadata", lambda: evolved)
+    monkeypatch.setattr(orchestrator, "SchemaTarget", lambda: SchemaTarget(render_target_sql(evolved)))
     monkeypatch.setattr(orchestrator, "_load_contributions", lambda registry: None)
     ready = False
     checked = False
@@ -722,13 +756,74 @@ async def test_post_expansion_failure_preserves_sources_and_resumes(monkeypatch,
 
 @pytest.mark.asyncio
 async def test_definition_deltas_describe_types_defaults_indexes_and_foreign_keys():
+    import json
     from sqlalchemy import ForeignKey, Index
     async with engine.begin() as connection:
-        await connection.execute(text("CREATE TABLE public.dbadmin_definition_probe (id integer primary key, user_id integer REFERENCES users(id), label varchar(12) DEFAULT 'old')"))
+        await connection.execute(text("CREATE DOMAIN public.dbadmin_definition_domain AS integer DEFAULT 7"))
+        await connection.execute(text("""
+            CREATE TABLE public.dbadmin_definition_parent (
+                tenant integer,
+                "remote, key" integer,
+                PRIMARY KEY (tenant, "remote, key")
+            )
+        """))
+        await connection.execute(text("""
+            CREATE TABLE public.dbadmin_definition_probe (
+                id integer PRIMARY KEY,
+                user_id integer REFERENCES users(id),
+                label varchar(12) DEFAULT 'old',
+                sequence_value serial,
+                identity_value integer GENERATED ALWAYS AS IDENTITY,
+                generated_value integer GENERATED ALWAYS AS (id + 1) STORED,
+                domain_value public.dbadmin_definition_domain,
+                labels varchar(8)[] COLLATE "C",
+                recorded_at timestamp(3) with time zone,
+                amount numeric(9,-2),
+                elapsed interval day to second(3),
+                embedding public.vector(3),
+                unsupported_point point,
+                tenant integer,
+                "local, key" integer,
+                CONSTRAINT dbadmin_probe_composite FOREIGN KEY (tenant, "local, key")
+                    REFERENCES public.dbadmin_definition_parent (tenant, "remote, key")
+                    MATCH FULL ON UPDATE CASCADE ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED
+            )
+        """))
         await connection.execute(text("CREATE INDEX dbadmin_probe_label ON public.dbadmin_definition_probe(label)"))
     try:
         async with engine.connect() as connection:
             live = await inspect_public_schema(connection)
+        definitions = live.tables["dbadmin_definition_probe"].definitions
+        assert {
+            name: definitions[("column_type", name)] for name in (
+                "domain_value", "labels", "recorded_at", "amount", "elapsed", "embedding",
+            )
+        } == {
+            "domain_value": "DBADMIN_DEFINITION_DOMAIN",
+            "labels": 'VARCHAR(8)[] COLLATE "C"',
+            "recorded_at": "TIMESTAMP(3) WITH TIME ZONE",
+            "amount": "NUMERIC(9, -2)",
+            "elapsed": "INTERVAL DAY TO SECOND (3)",
+            "embedding": "PUBLIC.VECTOR(3)",
+        }
+        assert "unsupported_point" in live.tables["dbadmin_definition_probe"].columns
+        assert ("column_type", "unsupported_point") not in definitions
+        assert definitions[("column_default", "label")] == "'old'::character varying"
+        assert definitions[("column_default", "domain_value")] == "7"
+        assert definitions[("column_default", "sequence_value")] == (
+            """nextval('"public".dbadmin_definition_probe_sequence_value_seq'::regclass)"""
+        )
+        assert ("column_default", "identity_value") not in definitions
+        assert ("column_default", "generated_value") not in definitions
+        assert json.loads(definitions[("foreign_key", "dbadmin_probe_composite")]) == {
+            "columns": ["tenant", "local, key"],
+            "table": "dbadmin_definition_parent",
+            "remote": ["tenant", "remote, key"],
+            "options": {
+                "match": "FULL", "onupdate": "CASCADE", "ondelete": "RESTRICT",
+                "deferrable": True, "initially": "DEFERRED",
+            },
+        }
         target = MetaData()
         Table("users", target, Column("id", Integer, primary_key=True))
         table = Table("dbadmin_definition_probe", target,
@@ -741,24 +836,53 @@ async def test_definition_deltas_describe_types_defaults_indexes_and_foreign_key
         type_delta = next(item for item in deltas if item.kind == "column_type" and item.object_name == "label")
         assert type_delta.live_definition == "VARCHAR(12)"
         assert type_delta.target_definition == "VARCHAR(40)"
+        foreign_key = next(
+            item for item in deltas if item.object_name == "dbadmin_definition_probe_user_id_fkey"
+        )
+        assert json.loads(foreign_key.live_definition)["options"] == {}
+        assert json.loads(foreign_key.target_definition)["options"] == {"ondelete": "CASCADE"}
         # Inspection and evidence do not perform a transformation themselves.
         async with engine.connect() as connection:
             assert await connection.scalar(text("SELECT character_maximum_length FROM information_schema.columns WHERE table_name='dbadmin_definition_probe' AND column_name='label'")) == 12
     finally:
         async with engine.begin() as connection:
             await connection.execute(text("DROP TABLE public.dbadmin_definition_probe"))
+            await connection.execute(text("DROP TABLE public.dbadmin_definition_parent"))
+            await connection.execute(text("DROP DOMAIN public.dbadmin_definition_domain"))
 
 
 @pytest.mark.asyncio
-async def test_index_deltas_include_covering_operator_classes_and_storage_options():
+async def test_catalog_preserves_index_definitions_and_detects_storage_changes():
     import json
     from sqlalchemy import Index
     async with engine.begin() as connection:
-        await connection.execute(text("CREATE TABLE public.dbadmin_index_probe (id integer primary key, label text)"))
+        await connection.execute(text(
+            "CREATE TABLE public.dbadmin_index_probe (id integer PRIMARY KEY, label text UNIQUE, payload text)"
+        ))
         await connection.execute(text("CREATE INDEX dbadmin_covering_probe ON public.dbadmin_index_probe (label text_pattern_ops) INCLUDE (id) WITH (fillfactor=70)"))
+        await connection.execute(text("""
+            CREATE UNIQUE INDEX dbadmin_expression_probe ON public.dbadmin_index_probe
+                (lower(label) DESC NULLS LAST, id NULLS FIRST)
+                INCLUDE (payload) NULLS NOT DISTINCT WHERE label IS NOT NULL
+        """))
     try:
         async with engine.connect() as connection:
             live = await inspect_public_schema(connection)
+        definitions = live.tables["dbadmin_index_probe"].definitions
+        assert ("index", "dbadmin_index_probe_pkey") not in definitions
+        assert ("index", "dbadmin_index_probe_label_key") not in definitions
+        assert json.loads(definitions[("index", "dbadmin_expression_probe")]) == {
+            "columns": [None, "id"],
+            "unique": True,
+            "where": "(label IS NOT NULL)",
+            "expressions": ["lower(label)", "id"],
+            "sorting": {"lower(label)": ["desc", "nulls_last"], "id": ["nulls_first"]},
+            "using": "btree",
+            "include": ["payload"],
+            "ops": {},
+            "with": {},
+            "nulls_not_distinct": True,
+        }
         target = MetaData()
         table = Table("dbadmin_index_probe", target, Column("id", Integer, primary_key=True), Column("label", Text))
         Index("dbadmin_covering_probe", table.c.label, postgresql_include=["id"], postgresql_ops={"label": "text_pattern_ops"}, postgresql_with={"fillfactor": 70})
@@ -782,7 +906,7 @@ async def test_crash_after_expansion_keeps_transfer_and_cleanup_obligations(monk
 
     target = _copy_metadata(load_target_metadata())
     Table("dbadmin_crash_probe", target, Column("id", Integer, primary_key=True))
-    monkeypatch.setattr(orchestrator, "load_target_metadata", lambda: target)
+    monkeypatch.setattr(orchestrator, "SchemaTarget", lambda: SchemaTarget(render_target_sql(target)))
     monkeypatch.setattr(orchestrator, "_load_contributions", lambda registry: None)
     crashed = False
 
@@ -794,7 +918,6 @@ async def test_crash_after_expansion_keeps_transfer_and_cleanup_obligations(monk
             raise RuntimeError("Synthetic crash after committed expansion")
         return result
 
-    monkeypatch.setattr(orchestrator, "apply_target", crash_after_ddl)
     registry = DbAdminRegistry()
     for phase, value in ((DbAdminPhase.AFTER_EXPAND, 1), (DbAdminPhase.AFTER_CONTRACT, 2)):
         async def handler(session, _delta, value=value):
@@ -809,7 +932,7 @@ async def test_crash_after_expansion_keeps_transfer_and_cleanup_obligations(monk
             handler=handler, postcondition=complete,
         ))
     try:
-        first = await synchronize_database(target_registry=registry)
+        first = await synchronize_database(target_registry=registry, _atlas_effect=crash_after_ddl)
         assert first.verdict is DbAdminVerdict.FATAL
         second = await synchronize_database(target_registry=registry)
         assert not second.transitions.table_added("dbadmin_crash_probe")

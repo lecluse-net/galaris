@@ -67,9 +67,48 @@ async def governed_process(committed_database, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scenario", ["success", "changed_definition", "revoked_connection",
-                                     "lost_response", "buffered", "paused"])
-async def test_process_worker_revalidates_and_consumes_exact_mcp_agreement(governed_process, scenario):
+                                     "lost_response", "buffered", "paused",
+                                     "revoked_function_since_projection", "paused_since_projection",
+                                     "changed_params_since_projection", "renamed_service_since_projection"])
+async def test_process_worker_revalidates_and_consumes_exact_mcp_agreement(governed_process, scenario, monkeypatch):
+    from app.services import authorization, native_authorization_storage
+
+    assert native_authorization_storage.deferred_claim_supported()
     fixture = governed_process
+    invalidated = {"changed_definition", "revoked_connection", "revoked_function_since_projection",
+                   "changed_params_since_projection"}
+    changed_configuration = {"changed_params_since_projection", "renamed_service_since_projection"}
+    projections = 0
+    if scenario in changed_configuration | {"revoked_function_since_projection", "paused_since_projection"}:
+        original = authorization._deferred_dispatch_proof
+
+        async def change_after_projection(*args):
+            proof = await original(*args)
+            nonlocal projections
+            projections += 1
+            if projections == 1:
+                assert proof is not None
+                async with get_db_session() as db:
+                    if scenario == "revoked_function_since_projection":
+                        from app.connection import facade as connections
+
+                        await connections.set_connection_function_state(
+                            fixture.connection_id, "process_start", "disabled",
+                        )
+                    elif scenario == "paused_since_projection":
+                        task_service.suspend(await db.get(Task, fixture.task_id), task_service.PAUSE_USER)
+                    elif scenario == "changed_params_since_projection":
+                        from app.connection.models import ConnectionParam
+
+                        db.add(ConnectionParam(
+                            connection_id=fixture.connection_id, param_name="endpoint", param_value="synthetic-new",
+                        ))
+                    else:
+                        connection = await db.get(Connection, fixture.connection_id)
+                        (await db.get(ServiceModel, connection.service_id)).label = "Renamed synthetic Service"
+            return proof
+
+        monkeypatch.setattr(authorization, "_deferred_dispatch_proof", change_after_projection)
     arguments = {"workflow_id": "approved-workflow", "input": {"period": "synthetic"}}
     async with Client(fixture.server) as client:
         pending = await client.call_tool("process_start", arguments, raise_on_error=False)
@@ -93,8 +132,9 @@ async def test_process_worker_revalidates_and_consumes_exact_mcp_agreement(gover
                 (await db.get(ProcessDefinition, fixture.definition_id)).engine_process_id = "different-workflow"
             elif scenario == "revoked_connection":
                 (await db.get(Connection, fixture.connection_id)).active = False
-            elif scenario == "paused":
-                task_service.suspend(await db.get(Task, fixture.task_id), task_service.PAUSE_USER)
+            elif scenario in {"paused", "paused_since_projection"}:
+                if scenario == "paused":
+                    task_service.suspend(await db.get(Task, fixture.task_id), task_service.PAUSE_USER)
             else:
                 # A durable continuation remains authorized after its launching Task finishes.
                 (await db.get(Task, fixture.task_id)).status = TaskStatus.SUCCESS
@@ -105,7 +145,9 @@ async def test_process_worker_revalidates_and_consumes_exact_mcp_agreement(gover
                 EngineStartResult(accepted=True, engine_run_id="accepted-remote")]
         async with get_db_session():
             assert await service.process_start_jobs(batch_size=1) == 1
-        if scenario in {"buffered", "paused"}:
+        if scenario in changed_configuration:
+            assert projections == 2  # stale witness rejected, followed by a fresh decision
+        if scenario in {"buffered", "paused", "paused_since_projection"}:
             async with get_db_session() as db:
                 row = await db.get(ActionAuthorization, identifier)
                 job = await db.scalar(select(ProcessStartJob).where(ProcessStartJob.run_id == run_id))
@@ -118,7 +160,7 @@ async def test_process_worker_revalidates_and_consumes_exact_mcp_agreement(gover
         async with get_db_session() as db:
             row = await db.get(ActionAuthorization, identifier)
             run = await db.get(ProcessRun, run_id)
-            if scenario in {"changed_definition", "revoked_connection"}:
+            if scenario in invalidated:
                 fixture.engine.start_run.assert_not_awaited()
                 assert run.status == "error" and run.error_code == "authorization_invalidated"
             elif scenario == "lost_response":
@@ -137,7 +179,7 @@ async def test_process_worker_revalidates_and_consumes_exact_mcp_agreement(gover
                 await db.commit()
                 assert (await service.refresh_run(run_id)).status == "success"
             await db.refresh(row)
-            if scenario not in {"changed_definition", "revoked_connection"}:
+            if scenario not in invalidated:
                 assert row.status == "completed"
                 assert fixture.engine.start_run.await_count == (2 if scenario == "buffered" else 1)
             assert await service.process_start_jobs(batch_size=1) == 0

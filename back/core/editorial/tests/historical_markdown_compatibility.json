@@ -1,0 +1,639 @@
+[
+  {
+    "id": "break-11",
+    "media_type": "text/markdown",
+    "source": "A\u001cB",
+    "expected": {
+      "html": "<p>A\u001cB</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "break-12",
+    "media_type": "text/markdown",
+    "source": "EF",
+    "expected": {
+      "html": "<p>EF</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "break-13",
+    "media_type": "text/markdown",
+    "source": "A￾Z",
+    "expected": {
+      "html": "<p>A￾Z</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "inline-13",
+    "media_type": "text/markdown",
+    "source": "A &#x0; B &#013; C &#x80; D",
+    "expected": {
+      "html": "<p>A � B \n C � D</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "url-3",
+    "media_type": "text/markdown",
+    "source": "[Libellé](https://example.test:99999)",
+    "expected": {
+      "html": "<p><a>Libellé</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "url-4",
+    "media_type": "text/markdown",
+    "source": "[Libellé](https://example.test:xyz/x)",
+    "expected": {
+      "html": "<p><a>Libellé</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "url-10",
+    "media_type": "text/markdown",
+    "source": "[Libellé](http://[2001:db8::1]:80/a)",
+    "expected": {
+      "html": "<p><a>Libellé</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "url-11",
+    "media_type": "text/markdown",
+    "source": "[Libellé](https://[bad]/)",
+    "expected": {
+      "html": "<p><a href=\"https://bad/\">Libellé</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "url-12",
+    "media_type": "text/markdown",
+    "source": "[Libellé](https://[v1.a]/)",
+    "expected": {
+      "html": "<p><a href=\"https://v1.a/\">Libellé</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "url-13",
+    "media_type": "text/markdown",
+    "source": "[Libellé](https://pépite.example.test/café)",
+    "expected": {
+      "html": "<p><a href=\"https://xn--ppite-bsa.example.test/caf%C3%A9\">Libellé</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "url-15",
+    "media_type": "text/markdown",
+    "source": "[Libellé](https://a%2fb.example.test/)",
+    "expected": {
+      "html": "<p><a>Libellé</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "url-16",
+    "media_type": "text/markdown",
+    "source": "[Libellé](https://a%25.example.test/)",
+    "expected": {
+      "html": "<p><a>Libellé</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "url-47",
+    "media_type": "text/markdown",
+    "source": "[Libellé](document://folders/)",
+    "expected": {
+      "html": "<p><span>Libellé</span></p>",
+      "warnings": [
+        "Invalid link retained as text; original destination preserved in the source revision."
+      ]
+    }
+  },
+  {
+    "id": "links-8",
+    "media_type": "text/markdown",
+    "source": "<https://épreuve.example.test>",
+    "expected": {
+      "html": "<p><a href=\"https://xn--preuve-9ua.example.test\">https://épreuve.example.test</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "x-url-3",
+    "media_type": "text/x-markdown",
+    "source": "[Libellé](https://example.test:99999)",
+    "expected": {
+      "html": "<p><a>Libellé</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "x-url-4",
+    "media_type": "text/x-markdown",
+    "source": "[Libellé](https://example.test:xyz/x)",
+    "expected": {
+      "html": "<p><a>Libellé</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "x-url-10",
+    "media_type": "text/x-markdown",
+    "source": "[Libellé](http://[2001:db8::1]:80/a)",
+    "expected": {
+      "html": "<p><a>Libellé</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "x-url-11",
+    "media_type": "text/x-markdown",
+    "source": "[Libellé](https://[bad]/)",
+    "expected": {
+      "html": "<p><a href=\"https://bad/\">Libellé</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "x-url-12",
+    "media_type": "text/x-markdown",
+    "source": "[Libellé](https://[v1.a]/)",
+    "expected": {
+      "html": "<p><a href=\"https://v1.a/\">Libellé</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "x-url-13",
+    "media_type": "text/x-markdown",
+    "source": "[Libellé](https://pépite.example.test/café)",
+    "expected": {
+      "html": "<p><a href=\"https://xn--ppite-bsa.example.test/caf%C3%A9\">Libellé</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "x-url-15",
+    "media_type": "text/x-markdown",
+    "source": "[Libellé](https://a%2fb.example.test/)",
+    "expected": {
+      "html": "<p><a>Libellé</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "x-url-16",
+    "media_type": "text/x-markdown",
+    "source": "[Libellé](https://a%25.example.test/)",
+    "expected": {
+      "html": "<p><a>Libellé</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "x-links-8",
+    "media_type": "text/x-markdown",
+    "source": "<https://épreuve.example.test>",
+    "expected": {
+      "html": "<p><a href=\"https://xn--preuve-9ua.example.test\">https://épreuve.example.test</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "x-break-11",
+    "media_type": "text/x-markdown",
+    "source": "A\u001cB",
+    "expected": {
+      "html": "<p>A\u001cB</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "x-break-12",
+    "media_type": "text/x-markdown",
+    "source": "EF",
+    "expected": {
+      "html": "<p>EF</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "x-break-13",
+    "media_type": "text/x-markdown",
+    "source": "A￾Z",
+    "expected": {
+      "html": "<p>A￾Z</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "x-inline-13",
+    "media_type": "text/x-markdown",
+    "source": "A &#x0; B &#013; C &#x80; D",
+    "expected": {
+      "html": "<p>A � B \n C � D</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-utf8-host",
+    "source": "[Target](https://%C3%A9.example.test/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a href=\"https://%C3%A9.example.test/\">Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-x-url-utf8-host",
+    "source": "[Target](https://%C3%A9.example.test/)",
+    "media_type": "text/x-markdown",
+    "expected": {
+      "html": "<p><a href=\"https://%C3%A9.example.test/\">Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-auto-url-utf8-host",
+    "source": "<https://%C3%A9.example.test/>",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a href=\"https://%C3%A9.example.test/\">https://é.example.test/</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-utf8-symbol-host",
+    "source": "[Target](https://%E2%98%83.example.test/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a href=\"https://%E2%98%83.example.test/\">Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-mixed-ascii-utf8-host",
+    "source": "[Target](https://%65%C3%A9.example.test/a)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a href=\"https://%65%C3%A9.example.test/a\">Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-invalid-utf8-host",
+    "source": "[Target](https://%FF.example.test/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a>Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-x-url-invalid-utf8-host",
+    "source": "[Target](https://%FF.example.test/)",
+    "media_type": "text/x-markdown",
+    "expected": {
+      "html": "<p><a>Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-auto-url-invalid-utf8-host",
+    "source": "<https://%FF.example.test/>",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a>https://�.example.test/</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-overlong-utf8-host",
+    "source": "[Target](https://%C0%AF.example.test/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a>Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-unicode-control-host",
+    "source": "[Target](https://%C2%85.example.test/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a>Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-compatibility-at-host",
+    "source": "[Target](https://%EF%BC%A0.example.test/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a>Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-x-url-compatibility-at-host",
+    "source": "[Target](https://%EF%BC%A0.example.test/)",
+    "media_type": "text/x-markdown",
+    "expected": {
+      "html": "<p><a>Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-auto-url-compatibility-at-host",
+    "source": "<https://%EF%BC%A0.example.test/>",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a>https://＠.example.test/</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-compatibility-slash-host",
+    "source": "[Target](https://%EF%BC%8F.example.test/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a>Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-nul-host",
+    "source": "[Target](https://%00.example.test/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a>Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-fragment-delimiter-host",
+    "source": "[Target](https://%23.example.test/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a>Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-empty-user",
+    "source": "[Target](https://@example.test/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a href=\"https://example.test/\">Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-x-url-empty-user",
+    "source": "[Target](https://@example.test/)",
+    "media_type": "text/x-markdown",
+    "expected": {
+      "html": "<p><a href=\"https://example.test/\">Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-auto-url-empty-user",
+    "source": "<https://@example.test/>",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a href=\"https://example.test/\">https://example.test/</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "empty-http-user-and-password",
+    "media_type": "text/markdown",
+    "source": "[Legacy authority](https://:@example.test/)",
+    "expected": {
+      "html": "<p><a href=\"https://:@example.test/\">Legacy authority</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "empty-mailto-host-with-root-path",
+    "media_type": "text/x-markdown",
+    "source": "[Legacy address](mailto:///)",
+    "expected": {
+      "html": "<p><a href=\"mailto:///\">Legacy address</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-nonempty-user",
+    "source": "[Target](https://user:@example.test/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><span>Target</span></p>",
+      "warnings": [
+        "Invalid link retained as text; original destination preserved in the source revision."
+      ]
+    }
+  },
+  {
+    "id": "encoded-x-url-nonempty-user",
+    "source": "[Target](https://user:@example.test/)",
+    "media_type": "text/x-markdown",
+    "expected": {
+      "error": "Invalid link reference. Use an HTTP(S) or mailto link, or the exact canonical resource URI returned by File Sharing. Resource links are opened inside Galaris with the reader's current permissions."
+    }
+  },
+  {
+    "id": "encoded-auto-url-nonempty-user",
+    "source": "<https://user:@example.test/>",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><span>https://user:@example.test/</span></p>",
+      "warnings": [
+        "Invalid link retained as text; original destination preserved in the source revision."
+      ]
+    }
+  },
+  {
+    "id": "encoded-url-nonempty-password",
+    "source": "[Target](https://:pass@example.test/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><span>Target</span></p>",
+      "warnings": [
+        "Invalid link retained as text; original destination preserved in the source revision."
+      ]
+    }
+  },
+  {
+    "id": "encoded-url-empty-port",
+    "source": "[Target](https://example.test:/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a href=\"https://example.test:/\">Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-x-url-empty-port",
+    "source": "[Target](https://example.test:/)",
+    "media_type": "text/x-markdown",
+    "expected": {
+      "html": "<p><a href=\"https://example.test:/\">Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-auto-url-empty-port",
+    "source": "<https://example.test:/>",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a href=\"https://example.test:/\">https://example.test:/</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-invalid-port",
+    "source": "[Target](https://example.test:~/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a>Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-signed-invalid-port",
+    "source": "[Target](https://example.test:+80/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a>Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-zero-padded-port",
+    "source": "[Target](https://example.test:01/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a href=\"https://example.test:01/\">Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-encoded-host-and-port",
+    "source": "[Target](https://%C3%A9.Example.test:80/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a href=\"https://%C3%A9.Example.test:80/\">Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-x-url-encoded-host-and-port",
+    "source": "[Target](https://%C3%A9.Example.test:80/)",
+    "media_type": "text/x-markdown",
+    "expected": {
+      "html": "<p><a href=\"https://%C3%A9.Example.test:80/\">Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-auto-url-encoded-host-and-port",
+    "source": "<https://%C3%A9.Example.test:80/>",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a href=\"https://%C3%A9.Example.test:80/\">https://é.Example.test:80/</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-mailto-encoded-host",
+    "source": "[Target](mailto:user@%C3%A9.example.test)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a href=\"mailto:user@%C3%A9.example.test\">Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-x-url-mailto-encoded-host",
+    "source": "[Target](mailto:user@%C3%A9.example.test)",
+    "media_type": "text/x-markdown",
+    "expected": {
+      "html": "<p><a href=\"mailto:user@%C3%A9.example.test\">Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-auto-url-mailto-encoded-host",
+    "source": "<mailto:user@%C3%A9.example.test>",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a href=\"mailto:user@%C3%A9.example.test\">mailto:user@é.example.test</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-mailto-ipv6",
+    "source": "[Target](mailto:user@[::1])",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a href=\"mailto:user@%5B::1%5D\">Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-x-url-mailto-ipv6",
+    "source": "[Target](mailto:user@[::1])",
+    "media_type": "text/x-markdown",
+    "expected": {
+      "html": "<p><a href=\"mailto:user@%5B::1%5D\">Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-auto-url-mailto-ipv6",
+    "source": "<mailto:user@[::1]>",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a href=\"mailto:user@%5B::1%5D\">mailto:user@[::1]</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-url-ipv6-empty-port",
+    "source": "[Target](http://[::1]:/)",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a>Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-x-url-ipv6-empty-port",
+    "source": "[Target](http://[::1]:/)",
+    "media_type": "text/x-markdown",
+    "expected": {
+      "html": "<p><a>Target</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "encoded-auto-url-ipv6-empty-port",
+    "source": "<http://[::1]:/>",
+    "media_type": "text/markdown",
+    "expected": {
+      "html": "<p><a>http://[::1]:/</a></p>",
+      "warnings": []
+    }
+  }
+]

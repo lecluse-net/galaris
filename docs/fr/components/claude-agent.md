@@ -4,7 +4,11 @@
 
 ## Claude Agent embarqué
 
-Le backend installe le SDK Python et lance son exécutable local. **Claude Agent** est
+Pour les tâches, le transport Rust lance Claude Code dans un environnement limité à
+l'exécution, pilote le flux et transmet les callbacks d'outils à Galaris. L'autorisation,
+le serveur MCP et le journal des effets restent côté Galaris. En cas d'arrêt brutal
+du worker, le CLI s'arrête aussi et libère son créneau. Les sessions `@deep` conservent
+le client de tour du SDK Python. **Claude Agent** est
 le harnais présélectionné dans **Fiche Agent → Général → Harnais** à la création d'un agent.
 L'API et l'outil MCP `agent_create` appliquent le même défaut. Vous pouvez sélectionner
 Pydantic AI pour les tâches. Les agents existants conservent leur affectation.
@@ -68,6 +72,9 @@ reste possible sans obtenir une place.
 Avec `EMBEDDED_HARNESS_MODE=smoke`, la sonde exécute une tâche avec le vrai CLI et
 vérifie que son appel fournisseur est rattaché à sa tentative. La CI lance ce scénario
 lorsque le harnais, la passerelle ou les dépendances concernées changent.
+`EMBEDDED_HARNESS_MODE=task` vérifie aussi l'arrêt du CLI et du flux fournisseur après
+une annulation. Il vérifie qu'une autre tâche attend l'accord avant de créer un
+document, puis reprend après la perte du worker sans créer de doublon.
 La livraison lance aussi cette sonde sur l’image exacte du bundle. La sonde utilise
 PostgreSQL isolé et simule le fournisseur de modèles. Elle vérifie les appels LLM
 de deux rounds Pydantic AI simultanés pendant un changement de harnais de tâche. Elle vérifie

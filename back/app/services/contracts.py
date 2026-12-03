@@ -6,7 +6,10 @@ from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Generator, Literal
+from functools import lru_cache
+import json
+from pathlib import Path
+from typing import Generator, Literal, cast
 from uuid import UUID
 
 from mcp.types import ToolAnnotations
@@ -29,6 +32,15 @@ FILE_INDEXING_PARAM = "services.fileindexing"
 MANAGEMENT_SCOPE_PARAM = "services.management_scope"
 CHAT_CHANNEL_PARAM = "chat.channel_enabled"
 VOICE_AUTO_ANSWER_PARAM = "voice.auto_answer"
+
+
+@lru_cache
+def builtin_file_indexing_modes(service: str) -> tuple[FileIndexingMode, ...]:
+    """Portable modes shared by built-in bridges and the native DbAdmin reconciler."""
+    manifest = Path(__file__).with_name("file_indexing_modes.json")
+    modes = cast(dict[str, list[FileIndexingMode]], json.loads(manifest.read_text(encoding="utf-8")))
+    return tuple(modes[service])
+
 
 PERSONAL_MANAGEMENT_SCOPES = ("personal", "team", "all")
 OPTIONAL_MANAGEMENT_SCOPES = ("usage", *PERSONAL_MANAGEMENT_SCOPES)
@@ -71,6 +83,10 @@ class ToolExecutionContext:
     durable_mcp_receipt: bool = False
     track_mcp_dispatch: bool = False
     require_read_only: bool = False
+    enabled_native_read: bool = False
+    conversation_effect_fence: bool = False
+    external_read_binding: str | None = None
+    external_read_replay: bool = False
 
 
 _execution: ContextVar[ToolExecutionContext | None] = ContextVar("tool_execution", default=None)

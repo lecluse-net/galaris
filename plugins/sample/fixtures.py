@@ -32,6 +32,7 @@ def mount(app: FastAPI) -> None:
         return {"value": "sample-ok"}
 
     @router.api_route("/storage/note.txt", methods=["GET", "HEAD"])
+    @router.api_route("/storage/docs/note.txt", methods=["GET", "HEAD"])
     @independent_auth("Synthetic development-only storage bearer check")
     async def storage_sample(authorization: Annotated[str | None, Header()] = None) -> Response:
         if authorization != f"Bearer {REST_TOKEN}":

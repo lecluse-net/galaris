@@ -1,0 +1,1098 @@
+{
+  "params": {
+    "AGENDA_CONTEXT_DAYS": {
+      "default": "10",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 31
+    },
+    "AGENDA_CONTEXT_MAX_EVENTS": {
+      "default": "10",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 100
+    },
+    "ALLOW_USER_REGISTRATION": {
+      "default": "false",
+      "empty_uses_default": false,
+      "kind": "boolean"
+    },
+    "BROWSER_CONTENT_MAX_CHARS": {
+      "default": "20000",
+      "empty_uses_default": false,
+      "ge": 1000,
+      "kind": "integer",
+      "le": 200000
+    },
+    "BROWSER_EXECUTOR_TIMEOUT_SECONDS": {
+      "default": "45.0",
+      "empty_uses_default": false,
+      "ge": 5.0,
+      "kind": "float",
+      "le": 180.0
+    },
+    "BROWSER_HTML_MAX_BYTES": {
+      "default": "500000",
+      "empty_uses_default": false,
+      "ge": 10000,
+      "kind": "integer",
+      "le": 750000
+    },
+    "BROWSER_MAX_SESSIONS": {
+      "default": "32",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 256
+    },
+    "BROWSER_SCREENSHOT_MAX_TILES": {
+      "default": "8",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 30
+    },
+    "BROWSER_SCREENSHOT_MAX_TOTAL_BYTES": {
+      "default": "25000000",
+      "empty_uses_default": false,
+      "ge": 1000000,
+      "kind": "integer",
+      "le": 100000000
+    },
+    "BROWSER_SCREENSHOT_TILE_HEIGHT": {
+      "default": "3000",
+      "empty_uses_default": false,
+      "ge": 500,
+      "kind": "integer",
+      "le": 10000
+    },
+    "BROWSER_SESSION_TTL_SECONDS": {
+      "default": "120",
+      "empty_uses_default": false,
+      "ge": 10,
+      "kind": "integer",
+      "le": 3600
+    },
+    "BROWSER_VIEWPORT_HEIGHT": {
+      "default": "900",
+      "empty_uses_default": false,
+      "ge": 240,
+      "kind": "integer",
+      "le": 2160
+    },
+    "BROWSER_VIEWPORT_WIDTH": {
+      "default": "1440",
+      "empty_uses_default": false,
+      "ge": 320,
+      "kind": "integer",
+      "le": 3840
+    },
+    "CONTACT_CAPTURE_ENABLED": {
+      "default": "true",
+      "empty_uses_default": false,
+      "kind": "boolean"
+    },
+    "DEFAULT_LANGUAGE": {
+      "choices": [
+        "",
+        "en",
+        "fr",
+        "zh"
+      ],
+      "default": "",
+      "empty_uses_default": false,
+      "kind": "choice"
+    },
+    "DREAM_ATTACHMENT_DOCUMENT_ENABLED": {
+      "default": "false",
+      "empty_uses_default": false,
+      "kind": "boolean"
+    },
+    "DREAM_ATTACHMENT_IMAGE_ENABLED": {
+      "default": "false",
+      "empty_uses_default": false,
+      "kind": "boolean"
+    },
+    "DREAM_ATTACHMENT_TEXT_ENABLED": {
+      "default": "false",
+      "empty_uses_default": false,
+      "kind": "boolean"
+    },
+    "DREAM_ATTACHMENT_VIDEO_ENABLED": {
+      "default": "false",
+      "empty_uses_default": false,
+      "kind": "boolean"
+    },
+    "DREAM_CLAIM_TIMEOUT_SECONDS": {
+      "default": "300.0",
+      "empty_uses_default": false,
+      "ge": 10.0,
+      "kind": "float",
+      "le": 7200.0
+    },
+    "DREAM_ENABLED": {
+      "default": "true",
+      "empty_uses_default": false,
+      "kind": "boolean"
+    },
+    "DREAM_EXPERIENCE_MAX_CHARS": {
+      "default": "4000",
+      "empty_uses_default": false,
+      "ge": 500,
+      "kind": "integer",
+      "le": 50000
+    },
+    "DREAM_EXPERIENCE_MAX_ITEMS": {
+      "default": "2",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 10
+    },
+    "DREAM_EXPERIENCE_MODE": {
+      "choices": [
+        "off",
+        "observe",
+        "learn",
+        "active"
+      ],
+      "default": "off",
+      "empty_uses_default": false,
+      "kind": "choice"
+    },
+    "DREAM_FILE_RESCAN_SCHEDULE": {
+      "choices": [
+        "off",
+        "daily_midnight",
+        "weekly_midnight"
+      ],
+      "default": "weekly_midnight",
+      "empty_uses_default": false,
+      "kind": "choice"
+    },
+    "DREAM_LEASE_SECONDS": {
+      "default": "600",
+      "empty_uses_default": false,
+      "ge": 60,
+      "kind": "integer",
+      "le": 7200
+    },
+    "DREAM_MAX_ATTEMPTS": {
+      "default": "5",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 50
+    },
+    "DREAM_POLL_SECONDS": {
+      "default": "1.0",
+      "empty_uses_default": false,
+      "ge": 1.0,
+      "kind": "float",
+      "le": 3600.0
+    },
+    "DREAM_RESOURCE_SUMMARY_MIN_CHANGED_CHARS": {
+      "default": "100",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 2000000
+    },
+    "DREAM_RESOURCE_SUMMARY_MIN_CHARS": {
+      "default": "1000",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "integer",
+      "le": 2000000
+    },
+    "DREAM_TOPIC_CREATION_MODE": {
+      "choices": [
+        "forbid",
+        "propose",
+        "auto"
+      ],
+      "default": "propose",
+      "empty_uses_default": false,
+      "kind": "choice"
+    },
+    "GALARIS_INTERNAL_MESSENGER_MAX_BYTES": {
+      "default": "10000000000",
+      "empty_uses_default": false,
+      "ge": 1000000,
+      "kind": "integer"
+    },
+    "HTTP_RATE_LIMIT_PER_MINUTE": {
+      "default": "1000",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer"
+    },
+    "INCIDENT_TRACE_RETENTION_DAYS": {
+      "default": "0",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "integer"
+    },
+    "LLM_CALL_TIMEOUT_MINUTES": {
+      "default": "30",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 1440
+    },
+    "LLM_TRACE_RETENTION_DAYS": {
+      "default": "0",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "integer"
+    },
+    "LOCALIZATION": {
+      "default": "",
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "LOGFIRE_TOKEN": {
+      "default": "",
+      "empty_uses_default": false,
+      "kind": "logfire_token"
+    },
+    "MEMORY_AGING_AFTER_DAYS": {
+      "default": "365",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 36500
+    },
+    "MEMORY_AGING_MODE": {
+      "choices": [
+        "off",
+        "manual",
+        "automatic"
+      ],
+      "default": "manual",
+      "empty_uses_default": false,
+      "kind": "choice"
+    },
+    "MEMORY_AUTOMATION_MAX_ATTEMPTS": {
+      "default": "5",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 50
+    },
+    "MEMORY_AUTOMATION_POLL_SECONDS": {
+      "default": "5.0",
+      "empty_uses_default": false,
+      "ge": 0.5,
+      "kind": "float",
+      "le": 300.0
+    },
+    "MEMORY_CAPTURE_ENABLED": {
+      "default": "true",
+      "empty_uses_default": false,
+      "kind": "boolean"
+    },
+    "MEMORY_CAPTURE_MIN_CHARS": {
+      "default": "120",
+      "empty_uses_default": false,
+      "ge": 20,
+      "kind": "integer",
+      "le": 20000
+    },
+    "MEMORY_CONTEXT_ENABLED": {
+      "default": "true",
+      "empty_uses_default": false,
+      "kind": "boolean"
+    },
+    "MEMORY_CONTEXT_MAX_CHARS": {
+      "default": "12000",
+      "empty_uses_default": false,
+      "ge": 1000,
+      "kind": "integer",
+      "le": 200000
+    },
+    "MEMORY_CONTEXT_MAX_ITEMS": {
+      "default": "8",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 50
+    },
+    "MEMORY_CONTRADICTION_MODE": {
+      "choices": [
+        "off",
+        "manual",
+        "automatic"
+      ],
+      "default": "manual",
+      "empty_uses_default": false,
+      "kind": "choice"
+    },
+    "MEMORY_DUPLICATE_SIMILARITY_THRESHOLD": {
+      "default": "0.92",
+      "empty_uses_default": false,
+      "ge": 0.8,
+      "kind": "float",
+      "le": 1.0
+    },
+    "MEMORY_FORGET_AFTER_DAYS": {
+      "default": "0",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "integer",
+      "le": 36500
+    },
+    "MEMORY_LINK_RECONCILIATION_INTERVAL_HOURS": {
+      "default": "24",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 720
+    },
+    "MEMORY_LINK_RECONCILIATION_TRIGGER_MODE": {
+      "choices": [
+        "manual_only",
+        "after_dream",
+        "scheduled",
+        "after_dream_and_scheduled"
+      ],
+      "default": "after_dream_and_scheduled",
+      "empty_uses_default": false,
+      "kind": "choice"
+    },
+    "MEMORY_RECALL_AUTHORITY_WEIGHT": {
+      "default": "0.08",
+      "empty_uses_default": false,
+      "ge": 0.0,
+      "kind": "float",
+      "le": 1.0
+    },
+    "MEMORY_RECALL_CANDIDATE_LIMIT": {
+      "default": "48",
+      "empty_uses_default": false,
+      "ge": 8,
+      "kind": "integer",
+      "le": 200
+    },
+    "MEMORY_RECALL_CENTRALITY_WEIGHT": {
+      "default": "0.07",
+      "empty_uses_default": false,
+      "ge": 0.0,
+      "kind": "float",
+      "le": 1.0
+    },
+    "MEMORY_RECALL_DIVERSITY_LAMBDA": {
+      "default": "0.2",
+      "empty_uses_default": false,
+      "ge": 0.0,
+      "kind": "float",
+      "le": 1.0
+    },
+    "MEMORY_RECALL_FRESHNESS_WEIGHT": {
+      "default": "0.05",
+      "empty_uses_default": false,
+      "ge": 0.0,
+      "kind": "float",
+      "le": 1.0
+    },
+    "MEMORY_RECALL_GRAPH_WEIGHT": {
+      "default": "0.15",
+      "empty_uses_default": false,
+      "ge": 0.0,
+      "kind": "float",
+      "le": 1.0
+    },
+    "MEMORY_RECALL_LEXICAL_WEIGHT": {
+      "default": "0.2",
+      "empty_uses_default": false,
+      "ge": 0.0,
+      "kind": "float",
+      "le": 1.0
+    },
+    "MEMORY_RECALL_SEMANTIC_QUERY_MAX_CHARS": {
+      "default": "1500",
+      "empty_uses_default": false,
+      "ge": 240,
+      "kind": "integer",
+      "le": 4000
+    },
+    "MEMORY_RECALL_SEMANTIC_WEIGHT": {
+      "default": "0.45",
+      "empty_uses_default": false,
+      "ge": 0.0,
+      "kind": "float",
+      "le": 1.0
+    },
+    "MEMORY_RECALL_SUGGESTED_LINK_WEIGHT": {
+      "default": "0.25",
+      "empty_uses_default": false,
+      "ge": 0.0,
+      "kind": "float",
+      "le": 1.0
+    },
+    "MEMORY_RECALL_TOPIC_WEIGHT": {
+      "default": "0.35",
+      "empty_uses_default": false,
+      "ge": 0.0,
+      "kind": "float",
+      "le": 1.0
+    },
+    "MEMORY_RESOURCE_MAX_BYTES": {
+      "default": "100000000",
+      "empty_uses_default": false,
+      "ge": 1024,
+      "kind": "integer"
+    },
+    "MEMORY_TEMPORAL_LOOKAHEAD_HOURS": {
+      "default": "24",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "integer",
+      "le": 744
+    },
+    "MESSENGER_CONTENT_MAX_MB": {
+      "default": "1000",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 1000
+    },
+    "MESSENGER_DRIVER": {
+      "choices": [
+        "nextcloud_talk",
+        "matrix",
+        "one_bot",
+        "telegram",
+        "whatsapp"
+      ],
+      "default": "nextcloud_talk",
+      "empty_uses_default": false,
+      "kind": "choice"
+    },
+    "MESSENGER_MATRIX_HOMESERVER": {
+      "default": "",
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "MESSENGER_MATRIX_SYNC_TIMEOUT_MS": {
+      "default": "30000",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "integer"
+    },
+    "MESSENGER_MAX_INLINE_MB": {
+      "allow_inf_nan": false,
+      "default": "3.814697265625",
+      "empty_uses_default": false,
+      "ge": 0.95367431640625,
+      "kind": "float",
+      "le": 1000
+    },
+    "MESSENGER_NEXTCLOUD_TALK_BASE_URL": {
+      "default": "",
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "MESSENGER_NEXTCLOUD_TALK_HPB_URL": {
+      "default": "",
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "MESSENGER_NEXTCLOUD_TALK_INBOUND": {
+      "choices": [
+        "polling",
+        "signaling"
+      ],
+      "default": "polling",
+      "empty_uses_default": false,
+      "kind": "choice"
+    },
+    "MESSENGER_NEXTCLOUD_TALK_LONGPOLL_TIMEOUT": {
+      "default": "30",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer"
+    },
+    "MESSENGER_NEXTCLOUD_TALK_ROOM_DISCOVERY_INTERVAL": {
+      "default": "30.0",
+      "empty_uses_default": false,
+      "ge": 1.0,
+      "kind": "float"
+    },
+    "MESSENGER_ONE_BOT_PLATFORM": {
+      "default": "",
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "MESSENGER_SESSION_MAX_CHARS": {
+      "default": "20000",
+      "empty_uses_default": false,
+      "ge": 1000,
+      "kind": "integer",
+      "le": 500000
+    },
+    "MESSENGER_SESSION_MAX_MESSAGES": {
+      "default": "40",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 500
+    },
+    "MESSENGER_TELEGRAM_POLL_TIMEOUT_S": {
+      "default": "30",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 50
+    },
+    "MESSENGER_TELEGRAM_UPDATE_MAX_AGE_SECONDS": {
+      "default": "300",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "integer"
+    },
+    "MESSENGER_VOICE_MAX_DURATION_MINUTES": {
+      "default": "15",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 120
+    },
+    "MESSENGER_WHATSAPP_GRAPH_URL": {
+      "default": "https://graph.facebook.com",
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "MESSENGER_WHATSAPP_GRAPH_VERSION": {
+      "default": "v23.0",
+      "empty_uses_default": false,
+      "kind": "plain",
+      "min_length": 2
+    },
+    "MESSENGER_WHATSAPP_HTTP_TIMEOUT_S": {
+      "default": "30.0",
+      "empty_uses_default": false,
+      "ge": 1.0,
+      "kind": "float",
+      "le": 120.0
+    },
+    "MESSENGER_WHATSAPP_WEBHOOK_MAX_BYTES": {
+      "default": "1000000",
+      "empty_uses_default": false,
+      "ge": 1024,
+      "kind": "integer",
+      "le": 10485760
+    },
+    "PLATFORM_SMTP_AUTHENTICATION": {
+      "choices": [
+        "auto",
+        "none",
+        "password",
+        "cram-md5",
+        "gssapi",
+        "ntlm"
+      ],
+      "default": "auto",
+      "empty_uses_default": false,
+      "kind": "choice"
+    },
+    "PLATFORM_SMTP_HOST": {
+      "default": "",
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "PLATFORM_SMTP_PASSWORD": {
+      "default": "",
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "PLATFORM_SMTP_PORT": {
+      "default": "587",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 65535
+    },
+    "PLATFORM_SMTP_SECURITY": {
+      "choices": [
+        "none",
+        "starttls",
+        "tls"
+      ],
+      "default": "starttls",
+      "empty_uses_default": false,
+      "kind": "choice"
+    },
+    "PLATFORM_SMTP_USERNAME": {
+      "default": "",
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "PROCESS_ENGINE_DEFAULT": {
+      "choices": [
+        "n8n"
+      ],
+      "default": "n8n",
+      "empty_uses_default": false,
+      "kind": "choice"
+    },
+    "PROCESS_FILE_REF_TTL_SECONDS": {
+      "default": "3600",
+      "empty_uses_default": false,
+      "ge": 60,
+      "kind": "integer"
+    },
+    "PROCESS_IDEMPOTENCY_WINDOW_SECONDS": {
+      "default": "300",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "integer"
+    },
+    "PROCESS_N8N_API_TOKEN": {
+      "default": "",
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "PROCESS_N8N_CALLBACK_AUTH_HEADER": {
+      "default": "X-Galaris-Callback-Token",
+      "empty_uses_default": false,
+      "kind": "plain",
+      "min_length": 1
+    },
+    "PROCESS_N8N_WEBHOOK_AUTH_HEADER": {
+      "default": "X-Galaris-Webhook-Token",
+      "empty_uses_default": false,
+      "kind": "plain",
+      "min_length": 1
+    },
+    "PROCESS_N8N_WEBHOOK_AUTH_TOKEN": {
+      "default": "",
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "PROCESS_REFRESH_MAX_FAILURES": {
+      "default": "10",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer"
+    },
+    "PROCESS_REFRESH_STALENESS_SECONDS": {
+      "default": "30",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "integer"
+    },
+    "PROCESS_REFRESH_TIMEOUT_SECONDS": {
+      "default": "5.0",
+      "empty_uses_default": false,
+      "ge": 0.1,
+      "kind": "float"
+    },
+    "PROCESS_RETENTION_EVENTS_DAYS": {
+      "default": "90",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "integer"
+    },
+    "PROCESS_RETENTION_OUTPUT_DAYS": {
+      "default": "0",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "integer"
+    },
+    "PROCESS_RETENTION_RAW_SNAPSHOT_DAYS": {
+      "default": "30",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "integer"
+    },
+    "PROCESS_RETENTION_RUN_DAYS": {
+      "default": "0",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "integer"
+    },
+    "PROCESS_SANITIZE_MAX_BYTES": {
+      "default": "64000",
+      "empty_uses_default": false,
+      "ge": 1024,
+      "kind": "integer"
+    },
+    "PROCESS_START_MAX_RETRIES": {
+      "default": "5",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer"
+    },
+    "PROCESS_START_RETRY_BACKOFF_SECONDS": {
+      "default": "5.0",
+      "empty_uses_default": false,
+      "ge": 0.1,
+      "kind": "float"
+    },
+    "PROCESS_START_TIMEOUT_SECONDS": {
+      "default": "15.0",
+      "empty_uses_default": false,
+      "ge": 0.1,
+      "kind": "float"
+    },
+    "PROCESS_WAIT_MAX_SECONDS": {
+      "default": "7200",
+      "empty_uses_default": false,
+      "ge": 60,
+      "kind": "integer"
+    },
+    "PYDANTIC_AI_BINARY_INPUT_MAX_BYTES": {
+      "default": "20000000",
+      "empty_uses_default": false,
+      "ge": 1024,
+      "kind": "integer",
+      "le": 1048576000
+    },
+    "SEARCH_DEFAULT_LANGUAGE": {
+      "default": "en",
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "SEARCH_TIMEOUT": {
+      "default": "10",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer"
+    },
+    "TASK_ACTION_MAX_ATTEMPTS": {
+      "default": "3",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 20
+    },
+    "TASK_ACTION_RETRY_BASE_SECONDS": {
+      "default": "2.0",
+      "empty_uses_default": false,
+      "ge": 0.1,
+      "kind": "float",
+      "le": 300.0
+    },
+    "TASK_ACTION_TIMEOUT_SECONDS": {
+      "default": "1800",
+      "empty_uses_default": false,
+      "ge": 30,
+      "kind": "integer",
+      "le": 86400
+    },
+    "TASK_AGENT_MAX_REQUESTS": {
+      "default": "200",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 500
+    },
+    "TASK_AGENT_MAX_TOOL_CALLS": {
+      "default": "5000",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 5000
+    },
+    "TASK_ASK_AGENT_MAX_ROUNDS": {
+      "default": "5",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 50
+    },
+    "TASK_ASK_AGENT_TIMEOUT_SECONDS": {
+      "default": "7200",
+      "empty_uses_default": false,
+      "ge": 60,
+      "kind": "integer"
+    },
+    "TASK_BUDGET_SHARE_GOAL": {
+      "default": "false",
+      "empty_uses_default": false,
+      "kind": "boolean"
+    },
+    "TASK_NETWORK_MAX_ATTEMPTS": {
+      "default": "8",
+      "empty_uses_default": false,
+      "ge": 2,
+      "kind": "integer",
+      "le": 30
+    },
+    "TASK_NETWORK_RETRY_BASE_SECONDS": {
+      "default": "30.0",
+      "empty_uses_default": false,
+      "ge": 1.0,
+      "kind": "float",
+      "le": 600.0
+    },
+    "TASK_NETWORK_RETRY_MAX_SECONDS": {
+      "default": "300.0",
+      "empty_uses_default": false,
+      "ge": 10.0,
+      "kind": "float",
+      "le": 3600.0
+    },
+    "TASK_PLAN_MAX_DEPTH": {
+      "default": "3",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 10
+    },
+    "TASK_PLAN_MAX_LEAVES": {
+      "default": "200",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 250
+    },
+    "TASK_ROOT_MAX_COST": {
+      "allow_inf_nan": false,
+      "default": "0.0",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "float"
+    },
+    "TASK_ROOT_MAX_SECONDS": {
+      "default": "0",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "integer"
+    },
+    "TASK_ROOT_MAX_TOKENS": {
+      "default": "0",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "integer"
+    },
+    "TASK_ROOT_RESERVE_COST": {
+      "allow_inf_nan": false,
+      "default": "1.0",
+      "empty_uses_default": false,
+      "gt": 0,
+      "kind": "float"
+    },
+    "TASK_ROOT_RESERVE_TOKENS": {
+      "default": "30000",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer"
+    },
+    "TASK_SCHEDULER_FAIRNESS_SECONDS": {
+      "default": "0",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "integer"
+    },
+    "TASK_SCHEDULER_LEASE_SECONDS": {
+      "default": "120",
+      "empty_uses_default": false,
+      "ge": 30,
+      "kind": "integer",
+      "le": 3600
+    },
+    "TASK_SCHEDULER_MAX_CONCURRENCY": {
+      "default": "8",
+      "empty_uses_default": false,
+      "ge": 1,
+      "kind": "integer",
+      "le": 10
+    },
+    "TASK_SCHEDULER_MAX_CONCURRENCY_PER_USER": {
+      "default": "0",
+      "empty_uses_default": false,
+      "ge": 0,
+      "kind": "integer"
+    },
+    "TASK_TOOL_TIMEOUT_SECONDS": {
+      "default": "300.0",
+      "empty_uses_default": false,
+      "ge": 1.0,
+      "kind": "float",
+      "le": 3600.0
+    },
+    "VOICE_AUTO_ANSWER_DISCOVERY_INTERVAL": {
+      "default": "30.0",
+      "empty_uses_default": false,
+      "ge": 5.0,
+      "kind": "float"
+    },
+    "VOICE_AUTO_ANSWER_ENABLED": {
+      "default": "true",
+      "empty_uses_default": false,
+      "kind": "boolean"
+    },
+    "VOICE_AUTO_ANSWER_POLL_INTERVAL": {
+      "default": "2.0",
+      "empty_uses_default": false,
+      "ge": 0.5,
+      "kind": "float"
+    },
+    "VOICE_CHANNELS": {
+      "default": "1",
+      "empty_uses_default": false,
+      "kind": "integer"
+    },
+    "VOICE_ENABLED": {
+      "default": "true",
+      "empty_uses_default": false,
+      "kind": "boolean"
+    },
+    "VOICE_SAMPLE_RATE": {
+      "default": "48000",
+      "empty_uses_default": false,
+      "kind": "integer"
+    },
+    "WEB_PUSH_DELAY_SECONDS": {
+      "default": "3.0",
+      "empty_uses_default": false,
+      "ge": 1.0,
+      "kind": "float",
+      "le": 30.0
+    },
+    "WEB_PUSH_VAPID_SUBJECT": {
+      "default": "mailto:admin@localhost",
+      "empty_uses_default": false,
+      "kind": "web_push_subject"
+    },
+    "ai.conversation-action-policy": {
+      "empty_uses_default": true,
+      "kind": "plain"
+    },
+    "ai.conversation-executor-system-prompt": {
+      "empty_uses_default": true,
+      "kind": "plain"
+    },
+    "ai.executor-system-prompt": {
+      "empty_uses_default": true,
+      "kind": "plain"
+    },
+    "ai.galaris-operating-prompt": {
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "ai.goal-tracking-system-prompt": {
+      "empty_uses_default": true,
+      "kind": "plain"
+    },
+    "ai.memory-extraction-system-prompt": {
+      "empty_uses_default": true,
+      "kind": "plain"
+    },
+    "ai.planner-system-prompt": {
+      "empty_uses_default": true,
+      "kind": "plain"
+    },
+    "ai.task-objective-system-prompt": {
+      "empty_uses_default": true,
+      "kind": "plain"
+    },
+    "ai.topic-classification-system-prompt": {
+      "empty_uses_default": true,
+      "kind": "plain"
+    },
+    "ai.topic-continuity-system-prompt": {
+      "empty_uses_default": true,
+      "kind": "plain"
+    },
+    "ai.topic-resolution-system-prompt": {
+      "empty_uses_default": true,
+      "kind": "plain"
+    },
+    "ai.voice-executor-system-prompt": {
+      "empty_uses_default": true,
+      "kind": "plain"
+    },
+    "audio.summary-meeting-final-system-prompt": {
+      "empty_uses_default": true,
+      "kind": "plain"
+    },
+    "audio.summary-meeting-reduce-system-prompt": {
+      "empty_uses_default": true,
+      "kind": "plain"
+    },
+    "audio.summary-meeting-segment-system-prompt": {
+      "empty_uses_default": true,
+      "kind": "plain"
+    },
+    "audio.summary-video-final-system-prompt": {
+      "empty_uses_default": true,
+      "kind": "plain"
+    },
+    "audio.summary-video-reduce-system-prompt": {
+      "empty_uses_default": true,
+      "kind": "plain"
+    },
+    "audio.summary-video-segment-system-prompt": {
+      "empty_uses_default": true,
+      "kind": "plain"
+    },
+    "harness.claude-agent.enabled": {
+      "default": "true",
+      "empty_uses_default": false,
+      "kind": "boolean"
+    },
+    "harness.codex.enabled": {
+      "default": "true",
+      "empty_uses_default": false,
+      "kind": "boolean"
+    },
+    "harness.deepseek.enabled": {
+      "default": "true",
+      "empty_uses_default": false,
+      "kind": "boolean"
+    },
+    "harness.default.compose": {
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "harness.hermes.enabled": {
+      "default": "false",
+      "empty_uses_default": false,
+      "kind": "boolean"
+    },
+    "hermes.default.config": {
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "hermes.default.data-env": {
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "janus.aliases": {
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "llm_profile_id": {
+      "empty_uses_default": false,
+      "kind": "plain"
+    },
+    "messenger.ai-contribution-gate": {
+      "empty_uses_default": false,
+      "kind": "plain"
+    }
+  },
+  "write_privileges": [
+    "PARAMS_EDIT",
+    "LANGUAGE_CONFIG_EDIT",
+    "MESSAGING_CONFIG_EDIT",
+    "MEMORY_CONFIG_EDIT",
+    "VOICE_CONFIG_EDIT",
+    "AUDIO_CONFIG_EDIT",
+    "PROCESS_CONFIG_EDIT",
+    "TASK_CONFIG_EDIT",
+    "SEARCH_CONFIG_EDIT",
+    "JANUS_CONFIG_EDIT",
+    "INSTRUCTION_CONFIG_EDIT",
+    "LOG_CONFIG_EDIT",
+    "BROWSER_CONFIG_EDIT",
+    "GOAL_CONFIG_EDIT",
+    "HARNESS_CONFIG_EDIT",
+    "LLM_PROFILE_EDIT",
+    "DREAM_EDIT"
+  ]
+}

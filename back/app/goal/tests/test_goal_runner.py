@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 
 from app.agent.models import Agent, Title
 from app.agent import AIMessage, ExecutionResult
@@ -41,7 +41,6 @@ from app.llm.models import LLMCall
 from app.llm.structured_service import StructuredInferenceResult
 from app.llm.trace import infer_call_type
 from app.document import Document, resource_service as document_service
-from app.document.goal_document_adapter import reconcile_goal_document_paths
 from app.messenger.models import MessengerUser
 from app.process import ProcessDefinition, ProcessRun, ProcessStartJob, process_service
 from app.process.facade import scheduled_process_options
@@ -51,6 +50,7 @@ from app.document.schemas import DocumentPayload, DocumentUpdate
 from app.task.models import Task, TaskAttempt, TaskAttemptStatus, TaskStatus
 from app.task import task_service
 from app.services.models import Service
+from core.database import run_postgres_command
 from core.user import user_service
 from core.user.models import User
 
@@ -681,14 +681,14 @@ async def test_goal_keeps_html_description_and_only_one_tracking_document(db, mo
 @pytest.mark.asyncio
 @pytest.mark.parametrize("legacy_folder", [True, False])
 async def test_goal_document_reconciliation_repairs_titles_without_forcing_folders(
-    db, legacy_folder: bool
+    dbadmin_db, legacy_folder: bool
 ) -> None:
-    agent = await _new_agent(db)
-    referrer = await _new_agent(db)
-    manager = await db.get(User, agent.user_id)
-    assert manager is not None
-    manager.language = "fr"
+    db = dbadmin_db
+    manager = User(email="synthetic-doc-goal@example.test", hashed_password="unused", is_active=True, language="fr")
+    db.add(manager)
     await db.commit()
+    agent = await _new_agent(db, user_id=manager.id)
+    referrer = await _new_agent(db, user_id=manager.id)
     created = await goal_service.create(
         GoalCreate(
             title="Plan / lancement",
@@ -698,32 +698,82 @@ async def test_goal_document_reconciliation_repairs_titles_without_forcing_folde
             active=False,
         )
     )
-    documents = [
-        await db.get(Document, created.tracking_document_id),
-    ]
-    assert all(document is not None for document in documents)
-    for index, document in enumerate(documents):
-        assert document is not None
-        document.title = "Suivi"
-        document.metadata_ = {
-            **document.metadata_,
-            "document_path": (
-                f"Goals/{created.id}" if legacy_folder else "Objectifs/Plan lancement"
-            ),
-        }
+    document = await db.get(Document, created.tracking_document_id)
+    assert document is not None
+    old_revision, old_hash, old_share = document.revision, document.content_hash, document.share_id
+    path = f"Goals/{created.id}" if legacy_folder else "Objectifs/Plan lancement"
+    document.title = "Suivi"
+    document.metadata_ = {**document.metadata_, "document_path": path}
     await db.commit()
 
-    assert await reconcile_goal_document_paths(db) == 1
+    async def reconcile() -> None:
+        output = await run_postgres_command(
+            "/usr/local/bin/galaris-runtime", "dbadmin-run-native-data",
+            {"key": "app.memory.goal_document_paths"}, timeout=30,
+        )
+        assert json.loads(output) == {"kind": "reconciler"}
+
+    await reconcile()
+    await db.refresh(document)
+    assert document.title == "Plan / lancement — Suivi"
+    assert document.metadata_["document_path"] == path
+    assert (document.revision, document.content_hash, document.share_id) == (old_revision, old_hash, old_share)
+    xmin = text("SELECT xmin::text FROM public.documents WHERE id = :id")
+    identity = {"id": document.id}
+    repaired_version = await db.scalar(xmin, identity)
+    await reconcile()
+    assert await db.scalar(xmin, identity) == repaired_version
+
+    goal = await db.get(Goal, created.id)
+    assert goal is not None
+    goal.soft_delete()
+    document.title = "Synthetic archived Goal tracking title"
     await db.commit()
-    assert await reconcile_goal_document_paths(db) == 0
-    assert all(
-        document is not None
-        and document.metadata_["document_path"] == (f"Goals/{created.id}" if legacy_folder else "Objectifs/Plan lancement")
-        for document in documents
+    await reconcile()
+    await db.refresh(document)
+    assert document.title == "Synthetic archived Goal tracking title"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mismatch", ["other_goal", "other_owner", "not_protected"])
+async def test_goal_document_reconciliation_preserves_mismatched_tracking_pointers(dbadmin_db, mismatch: str) -> None:
+    from app.goal import get_goal_document_store
+
+    db = dbadmin_db
+    manager = User(email="synthetic-doc-scope@example.test", hashed_password="unused", is_active=True, language="fr")
+    db.add(manager)
+    await db.commit()
+    owner = await _new_agent(db, user_id=manager.id)
+    peer = await _new_agent(db, user_id=manager.id)
+    goal = await make_goal(agent_id=owner.id, title="Suivi du dossier synthétique", description="<p>Conserver le suivi.</p>")
+    db.add(goal)
+    await db.commit()
+    document_id = await get_goal_document_store().create(
+        goal_id=uuid4() if mismatch == "other_goal" else goal.id,
+        owner_agent_id=peer.id if mismatch == "other_owner" else owner.id, kind="tracking",
+        goal_title="Autre dossier synthétique", content="<p>Notes confidentielles du dossier.</p>",
     )
-    assert [document.title for document in documents if document is not None] == [
-        "Plan / lancement — Suivi",
-    ]
+    document = await db.get(Document, document_id)
+    assert document is not None
+    if mismatch == "not_protected":
+        document.deletion_protected = False
+    goal.tracking_document_id = document_id
+    await db.commit()
+    await db.refresh(document)
+    before = document.title, document.content_hash, document.revision, document.updated_at, document.share_id, document.owner_agent_id
+    xmin = text("SELECT xmin::text FROM public.documents WHERE id = :id")
+    version = await db.scalar(xmin, {"id": document_id})
+    await db.commit()
+
+    output = await run_postgres_command(
+        "/usr/local/bin/galaris-runtime", "dbadmin-run-native-data",
+        {"key": "app.memory.goal_document_paths"}, timeout=30,
+    )
+    assert json.loads(output) == {"kind": "reconciler"}
+    await db.refresh(document)
+    assert (document.title, document.content_hash, document.revision, document.updated_at,
+            document.share_id, document.owner_agent_id) == before
+    assert await db.scalar(xmin, {"id": document_id}) == version
 
 
 @pytest.mark.asyncio

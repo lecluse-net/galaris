@@ -27,6 +27,14 @@ class RetrospectiveLearning:
     code_prefix: Callable[[int], Awaitable[str]]
 
 
+class RetrospectiveProposalRejected(ValueError):
+    """The proposal failed validation before applying any learning."""
+
+
+class RetrospectiveSourceDenied(PermissionError):
+    """The review cannot use the requested source evidence."""
+
+
 _learning: RetrospectiveLearning | None = None
 
 
@@ -227,10 +235,16 @@ async def _require_source(agent_id: int, goal_id: UUID, start: datetime, end: da
                           source_task_uri: str) -> UUID:
     prefix = "galaris://task/"
     if not source_task_uri.startswith(prefix):
-        raise ValueError("A canonical Task URI is required.")
-    task_id = UUID(source_task_uri.removeprefix(prefix))
+        raise RetrospectiveProposalRejected("Use a canonical Task URI returned by goal_retrospective_evidence.")
+    try:
+        task_id = UUID(source_task_uri.removeprefix(prefix))
+    except ValueError as exc:
+        raise RetrospectiveProposalRejected("Use a canonical Task URI returned by goal_retrospective_evidence.") from exc
     if not await list_retrospective_source_tasks(agent_id, goal_id, start, end, source_id=task_id, limit=1):
-        raise PermissionError("The source Task is outside your retrospective evidence window.")
+        raise RetrospectiveSourceDenied(
+            "The source Task is outside your retrospective evidence window. "
+            "Call goal_retrospective_evidence without arguments and choose a returned source."
+        )
     return task_id
 
 

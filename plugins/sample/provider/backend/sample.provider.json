@@ -1,0 +1,5 @@
+{
+  "base_url": "http://127.0.0.1:8000/api/plugin-samples/provider/v1",
+  "auth_type": "api_key",
+  "protocol": "chat_completions"
+}

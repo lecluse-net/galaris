@@ -151,13 +151,15 @@ async def test_oversized_or_malformed_catalog_is_rejected(monkeypatch):
 
 
 def test_protocol_responses_and_image_registration():
+    from app.llm.legacy_provider_profile import sdk_model_profile
+
     assert openai_protocol_base_url(connection()) == "https://api.mammouth.test/v1"
     assert openai_protocol_base_url(replace(connection(), base_url="https://api.mammouth.test/v1/")) == "https://api.mammouth.test/v1"
     policy = responses_policy_for(connection())
     assert policy is not None and policy.supports_compaction
     assert policy.store is False and policy.send_reasoning_ids is False
     for model in ["gpt-5.4", "claude-sonnet-4-6", "gemini-3.1-pro-preview", "mammouth-recommended"]:
-        assert policy.model_profile(model)["supports_inline_system_prompts"]
+        assert sdk_model_profile("mammouth", model)["supports_inline_system_prompts"]
     assert isinstance(image_generation_provider_for(connection()), MammouthImageGeneration)
 
 

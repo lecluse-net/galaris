@@ -6,6 +6,8 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from pydantic import Field
+from app.services import RecoverableToolError
+from app.services.contracts import ToolCallRejectedError, ToolPermissionRejectedError
 from app.services.mcp_loader import McpToolContext, context_language, mcp_tool
 
 from . import goal_service, retrospective
@@ -29,6 +31,10 @@ from .schemas import (
 _GOAL_SERVICE_CODE = "goal"
 
 
+class GoalToolRejected(RecoverableToolError, ToolCallRejectedError):
+    """A Goal tool rejected the input before any effect."""
+
+
 async def _weekly_retrospective_available(ctx: McpToolContext) -> bool:
     return await retrospective.available(ctx.agent_id, ctx.task_id)
 
@@ -41,7 +47,12 @@ async def _weekly_retrospective_available(ctx: McpToolContext) -> bool:
 async def goal_retrospective_evidence(
     ctx: McpToolContext, source_task_uri: str | None = None,
 ) -> dict[str, object]:
-    return await retrospective.evidence(ctx.agent_id, ctx.task_id, source_task_uri)
+    try:
+        return await retrospective.evidence(ctx.agent_id, ctx.task_id, source_task_uri)
+    except retrospective.RetrospectiveSourceDenied as exc:
+        raise ToolPermissionRejectedError(str(exc)) from exc
+    except retrospective.RetrospectiveProposalRejected as exc:
+        raise GoalToolRejected(str(exc)) from exc
 
 
 @mcp_tool("goal", available_when=_weekly_retrospective_available,
@@ -57,7 +68,12 @@ async def goal_retrospective_evidence(
 async def goal_retrospective_learn(
     ctx: McpToolContext, source_task_uri: str, operation: dict[str, object],
 ) -> dict[str, object]:
-    return await retrospective.learn(ctx.agent_id, ctx.task_id, source_task_uri, operation)
+    try:
+        return await retrospective.learn(ctx.agent_id, ctx.task_id, source_task_uri, operation)
+    except retrospective.RetrospectiveSourceDenied as exc:
+        raise ToolPermissionRejectedError(str(exc)) from exc
+    except retrospective.RetrospectiveProposalRejected as exc:
+        raise GoalToolRejected(str(exc)) from exc
 
 
 @mcp_tool("goal", available_when=_weekly_retrospective_available,
@@ -351,11 +367,16 @@ async def mcp_goal_update_suivi(
         expected_revision=expected_revision,
         tracking_content=tracking_content,
     )
-    result = await goal_service.update(
-        identifier,
-        data,
-        owner_agent_id=await _goal_owner_scope(ctx, identifier),
-    )
+    try:
+        result = await goal_service.update(
+            identifier,
+            data,
+            owner_agent_id=await _goal_owner_scope(ctx, identifier),
+        )
+    except goal_service.GoalRevisionConflict as exc:
+        if not exc.before_edit:
+            raise
+        raise GoalToolRejected(f"{exc} Use file_read on the Goal before retrying.") from exc
     if result is None:
         raise ValueError(f"Goal not found: {goal_id}")
     return await agent_goal_payload(result)

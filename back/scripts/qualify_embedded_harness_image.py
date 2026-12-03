@@ -52,6 +52,7 @@ DEEP_REPLY = "Synthetic recovered Deep reply."
 DEEP_FOLLOWUP = "SYNTHETIC-DEEP-FOLLOWUP"
 LATE_OVERLOAD = "SYNTHETIC-LATE-OVERLOAD"
 LOAD_CANCEL = "SYNTHETIC-LOAD-DEEP-CANCEL-INPUT"
+TASK_CANCEL = "SYNTHETIC-CANCEL-RUN-CLAUDE"
 CRASH_STREAM = "SYNTHETIC-DEEP-STREAM-DURING-CRASH"
 CRASH_TASK = "SYNTHETIC-TASK-DOCUMENT-DURING-CRASH"
 CRASH_DOCUMENT = "Synthetic document before worker crash"
@@ -139,7 +140,7 @@ def provider_app(receipts: list[Receipt], release: asyncio.Event, load_inputs: f
                            for message in body["messages"])
                 matches = [DEEP_FOLLOWUP]
             else:
-                matches = [marker for marker in (DEEP_LITERAL, LATE_OVERLOAD, CRASH_STREAM, CRASH_TASK) if marker in prompt]
+                matches = [marker for marker in (DEEP_LITERAL, LATE_OVERLOAD, TASK_CANCEL, CRASH_STREAM, CRASH_TASK) if marker in prompt]
         if len(matches) != 1 or (not real_managed and not body.get("stream")):
             raise ValueError(f"Unexpected provider request: markers={matches}, streaming={body.get('stream')}")
         marker = matches[0]
@@ -761,6 +762,53 @@ async def exercise_smoke(origin: str, agent: int, model: int, token: str, receip
                                       expected_attempts=[UUID(result["metadata"]["attempt_id"])])
 
 
+async def exercise_task_cancellation(
+    origin: str, agent: int, token: str, receipts: list[Receipt], binary: Path, stream: BlockedStream,
+) -> dict[str, str]:
+    from app.llm.models import LLMCall
+    from app.task.models import TaskAttempt
+    from core.database import get_db_session
+
+    start = len(receipts)
+    async with httpx.AsyncClient(base_url=origin, timeout=15, trust_env=False, headers={
+        "Authorization": f"Bearer {token}", "X-Editorial-Profile-Version": "1",
+    }) as client:
+        task_id = await submit_claude_task(client, agent, TASK_CANCEL)
+        path = f"/api/tasks/{task_id}"
+        await asyncio.wait_for(stream.ready.wait(), timeout=35)
+        assert claude_processes(binary)[0] == 1
+
+        async def cancel() -> bool | None:
+            row = await client.get(path)
+            row.raise_for_status()
+            answer = await client.post(f"{path}/cancel", json={"expected_revision": row.json()["revision"]})
+            if answer.status_code == 409:
+                return None
+            answer.raise_for_status()
+            assert answer.json()["status"] == "ERROR"
+            return True
+
+        await poll(cancel, timeout=10)
+        await asyncio.wait_for(stream.disconnected.wait(), timeout=15)
+    [receipt] = receipts[start:]
+    assert receipt.prompt_marker == TASK_CANCEL
+
+    async def settled() -> dict[str, str] | None:
+        async with get_db_session() as db:
+            call = await db.scalar(select(LLMCall).where(LLMCall.upstream_request_id == receipt.identifier))
+            if call is None or call.status == "running":
+                return None
+            assert call.status == "cancelled" and call.task_id == task_id and call.agent_id == agent
+            attempt = await db.get(TaskAttempt, call.task_attempt_id)
+            if attempt is None or attempt.status == "CLAIMED" or claude_processes(binary) != (0, 0):
+                return None
+            assert attempt.status == "CANCELLED" and call.purpose == "agent.exec"
+            return {"marker": TASK_CANCEL, "driver": "claude_embedded", "operation": str(task_id), "call": str(call.id),
+                    "purpose": call.purpose, "upstream_request_id": receipt.identifier}
+
+    return await poll(settled, timeout=15)
+
+
 @asynccontextmanager
 async def recovery_backend(*, crash: Literal["deep", "task"] | None = None) -> AsyncGenerator[asyncio.subprocess.Process]:
     from core import settings
@@ -966,10 +1014,13 @@ async def exercise_recovery(
 
 async def exercise_task_effect_recovery(
     agent: int, model: int, token: str, receipts: list[Receipt], binary: Path,
+    *, require_approval: bool = False,
 ) -> tuple[list[dict[str, str]], dict[str, float | int]]:
-    from app.connection import Connection, ConnectionFunctionState
+    from app.connection import Connection
+    from app.connection.facade import set_connection_function_state
     from app.document import Document
     from app.services import ServiceModel
+    from app.services.authorization_models import ActionAuthorization
     from app.task import Task, parse_working_set
     from app.task.models import TaskAttempt
     from core.database import get_db_session
@@ -989,23 +1040,42 @@ async def exercise_task_effect_recovery(
             connection = Connection(agent_id=agent, service_id=files.id, active=True)
             db.add(connection)
             await db.flush()
-        policy = await db.scalar(select(ConnectionFunctionState).where(
-            ConnectionFunctionState.connection_id == connection.id, ConnectionFunctionState.function_name == "file_create",
-        ))
-        if policy is None:
-            db.add(ConnectionFunctionState(connection_id=connection.id, function_name="file_create",
-                                           state="enabled", enabled=True))
-        else:
-            policy.state, policy.enabled = "enabled", True
+        await set_connection_function_state(connection.id, "file_create", "ask" if require_approval else "enabled")
         assert await params_service.set(Params.TASK_SCHEDULER_LEASE_SECONDS, "30")
 
     start = len(receipts)
     documents = select(Document).where(Document.owner_agent_id == agent, Document.title == CRASH_DOCUMENT)
+    review: tuple[UUID, UUID, str] | None = None
     async with httpx.AsyncClient(base_url="http://127.0.0.1:8000", timeout=15, trust_env=False, headers={
         "Authorization": f"Bearer {token}", "X-Editorial-Profile-Version": "1",
     }) as client:
         async with recovery_backend(crash="task") as worker:
             task_id = await submit_claude_task(client, agent, CRASH_TASK)
+            if require_approval:
+                async def wait_for_approval() -> tuple[UUID, UUID, str] | None:
+                    async with get_db_session() as db:
+                        task = await db.get(Task, task_id)
+                        assert task is not None
+                        parked = await db.scalar(select(TaskAttempt).where(
+                            TaskAttempt.task_id == task_id, TaskAttempt.status == "WAITING_APPROVAL",
+                        ))
+                        if parked is None or task.lease_token is not None:
+                            assert task.status.value not in {"ERROR", "SUCCESS"}, task.execution_result
+                            return None
+                        assert task.paused and not (await db.scalars(documents)).all()
+                        assert task.data is not None
+                        [identifier] = task.data["authorization_requests"]
+                        action = await db.get(ActionAuthorization, UUID(identifier))
+                        assert action is not None and action.status == "pending" and action.capability_name == "file_create"
+                        effect = document_effect(parked)
+                        assert effect["status"] == "waiting_for_authorization"
+                        return action.id, parked.id, str(effect["operation_id"])
+
+                review = await poll(wait_for_approval, timeout=40)
+                answer = await client.post(f"/api/services/action-authorizations/{review[0]}/answer",
+                                           json={"approved": True})
+                answer.raise_for_status()
+                assert answer.json() == {"accepted": True}
             exit_code = await asyncio.wait_for(worker.wait(), timeout=40)
             assert exit_code == -signal.SIGKILL, exit_code
             crashed_at = monotonic()
@@ -1026,6 +1096,8 @@ async def exercise_task_effect_recovery(
             effect = document_effect(initial)
             assert effect["status"] == "started"
             operation = effect["operation_id"]
+            if review is not None:
+                assert attempt != review[1] and operation == review[2]
 
         async with recovery_backend() as replacement:
             assert replacement.pid != worker.pid
@@ -1049,8 +1121,9 @@ async def exercise_task_effect_recovery(
     assert tool["success"] is True and uri in json.dumps(tool["tool_result"])
     assert [receipt.prompt_marker for receipt in receipts[start:]] == [CRASH_TASK, CRASH_TASK]
     rows = await qualified_task_calls(task_id, model, agent, receipts[start:], run_id=UUID(result["metadata"]["run_id"]),
-                                     expected_attempts=[attempt, resumed_attempt])
-    return rows, {"worker_exit_code": exit_code, "recovery_seconds": round(recovery_seconds, 3), "documents": 1}
+                                     expected_attempts=[review[1] if review is not None else attempt, resumed_attempt])
+    return rows, {"worker_exit_code": exit_code, "recovery_seconds": round(recovery_seconds, 3), "documents": 1,
+                  "approvals": int(review is not None)}
 
 
 def claude_processes(binary: Path) -> tuple[int, int]:
@@ -1248,23 +1321,27 @@ async def main() -> None:
     receipts: list[Receipt] = []
     managed_runs: dict[str, ManagedRun] = {}
     mode = os.environ.get("QUALIFICATION_MODE", "full")
-    if mode not in ("full", "smoke"):
-        raise ValueError("Select the full or smoke image qualification")
+    if mode not in ("full", "task", "smoke"):
+        raise ValueError("Select the full, task, or smoke image qualification")
+    if mode == "task":
+        from app.harness.claude_task_client import TASK_CLAUDE_TRANSPORT
+
+        assert os.access(TASK_CLAUDE_TRANSPORT, os.X_OK), "The native Claude Task transport must be packaged"
     batch_size = int(os.environ.get("QUALIFICATION_BATCH_SIZE", "0"))
     if batch_size and not 2 <= batch_size <= 24:
         raise ValueError("The load batch must contain between 2 and 24 successful tasks and rooms")
     tasks = tuple(f"SYNTHETIC-LOAD-TASK-{index:02d}-INPUT" for index in range(batch_size))
     deep = tuple(f"SYNTHETIC-LOAD-DEEP-{index:02d}-INPUT" for index in range(batch_size))
     load_inputs = frozenset((*tasks, *deep, LOAD_CANCEL)) if batch_size else frozenset[str]()
-    blocked_streams = {LOAD_CANCEL: BlockedStream(), CRASH_STREAM: BlockedStream()}
+    blocked_streams = {LOAD_CANCEL: BlockedStream(), CRASH_STREAM: BlockedStream(), TASK_CANCEL: BlockedStream()}
     load_metrics: dict[str, float | int] = {}
     managed_images = {provider: image for provider in MANAGED_PROVIDERS
                       if (image := os.environ.get(f"QUALIFICATION_IMAGE_{provider}"))}
     if managed_images and set(managed_images) != set(MANAGED_PROVIDERS):
         raise ValueError("Select both real managed runtime images for this qualification")
     real_managed = bool(managed_images)
-    if mode == "smoke" and (batch_size or real_managed):
-        raise ValueError("The smoke qualification runs only the embedded Claude Task")
+    if mode != "full" and (batch_size or real_managed):
+        raise ValueError("Load and managed runtimes require the full image qualification")
     managed_tasks: dict[str, str] = {}
     linked: dict[str, dict[str, str]] = {}
     crash_metrics: dict[str, float | int] = {}
@@ -1274,8 +1351,11 @@ async def main() -> None:
         agent, model, token = await seed(model_url)
         comparison_agents = await seed_comparison_agents(agent, model_url, real_managed=real_managed) if mode == "full" else {}
         async with server(app, port=8000, lifespan="on", bind="0.0.0.0" if real_managed else "127.0.0.1") as origin:
-            if mode == "smoke":
+            if mode != "full":
                 journal = await exercise_smoke(origin, agent, model, token, receipts)
+                if mode == "task":
+                    journal.append(await exercise_task_cancellation(origin, agent, token, receipts, binary,
+                                                                   blocked_streams[TASK_CANCEL]))
             else:
                 journal, managed_tasks, linked = await exercise(origin, agent, model, token, receipts, release,
                                                                 comparison_agents, managed_runs, real_managed=real_managed)
@@ -1284,9 +1364,12 @@ async def main() -> None:
                                                                tasks, deep, blocked_streams[LOAD_CANCEL].ready,
                                                                blocked_streams[LOAD_CANCEL].disconnected)
                 journal.extend(load_journal)
-        if mode == "full":
-            recovered_tasks, task_crash_metrics = await exercise_task_effect_recovery(agent, model, token, receipts, binary)
+        if mode in ("full", "task"):
+            recovered_tasks, task_crash_metrics = await exercise_task_effect_recovery(
+                agent, model, token, receipts, binary, require_approval=mode == "task",
+            )
             journal.extend(recovered_tasks)
+        if mode == "full":
             recovered, crash_metrics = await exercise_recovery(agent, model, token, receipts, binary, blocked_streams[CRASH_STREAM])
             journal.extend(recovered)
     assert len(receipts) == len(journal) == len({operation["call"] for operation in journal})

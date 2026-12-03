@@ -1,0 +1,25 @@
+[package]
+name = "galaris-chat"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+base64 = "0.22"
+galaris-agent.workspace = true
+galaris-conversation.workspace = true
+galaris-database = { path = "../../core/database" }
+galaris-dbadmin = { path = "../../core/dbadmin" }
+galaris-i18n = { path = "../../core/i18n" }
+galaris-messenger.workspace = true
+galaris-voice = { path = "../voice" }
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+url = "2"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros"] }

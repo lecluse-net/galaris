@@ -3,12 +3,13 @@
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.dbadmin import DbAdminAction, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
+from core.dbadmin import DbAdminAction, DbAdminFatalError, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
 
 from .independence import needs_independence
 
 _MAPPING = """(VALUES ('document_share','document_share'),
     ('memory_share','document_share'),('memory_sharing','document_sharing'))"""
+_ACTION = "app.document.sharing_tool_policies"
 
 
 async def complete(session: AsyncSession, _delta: SchemaTransitionSet) -> bool:
@@ -59,8 +60,14 @@ async def transfer(session: AsyncSession, _delta: SchemaTransitionSet) -> None:
 
 
 def register_tool_migration(registry: DbAdminRegistry) -> None:
+    keys = registry.native_action_keys(_ACTION)
+    if keys:
+        if keys != frozenset({_ACTION}):
+            raise DbAdminFatalError("Compiled Document tool policy action has an unexpected catalogue group")
+        registry.register_native_actions(_ACTION)
+        return
     registry.register_action(DbAdminAction(
-        key="app.document.sharing_tool_policies", phase=DbAdminPhase.AFTER_DATASET,
+        key=_ACTION, phase=DbAdminPhase.AFTER_DATASET,
         checksum="preserve-sharing-function-states-during-document-tool-split-v1",
         predicate=needs_independence, handler=transfer, postcondition=complete,
     ))

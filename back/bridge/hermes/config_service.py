@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
 import hashlib
 import secrets
 from typing import Any
@@ -25,12 +24,6 @@ from .schemas import HermesAgentConfiguration, HermesConfigUpdate
 
 _FIELDS = ("url", "api_key", "model", "api_port", "dashboard_enabled", "dashboard_port",
            "dashboard_username", "dashboard_password_hash", "config", "compose", "mcp_token", "data_env")
-
-
-@dataclass(frozen=True)
-class HermesDataEnvEncryptionResult:
-    """Number of bridge-owned environment maps encrypted in place."""
-    configs_updated: int
 
 
 def _stored_payload(config: HermesAgentConfig) -> dict[str, Any]:
@@ -207,16 +200,3 @@ async def execution_snapshot(agent: Any) -> dict[str, Any]:
             "workspace_path": "/opt/data/galaris",
         },
     }
-
-
-async def encrypt_persisted_data_env() -> HermesDataEnvEncryptionResult:
-    """Encrypt old plaintext maps in the authoritative bridge table only."""
-    configs = (await get_db().scalars(select(HermesAgentConfig))).all()
-    updated = 0
-    for config in configs:
-        protected = encrypt_mapping_values(config.data_env or {})
-        if protected != (config.data_env or {}):
-            config.data_env = protected
-            updated += 1
-    await get_db().flush()
-    return HermesDataEnvEncryptionResult(configs_updated=updated)

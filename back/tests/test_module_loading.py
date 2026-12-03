@@ -127,17 +127,17 @@ def test_explicitly_composed_router_module_is_allowed(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_broken_model_stops_orchestrator_before_database_or_atlas(monkeypatch):
-    from core.dbadmin import orchestrator, DbAdminRegistry
+async def test_broken_contribution_stops_orchestrator_before_database_or_atlas(monkeypatch):
+    from core.dbadmin import orchestrator, DbAdminRegistry, DbAdminVerdict
 
-    monkeypatch.setattr(modules, "MODULES", ["broken_model"])
-    monkeypatch.setattr(model_loader.importlib.util, "find_spec", lambda name: object())
-    monkeypatch.setattr(model_loader.importlib, "import_module", Mock(side_effect=ImportError("missing model dependency")))
+    monkeypatch.setattr(modules, "load_dbadmin_contributions", Mock(side_effect=ImportError("missing contribution dependency")))
     atlas = AsyncMock()
-    wait_for_db = AsyncMock()
-    monkeypatch.setattr(orchestrator, "apply_target", atlas)
-    monkeypatch.setattr(orchestrator, "wait_for_db", wait_for_db)
-    with pytest.raises(ImportError, match="missing model dependency"):
-        await orchestrator.synchronize_database(target_registry=DbAdminRegistry())
+    global_lock = Mock()
+    monkeypatch.setattr(orchestrator, "global_lock", global_lock)
+    persist = AsyncMock()
+    monkeypatch.setattr(orchestrator, "persist_result_best_effort", persist)
+    result = await orchestrator.synchronize_database(target_registry=DbAdminRegistry(), _atlas_effect=atlas)
+    assert result.verdict is DbAdminVerdict.FATAL
+    assert any("missing contribution dependency" in issue.message for issue in result.issues)
     atlas.assert_not_awaited()
-    wait_for_db.assert_not_awaited()
+    global_lock.assert_not_called()

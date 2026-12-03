@@ -11,6 +11,7 @@ from .database import Base, get_db
 
 _KEY = "galaris_commit_notifications"
 type Callbacks = dict[SessionTransaction, dict[Hashable, Callable[[], None]]]
+_change_watchers: list[tuple[Mapping[type[Base], Collection[str]], Callable[[], None]]] = []
 
 
 def after_commit(
@@ -42,6 +43,8 @@ def watch_committed_changes(
     inspect already-loaded values because it runs during the producer's flush.
     Bulk SQL writers must explicitly schedule their own post-commit wakeup.
     """
+    _change_watchers.append((models, callback))
+
     def flushed(session: Session, _context: UOWTransaction) -> None:
         for entity in (*session.new, *session.dirty, *session.deleted):
             if not isinstance(entity, Base):
@@ -61,6 +64,28 @@ def watch_committed_changes(
     event.listen(Session, "after_flush", flushed)
 
 
+def notify_committed_update(model: type[Base], fields: Collection[str]) -> None:
+    """Signal column watchers after an independent SQL transaction has committed.
+
+    There is no ORM entity to inspect, so a matching predicate is treated
+    conservatively. Consumers still revalidate eligibility against the database.
+    """
+    callbacks = dict.fromkeys(
+        callback for models, callback in _change_watchers
+        if any(field in fields for field in models.get(model, ()))
+    )
+    for callback in callbacks:
+        _signal(callback)
+
+
+def _signal(callback: Callable[[], None]) -> None:
+    try:
+        callback()
+    except Exception:
+        # A failed advisory wakeup must not change a durable write's outcome.
+        logger.exception("Post-commit runtime notification failed")
+
+
 def _committed(session: Session) -> None:
     pending = cast(Callbacks, session.info.get(_KEY, {}))
     transaction = session.get_nested_transaction() or session.get_transaction()
@@ -71,12 +96,7 @@ def _committed(session: Session) -> None:
         pending.setdefault(transaction.parent, {}).update(callbacks)
         return
     for callback in callbacks.values():
-        try:
-            callback()
-        except Exception:
-            # The commit already succeeded; a failed advisory wakeup must not
-            # make its caller believe that durable work was rolled back.
-            logger.exception("Post-commit runtime notification failed")
+        _signal(callback)
 
 
 def _ended(session: Session, transaction: SessionTransaction) -> None:

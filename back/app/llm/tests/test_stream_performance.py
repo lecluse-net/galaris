@@ -144,7 +144,8 @@ async def test_eight_unobserved_streams_skip_partial_trace_work(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_late_progress_cannot_overwrite_terminal_trace(db, monkeypatch):
+async def test_late_progress_cannot_overwrite_terminal_trace(inference_db, monkeypatch):
+    db = inference_db
     call = LLMCall(status="completed", response_text="Authoritative terminal output")
     db.add(call)
     await db.commit()
@@ -157,7 +158,8 @@ async def test_late_progress_cannot_overwrite_terminal_trace(db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_progress_preserves_tool_presentation_without_repeating_unchanged_tools(db, monkeypatch):
+async def test_progress_preserves_tool_presentation_without_repeating_unchanged_tools(inference_db, monkeypatch):
+    db = inference_db
     call = LLMCall(status="running")
     db.add(call)
     await db.commit()

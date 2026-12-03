@@ -6,6 +6,7 @@ endpoint, authentication rule, or catalog parser is registered by ``bridge.*``.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Optional
 
 from .capabilities import AICapability, applies_to_capability, with_capability
@@ -13,10 +14,13 @@ from .handlers import LLMModelInfo
 from .handlers.openai_compatible import OpenAICompatibleHandler
 from .provider_facade import (
     ProviderConnection,
+    ProviderResponsesPolicy,
     openai_protocol_base_url,
     resource_discovery_for,
+    resolve_provider_profile,
+    responses_policy_for,
 )
-from .provider_models import LLMProvider
+from .provider_models import LLM, LLMProvider
 from .subscription_policy import ensure_subscription_confirmation
 
 
@@ -35,6 +39,22 @@ def provider_connection(
         api_key=api_key,
         configuration=dict(provider.configuration or {}),
     )
+
+
+def responses_policy_for_model(llm: LLM) -> ProviderResponsesPolicy | None:
+    provider = getattr(llm, "provider", None)
+    if provider is None:
+        return None
+    profile = resolve_provider_profile(
+        catalog_code=getattr(provider, "catalog_code", None),
+        base_url=str(getattr(provider, "base_url", "") or ""),
+    )
+    if profile is None or not profile.supports_responses:
+        return None
+    connection = provider_connection(provider, None)
+    if connection.catalog_code is None:
+        connection = replace(connection, catalog_code=profile.code)
+    return responses_policy_for(connection)
 
 
 async def openai_compatible_resources(

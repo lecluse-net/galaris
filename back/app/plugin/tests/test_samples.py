@@ -30,7 +30,7 @@ async def test_each_reference_archive_signs_and_creates_a_service(name, capabili
 
 
 @pytest.mark.asyncio
-async def test_signed_preview_sample_converts_and_releases_temporary_source(monkeypatch, tmp_path):
+async def test_signed_preview_sample_converts_and_releases_temporary_source(monkeypatch, tmp_path, preview_sample_source):
     from app.plugin import runtime
     from core.preview import PreviewFile, conversion, prepare_preview
     import plugin_composition
@@ -40,14 +40,14 @@ async def test_signed_preview_sample_converts_and_releases_temporary_source(monk
     monkeypatch.setattr(conversion, "_plugin_converters", {})
     key = Ed25519PrivateKey.generate()
     monkeypatch.setattr(settings, "PLUGIN_TRUSTED_PUBLISHERS", {"sample": key.public_key().public_bytes_raw().hex()})
-    bundle = read_bundle(build(Path(samples_package).with_name("preview"), key))
+    bundle = read_bundle(build(preview_sample_source, key))
     runtime.prepare_change(bundle.manifest.code, bundle)()
     path = tmp_path / "synthetic.sample-note"
     content = "Synthetic note, révision 1".encode()
     path.write_bytes(content)
     source = PreviewFile(path, path.name, "application/octet-stream")
     async with prepare_preview(source) as preview:
-        assert preview.media_type == "text/plain" and preview.path.read_bytes() == content
+        assert preview.media_type == "text/plain" and preview.path.read_bytes() == content.upper()
         derived = preview.path
     assert not derived.exists() and path.read_bytes() == content
     runtime.prepare_change(bundle.manifest.code, None)()

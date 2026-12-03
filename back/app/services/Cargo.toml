@@ -1,0 +1,29 @@
+[package]
+name = "galaris-services"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+ring = "0.17"
+base64 = "0.22"
+fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"] }
+galaris-agent.workspace = true
+galaris-database = { path = "../../core/database" }
+galaris-dbadmin = { path = "../../core/dbadmin" }
+galaris-params = { path = "../../core/params" }
+galaris-task = { path = "../task" }
+galaris-runtime-protocol.workspace = true
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
+png = "0.18.1"
+reqwest.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
+serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
+tokio = { workspace = true, features = ["io-util", "macros", "process"] }
+unicode-normalization = "0.1.26"
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
+xml = "1.4.0"

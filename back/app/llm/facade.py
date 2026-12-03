@@ -6,8 +6,11 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict
 from fastapi.responses import JSONResponse, StreamingResponse
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from contextlib import AbstractContextManager
+from datetime import datetime
+from pathlib import Path
 from uuid import UUID, uuid4
 from pydantic import BaseModel, JsonValue
+from core.native_runtime import NativeProcess
 from .accounting_scope import llm_call_accounting, CallAccounting
 from .cost_accounting import CostSummary, CallCost, call_cost, summarize_costs
 from .cost_report import task_cost_evidence, costs_by_purpose, correlated_cost_evidence
@@ -22,6 +25,18 @@ from .provider_facade import (
     managed_runtime_authentication_for,
 )
 from .resource_discovery import provider_connection, openai_compatible_resources
+from .openai_profile import openai_wire_profile as openai_wire_profile
+from .provider_wire_profile import (
+    chat_loop_profile as chat_loop_profile,
+    deepseek_wire_profile as deepseek_wire_profile, endpoint_model_profile as endpoint_model_profile,
+    openrouter_wire_profile as openrouter_wire_profile,
+)
+from .task_fallback import task_execution_fallback as task_execution_fallback
+from .portable_responses import (
+    PortableResponsesProfile as PortableResponsesProfile,
+    portable_responses_profile as portable_responses_profile,
+)
+from .wire_profile import ChatLoopProfile as ChatLoopProfile, WireModelProfile as WireModelProfile
 from .provider_quota import amount_window, quota_number, quota_reset, read_quota_payload
 from .subscription_policy import (
     MailSubscriptionAccessError as MailSubscriptionAccessError,
@@ -34,6 +49,7 @@ from .capabilities import AICapability, with_capability, default_modalities
 from .handlers import LLMModelInfo
 from .provider_catalog import ProviderProfile, resolve_provider_profile
 from .provider_facade import (
+    ReasoningEffort,
     ImageGenerationResult, NativeImageSize, ProviderTranscriptionError, RealtimeSpeechStream, RealtimeTranscriber,
     SpeechOptions, SpeechResult, TranscriptionResult,
     ProviderResponsesPolicy,
@@ -48,8 +64,18 @@ from .provider_facade import (
 )
 
 if TYPE_CHECKING:
-    from app.agent.contracts import AIResult
-from .contracts import InferenceEvent, InferenceRequest, TextInferenceRequest, StructuredOutputSpec, InferenceRead, InferenceCommand, InferenceAction, InferenceRunEvent, DecisionInferenceRequest, InferenceProfileSelection
+    from app.agent.contracts import AIMessage, AIResult
+    from .inference_reader import LegacyTaskCompletion
+    from .provider_models import LLM
+from .contracts import InferenceEvent, InferenceRequest, TextInferenceRequest, StructuredOutputMode, StructuredOutputSpec, InferenceRead, InferenceCommand, InferenceAction, InferenceRunEvent, DecisionInferenceRequest, InferenceProfileSelection
+from .contracts import (
+    NativeTurnOpeningError, ProfileFallbackRoute, ProtocolInferenceRequest, TaskProtocolRejection,
+    RustConversationAnswerReplay, RustConversationTaskCreation, RustTaskCreationOutcome,
+    RustReadReplay as RustReadReplay, RustTaskRead as RustTaskRead,
+    TaskObjectiveCandidate as TaskObjectiveCandidate,
+    TaskObjectiveEvidence as TaskObjectiveEvidence,
+)
+from .correlation import conversation_rust_transport as conversation_rust_transport
 from .decision_contracts import ChoiceQuestion, DecisionResult, DecisionUnavailable, ProviderDecisionResponse
 from .provider_facade import ProviderConnection, ProviderAuthenticationError, register_decision_provider
 from .inference_execution import run_decision
@@ -69,6 +95,256 @@ async def embedded_request_available(origin: EmbeddedInferenceOrigin) -> bool:
     from .llm_call_service import embedded_request_available as available
 
     return await available(origin)
+
+
+def rust_conversation_read_protocol(llm: LLM, *, comparing: bool) -> Literal["chat", "responses"] | None:
+    from .rust_conversation import conversation_read_protocol
+
+    return conversation_read_protocol(llm, comparing=comparing)
+
+
+def rust_turn_protocol(llm: LLM, binary: Path) -> Literal["chat", "responses"] | None:
+    """Resolve the protocol supported by the native Task and reply loops."""
+    from .rust_chat import rust_turn_protocol as resolve
+
+    return resolve(llm, binary)
+
+
+def rust_text_chat_turn_protocol(llm: LLM, binary: Path) -> Literal["chat", "responses"] | None:
+    """Resolve the governed ordinary text Chat turn, including its qualified portable lane."""
+    from .rust_chat import rust_turn_protocol as resolve
+
+    return resolve(llm, binary, text_chat_mode=True)
+
+
+def rust_task_turn_protocol(llm: LLM, binary: Path) -> Literal["chat", "responses"] | None:
+    """Resolve an admitted Task protocol, including portable Responses history."""
+    from .rust_chat import rust_turn_protocol as resolve
+
+    return resolve(llm, binary, task_mode=True)
+
+
+def rust_task_uses_chat_gateway(llm: LLM, binary: Path) -> bool:
+    """Whether this Task's native Chat codec uses the existing gateway HTTP transport."""
+    from .rust_chat import uses_configured_chat_gateway
+
+    return uses_configured_chat_gateway(llm, binary)
+
+
+def rust_text_chat_uses_gateway(llm: LLM, binary: Path) -> bool:
+    """Whether an ordinary text round uses the configured gateway with the Rust codec."""
+    from .rust_chat import uses_configured_chat_gateway
+
+    return uses_configured_chat_gateway(llm, binary)
+
+
+def rust_voice_turn_protocol(llm: LLM, binary: Path) -> Literal["chat", "responses"] | None:
+    """Resolve the admitted provider protocol for a transcribed Voice turn."""
+    if rust_voice_uses_portable_responses(llm, binary):
+        return "responses"
+    return rust_turn_protocol(llm, binary) or ("chat" if rust_voice_uses_chat_gateway(llm, binary) else None)
+
+
+def rust_voice_uses_portable_responses(llm: LLM, binary: Path) -> bool:
+    """Admit portable transcript history without provider-side IDs or SDK state."""
+    return (
+        llm.provider.catalog_code in {"fireworks", "groq"}
+        and rust_text_chat_turn_protocol(llm, binary) == "responses"
+    )
+
+
+def rust_voice_uses_chat_gateway(llm: LLM, binary: Path) -> bool:
+    """Whether the ordinary Voice round uses the host HTTP transport with the Rust codec."""
+    from .rust_chat import uses_configured_voice_chat_gateway
+
+    return uses_configured_voice_chat_gateway(llm, binary)
+
+
+def rust_task_protocol_fallback_statuses(llm: LLM, binary: Path) -> tuple[int, ...]:
+    from .rust_chat import task_protocol_fallback_statuses
+
+    return task_protocol_fallback_statuses(llm, binary)
+
+
+async def read_task_protocol_rejection(
+    key: UUID, origin: EmbeddedTaskInference, statuses: tuple[int, ...],
+    *, model: tuple[int, str] | None = None, route: ProfileFallbackRoute | None = None,
+) -> TaskProtocolRejection | None:
+    from .protocol_inference import read_task_protocol_rejection as read
+
+    return await read(key, origin, statuses, model=model, route=route)
+
+
+def rust_openai_stateless(llm: LLM) -> bool:
+    from .rust_chat import uses_openai_stateless_responses
+
+    return uses_openai_stateless_responses(llm)
+
+
+async def relay_native_turn(
+    process: NativeProcess, request: ProtocolInferenceRequest, *, inference_id: UUID,
+    replay: bool, on_text: Callable[[str], Awaitable[None]],
+    on_reasoning: Callable[[str, str], Awaitable[None]] | None = None,
+    on_opened: Callable[[], Awaitable[None]] | None = None,
+) -> AIResult:
+    """Deliver a newly admitted or exactly matched journal stream to a Rust loop."""
+    from core.database import release_db_transaction
+    from .protocol_inference import read_completed_protocol_stream
+    from .rust_responses import infer_native_stream, relay_responses
+
+    if not replay:
+        return await infer_native_stream(
+            process, request, inference_id=inference_id, on_text=on_text, on_reasoning=on_reasoning,
+            on_opened=on_opened,
+        )
+    await release_db_transaction()
+    result, stream = await read_completed_protocol_stream(inference_id, request)
+    if on_opened is not None:
+        await on_opened()
+    await relay_responses(process, stream, on_text=on_text, on_reasoning=on_reasoning)
+    return result
+
+
+def native_fallback_protocol_available(llm: LLM, binary: Path, protocol: Literal["chat", "responses"]) -> bool:
+    """Change physical providers without changing the open loop's history format."""
+    from .resource_discovery import responses_policy_for_model
+    from .rust_chat import uses_bridged_responses
+
+    if protocol != "responses" and (rust_openai_stateless(llm) or uses_bridged_responses(llm)):
+        return False
+    return rust_turn_protocol(llm, binary) is not None and (
+        protocol == "chat" or responses_policy_for_model(llm) is not None
+    )
+
+
+def voice_cross_protocol_fallback_available(primary: LLM, secondary: LLM, binary: Path) -> bool:
+    """Qualify exactly the native Voice Chat-to-stateless-Responses pair."""
+    from core.native_runtime import RuntimeFeature, runtime_supports
+
+    return (
+        runtime_supports(binary, RuntimeFeature.VOICE_SECONDARY_PROTOCOL_FALLBACK)
+        and primary.provider.catalog_code == "deepseek" and rust_turn_protocol(primary, binary) == "chat"
+        and secondary.provider.catalog_code == "openai-api" and secondary.provider.is_active
+        and rust_openai_stateless(secondary) and rust_turn_protocol(secondary, binary) == "responses"
+    )
+
+
+def voice_bound_profile_fallback_available(
+    primary: LLM, secondary: LLM, binary: Path, protocol: Literal["chat", "responses"],
+) -> bool:
+    """Qualify same-protocol Voice pairs with a first-submission fence."""
+    from core.native_runtime import RuntimeFeature, runtime_supports
+
+    if not runtime_supports(binary, RuntimeFeature.VOICE_SECONDARY_PROTOCOL_FALLBACK) or not secondary.provider.is_active:
+        return False
+    if protocol == "responses":
+        return (rust_voice_uses_portable_responses(primary, binary) and secondary.provider.catalog_code == "openai-api"
+                and rust_openai_stateless(secondary) and rust_turn_protocol(secondary, binary) == "responses")
+    return (
+        rust_voice_uses_chat_gateway(primary, binary) and secondary.provider.catalog_code == "deepseek"
+        and secondary.provider.provider_type == "openai_compatible" and not secondary.is_subscription
+        and rust_turn_protocol(secondary, binary) == "chat"
+    )
+
+
+def native_turn_fallback_reason(error: NativeTurnOpeningError, secondary: LLM) -> str | None:
+    """A failure after publishing stream headers cannot switch the native codec."""
+    from .profile_route import provider_failure_allows_fallback, profile_fallback_reason
+    from .subscription_policy import allows_automatic_subscription_fallback
+
+    if provider_failure_allows_fallback(
+        error.failure, allow_subscription_fallback=allows_automatic_subscription_fallback(secondary),
+    ):
+        return profile_fallback_reason(error.failure)
+    return None
+
+
+async def receive_reply_projection(process: NativeProcess) -> tuple[str, str | None]:
+    from .rust_wire import receive_reply_projection as receive
+
+    return await receive(process)
+
+
+async def negotiate_native_inference(
+    process: NativeProcess, inference_id: UUID | None, *, tail: bool = False, new_lease: bool = False,
+    tool_receipts: bool = False, bound_slot: bool = False,
+) -> Literal["start", "replay"]:
+    """Project durable provider evidence into the Rust loop before it reads SSE."""
+    from app.agent import HarnessCheckpointError
+    from .inference_reader import replay_state
+
+    provider_state = "new" if inference_id is None else await replay_state(inference_id)
+    evidence: dict[str, object] = {"kind": "inference-slot", "provider_state": provider_state}
+    if not bound_slot:
+        evidence.update(tail=tail, new_lease=new_lease, tool_receipts=tool_receipts)
+    await process.send(evidence)
+    response = await process.receive("inference-admission")
+    decision = response["decision"]
+    if decision == "start":
+        return "start"
+    if decision == "replay":
+        return "replay"
+    raise HarnessCheckpointError("The saved Rust inference has no recoverable provider operation.")
+
+
+async def run_rust_conversation_read(
+    origin: EmbeddedRoundInference, *, prompt: str, instructions: str, task_uris: list[str],
+    history: list[dict[str, JsonValue]], replay: list[dict[str, JsonValue]] | None,
+    answer_replay: RustConversationAnswerReplay | None,
+    on_read: Callable[[str, str, list[dict[str, JsonValue]] | None, AIResult | None], Awaitable[str]],
+    before_final: Callable[[UUID], Awaitable[None]],
+    on_text: Callable[[str], Awaitable[None]],
+    protocol: Literal["chat", "responses"] = "responses",
+    openai_responses: bool = False,
+) -> AIResult:
+    from .rust_conversation import run_conversation_tool
+
+    result = await run_conversation_tool(
+        origin, prompt=prompt, instructions=instructions, task_uris=task_uris, history=history,
+        replay=replay, answer_replay=answer_replay, on_read=on_read, before_final=before_final, on_text=on_text,
+        protocol=protocol, openai_responses=openai_responses,
+    )
+    assert not isinstance(result, RustTaskCreationOutcome)
+    return result
+
+
+def rust_conversation_creation_available(llm: LLM) -> bool:
+    from .rust_conversation import conversation_creation_available
+
+    return conversation_creation_available(llm)
+
+
+async def run_rust_conversation_creation(
+    origin: EmbeddedRoundInference, *, prompt: str, instructions: str,
+    history: list[dict[str, JsonValue]], replay: list[dict[str, JsonValue]] | None,
+    creation: RustConversationTaskCreation,
+) -> RustTaskCreationOutcome:
+    from .rust_conversation import run_conversation_tool
+
+    result = await run_conversation_tool(
+        origin, prompt=prompt, instructions=instructions, history=history, replay=replay, creation=creation,
+    )
+    assert isinstance(result, RustTaskCreationOutcome)
+    return result
+
+
+def rust_task_objective_available(llm: LLM) -> bool:
+    from .rust_task_objective import task_objective_available
+
+    return task_objective_available(llm)
+
+
+async def run_rust_task_objective(
+    origin: EmbeddedRoundInference, llm: LLM, *, prompt: str, instructions: str,
+    reasoning_effort: ReasoningEffort | None, schema: dict[str, JsonValue], evidence: TaskObjectiveEvidence,
+    project: Callable[[object], TaskObjectiveCandidate | None],
+) -> tuple[dict[str, JsonValue], float]:
+    from .rust_task_objective import run_task_objective
+
+    return await run_task_objective(
+        origin, llm, prompt=prompt, instructions=instructions, reasoning_effort=reasoning_effort,
+        schema=schema, evidence=evidence, project=project,
+    )
 
 
 async def proxy_chat_completion(body: dict[str, Any], **options: Any) -> JSONResponse | StreamingResponse:
@@ -147,6 +423,29 @@ async def read_inference(inference_id: UUID) -> InferenceRead:
     return await read(inference_id)
 
 
+async def read_legacy_task_completion(
+    origin: EmbeddedTaskInference, *, document_png: bool = False, document_png_group: bool = False, task_read: bool = False,
+    document_task_read: bool = False, document_page_task_read: bool = False,
+) -> LegacyTaskCompletion | None:
+    """Recover a provable legacy Task reply without sending a provider request."""
+    from .inference_reader import legacy_task_completion
+    return await legacy_task_completion(
+        origin, document_png=document_png, document_png_group=document_png_group, task_read=task_read,
+        document_task_read=document_task_read, document_page_task_read=document_page_task_read,
+    )
+
+
+async def read_legacy_chat_reply(
+    round_id: UUID, agent_id: int, requester: int, *, started: datetime, finished: datetime,
+    prompt: str, model: str, provider_response_id: str, item_id: str, text: str,
+) -> AIResult | None:
+    """Read an original completed exchange without opening a provider connection."""
+    from .legacy_chat_reply import read_legacy_chat_reply as read
+
+    return await read(round_id, agent_id, requester, started=started, finished=finished,
+        prompt=prompt, model=model, provider_response_id=provider_response_id, item_id=item_id, text=text)
+
+
 async def control_inference(inference_id: UUID, action: InferenceAction, *, command_id: UUID | None = None, expected_revision: int | None = None) -> InferenceCommand:
     from .inference_execution import command
     return await command(inference_id, action, command_id or uuid4(), expected_revision=expected_revision)
@@ -193,7 +492,7 @@ def register_inference_output[T: BaseModel](
 
 
 def inference_output_spec(
-    key: str, *, mode: Literal["tool", "prompted"] = "tool",
+    key: str, *, mode: StructuredOutputMode = "tool",
     context: dict[str, JsonValue] | None = None,
 ) -> StructuredOutputSpec:
     from .output_registry import specification
@@ -207,6 +506,12 @@ def record_structured_inferences() -> AbstractContextManager[None]:
     return record()
 
 
+def rust_planning_available(llm: LLM) -> bool:
+    from .rust_structured import planning_available
+
+    return planning_available(llm)
+
+
 async def run_text_inference(
     request: TextInferenceRequest, *,
     on_event: Callable[[InferenceEvent], Awaitable[None]] | None = None,
@@ -214,6 +519,20 @@ async def run_text_inference(
     from .inference_facade import run_text_inference as run
 
     return await run(request, on_event=on_event)
+
+
+async def run_rust_task_text(
+    origin: EmbeddedTaskInference, *, prompt: str, system_prompt: str, binary: Path,
+    read_tool: RustTaskRead | None = None,
+    replay: RustReadReplay | None = None,
+    on_message: Callable[[AIMessage], Awaitable[None]] | None = None,
+) -> AIResult | None:
+    from .rust_chat import run_rust_task_text as run
+
+    return await run(
+        origin, prompt=prompt, system_prompt=system_prompt, binary=binary, read_tool=read_tool, replay=replay,
+        on_message=on_message,
+    )
 
 
 async def read_inference_events(
@@ -423,17 +742,26 @@ __all__ = [
     "ChoiceQuestion", "DecisionResult", "DecisionInferenceRequest", "run_decision", "run_profile_decision", "use_decision_models",
     "DecisionUnavailable", "ProviderDecisionResponse", "ProviderConnection",
     "ProviderAuthenticationError", "register_decision_provider",
-    "register_inference_output", "inference_output_spec", "record_structured_inferences",
-    "start_inference", "prepare_inference", "read_inference", "control_inference", "stream_inference",
+    "register_inference_output", "inference_output_spec", "record_structured_inferences", "rust_planning_available",
+    "start_inference", "prepare_inference", "read_inference", "read_legacy_task_completion", "read_legacy_chat_reply",
+    "control_inference", "stream_inference",
     "import_document_analysis",
     "start_inference_worker", "stop_inference_worker", "inference_worker_running",
-    "record_text_inferences", "run_text_inference", "read_inference_events", "read_inference_result",
+    "record_text_inferences", "run_text_inference", "read_inference_events", "read_inference_result", "relay_native_turn",
+    "rust_turn_protocol", "rust_text_chat_turn_protocol", "rust_task_turn_protocol",
+    "rust_text_chat_uses_gateway", "rust_voice_turn_protocol", "rust_voice_uses_chat_gateway",
+    "rust_voice_uses_portable_responses",
+    "voice_bound_profile_fallback_available",
+    "rust_task_uses_chat_gateway", "rust_openai_stateless",
+    "rust_task_protocol_fallback_statuses", "read_task_protocol_rejection",
+    "chat_loop_profile", "ChatLoopProfile",
+    "portable_responses_profile", "PortableResponsesProfile", "task_execution_fallback",
     "LLMProcessingTiming", "task_processing_timings", "LLMExecutionTiming", "execution_timing", "conversation_execution_timing",
     "llm_call_accounting",
     "CallAccounting", "CostSummary", "CallCost", "call_cost", "summarize_costs",
     "task_cost_evidence", "costs_by_purpose",
     "correlated_cost_evidence",
-    "ProviderResponsesPolicy", "register_image_generation_provider", "register_model_metadata",
+    "ProviderResponsesPolicy", "WireModelProfile", "openai_wire_profile", "register_image_generation_provider", "register_model_metadata",
     "register_openai_protocol_adapter", "register_responses_policy",
     "AICapability", "with_capability", "LLMModelInfo", "ProviderProfile", "register_provider", "register_resource_discovery",
     "GenerationProvider", "media_http", "media_json", "SelectedMediaResource", "start_media_call", "finish_media_call",

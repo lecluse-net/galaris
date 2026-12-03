@@ -1,4 +1,6 @@
-"""Privileges for public thematic dossiers."""
+"""Compatibility translation labels for Python consumers."""
 
-TOPIC_ACCESS = "privilege.TOPIC_ACCESS"
-TOPIC_EDIT = "privilege.TOPIC_EDIT"
+from core.authorize import Privileges as _Privileges
+
+TOPIC_ACCESS = f"privilege.{_Privileges.TOPIC_ACCESS}"
+TOPIC_EDIT = f"privilege.{_Privileges.TOPIC_EDIT}"

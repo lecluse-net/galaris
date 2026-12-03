@@ -5,40 +5,86 @@ import pytest
 from sqlalchemy import select
 from app.connection import Connection, ConnectionParam, ConnectionFunctionState
 from app.services import ServiceModel
-from core.dbadmin import SchemaTransitionSet
+from core.dbadmin import DbAdminActionStatus, DbAdminNativeAction, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
+from core.dbadmin.actions import run_actions
+from app.agent import Agent
 from app.skill import dbadmin, interface, storage
 from app.skill.contracts import SkillScope
 from app.skill.models import Skill, AgentSkill, SkillOwnershipRelease
 from app.skill.projection import build_skill_projection
 from app.harness.skills import build_internal_skill_capabilities
-from .test_personal_packages import agents, personal, set_scope
+from .test_personal_packages import agents, committed_skill_agents, personal, set_scope
 
 
 @pytest.mark.asyncio
-async def test_upgrade_preserves_the_single_tool_connections_settings_and_delegation(db, agents):
-    a, b, _ = agents
+@pytest.mark.parametrize("route", ["python", "native"])
+async def test_upgrade_preserves_the_single_tool_connections_settings_and_delegation(dbadmin_db, committed_skill_agents, route):
+    db = dbadmin_db
+    a, b, admin = committed_skill_agents
     tool = await db.scalar(select(ServiceModel).where(ServiceModel.code == 'skills'))
     original_id = tool.id
     tool.code = 'skill_management'
     connections = list((await db.scalars(select(Connection).where(Connection.service_id == original_id))).all())
     active = next(item for item in connections if item.agent_id == a.id)
     inactive = next(item for item in connections if item.agent_id == b.id)
+    admin_connection = next(item for item in connections if item.agent_id == admin.id)
     inactive.active = False
-    for policy in (await db.scalars(select(ConnectionParam).where(ConnectionParam.param_name == 'services.management_scope'))).all():
+    for policy in (await db.scalars(select(ConnectionParam).where(
+        ConnectionParam.connection_id.in_([active.id, inactive.id]),
+        ConnectionParam.param_name == 'services.management_scope',
+    ))).all():
         await db.delete(policy)
+    null_scope = await db.scalar(select(ConnectionParam).where(
+        ConnectionParam.connection_id == admin_connection.id,
+        ConnectionParam.param_name == 'services.management_scope',
+    ))
+    # An explicit NULL is not the absence of an administrator value.
+    assert null_scope is not None
+    null_scope.param_value = None
+    archived_agent = Agent(user_id=a.user_id, title_id=a.title_id, code="archived-skill-user",
+                           first_name="Synthetic", last_name="Archived", agent_driver="internal")
+    archived_agent.soft_delete()
+    db.add(archived_agent)
+    await db.flush()
+    previously_active = Connection(agent_id=archived_agent.id, service_id=original_id, active=True)
+    archived_package = Skill(code="personnal", label="Archived historical generic")
+    archived_package.soft_delete()
+    db.add_all([previously_active, archived_package, Skill(code="personnal", label="Private homonym", owner_agent_id=a.id)])
     db.add(ConnectionParam(connection_id=active.id, param_name='synthetic', param_value='preserved'))
     db.add(ConnectionFunctionState(connection_id=active.id, function_name='skill_read', state='ask', enabled=False))
     await db.commit()
     assert not await dbadmin._tool_renamed(db, SchemaTransitionSet())
-    await dbadmin._rename_tool(db, SchemaTransitionSet())
-    await db.commit()
-    await dbadmin._rename_tool(db, SchemaTransitionSet())
+    if route == "native":
+        registry = DbAdminRegistry()
+        dbadmin.register_dbadmin(registry)
+        (action,) = (action for action in registry.actions if action.key == "app.skill.rename_tool")
+        assert isinstance(action, DbAdminNativeAction)
+        results, issues = await run_actions(registry, DbAdminPhase.AFTER_EXPAND, SchemaTransitionSet())
+        assert not issues and [result.status for result in results] == [DbAdminActionStatus.APPLIED]
+        results, issues = await run_actions(registry, DbAdminPhase.AFTER_EXPAND, SchemaTransitionSet())
+        assert not issues and [result.status for result in results] == [DbAdminActionStatus.ALREADY_SATISFIED]
+    else:
+        await dbadmin._rename_tool(db, SchemaTransitionSet())
+        await db.commit()
+        await dbadmin._rename_tool(db, SchemaTransitionSet())
     assert await dbadmin._tool_renamed(db, SchemaTransitionSet())
     assert (await db.scalar(select(ServiceModel).where(ServiceModel.code == 'skills'))).id == original_id
     assert await interface.get_agent_scope(a.id) == SkillScope.ALL
     assert await interface.get_agent_scope(b.id) == SkillScope.USAGE
     assert not inactive.active
-    assert (await db.scalar(select(ConnectionParam).where(ConnectionParam.connection_id == active.id))).param_value == 'preserved'
+    persisted_null_scope = await db.get(ConnectionParam, null_scope.id, populate_existing=True)
+    assert persisted_null_scope is not None and persisted_null_scope.param_value is None
+    assert await db.scalar(select(ConnectionParam.param_value).where(
+        ConnectionParam.connection_id == previously_active.id,
+        ConnectionParam.param_name == 'services.management_scope',
+    )) == "all"
+    assert await db.scalar(select(ConnectionParam.id).where(
+        ConnectionParam.connection_id == inactive.id,
+        ConnectionParam.param_name == 'services.management_scope',
+    )) is None
+    assert await db.scalar(select(ConnectionParam.param_value).where(
+        ConnectionParam.connection_id == active.id, ConnectionParam.param_name == 'synthetic',
+    )) == 'preserved'
     assert (await db.scalar(select(ConnectionFunctionState).where(ConnectionFunctionState.connection_id == active.id))).state == 'ask'
     assert len((await db.scalars(select(ServiceModel).where(ServiceModel.code.in_(('skills', 'skill_management'))))).all()) == 1
 

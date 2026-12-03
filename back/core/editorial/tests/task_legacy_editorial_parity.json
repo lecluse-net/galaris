@@ -1,0 +1,362 @@
+[
+  {
+    "id": "plain-combining-marks",
+    "media_type": "text/plain",
+    "source": "Café, Noël — 测试。",
+    "expected": {
+      "html": "<p>Café, Noël — 测试。</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "plain-emoji-and-joiner",
+    "media_type": "text/plain",
+    "source": "Étape 👩‍🔬 puis ✅",
+    "expected": {
+      "html": "<p>Étape 👩‍🔬 puis ✅</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "plain-tabs-and-trailing-spaces",
+    "media_type": "text/plain",
+    "source": "\t En-tête\tvaleur  \nDetail\t",
+    "expected": {
+      "html": "<p>\t En-tête\tvaleur  </p><p>Detail\t</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "plain-nbsp-and-thin-space",
+    "media_type": "text/plain",
+    "source": "Tarif : 12 $",
+    "expected": {
+      "html": "<p>Tarif : 12 $</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "plain-cr-in-line",
+    "media_type": "text/plain",
+    "source": "Une ligne\rDeux lignes",
+    "expected": {
+      "html": "<p>Une ligne\nDeux lignes</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "plain-crlf-between-paragraphs",
+    "media_type": "text/plain",
+    "source": "Une ligne\r\nDeux lignes\r\n",
+    "expected": {
+      "html": "<p>Une ligne\n</p><p>Deux lignes\n</p><p></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "plain-special-entities-remain-literal",
+    "media_type": "text/plain",
+    "source": "&amp; &copy; &#169;\n<a href=\"https://example.test/a\">Littéral</a>",
+    "expected": {
+      "html": "<p>&amp;amp; &amp;copy; &amp;#169;</p><p>&lt;a href=\"https://example.test/a\"&gt;Littéral&lt;/a&gt;</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "plain-structural-whitespace-empty",
+    "media_type": "text/plain",
+    "source": " \t \n\n",
+    "expected": {
+      "html": "",
+      "warnings": []
+    }
+  },
+  {
+    "id": "plain-line-separators",
+    "media_type": "text/plain",
+    "source": "One Two Three",
+    "expected": {
+      "html": "<p>One Two Three</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "plain-legacy-record-separator",
+    "media_type": "text/plain",
+    "source": "Field\u001cValue",
+    "expected": {
+      "html": "<p>Field\u001cValue</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "plain-form-feed",
+    "media_type": "text/plain",
+    "source": "Page 1\fPage 2",
+    "expected": {
+      "html": "<p>Page 1\fPage 2</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "plain-vertical-tab",
+    "media_type": "text/plain",
+    "source": "cell\u000brow",
+    "expected": {
+      "html": "<p>cell\u000brow</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "plain-del",
+    "media_type": "text/plain",
+    "source": "Example end",
+    "expected": {
+      "html": "<p>Example end</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "plain-bidi-mark",
+    "media_type": "text/plain",
+    "source": "A‎B⁩C",
+    "expected": {
+      "html": "<p>A‎B⁩C</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "plain-html-case-and-punctuation",
+    "media_type": "text/plain",
+    "source": "<<!DOCTYPE> 😎 … “citation”",
+    "expected": {
+      "html": "<p>&lt;&lt;!DOCTYPE&gt; 😎 … “citation”</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-paragraph-softbreak",
+    "media_type": "text/markdown",
+    "source": "First line\nsecond line",
+    "expected": {
+      "html": "<p>First line\nsecond line</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-paragraph-break-two-spaces",
+    "media_type": "text/markdown",
+    "source": "First line  \nsecond line",
+    "expected": {
+      "html": "<p>First line<br>\nsecond line</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-paragraph-backslash-break",
+    "media_type": "text/markdown",
+    "source": "First line\\\nsecond line",
+    "expected": {
+      "html": "<p>First line<br>\nsecond line</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-crlf",
+    "media_type": "text/markdown",
+    "source": "A paragraph\r\n\r\nA second.",
+    "expected": {
+      "html": "<p>A paragraph</p><p>A second.</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-delimited-blank-lines",
+    "media_type": "text/markdown",
+    "source": "Text\n \t \nNext",
+    "expected": {
+      "html": "<p>Text</p><p>Next</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-named-and-numeric-entities",
+    "media_type": "text/markdown",
+    "source": "Résumé &copy; &#x20AC; &NotGreaterFullEqual; &unknown;",
+    "expected": {
+      "html": "<p>Résumé © € ≧̸ &amp;unknown;</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-fenced-code-language",
+    "media_type": "text/markdown",
+    "source": "```text\nA &lt; B\nLiteral <p> tag\n```",
+    "expected": {
+      "html": "<pre><code class=\"language-text\">A &amp;lt; B\nLiteral &lt;p&gt; tag\n</code></pre>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-fenced-code-info-with-extra",
+    "media_type": "text/markdown",
+    "source": "```python linenums\nprint('synthetic')\n```",
+    "expected": {
+      "html": "<pre><code class=\"language-python\">print('synthetic')\n</code></pre>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-fenced-code-unclosed",
+    "media_type": "text/markdown",
+    "source": "~~~json\n{\"marker\": \"not markup\"}\n",
+    "expected": {
+      "html": "<pre><code class=\"language-json\">{\"marker\": \"not markup\"}\n</code></pre>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-indented-code",
+    "media_type": "text/markdown",
+    "source": "    <p>literal code</p>\n    and &copy;\n",
+    "expected": {
+      "html": "<pre><code>&lt;p&gt;literal code&lt;/p&gt;\nand &amp;copy;\n</code></pre>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-raw-html-is-literal",
+    "media_type": "text/markdown",
+    "source": "<section>\nLiteral **not authority**.\n</section>",
+    "expected": {
+      "html": "<p>&lt;section&gt;\nLiteral <strong>not authority</strong>.\n&lt;/section&gt;</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-entity-image-spelling-is-literal",
+    "media_type": "text/markdown",
+    "source": "Texte `![synthetic](https://example.test/attachment.png)`.",
+    "expected": {
+      "html": "<p>Texte <code>![synthetic](https://example.test/attachment.png)</code>.</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-actual-image-refused",
+    "media_type": "text/markdown",
+    "source": "![synthetic](https://example.test/attachment.png)",
+    "expected": {
+      "error": "Element 'img' is not allowed in this content profile."
+    }
+  },
+  {
+    "id": "markdown-nested-list",
+    "media_type": "text/markdown",
+    "source": "- Parent\n  - Child\n  - Peer\n- Next",
+    "expected": {
+      "html": "<ul><li>Parent\n<ul><li>Child</li><li>Peer</li></ul>\n</li><li>Next</li></ul>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-nested-quote",
+    "media_type": "text/markdown",
+    "source": "> Parent\n> > Nested",
+    "expected": {
+      "html": "<blockquote>\n<p>Parent</p>\n<blockquote>\n<p>Nested</p>\n</blockquote>\n</blockquote>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-reference-link",
+    "media_type": "text/markdown",
+    "source": "[audit][ref]\n\n[ref]: console://work/evidence.txt",
+    "expected": {
+      "html": "<p><a href=\"console://work/evidence.txt\">audit</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-autolink",
+    "media_type": "text/markdown",
+    "source": "See <https://example.test/topic>.",
+    "expected": {
+      "html": "<p>See <a href=\"https://example.test/topic\">https://example.test/topic</a>.</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-web-query-and-fragment",
+    "media_type": "text/markdown",
+    "source": "[Guide](https://example.test/a?q=old&format=source#heading)",
+    "expected": {
+      "html": "<p><a href=\"https://example.test/a?q=old&amp;format=source#heading\">Guide</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-opaque-encoded-target",
+    "media_type": "text/markdown",
+    "source": "[Compte](console://work/Pr%C3%A9vision%20annuelle.txt)",
+    "expected": {
+      "html": "<p><a href=\"console://work/Pr%C3%A9vision%20annuelle.txt\">Compte</a></p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-escaped-relative-destination",
+    "media_type": "text/markdown",
+    "source": "[Historique *gardé*](/legacy/path)",
+    "expected": {
+      "html": "<p><span>Historique <em>gardé</em></span></p>",
+      "warnings": [
+        "Invalid link retained as text; original destination preserved in the source revision."
+      ]
+    }
+  },
+  {
+    "id": "x-markdown-relative-remains-invalid",
+    "media_type": "text/x-markdown",
+    "source": "[Historique](/legacy/path)",
+    "expected": {
+      "error": "Invalid link reference. Use an HTTP(S) or mailto link, or the exact canonical resource URI returned by File Sharing. Resource links are opened inside Galaris with the reader's current permissions."
+    }
+  },
+  {
+    "id": "markdown-disabled-extensions",
+    "media_type": "text/markdown",
+    "source": "- [x] Vérifié\n\n~~marque~~ et $x^2$",
+    "expected": {
+      "html": "<ul><li>[x] Vérifié</li></ul><p>~~marque~~ et $x^2$</p>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-table-escaped-pipe",
+    "media_type": "text/markdown",
+    "source": "| Key | Data |\n| --- | --- |\n| a\\|b | **C** |",
+    "expected": {
+      "html": "<table><thead><tr><th>Key</th><th>Data</th></tr></thead><tbody><tr><td>a|b</td><td><strong>C</strong></td></tr></tbody></table>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-table-variable-columns",
+    "media_type": "text/markdown",
+    "source": "| A | B |\n| --- | --- |\n| only one |\n| one | two | three |",
+    "expected": {
+      "html": "<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>only one</td><td></td></tr><tr><td>one</td><td>two</td></tr></tbody></table>",
+      "warnings": []
+    }
+  },
+  {
+    "id": "markdown-legacy-malformed-close-as-text",
+    "media_type": "text/markdown",
+    "source": "<b>inachevé\n\nEncore.",
+    "expected": {
+      "html": "<p>&lt;b&gt;inachevé</p><p>Encore.</p>",
+      "warnings": []
+    }
+  }
+]

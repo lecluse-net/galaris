@@ -2,9 +2,7 @@
 
 from typing import Any
 
-from pydantic_ai.profiles import ModelProfile
-from pydantic_ai.profiles.openai_codex import openai_codex_model_profile
-
+from app.llm.facade import WireModelProfile, openai_wire_profile
 from core.util import as_dict, as_list
 
 
@@ -38,5 +36,5 @@ def apply_model_variant(body: dict[str, Any], *, compact: bool = False) -> dict[
     return forwarded
 
 
-def chatgpt_model_profile(model: str) -> ModelProfile:
-    return openai_codex_model_profile(base_model_name(model))
+def chatgpt_model_profile(model: str) -> WireModelProfile:
+    return openai_wire_profile(base_model_name(model), codex=True)

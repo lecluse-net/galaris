@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
-from app.llm import model_usages
-
 import json
 import time
 from typing import Any
 from uuid import UUID
 
-from pydantic_ai import Agent as PydanticAgent
-
-from app.llm import LLMCallPurpose, llm_service, ReasoningEffort
-from app.llm.pydantic_ai_utils import build_model_for_llm, estimate_cost_from_usage
+from app.llm import LLMCallPurpose, ReasoningEffort, llm_service, model_usages, reasoning_effort_scope, run_structured
 from core.i18n import tr
 
 from . import diagnosis_service, evaluation_service, evidence_service
@@ -109,24 +104,19 @@ async def analyze_task(
     llm = await llm_service.get_llm(llm_id) if llm_id is not None else await llm_service.get_profile_llm(model_usages.LAB)
     if llm is None:
         raise ValueError(await tr("evaluation_api.errors.lab_llm_not_configured"))
-    model = await build_model_for_llm(
-        llm,
-        purpose=LLMCallPurpose.LAB_TASK_ANALYSIS,
-        reasoning_effort=reasoning_effort if llm_id is not None else await llm_service.get_profile_reasoning_effort(model_usages.LAB),
-    )
-    agent: PydanticAgent[None, TaskAnalysisContent] = PydanticAgent(
-        model,
-        output_type=TaskAnalysisContent,
-        system_prompt=ANALYST_SYSTEM_PROMPT,
-        model_settings={"temperature": 0.1},
-    )
+    effort = reasoning_effort if llm_id is not None else await llm_service.get_profile_reasoning_effort(model_usages.LAB)
     prompt, prompt_truncated = analysis_prompt(
         bundle,
         language=language,
         user_context=user_context,
     )
     started = time.perf_counter()
-    result = await agent.run(prompt)
+    with reasoning_effort_scope(effort):
+        result = await run_structured(
+            llm=llm, output_type=TaskAnalysisContent, prompt=prompt, system_prompt=ANALYST_SYSTEM_PROMPT,
+            task_id=None, agent_id=None, temperature=0.1, request_limit=None,
+            purpose=LLMCallPurpose.LAB_TASK_ANALYSIS, reasoning_effort_override=effort,
+        )
     duration = time.perf_counter() - started
     coverage = bundle.coverage.model_copy(
         update={"truncated": bundle.coverage.truncated or prompt_truncated}
@@ -140,5 +130,5 @@ async def analyze_task(
         evidence=coverage,
         model=llm.label,
         duration=duration,
-        cost=estimate_cost_from_usage(result, llm),
+        cost=result.cost,
     )

@@ -142,12 +142,13 @@ async def _available_provider_name(preferred: str) -> str:
     names = set(
         (await db.execute(select(LLMProvider.name))).scalars().all()
     )
-    if preferred not in names:
-        return preferred
-    suffix = 2
-    while f"{preferred} ({suffix})" in names:
-        suffix += 1
-    return f"{preferred} ({suffix})"
+    candidate = preferred[:100]
+    index = 1
+    while candidate in names:
+        index += 1
+        suffix = f" ({index})"
+        candidate = preferred[:100 - len(suffix)] + suffix
+    return candidate
 
 
 async def _validated_subscription_owner(

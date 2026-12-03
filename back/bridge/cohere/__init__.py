@@ -1,7 +1,7 @@
 """Cohere provider bridge registration."""
 
 from app.llm.provider_catalog import ProviderProfile
-from pydantic_ai.profiles.cohere import cohere_model_profile
+from app.llm.facade import endpoint_model_profile
 from app.llm.provider_facade import register_provider
 from app.llm.provider_facade import (
     CHAT_PARAMETERS, RESPONSES_PARAMETERS, RequestParameterPolicy,
@@ -13,7 +13,7 @@ def _request_parameters(model: str) -> RequestParameterPolicy:
     return RequestParameterPolicy(
         chat=CHAT_PARAMETERS - {"parallel_tool_calls", "stream_options", "user", "logit_bias", "logprobs", "top_logprobs"},
         responses=RESPONSES_PARAMETERS,
-        efforts=("none", "high") if (cohere_model_profile(model) or {}).get("supports_thinking", False) else (),
+        efforts=endpoint_model_profile("cohere", model).efforts,
     )
 
 

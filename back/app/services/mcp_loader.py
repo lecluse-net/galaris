@@ -6,11 +6,14 @@ import asyncio
 import functools
 import importlib
 import inspect
+import json
 import weakref
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextvars import Context, ContextVar
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
+from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from uuid import UUID, uuid4
 
@@ -23,11 +26,13 @@ from fastmcp.exceptions import ToolError
 from fastmcp.prompts import Prompt
 from fastmcp.resources.base import Resource
 from fastmcp.resources.template import ResourceTemplate
-from fastmcp.server.providers.proxy import ProxyProvider
+from fastmcp.server.providers.proxy import ProxyProvider, ProxyTool
+from fastmcp.server.providers.proxy import _CacheEntry  # pyright: ignore[reportPrivateUsage]
 from fastmcp.tools import FunctionTool, ToolResult
 from fastmcp.tools.base import Tool
 from fastmcp.utilities.versions import VersionSpec
 from loguru import logger
+from mcp.types import Tool as McpTool
 from mcp.types import ToolAnnotations
 from pydantic import JsonValue, PrivateAttr
 
@@ -47,19 +52,27 @@ from app.services.tool_errors import (
     render_tool_failure,
     safe_trace,
 )
+from core import settings
 from core.i18n import render_prompt, t, tr
 from core.database import get_db
+from core.native_runtime import RuntimeFeature, runtime_binary
 from core.params import runtime_settings
 
 from .contracts import (EditorToolSurface, MANAGEMENT_SCOPE_OPTIONS, McpDispatchClaim, ScopePreflightRejected, ToolArgumentsRejectedError, ToolCallRejectedError,
-                        ToolPermissionRejectedError, current_tool_execution)
+                        ToolPermissionRejectedError, current_tool_execution, mcp_declares_read_only)
+from .external_reads import connection_fingerprint, dispatch_connection, tool_fingerprint
 from .management_scope import EXECUTION_INSPECTION_SCOPE_SERVICE
 from .execution_evidence import ExecutionEvidenceMiddleware
 from .mandatory_services import (
-    AGENT_DISCOVERY_TOOLS, CONVERSATION_PROCESS_TOOLS, CONVERSATION_TASK_TOOLS, EDITOR_FILE_WRITE_TOOLS, PROCESS_EDITOR_TOOLS,
-    SERVICE_DISCOVERY_TOOLS, SPECIALIST_MEDIA_TOOLS, VOICE_TOOLS,
+    AGENT_DISCOVERY_TOOLS, EDITOR_FILE_WRITE_TOOLS, PROCESS_EDITOR_TOOLS, SERVICE_DISCOVERY_TOOLS,
+    SPECIALIST_MEDIA_TOOLS,
 )
 from .mcp_presentation import MCP_APP_EXTENSION, McpPresentation, McpPresentationSink, McpTable, app_tool_visible_to
+from .native_mcp_http import NativeMcpEndpoint, NativeProxyTool, discover_native_mcp_tools, discover_native_voice_tools
+from .native_mcp_stdio import (
+    NativeStdioCommand, NativeStdioProxyTool, StdioReadAdmission, discover_native_stdio_tools, resolve_stdio_command,
+    stdio_read_admission,
+)
 from .tool_arguments import ToolArgumentsMiddleware, normalize_mcp_arguments
 from .schemas import ConversationToolSource, McpConfig, Service as ServiceConfiguration
 
@@ -225,6 +238,7 @@ class McpToolDefinition:
     execution_inspection: bool = False
     ignored_arguments: Callable[[McpToolContext, dict[str, Any]], Collection[str]] | None = None
     validate_arguments: Callable[[McpToolContext, dict[str, Any]], None] | None = None
+    task_read_reuse: Callable[[McpToolContext, Mapping[str, JsonValue], JsonValue], Awaitable[bool]] | None = None
 
     def applicable_arguments(self, ctx: McpToolContext, arguments: dict[str, Any]) -> dict[str, Any]:
         if self.ignored_arguments is None:
@@ -282,30 +296,9 @@ _CONVERSATION_TOOL_POLICIES: dict[str, Literal["short", "deferred"]] = {
 
 # Keyed by the concrete Service, including the native functions supplied by its protocols.
 BUILTIN_CONVERSATION_TOOLS: dict[str, frozenset[str]] = {
-    "galaris": frozenset({
-        "documentation_catalog", "documentation_search",
-    }),
-    "agent": frozenset((*AGENT_DISCOVERY_TOOLS, "agent_team_list")),
-    "contact": frozenset({"contact_list", "contact_get"}),
-    "task": frozenset(CONVERSATION_TASK_TOOLS),
-    "process": frozenset(CONVERSATION_PROCESS_TOOLS),
-    "service": frozenset({"services_list", "service_connection_list"}),
-    "topic": frozenset({"topic_list", "topic_items_list"}),
-    "memory": frozenset({"memory_remember", "memory_forget", "memory_summarize", "memory_upcoming"}),
-    "document": frozenset({"document_show", "document_sharing", "document_share"}),
-    "skills": frozenset({"skills_list", "skill_read"}),
-    "file_sharing": frozenset({
-        "file_schemes", "file_list", "file_info", "file_search", "file_read", "dataset_query",
-    }),
-    "calendar": frozenset({"calendar_list", "calendar_events"}),
-    "chat": frozenset({
-        "chat_screenshot", "chat_repository_show", "chat_choice_resolve", *VOICE_TOOLS,
-        "messenger_room_send_message", "messenger_send_message_to_user", "messenger_list_rooms",
-        "messenger_room_history", "messenger_search_users", "messenger_send_audio_message",
-        "messenger_room_send_file", "messenger_send_file_to_user",
-    }),
-    "browser": frozenset({"search_web"}),
-    "multimedia": frozenset({"image_read", "audio_read", "audio_transcribe"}),
+    code: frozenset(names) for code, names in cast(dict[str, list[str]], json.loads(
+        Path(__file__).with_name("conversation_tool_catalog.json").read_text(encoding="utf-8")
+    )).items()
 }
 
 
@@ -352,6 +345,7 @@ def mcp_tool(
     execution_inspection: bool = False,
     ignored_arguments: Callable[[McpToolContext, dict[str, Any]], Collection[str]] | None = None,
     validate_arguments: Callable[[McpToolContext, dict[str, Any]], None] | None = None,
+    task_read_reuse: Callable[[McpToolContext, Mapping[str, JsonValue], JsonValue], Awaitable[bool]] | None = None,
 ) -> Callable[[ToolFunc], ToolFunc]:
     """Mark an ``mcp.py`` function as a native MCP tool.
 
@@ -382,6 +376,7 @@ def mcp_tool(
             execution_inspection=execution_inspection,
             ignored_arguments=ignored_arguments,
             validate_arguments=validate_arguments,
+            task_read_reuse=task_read_reuse,
             function=func,
         )
         setattr(func, "__galaris_mcp_tool__", definition)
@@ -416,8 +411,10 @@ class _ResilientProxyProvider(ProxyProvider):
         discovery_source: str | None = None,
         discovery_failures: set[str] | None = None,
         live_connection: tuple[int, int, int, bool] | None = None,
+        authorize_external_read: Callable[[], Awaitable[None]] | None = None,
         mcp_apps: bool = False,
         reserved_tool_names: frozenset[str] = frozenset(),
+        selected_tools: frozenset[str] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)  # pyright: ignore[reportUnknownMemberType]
@@ -425,17 +422,22 @@ class _ResilientProxyProvider(ProxyProvider):
         self._discovery_source = discovery_source
         self._discovery_failures = discovery_failures
         self._live_connection = live_connection
+        self._authorize_external_read = authorize_external_read
         self._mcp_apps = mcp_apps
         self._reserved_tool_names = reserved_tool_names
+        self._selected_tools = selected_tools
 
-    async def _live_tool_policy(self) -> tuple[set[str], Collection[str] | None]:
+    async def _live_tool_policy(
+        self,
+    ) -> tuple[set[str], Collection[str] | None, tuple[ServiceConfiguration, dict[str, Any]] | None]:
         if self._live_connection is None:
-            return set(self._reserved_tool_names).union(self._disabled_functions or ()), None
-        from .live_external import resolve_live_connection
-
+            return set(self._reserved_tool_names).union(self._disabled_functions or ()), None, None
         agent_id, connection_id, service_id, conversation_only = self._live_connection
-        service, _, disabled = await resolve_live_connection(agent_id, connection_id, service_id, conversation_only=conversation_only)
-        return disabled.union(self._reserved_tool_names), conversation_tool_names(service, source="external") if conversation_only else None
+        service, params, disabled = await resolve_live_connection(
+            agent_id, connection_id, service_id, conversation_only=conversation_only,
+        )
+        allowed = conversation_tool_names(service, source="external") if conversation_only else None
+        return disabled.union(self._reserved_tool_names), allowed, (service, params)
 
     async def _live_disabled_kind(self, kind: Literal["resource", "prompt"]) -> set[str]:
         if self._live_connection is None:
@@ -474,18 +476,97 @@ class _ResilientProxyProvider(ProxyProvider):
         return await super()._get_prompt(name, version)
 
     async def _get_tool(self, name: str, version: Any = None) -> Tool | None:
-        blocked, allowed = await self._live_tool_policy()
+        if self._selected_tools is not None and name not in self._selected_tools:
+            return None
+        blocked, allowed, _ = await self._live_tool_policy()
         if name in blocked or (allowed is not None and name not in allowed):
             return None
         tool = await super()._get_tool(name, version)
         return tool if tool is None or not self._mcp_apps or app_tool_visible_to(tool, "model") else None
 
+    async def _bound_http_connection(self, name: str) -> NativeMcpEndpoint | None:
+        expected = dispatch_connection.get()
+        if expected is None or self._live_connection is None:
+            return None
+        agent, connection_id, service_id, conversational = self._live_connection
+        current, params, _ = await resolve_live_connection(
+            agent, connection_id, service_id, conversation_only=conversational, function_name=name,
+        )
+        if expected != (connection_fingerprint(agent, connection_id, service_id, current, params), name):
+            raise ToolPermissionRejectedError("The authorized external MCP connection changed.")
+        mcp = current.mcp
+        if mcp is None or mcp.type == "stdio" or mcp.auth.type == "oauth":
+            return None
+        return NativeMcpEndpoint(_external_http_url(mcp, params), _resolve_auth_headers(mcp, params), mcp.type)
+
+    async def _authorize_bound_read(self) -> None:
+        if self._authorize_external_read is None:
+            raise ToolPermissionRejectedError("The live run no longer authorizes this external MCP read.")
+        await self._authorize_external_read()
+
+    async def _bound_stdio_command(self, admitted: StdioReadAdmission) -> NativeStdioCommand:
+        if self._live_connection is None:
+            raise ToolPermissionRejectedError("The authorized MCP stdio connection is unavailable.")
+        agent, connection_id, service_id, conversational = self._live_connection
+        current, params, _ = await resolve_live_connection(
+            agent, connection_id, service_id, conversation_only=conversational,
+            function_name=admitted.name,
+        )
+        if (current.mcp is None or current.mcp.type != "stdio" or admitted.identity
+                != connection_fingerprint(agent, connection_id, service_id, current, params)):
+            raise ToolPermissionRejectedError("The authorized MCP stdio connection changed.")
+        return resolve_stdio_command(current.mcp, params)
+
     async def _list_tools(self) -> Sequence[Tool]:
         try:
-            blocked, allowed = await self._live_tool_policy()
-            tools = await super()._list_tools()
-            tools = [tool for tool in tools if tool.name not in blocked and (allowed is None or tool.name in allowed)]
-            return [tool for tool in tools if app_tool_visible_to(tool, "model")] if self._mcp_apps else tools
+            blocked, allowed, live = await self._live_tool_policy()
+            expected = dispatch_connection.get()
+            catalog = None
+            if live is not None and _native_mcp_catalogue_enabled():
+                if expected is None:
+                    catalog = await _native_external_tool_catalogue(*live, mcp_apps=self._mcp_apps)
+                elif live[0].mcp is not None and live[0].mcp.type == "stdio":
+                    admitted = stdio_read_admission.get()
+                    if admitted is None or not admitted.bound:
+                        raise ToolPermissionRejectedError("The external MCP stdio read has no bound conversation authority.")
+                    await self._bound_stdio_command(admitted)
+                    catalog = await discover_native_stdio_tools(live[0].mcp, live[1])
+                    if catalog is None:
+                        raise ToolPermissionRejectedError("The bound MCP stdio catalogue is unavailable.")
+                elif (bound := await self._bound_http_connection(expected[1])) is not None:
+                    catalog = await discover_native_mcp_tools(
+                        bound.url, bound.headers, mcp_apps=self._mcp_apps, transport=bound.transport,
+                    )
+            if catalog is None:
+                tools = await super()._list_tools()
+            else:
+                native_tools: list[Tool] = []
+                stdio = live is not None and live[0].mcp is not None and live[0].mcp.type == "stdio"
+                for item in catalog:
+                    if stdio:
+                        if mcp_declares_read_only(item.annotations):
+                            local_read = cast(NativeStdioProxyTool, NativeStdioProxyTool.from_mcp_tool(  # pyright: ignore[reportUnknownMemberType]
+                                self.client_factory, item,  # pyright: ignore[reportUnknownMemberType]
+                            ))
+                            local_read.bind_native_stdio(self._bound_stdio_command)
+                            native_tools.append(local_read)
+                        else:
+                            native_tools.append(ProxyTool.from_mcp_tool(  # pyright: ignore[reportUnknownMemberType]
+                                self.client_factory, item,  # pyright: ignore[reportUnknownMemberType]
+                            ))
+                        continue
+                    tool = cast(NativeProxyTool, NativeProxyTool.from_mcp_tool(  # pyright: ignore[reportUnknownMemberType]
+                        self.client_factory, item,  # pyright: ignore[reportUnknownMemberType]
+                    ))
+                    tool.bind_native_connection(self._bound_http_connection, self._authorize_bound_read,
+                                                mcp_apps=self._mcp_apps)
+                    native_tools.append(tool)
+                tools = native_tools
+                # Adopt the catalogue through the same lookup cache as the SDK path.
+                self._tools_cache = _CacheEntry(tools, monotonic())
+            visible = [tool for tool in tools if tool.name not in blocked and (allowed is None or tool.name in allowed)
+                       and (self._selected_tools is None or tool.name in self._selected_tools)]
+            return [tool for tool in visible if app_tool_visible_to(tool, "model")] if self._mcp_apps else visible
         except Exception as exc:
             if self._discovery_source and self._discovery_failures is not None:
                 self._discovery_failures.add(self._discovery_source)
@@ -593,7 +674,8 @@ def _public_signature(func: Callable[..., Any]) -> inspect.Signature:
 _active_native_context: ContextVar[McpToolContext] = ContextVar("active_native_mcp_context")
 
 
-def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Callable[..., Awaitable[Any]]:
+def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None,
+               *, enabled_read_only: bool = False) -> Callable[..., Awaitable[Any]]:
     bound_context = ctx
     @functools.wraps(definition.function)
     async def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -611,6 +693,12 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
             execution.entered = True
         try:
             from core.database import get_db_session
+
+            enabled_only = enabled_read_only or bool(execution and execution.enabled_native_read)
+            if (enabled_only or (execution is not None and execution.require_read_only)) and (
+                definition.effect_policy != "read" or (enabled_only and definition.authorization_boundary == "prepared")
+            ):
+                raise ToolPermissionRejectedError("This surface requires an enabled native read.")
 
             timeout_seconds = (
                 definition.timeout_seconds
@@ -697,27 +785,50 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
                     before_effect = cast(Callable[[], Awaitable[None]] | None, call_ctx.resource("before_tool_effect"))
                     if definition.effect_policy == "read":
                         before_effect = None
-                    elif before_effect is None and definition.name in _editor_tool_names(definition.service_code, call_ctx.editor_tool_surface):
+                    elif before_effect is None and (
+                        (execution is not None and execution.conversation_effect_fence)
+                        or definition.name in _editor_tool_names(definition.service_code, call_ctx.editor_tool_surface)
+                    ):
                         guard = cast(Callable[[], Awaitable[bool]] | None,
                             getattr(call_ctx.resource("conversation_turn"), "assert_fresh_before_effect", None))
 
-                        async def require_fresh_editor_turn() -> None:
+                        async def require_fresh_turn() -> None:
                             if guard is None or not await guard():
-                                raise ToolPermissionRejectedError("This editor conversation round no longer authorizes the action.")
+                                raise ToolPermissionRejectedError("This conversation round no longer authorizes the action.")
 
-                        before_effect = require_fresh_editor_turn
+                        before_effect = require_fresh_turn
                     if definition.authorization_boundary == "prepared":
                         from .authorization import prepared_authorization
-                        with prepared_authorization(await bind_native_action(call_ctx, definition, arguments),
-                                                    before_effect=before_effect) as prepared:
+                        on_dispatch = None
+                        operation_id = execution.operation_id if execution is not None else None
+                        action = await bind_native_action(call_ctx, definition, arguments)
+                        if execution is not None and execution.track_mcp_dispatch:
+                            tracked = cast(frozenset[str], call_ctx.resource("tracked_prepared_tools") or frozenset[str]())
+                            claim_dispatch = cast(McpDispatchClaim | None, call_ctx.resource("claim_mcp_dispatch"))
+                            if definition.name not in tracked or claim_dispatch is None or operation_id != execution.operation_id:
+                                raise ToolCallRejectedError("This mount cannot admit the tracked prepared operation.")
+                            on_dispatch = functools.partial(claim_dispatch, definition.name, execution.operation_id)
+
+                            async def fence_prepared_effect() -> None:
+                                await recheck_scope()
+                                if before_effect is not None:
+                                    await before_effect()
+
+                            prepared_fence = fence_prepared_effect
+                        else:
+                            prepared_fence = before_effect
+                        with prepared_authorization(action, before_effect=prepared_fence, on_dispatch=on_dispatch) as prepared:
                             try:
                                 await recheck_scope()
-                                dispatched = True
+                                dispatched = on_dispatch is None
                                 result = definition.function(call_ctx, *args, **kwargs)
                                 if inspect.isawaitable(result):
                                     result = await result
+                                if on_dispatch is not None and not prepared.claimed:
+                                    raise ToolCallRejectedError("The tool returned before claiming its prepared operation.")
                             finally:
                                 authorization_id = prepared.request_id
+                                dispatched = dispatched or prepared.claimed
                     else:
                         on_dispatch = None
                         if execution is not None and execution.track_mcp_dispatch:
@@ -725,7 +836,9 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
                             if claim_dispatch is None:
                                 raise ToolCallRejectedError("This MCP mount cannot admit a tracked operation.")
                             on_dispatch = functools.partial(claim_dispatch, definition.name, execution.operation_id)
-                        authorization_id = await authorize_native_call(call_ctx, definition, arguments, on_dispatch=on_dispatch)
+                        authorization_id = await authorize_native_call(
+                            call_ctx, definition, arguments, on_dispatch=on_dispatch, enabled_only=enabled_only,
+                        )
                         from .authorization import authorized_request
                         with authorized_request(authorization_id):
                             await recheck_scope()
@@ -974,6 +1087,106 @@ async def active_service_bindings(agent_id: int) -> ActiveServiceBindings:
     return tuple((ref, services[ref.service_id]) for ref in active if ref.service_id in services)
 
 
+type _VoiceCatalogIdentity = tuple[str, str, tuple[str, ...]]
+type _VoiceCatalogDiscovery = Callable[[], Awaitable[list[McpTool] | None]]
+
+
+@dataclass(frozen=True)
+class VoiceMcpCatalog:
+    """Transient proof for an agent's exact, positively qualified Voice catalogue."""
+
+    agent_id: int
+    identities: tuple[_VoiceCatalogIdentity, ...]
+
+
+async def _eligible_stdio_function(connection_id: int, name: str, *, allow_ask: bool) -> bool:
+    from app.connection.facade import resolve_function_states_many
+
+    mode = (await resolve_function_states_many((connection_id,), name)).get(connection_id)
+    return mode == "enabled" or (allow_ask and mode == "ask")
+
+
+async def _voice_mcp_candidates(
+    agent_id: int,
+) -> list[tuple[_VoiceCatalogIdentity, _VoiceCatalogDiscovery]] | None:
+    candidates: list[tuple[_VoiceCatalogIdentity, _VoiceCatalogDiscovery]] = []
+    namespaces: set[str] = set()
+    local_names = frozenset(definition.name for definition in load_mcp_tools())
+    for ref, service in await active_service_bindings(agent_id):
+        if service.mcp is None or not conversation_tool_names(service, source="external"):
+            continue
+        current, params, blocked = await _resolve_live_connection(
+            agent_id, ref.id, ref.service_id, function_name="", conversation_only=True,
+        )
+        mcp = current.mcp
+        if (mcp is None or mcp.auth.type == "oauth"
+                or (mcp.type == "sse" and runtime_binary(RuntimeFeature.MCP_SSE_TRANSPORT) is None)
+                or current.code in namespaces):
+            return None
+        names = tuple(sorted(set(conversation_tool_names(current, source="external")) - blocked))
+        if any(f"{current.code}_{name}" in local_names for name in names):
+            return None
+        identity = (current.code, connection_fingerprint(agent_id, ref.id, ref.service_id, current, params), names)
+        discover: _VoiceCatalogDiscovery
+        if mcp.type == "stdio":
+            if runtime_binary(RuntimeFeature.MCP_STDIO_TRANSPORT) is None or not mcp.command:
+                return None
+            for name in names:
+                if not await _eligible_stdio_function(ref.id, name, allow_ask=True):
+                    return None
+            discover = functools.partial(discover_native_stdio_tools, mcp, params)
+        else:
+            target = NativeMcpEndpoint(_external_http_url(mcp, params), _resolve_auth_headers(mcp, params), mcp.type)
+            discover = functools.partial(discover_native_voice_tools, target)
+        candidates.append((identity, discover))
+        namespaces.add(current.code)
+    # The mounted Rust read binder does not admit an ambiguous namespace prefix.
+    if any(namespace.startswith(other + "_") for namespace in namespaces for other in namespaces if namespace != other):
+        return None
+    return sorted(candidates, key=lambda candidate: candidate[0])
+
+
+async def prepare_voice_mcp_catalog(agent_id: int) -> VoiceMcpCatalog | None:
+    """Probe selected external reads before taking the Voice session lock."""
+    from core.database import get_db_session
+
+    try:
+        async with get_db_session():
+            candidates = await _voice_mcp_candidates(agent_id)
+        if (not candidates or runtime_binary(RuntimeFeature.MCP_TOOL_INVOCATION) is None
+                or runtime_binary(RuntimeFeature.HARNESS_EXTERNAL_READS) is None):
+            return None
+        # A temporary discovery failure cannot delay or displace compatibility.
+        async with asyncio.timeout(5):
+            results = await asyncio.gather(
+                *(discover() for _, discover in candidates), return_exceptions=True,
+            )
+        for ((_, _, names), _), tools in zip(candidates, results, strict=True):
+            if not isinstance(tools, list):
+                return None
+            selected = [tool for tool in tools if tool.name in names]
+            if (len(selected) != len(names) or {tool.name for tool in selected} != set(names)
+                    or not all(mcp_declares_read_only(tool.annotations) for tool in selected)):
+                return None
+        return VoiceMcpCatalog(agent_id, tuple(identity for identity, _ in candidates))
+    except (OSError, PermissionError, RuntimeError, ValueError):
+        return None
+
+
+async def voice_mcp_catalog_matches(agent_id: int, proof: VoiceMcpCatalog | None) -> bool:
+    """Revalidate the live local catalogue and grants while freezing the Voice route."""
+    if proof is None:
+        return not any(service.mcp is not None and conversation_tool_names(service, source="external")
+                       for _, service in await active_service_bindings(agent_id))
+    if proof.agent_id != agent_id:
+        return False
+    try:
+        candidates = await _voice_mcp_candidates(agent_id)
+    except (OSError, PermissionError, RuntimeError, ValueError):
+        return False
+    return candidates is not None and proof.identities == tuple(identity for identity, _ in candidates)
+
+
 async def get_enabled_integrated_service_codes(agent_id: int) -> set[str]:
     """Return native tool codes with an active connection for the agent."""
     known = mcp_tools_by_service_code().keys()
@@ -1148,10 +1361,12 @@ async def execute_native_mcp_tool(
     agent_id: int,
     *,
     runtime: RuntimeName,
-    task_id: UUID,
+    task_id: UUID | None,
     tool_name: str,
     arguments: dict[str, Any],
     resources: dict[str, Any] | None = None,
+    enabled_read_only: bool = False,
+    conversation_only: bool = False,
 ) -> Any:
     """Execute one exact authorized native tool without involving a model.
 
@@ -1159,12 +1374,19 @@ async def execute_native_mcp_tool(
     effect recorder, so a server-owned recovery cannot bypass either boundary.
     """
 
+    if conversation_only and (task_id is not None or not enabled_read_only
+                              or resources is None or resources.get("conversation_turn") is None):
+        raise ValueError("A deterministic conversation tool requires its round and read-only authorization.")
+    if task_id is None and not conversation_only:
+        raise ValueError("A deterministic Task tool requires its Task identity.")
+
     definitions = await list_enabled_native_mcp_definitions(
         agent_id,
         runtime=runtime,
         allowed_tool_names={tool_name},
         task_id=task_id,
         resources=resources,
+        conversation_only=conversation_only,
     )
     definition = next(
         (item for item in definitions if item.name == tool_name),
@@ -1172,17 +1394,22 @@ async def execute_native_mcp_tool(
     )
     if definition is None:
         raise PermissionError(f"Native tool {tool_name!r} is not authorized for this agent.")
+    if enabled_read_only and (definition.effect_policy != "read" or definition.authorization_boundary == "prepared"):
+        raise PermissionError(f"Native tool {tool_name!r} requires a different execution policy.")
     ctx = McpToolContext(
         agent_id=agent_id,
         runtime=runtime,
         task_id=task_id,
         resources=dict(resources or {}),
+        conversation_only=conversation_only,
     )
     from pydantic import ConfigDict, validate_call
 
     # Recovery receives JSON arguments just like MCP. Materialize typed inputs
     # before authorization/execution instead of passing dictionaries to models.
-    validated = validate_call(config=ConfigDict(arbitrary_types_allowed=True))(_wrap_tool(definition, ctx))
+    validated = validate_call(config=ConfigDict(arbitrary_types_allowed=True))(
+        _wrap_tool(definition, ctx, enabled_read_only=enabled_read_only)
+    )
     return await validated(**definition.applicable_arguments(ctx, arguments))
 
 
@@ -1318,26 +1545,55 @@ class _MediaFilteredFastMCP(FastMCP):
 
 
 def _resolve_auth_headers(mcp_config: McpConfig, params: dict[str, Any], *, oauth: bool = False) -> dict[str, str]:
-    from app.services.mcp import _build_auth_headers  # pyright: ignore[reportPrivateUsage]
+    from .mcp_client import build_auth_headers
 
     headers = resolve_mapping_references({key: value for key, value in (mcp_config.headers or {}).items()
                                          if not oauth or key.lower() != "authorization"}, params)
     if not oauth:
-        headers.update(_build_auth_headers(mcp_config.auth, params))
+        headers.update(build_auth_headers(mcp_config.auth, params))
     return headers
 
 
+def _external_http_url(mcp: McpConfig, params: dict[str, Any]) -> str:
+    from .mcp_client import inject_url_parameter
+
+    url = resolve_connection_references(mcp.url or "", params)
+    if mcp.auth.type != "oauth" and mcp.auth.url_param:
+        return inject_url_parameter(url, mcp.auth, params)
+    return url
+
+
+def _native_mcp_catalogue_enabled() -> bool:
+    # Production needs an image that can also invoke older Streamable HTTP tools.
+    return settings.is_dev or runtime_binary(RuntimeFeature.MCP_HTTP_SESSIONS) is not None
+
+
+async def _native_external_tool_catalogue(
+    tool: ServiceConfiguration, params: dict[str, Any], *, mcp_apps: bool,
+) -> list[McpTool] | None:
+    mcp = tool.mcp
+    if mcp is None or mcp.auth.type == "oauth":
+        return None
+    if mcp.type == "stdio":
+        return await discover_native_stdio_tools(mcp, params)
+
+    return await discover_native_mcp_tools(_external_http_url(mcp, params), _resolve_auth_headers(mcp, params),
+                                           mcp_apps=mcp_apps, transport=mcp.type)
+
+
 def _external_transport(tool: Any, params: dict[str, Any]) -> Any:
-    from app.services.mcp import _inject_url_param  # pyright: ignore[reportPrivateUsage]
     from app.connection.facade import mcp_oauth_auth
+    from .native_mcp_http import native_mcp_http_factory
 
     mcp = tool.mcp
     if mcp.type in {"sse", "http"}:
-        url = resolve_connection_references(mcp.url or "", params)
+        url = _external_http_url(mcp, params)
         oauth = mcp_oauth_auth(params, url) if mcp.auth.type == "oauth" else None
-        if mcp.auth.type != "oauth" and mcp.auth.url_param:
-            url = _inject_url_param(url, mcp.auth, params)
         transport = SSETransport if mcp.type == "sse" else StreamableHttpTransport
+        if dispatch_connection.get() is not None and mcp.auth.type != "oauth":
+            factory = native_mcp_http_factory(url)
+            if factory is not None:
+                return transport(url, headers=_resolve_auth_headers(mcp, params), httpx_client_factory=factory)
         return transport(url, headers=_resolve_auth_headers(mcp, params, oauth=oauth is not None), auth=oauth)
     if mcp.type == "stdio":
         if not mcp.command:
@@ -1360,17 +1616,74 @@ class MountedAgentMcp(FastMCP):
 
     native_server: FastMCP
     initial_conversation_names: frozenset[str] | None = None
+    declared_local_conversation_catalogue: bool | None = None
     initial_task_context: str | None = None
     claim_dispatch: McpDispatchClaim | None = None
+    tracked_prepared_tools: frozenset[str] = frozenset()
+    external_read_guard: Callable[[], Awaitable[None]] | None = None
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self._external_connections: dict[str, tuple[int, int, int, bool]] = {}
+
+    async def authorize_external_read(self) -> None:
+        if self.external_read_guard is None:
+            raise ToolPermissionRejectedError("The live run no longer authorizes this external MCP read.")
+        await self.external_read_guard()
+
+    def register_external_connection(self, namespace: str, connection: tuple[int, int, int, bool]) -> None:
+        self._external_connections[namespace] = connection
+
+    async def external_read_bindings(
+        self, tools: Mapping[str, McpTool], *, allow_enabled_stdio: bool = False, allow_stdio_approval: bool = False,
+    ) -> dict[str, str]:
+        bindings: dict[str, str] = {}
+        for namespace, (agent, connection, service_id, conversational) in self._external_connections.items():
+            prefix = f"{namespace}_"
+            candidates = [
+                (name, tool) for name, tool in tools.items()
+                if name.startswith(prefix) and mcp_declares_read_only(tool.annotations)
+                and sum(name.startswith(f"{source}_") for source in self._external_connections) == 1
+            ]
+            if not candidates:
+                continue
+            try:
+                service, params, blocked = await resolve_live_connection(
+                    agent, connection, service_id, conversation_only=conversational,
+                )
+            except PermissionError:
+                continue
+            if service.mcp is None:
+                continue
+            stdio = service.mcp.type == "stdio"
+            if stdio and (not conversational or not allow_enabled_stdio
+                          or runtime_binary(RuntimeFeature.MCP_STDIO_TRANSPORT) is None):
+                continue
+            identity = connection_fingerprint(agent, connection, service_id, service, params)
+            async def allowed_stdio(name: str, *, conn: int = connection) -> bool:
+                from core.database import get_db_session
+
+                async with get_db_session():
+                    return await _eligible_stdio_function(conn, name, allow_ask=allow_stdio_approval)
+
+            for name, tool in candidates:
+                raw_name = name.removeprefix(prefix)
+                if raw_name not in blocked and (not stdio or await allowed_stdio(raw_name)):
+                    bindings[name] = tool_fingerprint(identity, raw_name, tool.input_schema)
+        return bindings
 
     def tracks_dispatch(self, name: str) -> bool:
-        # Prepared tools can have a separate domain authorization and effect boundary.
-        return self.claim_dispatch is not None and not any(
+        return self.claim_dispatch is not None and (name in self.tracked_prepared_tools or not any(
             definition.name == name and definition.authorization_boundary == "prepared" for definition in load_mcp_tools()
-        )
+        ))
 
     async def native_tool_names(self) -> frozenset[str]:
         return frozenset(tool.name for tool in await self.native_server.list_tools())
+
+    async def native_effect_policies(self) -> dict[str, ToolEffectPolicy]:
+        """Return the policies of tools mounted locally on this server."""
+        names = await self.native_tool_names()
+        return {tool.name: tool.effect_policy for tool in load_mcp_tools() if tool.name in names}
 
 
 async def mcp_replay_arguments(
@@ -1450,8 +1763,10 @@ async def build_agent_mcp(
     conversation_only: bool = False,
     allowed_tool_names: Collection[str] | None = None,
     allow_stdio: bool = True,
+    allow_stdio_approval: bool = False,
     include_task_context: bool = False,
     include_external: bool = True,
+    external_tool_names: Collection[str] | None = None,
 ) -> MountedAgentMcp:
     """Build an agent's aggregate native and external MCP server."""
     presentation_sink = cast(McpPresentationSink | None, (resources or {}).get("mcp_presentation_sink"))
@@ -1459,6 +1774,7 @@ async def build_agent_mcp(
 
     mcp = MountedAgentMcp(f"Galaris — Agent {agent_id}")
     mcp.claim_dispatch = cast(McpDispatchClaim | None, (resources or {}).get("claim_mcp_dispatch"))
+    mcp.tracked_prepared_tools = cast(frozenset[str], (resources or {}).get("tracked_prepared_tools") or frozenset[str]())
     server_ref = weakref.ref(mcp)
 
     async def run_tool_names() -> frozenset[str]:
@@ -1470,7 +1786,20 @@ async def build_agent_mcp(
             raise ToolCallRejectedError("The MCP server for this run is no longer available")
         return frozenset(tool.name for tool in await server.list_tools())
 
+    async def authorize_external_read() -> None:
+        server = server_ref()
+        if server is None:
+            raise ToolPermissionRejectedError("The live run no longer authorizes this external MCP read.")
+        await server.authorize_external_read()
+
     bindings = await active_service_bindings(agent_id)
+    if conversation_only:
+        # A connection's declared tool surface matters even if discovery
+        # fails or none of its externally configured tools are visible today.
+        mcp.declared_local_conversation_catalogue = not any(
+            service.mcp is not None and conversation_tool_names(service, source="external")
+            for _, service in bindings
+        )
     if include_task_context:
         from .agent_registry import task_context_from_bindings
         mcp.initial_task_context = await task_context_from_bindings(bindings)
@@ -1497,6 +1826,11 @@ async def build_agent_mcp(
             continue
         if conversation_only and not conversation_tool_names(tool, source="external"):
             continue
+        prefix = f"{tool.code}_"
+        selected = (frozenset(name.removeprefix(prefix) for name in external_tool_names if name.startswith(prefix))
+                    if external_tool_names is not None else None)
+        if selected == frozenset():
+            continue
         if not allow_stdio and tool.mcp.type == "stdio":
             if discovery_failures is not None:
                 discovery_failures.add(tool.code)
@@ -1516,30 +1850,40 @@ async def build_agent_mcp(
                 before_tool_effect=before_tool_effect,
                 claim_dispatch=mcp.claim_dispatch,
                 task_id=task_id, namespace=tool.code,
+                authorize_external_read=authorize_external_read,
+                allow_stdio_approval=allow_stdio_approval,
             ))
             # Capture identities only. An old run must not capture old credentials.
             def live_factory(agent: int, connection_id: int, service_id: int, conversational: bool,
                              mcp_apps: bool) -> Callable[[], Awaitable[Client[Any]]]:
                 async def client() -> Client[Any]:
-                    from .live_external import resolve_live_connection
-
-                    current, current_params, _ = await resolve_live_connection(agent, connection_id, service_id, conversation_only=conversational)
+                    expected = dispatch_connection.get()
+                    current, current_params, _ = await resolve_live_connection(
+                        agent, connection_id, service_id, conversation_only=conversational,
+                        function_name=expected[1] if expected is not None else "",
+                    )
+                    if expected is not None and expected[0] != connection_fingerprint(
+                        agent, connection_id, service_id, current, current_params,
+                    ):
+                        raise ToolPermissionRejectedError("The authorized external MCP connection changed.")
                     return Client(_external_transport(current, current_params),
                                   extensions=[MCP_APP_EXTENSION] if mcp_apps else None)
                 return client
 
             mcp_apps = presentation_sink is not None and tool.mcp.type == "http"
-            prefix = f"{tool.code}_"
             proxy.add_provider(_ResilientProxyProvider(
                 live_factory(agent_id, connection.id, connection.service_id, conversation_only, mcp_apps),
                 discovery_source=tool.code,
                 discovery_failures=discovery_failures,
                 live_connection=(agent_id, connection.id, connection.service_id, conversation_only),
+                authorize_external_read=authorize_external_read,
                 mcp_apps=mcp_apps,
+                selected_tools=selected,
                 reserved_tool_names=frozenset(name.removeprefix(prefix) for name in native_names
                                               if name.startswith(prefix)),
             ))
             mcp.mount(proxy, namespace=tool.code)
+            mcp.register_external_connection(tool.code, (agent_id, connection.id, connection.service_id, conversation_only))
             logger.info("MCP loader: proxy mounted {} ({})", tool.code, tool.mcp.type)
         except Exception as exc:
             logger.warning(
@@ -1550,42 +1894,18 @@ async def build_agent_mcp(
     return mcp
 
 
-async def get_agent_mcp_servers(agent_id: int) -> list[Any]:
-    """Return external Pydantic AI MCP servers connected to an agent."""
-    from app.connection import facade as connection_service
-    from app.services import service
-
-    servers: list[Any] = []
-    for connection in await connection_service.get_connections_by_agent(agent_id):
-        if not connection.active:
-            continue
-        tool = await service.get_service_by_id(connection.service_id)
-        if not tool or not tool.mcp:
-            continue
-        try:
-            from .live_external import LiveConnectionToolset
-
-            server = LiveConnectionToolset(agent_id, connection.id, connection.service_id)
-            if server:
-                servers.append(server)
-        except Exception as exc:
-            logger.error(
-                "MCP loader: external server {} skipped (error_type={})",
-                tool.code,
-                type(exc).__name__,
-            )
-    return servers
-
-
-async def list_external_mcp_functions(tool: Any, params: dict[str, Any]) -> list[tuple[str, str]]:
+async def list_external_mcp_functions(tool: ServiceConfiguration, params: dict[str, Any]) -> list[tuple[str, str]]:
     """List functions exposed by an external MCP tool without prefixes."""
-    from app.services.mcp import build_mcp_server
+    from .mcp_client import build_mcp_client
 
-    server = build_mcp_server(tool, params, prefix_tools=False)
-    if not server:
+    if tool.mcp is None:
         raise ValueError(await tr("services.errors.server_creation_failed"))
-    async with server:
-        tools = await server.list_tools()
+    # Keep network policy and legacy transports on the MCP client. The
+    # existing Rust discovery opens a fresh read-only catalogue session.
+    tools = await _native_external_tool_catalogue(tool, params, mcp_apps=False) if _native_mcp_catalogue_enabled() else None
+    if tools is None:
+        async with build_mcp_client(tool, params) as client:
+            tools = await client.list_tools()
     return [(tool.name, tool.description or "") for tool in tools]
 
 

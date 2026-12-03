@@ -16,6 +16,7 @@ from app.goal.schemas import GoalCommand, GoalSettingsUpdate, GoalUpdate
 from app.goal.tests.factories import make_goal
 from app.goal.tests.test_calendar import START, clock, create_goal
 from app.goal.tests.test_goal_runner import _new_agent
+from app.services.contracts import ToolExecutionContext, tool_execution
 from app.services.mcp_loader import execute_native_mcp_tool, list_enabled_native_mcp_definitions
 from app.services.mandatory_services import sync_integrated_service_connections
 from app.skill import Skill, SkillLearningEvidence, storage
@@ -165,6 +166,18 @@ async def test_scheduled_review_applies_verified_personal_learning_and_continues
     }
     with pytest.raises(ValueError, match="only references"):
         await retrospective.learn(owner.id, review.id, recent_uri, {**proposal, "evidence_refs": ["fabricated"]})
+    for rejected_source, rejected_proposal, message in (
+        (f"galaris://task/{foreign}", proposal, "outside your retrospective evidence window"),
+        (recent_uri, {key: value for key, value in proposal.items() if key != "evidence_refs"}, "evidence_refs"),
+        (recent_uri, {**proposal, "evidence_refs": ["fabricated"]}, "only references"),
+    ):
+        execution = ToolExecutionContext(uuid4(), "goal_retrospective_learn")
+        with tool_execution(execution):
+            rejected = await call("goal_retrospective_learn", source_task_uri=rejected_source,
+                                  operation=rejected_proposal)
+        assert rejected.is_error and message in rejected.content[0].text
+        assert execution.outcome == "rejected"
+        assert await db.scalar(select(Skill.id).where(Skill.code == code)) is None
     assert (await call("goal_retrospective_learn", source_task_uri=recent_uri, operation=proposal))["changed"] == 1
     assert (await call("goal_retrospective_learn", source_task_uri=recent_uri, operation=proposal))["changed"] == 0
     package = await db.scalar(select(Skill).where(Skill.code == code))

@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.agent.planner_contracts import Plan, PlanStep
-from app.agent import planner_collection, planner_service
+from app.agent import planner_collection, planner_service, planner_state
 from app.agent.contracts import ExecutionResult, WorkingResource
 from app.task import task_service, upsert_working_resource
 from app.task.models import Task, TaskStatus
@@ -117,8 +117,11 @@ async def complete(task, *, success=True, result="Verified item", cost=0.1):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("blocked", [False, True])
-async def test_closing_report_survives_restart_and_refreshes_on_explicit_retry(db, agents, monkeypatch, blocked):
-    worker, _ = agents
+async def test_closing_report_survives_restart_and_refreshes_on_explicit_retry(inference_db, monkeypatch, blocked):
+    from app.task.tests.test_budget import _agents
+
+    db = inference_db
+    worker, *_ = await _agents(db)
     monkeypatch.setattr(planner_service, "go_next", MagicMock())
     monkeypatch.setattr(task_service.websocket, "emit", AsyncMock())
     monkeypatch.setattr(planner_service, "_synthesize", AsyncMock(return_value=("Partial result; retry?", 0.0)))
@@ -232,11 +235,21 @@ async def test_single_work_unit_executes_without_inventory_or_replanning(
 @pytest.mark.parametrize("organization", ["direct", "tracked"])
 @pytest.mark.parametrize("inventory_scheme", ["data", "document"])
 async def test_collection_journey_survives_restart_and_retries_only_failed_items(
-    db, agents, memory_storage, monkeypatch, organization, inventory_scheme,
+    inference_db, memory_storage, monkeypatch, organization, inventory_scheme,
 ) -> None:
     from app.file_share import ResourceContext, resource_create, resource_write
+    from app.harness import rust_driver
+    from app.task import native_plan, scheduler
+    from app.task.tests.test_budget import _agents
+    from core.database import get_db_session
 
-    worker, _ = agents
+    assert planner_state.runtime_binary(planner_state.RuntimeFeature.PLANNER) is not None
+    monkeypatch.setattr(planner_state, "_python_action", lambda _state: pytest.fail(
+        "The Rust Planner must decide collection transitions."
+    ))
+    db = inference_db
+    worker, *_ = await _agents(db)
+    worker.agent_driver = rust_driver.RUST_HARNESS.code
     monkeypatch.setattr(planner_service.runtime_settings, "TASK_PLAN_MAX_LEAVES", 2)
     monkeypatch.setattr(planner_service, "go_next", MagicMock())
     monkeypatch.setattr(task_service.websocket, "emit", AsyncMock())
@@ -276,7 +289,53 @@ async def test_collection_journey_survives_restart_and_retries_only_failed_items
         producer_task_id=discovery.id, metadata={"produced": True},
     ))
     await complete(discovery, result=json.dumps({"inventory_uri": inventory_uri}))
-    await planner_service.advance(group)
+    await planner_service.resume_parent(discovery)
+    group_id = group.id
+    discovery_id = discovery.id
+    canonical_dataset = inventory_scheme == "data"
+    if canonical_dataset:
+        assert native_plan.initial_collection_wave_supported()
+    wave_states = []
+    inventory_read_count = 0
+    decode_wave = native_plan._decode_initial_collection_wave
+    authorized_read = planner_collection.read_plan_inventory
+
+    async def count_inventory_read(*args, **kwargs):
+        nonlocal inventory_read_count
+        inventory_read_count += 1
+        return await authorized_read(*args, **kwargs)
+
+    async def lose_wave_ack(process):
+        receipt = await decode_wave(process)
+        wave_states.append(receipt.state)
+        if wave_states != ["installed"]:
+            return receipt
+        # PostgreSQL made all three checkpoints visible before any item
+        # Task exists, even though the claimant has not received its ACK.
+        async with get_db_session() as observe:
+            persisted = await observe.get(Task, group_id)
+            assert persisted.lease_token is not None and persisted.status == TaskStatus.PLAN
+            assert persisted.plan["inventory"] == manifest and persisted.plan["inventory_uri"] == inventory_uri
+            assert persisted.plan["inventory_revision"] == 1 and persisted.plan["cursor"] == 1
+            assert [step["collection_key"] for step in persisted.plan["steps"][1:]] == [
+                item["key"] for item in manifest["items"][:2]
+            ]
+            [only_discovery] = await task_service.get_children(group_id)
+            assert only_discovery.id == discovery_id and only_discovery.status == TaskStatus.SUCCESS
+        raise ConnectionError("Synthetic lost first collection wave acknowledgement")
+
+    monkeypatch.setattr(planner_collection, "read_plan_inventory", count_inventory_read)
+    if canonical_dataset:
+        # A legacy Document may be adopted by the authorized reader in its
+        # current transaction. Its journey need not use the SQLx boundary.
+        monkeypatch.setattr(native_plan, "_decode_initial_collection_wave", lose_wave_ack)
+    claim = await scheduler._claim_specific(group_id, priority=0)
+    assert claim is not None
+    await scheduler._run_claimed_action(claim[0], claim[1], claim[-1])
+    await db.refresh(group)
+    if canonical_dataset:
+        assert wave_states == ["installed", "replayed"]
+    assert inventory_read_count == 1
     children = sorted(await task_service.get_children(group.id), key=lambda t: t.data["plan_step"])
     assert await planner_service._working_set_completion_error(root) is not None
     assert len(children) == 3  # Discovery plus a bounded wave of two documents.
@@ -321,7 +380,38 @@ async def test_collection_journey_survives_restart_and_retries_only_failed_items
     assert first.get_execution_result().result == "Verified item"
     assert failed.status == TaskStatus.DISPATCH and not failed.paused
     await complete(failed, cost=0.2)
-    await planner_service.advance(group)
+    if canonical_dataset:
+        assert native_plan.next_collection_wave_supported()
+        next_wave_states = []
+        decode_next_wave = native_plan._decode_next_collection_wave
+
+        async def lose_next_wave_ack(process):
+            receipt = await decode_next_wave(process)
+            next_wave_states.append(receipt.state)
+            if next_wave_states == ["installed"]:
+                async with get_db_session() as observe:
+                    persisted = await observe.get(Task, group_id)
+                    assert persisted.plan["inventory"] == manifest
+                    assert persisted.plan["inventory_uri"] == inventory_uri
+                    assert persisted.plan["inventory_revision"] == 1
+                    assert persisted.plan["cursor"] == 3 and len(persisted.plan["steps"]) == 5
+                    assert [step["collection_key"] for step in persisted.plan["steps"][1:]] == [
+                        item["key"] for item in manifest["items"][:4]
+                    ]
+                    children = await task_service.get_children(group_id)
+                    assert {child.id for child in children} == {discovery_id, first_id, failed_id}
+                raise ConnectionError("Synthetic lost committed post-discovery wave acknowledgement")
+            return receipt
+
+        monkeypatch.setattr(native_plan, "_decode_next_collection_wave", lose_next_wave_ack)
+        await planner_service.resume_parent(failed)
+        next_claim = await scheduler._claim_specific(group_id, priority=0)
+        assert next_claim is not None
+        await scheduler._run_claimed_action(next_claim[0], next_claim[1], next_claim[-1])
+        await db.refresh(group)
+        assert group.status == TaskStatus.PLAN and next_wave_states == ["installed", "replayed"]
+    else:
+        await planner_service.advance(group)
     await planner_service.advance(group)  # Spurious wake-up must not duplicate the wave.
     assert len(await task_service.get_children(group.id)) == 5
     for index in range(3, 6):
@@ -341,6 +431,126 @@ async def test_collection_journey_survives_restart_and_retries_only_failed_items
     assert root.cost == pytest.approx(cost_before_retry + 0.5)
     progress = await planner_service.get_progress(root.id)
     assert progress["done"] == progress["total"] == 7
+    assert inventory_read_count == 1
+    if canonical_dataset:
+        assert wave_states == ["installed", "replayed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fence", ["revoked-receipt", "changed-discovery-result"])
+async def test_first_wave_rechecks_discovery_proof_before_writing(inference_db, fence):
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import update
+
+    from app.task import native_plan
+    from app.task.models import TaskAttempt
+    from app.task.tests.test_budget import _agents
+
+    db = inference_db
+    worker, *_ = await _agents(db)
+    now = datetime.now(timezone.utc)
+    lease = uuid4()
+    step = collection_step().model_dump()
+    root = Task(id=uuid4(), label="Synthetic inventory root", status=TaskStatus.PLAN, paused=True,
+                agent_id=worker.id, data={"pause_reasons": ["plan"]}, plan={"steps": [step], "cursor": 0})
+    db.add(root)
+    await db.flush()
+    group = Task(id=uuid4(), label="Synthetic collection", status=TaskStatus.PLAN,
+                 agent_id=worker.id, parent_id=root.id, data={"plan_step": 0}, lease_token=lease,
+                 lease_expires_at=now + timedelta(minutes=1), plan={"steps": [{"label": "Discovery"}],
+                    "cursor": 0, "collection": step["collection"], "item_tools": []})
+    db.add(group)
+    await db.flush()
+    discovery = Task(label="Synthetic completed discovery", status=TaskStatus.SUCCESS,
+                     agent_id=worker.id, parent_id=group.id, data={"plan_step": 0})
+    uri = f"data://{uuid4()}"
+    discovery.set_execution_result(ExecutionResult(prompt="", result=json.dumps({"inventory_uri": uri}), success=True))
+    db.add_all([discovery, TaskAttempt(task_id=group.id, attempt_number=1, phase="PLAN", status="CLAIMED",
+                                      lease_token=lease, worker_id="synthetic", started_at=now)])
+    await db.commit()
+    await upsert_working_resource(discovery.id, WorkingResource(resource_type="artifact", role="collection_inventory",
+        reference=uri, producer_task_id=discovery.id, metadata={"produced": True}))
+    await db.commit()
+    manifest = inventory(group.id)
+    items = [
+        {**PlanStep(label="Verify item", objective="<p>Verify the synthetic item.</p>").model_dump(),
+         "collection_key": manifest["items"][0]["key"]},
+    ]
+    request = native_plan.initial_collection_wave_request(group, discovery, lease, root.id, 0,
+        inventory=manifest, inventory_uri=uri, inventory_revision=1, wave_size=1, items=items)
+    assert request is not None
+    if fence == "revoked-receipt":
+        await db.execute(update(Task).where(Task.id == root.id).values(
+            data={**(root.data or {}), "working_set": {"resources": []}}))
+    else:
+        changed = ExecutionResult(prompt="", result=json.dumps({"inventory_uri": f"data://{uuid4()}"}), success=True)
+        await db.execute(update(Task).where(Task.id == discovery.id).values(execution_result=changed.model_dump(mode="json")))
+    await db.commit()
+
+    assert await native_plan.initialize_collection_wave(request) == "stale"
+
+    await db.refresh(group)
+    assert group.lease_token == lease and group.plan == request["original_plan"]
+    assert [row.id for row in await task_service.get_children(group.id)] == [discovery.id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("concurrent_change", ["terminal-feedback", "frozen-inventory"])
+async def test_next_wave_requires_exact_terminal_item_and_frozen_manifest(inference_db, concurrent_change):
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import update
+
+    from app.task import native_plan
+    from app.task.models import TaskAttempt
+    from app.task.tests.test_budget import _agents
+
+    db = inference_db
+    worker, *_ = await _agents(db)
+    step = collection_step().model_dump()
+    root = Task(id=uuid4(), label="Synthetic inventory root", status=TaskStatus.PLAN, paused=True,
+                agent_id=worker.id, data={"pause_reasons": ["plan"]}, plan={"steps": [step], "cursor": 0})
+    db.add(root)
+    await db.flush()
+    group_id, lease = uuid4(), uuid4()
+    manifest = inventory(group_id, 2)
+
+    def item(index):
+        return {**PlanStep(label="Verify item", objective="<p>Verify the synthetic item.</p>").model_dump(),
+                "collection_key": manifest["items"][index]["key"]}
+
+    now = datetime.now(timezone.utc)
+    group = Task(id=group_id, label="Synthetic collection", status=TaskStatus.PLAN,
+                 agent_id=worker.id, parent_id=root.id, data={"plan_step": 0}, lease_token=lease,
+                 lease_expires_at=now + timedelta(minutes=1), plan={
+                     "steps": [{"label": "Discovery"}, item(0)], "cursor": 1, "collection": step["collection"],
+                     "inventory": manifest, "inventory_uri": f"data://{uuid4()}", "inventory_revision": 1,
+                 })
+    db.add(group)
+    await db.flush()
+    completed = Task(
+        id=task_service.submission_identity(worker.id, f"collection:{group_id}:item:{manifest['items'][0]['key']}"),
+        label="Verified synthetic item", status=TaskStatus.SUCCESS, feedback="Verified item",
+        agent_id=worker.id, parent_id=group_id, data={"plan_step": 1},
+    )
+    completed.set_execution_result(ExecutionResult(prompt="", result="Verified item", success=True))
+    db.add_all([completed, TaskAttempt(task_id=group_id, attempt_number=1, phase="PLAN", status="CLAIMED",
+                                      lease_token=lease, worker_id="synthetic", started_at=now)])
+    await db.commit()
+    request = native_plan.next_collection_wave_request(group, completed, lease, root.id, 0, 1, 1, [item(1)])
+    assert request is not None
+    if concurrent_change == "terminal-feedback":
+        await db.execute(update(Task).where(Task.id == completed.id).values(feedback="BLOCKED: output unverified"))
+    else:
+        altered = {**manifest, "items": [manifest["items"][0], {**manifest["items"][1], "label": "Changed item"}]}
+        await db.execute(update(Task).where(Task.id == group_id).values(plan={**group.plan, "inventory": altered}))
+    await db.commit()
+
+    assert await native_plan.advance_collection_wave(request) == "stale"
+    await db.refresh(group)
+    assert group.lease_token == lease and group.plan["cursor"] == 1 and len(group.plan["steps"]) == 2
+    assert [row.id for row in await task_service.get_children(group_id)] == [completed.id]
 
 
 @pytest.mark.asyncio
@@ -438,7 +648,8 @@ def test_inventory_creation_cannot_satisfy_the_requested_file_deliverable() -> N
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("leased", [False, True])
-async def test_retry_waits_for_all_descendants_to_stop_and_release_their_lease(db, leased) -> None:
+async def test_retry_waits_for_all_descendants_to_stop_and_release_their_lease(inference_db, leased) -> None:
+    db = inference_db
     root = Task(label="Failed plan", status=TaskStatus.ERROR,
                 plan={"steps": [{"label": "Item"}], "cursor": 0})
     db.add(root)

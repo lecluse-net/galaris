@@ -6,7 +6,9 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
+from app.services.contracts import ToolPermissionRejectedError
 from app.services.mcp_loader import McpToolContext, context_language, mcp_tool
+from . import task_read_receipts
 from .admin_schemas import PageLimit, PageOffset
 
 
@@ -21,6 +23,7 @@ from .admin_schemas import PageLimit, PageOffset
         "Use agent_get for full profiles and assigned models, or team_list and team_members for teams and their human/agent members."
     ),
     effect_policy="read",
+    task_read_reuse=task_read_receipts.agent_list,
     concurrency_policy="safe",
 )
 async def list_agents(
@@ -47,6 +50,7 @@ async def list_agents(
         "Pass the photo URI directly to image_read for visual analysis; file_read returns its binary bytes as base64. No document is created."
     ),
     effect_policy="read",
+    task_read_reuse=task_read_receipts.agent_get,
     concurrency_policy="safe",
 )
 async def get_agent(ctx: McpToolContext, agent_id: int) -> str:
@@ -64,7 +68,7 @@ async def get_agent(ctx: McpToolContext, agent_id: int) -> str:
         "and counts of active humans and non-deleted agents. Search is a literal case-insensitive name substring. "
         "Use team_members(team_id) for the roster. Follow next_offset until null, preserving search. "
         "Pages can be shorter than limit. No AgentAdmin delegation or document is required; no contact or management rights are granted."
-    ), effect_policy="read", concurrency_policy="safe")
+    ), effect_policy="read", concurrency_policy="safe", task_read_reuse=task_read_receipts.team_list)
 async def team_list(
     ctx: McpToolContext, search: Annotated[str, Field(max_length=200)] = "",
     offset: PageOffset = 0, limit: PageLimit = 50,
@@ -82,7 +86,7 @@ async def team_list(
         "Optionally filter kind=agent/user and a literal case-insensitive name substring search. "
         "Follow next_offset until null, preserving team_id, kind and search; pages can be shorter than limit. "
         "Unknown/deleted teams fail. Human emails and account details are excluded. Discovery grants no contact, sharing or management rights."
-    ), effect_policy="read", concurrency_policy="safe")
+    ), effect_policy="read", concurrency_policy="safe", task_read_reuse=task_read_receipts.team_members)
 async def team_members(
     ctx: McpToolContext, team_id: Annotated[int, Field(gt=0)],
     kind: Literal["agent", "user"] | None = None,
@@ -101,7 +105,7 @@ from sqlalchemy import select
 
 from core.database import get_db
 from core.team import notify_team_access_changed
-from .admin_authorization import delegated_admin
+from .admin_authorization import delegated_admin, require_other_agent
 from .admin_schemas import AdminAgentCreate, AdminAgentUpdate
 from . import admin_service, agent_service, title_service, agent_group_service
 from .schemas import Title as TitleRead, TitleCreate, TitleUpdate, AgentGroup as GroupRead, AgentGroupCreate, AgentGroupUpdate
@@ -120,7 +124,16 @@ async def agent_create(ctx: McpToolContext, configuration: AdminAgentCreate) -> 
         return await admin_service.projection(created.id)
 
 
-@mcp_tool("agent", approval="ask", approval_reason="Mutation, disclosure, paid processing or execution requires one-action approval", name="agent_update", description="Update explicitly supplied agent fields; null clears nullable fields. Code and Harness are immutable here.", effect_policy="idempotent")
+def _validate_agent_update_target(ctx: McpToolContext, arguments: dict[str, Any]) -> None:
+    target = arguments.get("agent_id")
+    if isinstance(target, int):
+        try:
+            require_other_agent(ctx.agent_id, target)
+        except PermissionError as exc:
+            raise ToolPermissionRejectedError(str(exc)) from exc
+
+
+@mcp_tool("agent", approval="ask", approval_reason="Mutation, disclosure, paid processing or execution requires one-action approval", name="agent_update", description="Update explicitly supplied fields for another managed agent; null clears nullable fields. Code and Harness are immutable here.", effect_policy="idempotent", validate_arguments=_validate_agent_update_target)
 async def agent_update(ctx: McpToolContext, agent_id: int, changes: AdminAgentUpdate) -> dict[str, Any]:
     if {"code", "agent_driver"} & changes.model_fields_set:
         raise ValueError("Code and Harness cannot be updated here")

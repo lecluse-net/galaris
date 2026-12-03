@@ -99,10 +99,12 @@ async def bind_native_action(ctx: McpToolContext, definition: McpToolDefinition,
 
 
 async def authorize_native_call(ctx: McpToolContext, definition: McpToolDefinition, arguments: dict[str, Any],
-                                *, on_dispatch: Callable[[], Awaitable[None]] | None = None) -> UUID | None:
+                                *, on_dispatch: Callable[[], Awaitable[None]] | None = None,
+                                enabled_only: bool = False) -> UUID | None:
     execution = current_tool_execution()
     if execution is not None and execution.reconciliation_read:
         if definition.name != "file_info" or definition.effect_policy != "read":
             raise ToolCallRejectedError("Reconciliation requires a read-only file_info call")
         return await claim_action(await bind_native_action(ctx, definition, arguments), enabled_only=True)
-    return await claim_action(await bind_native_action(ctx, definition, arguments), on_dispatch=on_dispatch)
+    return await claim_action(await bind_native_action(ctx, definition, arguments),
+                              on_dispatch=on_dispatch, enabled_only=enabled_only)

@@ -1,6 +1,7 @@
 """IF decisions cross Process and durable LLM execution; only provider HTTP is replaced."""
 
 import asyncio
+import builtins
 import json
 from uuid import UUID, uuid4
 
@@ -11,6 +12,7 @@ from sqlalchemy import func, select
 from app.agent import Agent
 from app.agent.models import Title
 from app.llm import LLM, LLMCall, profile_service
+from app.llm.contracts import StructuredInferenceRequest
 from app.llm.facade import read_inference, run_decision
 from app.llm.profile_models import LlmProfile
 from app.process import process_service, registry
@@ -184,22 +186,50 @@ async def test_llm_if_failure_is_an_error_and_never_false(workflow, failure):
 
 
 @pytest.mark.asyncio
-async def test_recovery_after_lost_preparation_reply_reuses_the_same_inference(workflow, monkeypatch):
+@pytest.mark.parametrize("historical_text", [False, True], ids=["specialist", "legacy-text"])
+async def test_recovery_after_lost_preparation_reply_reuses_the_same_inference(
+    workflow, runtime, monkeypatch, historical_text,
+):
+    from app.llm import rust_structured_provider
     from app.process import llm_decisions
-    db, _, model_id, calls, _, mode = workflow
+    db, _, model_id, calls, text_calls, mode = workflow
+    _, text_model, _, text_mode = runtime
     mode["selections"] = {"decision": "true"}
-    run_id = await launch(workflow, model_id)
+    text_mode["outputs"] = ['{"decision": true}']
+    run_id = await launch(workflow, text_model.id if historical_text else model_id)
     prepare = llm_decisions.prepare_inference
 
     async def lose_reply(*args, **kwargs):
-        await prepare(*args, **kwargs)
+        with monkeypatch.context() as historical:
+            if historical_text:
+                # The older image durably prepared the same contract before it
+                # could select the provider-independent Rust output loop.
+                historical.setattr(rust_structured_provider, "generic_output_available", lambda _request: False)
+            await prepare(*args, **kwargs)
         raise asyncio.CancelledError("Synthetic worker loss after durable admission")
 
     monkeypatch.setattr(llm_decisions, "prepare_inference", lose_reply)
     with pytest.raises(asyncio.CancelledError):
         await drive(db, run_id)
-    assert calls == []
+    assert calls == text_calls == []
     await db.rollback()
+    occurrence = await db.scalar(select(ProcessNodeRun).where(
+        ProcessNodeRun.run_id == run_id, ProcessNodeRun.node_key == "check",
+    ))
+    identity = UUID(occurrence.context["llm_inference_id"])
+    prepared = await read_inference(identity)
+    assert prepared.status == "prepared"
+    if historical_text:
+        assert isinstance(prepared.request, StructuredInferenceRequest)
+        assert not prepared.request.rust_generic_output
+        original_import = builtins.__import__
+
+        def sdk_free_import(name, globals=None, locals=None, fromlist=(), level=0):
+            assert name != "pydantic_ai" and not name.startswith("pydantic_ai.")
+            return original_import(name, globals, locals, fromlist, level)
+
+        monkeypatch.setattr(builtins, "__import__", sdk_free_import)
+
     run = await db.get(ProcessRun, run_id)
     state = {**run.engine_metadata["native"]}
     state.pop("lease", None); state.pop("lease_until", None)
@@ -207,8 +237,20 @@ async def test_recovery_after_lost_preparation_reply_reuses_the_same_inference(w
     await db.commit()
     monkeypatch.setattr(llm_decisions, "prepare_inference", prepare)
     registry.register(NativeProcessEngine())
-    assert (await drive(db, run_id)).status == "success"
-    assert len(calls) == 1
+    run = await drive(db, run_id)
+    assert run.status == "success", run.error_message
+    finished = await read_inference(identity)
+    assert finished.request == prepared.request
+    assert [attempt.id for attempt in finished.attempts] == [attempt.id for attempt in prepared.attempts]
+    assert len(finished.attempts[0].call_ids) == 1
+    assert len(calls) == int(not historical_text) and len(text_calls) == int(historical_text)
+    if historical_text:
+        assert finished.attempts[0].result.metadata["inference_backend"] == "rust_structured"
+    assert set(await db.scalars(select(ProcessNodeRun.node_key).where(ProcessNodeRun.run_id == run_id))) == {
+        "start", "check", "yes",
+    }
+    await process_service.refresh_run(run_id)
+    assert len(calls) + len(text_calls) == 1
 
 
 @pytest.mark.asyncio

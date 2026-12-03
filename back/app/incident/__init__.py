@@ -6,6 +6,8 @@ from .models import FailureIncident, FailureIncidentTrace, FailurePattern
 from .service import (
     mark_run_recovered,
     mark_run_recovered_isolated,
+    notify_native_failure,
+    prepare_native_failure,
     read_taskless_run_failures,
     record_failure,
     record_failure_isolated,
@@ -22,6 +24,8 @@ def register_runtime() -> None:
         record_isolated=record_failure_isolated,
         mark_recovered=mark_run_recovered_isolated,
         read_run_failures=read_taskless_run_failures,
+        prepare_native=prepare_native_failure,
+        notify_native=notify_native_failure,
     )
 
 

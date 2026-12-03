@@ -1,10 +1,11 @@
 """System definitions remain mandatory; human function policies survive convergence."""
 
+import json
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException, Request
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.agent import AgentManagementScope
 from app.agent.models import Agent, Title
@@ -24,7 +25,9 @@ from app.services.mcp_loader import (
 from app.services.models import Service
 from app.services.router import _to_public
 from app.services.schemas import ServiceCreate, ServiceGlobalParamsUpdate, ServiceUpdate
+from core.database import NativePostgresError, run_postgres_command
 from core.dbadmin import reconcile_dataset
+from core.native_runtime import RuntimeFeature, runtime_binary
 
 
 @pytest.mark.asyncio
@@ -145,7 +148,8 @@ def test_native_function_families_have_their_expected_owners():
 
 
 @pytest.mark.asyncio
-async def test_bridge_descriptions_fill_gaps_and_preserve_custom_prose(db):
+async def test_bridge_descriptions_fill_gaps_and_preserve_custom_prose(dbadmin_db):
+    db = dbadmin_db
     tools = [
         Service(code="team-matrix", label="Matrix", messenger_config={"service": "matrix"}),
         Service(code="team-files", label="Files", file_share_config={"service": "nextcloud"}),
@@ -165,12 +169,41 @@ async def test_bridge_descriptions_fill_gaps_and_preserve_custom_prose(db):
         Service(
             code="redmine", label="Redmine", description="# Redmine\n\nOutil de gestion de projet"
         ),
+        Service(code="combined-bridge", label="Combined", messenger_config={"service": "matrix"},
+            file_share_config={"service": "nextcloud"}, description="\t\u00a0"),
+        Service(code="repeated-bridge", label="Repeated", messenger_config={"service": "internal"},
+            file_share_config={"service": "chat"}),
+        Service(code="unknown-bridge", label="Unknown", file_share_config={"service": "unknown-synthetic"}),
     ]
     db.add_all(tools)
+    await db.flush()
+    identifiers = [tool.id for tool in tools]
+    invalid = await db.scalar(text("""
+        INSERT INTO public.services (code, label, description, file_share_config, connection_schema)
+        VALUES ('invalid-synthetic-bridge', 'Synthetic invalid', '', '["synthetic-undisclosable"]', '{}') RETURNING id
+    """))
     await db.commit()
-    for _ in range(2):
-        await reconcile_dataset(db, next(item for item in datasets() if item.key == "app.services.bridge_descriptions"))
-        await db.commit()
+    binary = runtime_binary(RuntimeFeature.BUILTIN_SERVICE_CONNECTIONS)
+    assert binary is not None
+
+    async def merge():
+        return json.loads(await run_postgres_command(
+            binary, "dbadmin-run-native-data", {"key": "app.services.bridge_descriptions"}, timeout=30
+        ))
+
+    async def evidence():
+        return (await db.execute(text("""
+            SELECT id, description, xmin::text FROM public.services WHERE id = ANY(:ids) ORDER BY id
+        """), {"ids": identifiers})).all()
+
+    before = await evidence()
+    with pytest.raises(NativePostgresError, match="invalid Service bridge configuration shape") as failed:
+        await merge()
+    assert "synthetic-undisclosable" not in str(failed.value)
+    assert await evidence() == before
+    await db.execute(text("DELETE FROM public.services WHERE id = :id"), {"id": invalid})
+    await db.commit()
+    assert (await merge())["kind"] == "dataset"
     for tool in tools:
         await db.refresh(tool)
     assert "Matrix" in tools[0].description
@@ -179,6 +212,12 @@ async def test_bridge_descriptions_fill_gaps_and_preserve_custom_prose(db):
     assert tools[3].description == ""
     assert tools[4].description == bridge_description({"service": "nextcloud"})
     assert tools[5].description == "# Redmine\n\nOutil de gestion de projet"
+    assert tools[6].description == bridge_description({"service": "matrix"}, {"service": "nextcloud"})
+    assert tools[7].description == bridge_description({"service": "chat"})
+    assert tools[8].description == ""
+    after = await evidence()
+    assert (await merge())["counts"] == {"inserted": 0, "updated": 0, "removed": 0, "restored": 0}
+    assert await evidence() == after
 
     created = await service.create_service(
         ServiceCreate.model_validate(

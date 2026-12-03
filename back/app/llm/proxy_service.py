@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Optional
+from typing import Annotated, Any, AsyncIterator, Literal, Optional
 from uuid import UUID
 
 import httpx
 import anyio
 from fastapi.responses import JSONResponse, StreamingResponse
 from loguru import logger
-from pydantic_ai.exceptions import ModelHTTPError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from starlette.types import Receive, Scope, Send
+from .provider_errors import ProviderHTTPError
 
 from app.agent.contracts import ChildWaitRequested
 from core.database import get_db_session
@@ -24,7 +27,7 @@ from core.util import as_dict, as_list
 from .call_capture import text_call_capture
 from .embedded_runtime import EmbeddedRequestLimitExceeded
 from .models import LLMCall
-from .profile_fallback import provider_reports_overload
+from .profile_route import provider_reports_overload
 from .provider_models import LLM
 from .correlation import current_deep_session
 from .provider_facade import (
@@ -38,10 +41,12 @@ from .provider_facade import (
     responses_transport_for,
     adapt_request_parameters,
     request_parameter_policy_for,
+    supports_native_responses_upstream,
 )
 from .resource_discovery import provider_connection
 from .generation_capacity import apply_generation_capacity
-from .call_deadline import LLMCallDeadline
+from .call_deadline import LLMCallDeadline, LLMCallTimeoutError
+from .image_trace import compact_trace_images
 from .responses_stream import complete_function_argument_deltas
 from .responses_trace import (
     ResponsesStreamTrace,
@@ -60,6 +65,96 @@ from .stream_updates import StreamUpdates
 PROXY_TIMEOUT = httpx.Timeout(connect=10.0, read=600.0, write=60.0, pool=10.0)
 _EMPTY_EMBEDDED_ANSWER = "The provider ended the turn without an answer or a tool call."
 _STREAM_ERROR_STATUSES = {"rate_limit_error": 429, "timeout_error": 504, "overloaded_error": 529}
+_PRIVATE_PROVIDER_ERROR = "The provider could not complete the request with private input."
+_INPUT_ECHO_FIELDS = frozenset({"input", "instructions", "messages", "prompt", "request", "request_body"})
+
+
+class NativeChatStreamError(RuntimeError):
+    """The native text stream did not produce a valid completion."""
+
+
+class OwnedResponsesStream(StreamingResponse):
+    """Own the Responses transport even before the first body read."""
+
+    def __init__(
+        self, relay: AsyncGenerator[bytes, None], *, headers: dict[str, str],
+        abandon: Callable[[], Awaitable[None]],
+    ) -> None:
+        self._opened = False
+        self._closed = False
+        self._relay = relay
+        self._abandon = abandon
+        self._body = self._iterate()
+        super().__init__(self._body, media_type="text/event-stream", headers=headers)
+
+    async def _iterate(self) -> AsyncGenerator[bytes, None]:
+        self._opened = True
+        async with aclosing(self._relay) as relay:
+            async for chunk in relay:
+                yield chunk
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        with anyio.CancelScope(shield=True):
+            await self._body.aclose()
+            if not self._opened:
+                # Closing an unstarted async generator never enters its finally block.
+                await self._abandon()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self.aclose()
+
+
+class _NativeChatChunk(BaseModel):
+    kind: Literal["chunk"]
+    payload: dict[str, Any]
+    text: str | None
+
+
+class _NativeChatDone(BaseModel):
+    kind: Literal["done"]
+
+
+class _NativeChatFailure(BaseModel):
+    kind: Literal["failure"]
+    message: str
+
+
+_NATIVE_CHAT_FRAME = TypeAdapter(Annotated[
+    _NativeChatChunk | _NativeChatDone | _NativeChatFailure, Field(discriminator="kind"),
+])
+
+
+def _native_text_delta(payload: dict[str, Any], *, finish_reason: str | None) -> str | None:
+    """Compatibility parser for a development image still running v4."""
+    raw_choices = payload.get("choices")
+    choices = as_list(raw_choices)
+    has_usage = isinstance(payload.get("usage"), dict)
+    if raw_choices == [] and has_usage:
+        return None
+    if len(choices) != 1:
+        raise NativeChatStreamError("Expected one text choice before the end of the native chat stream.")
+    choice = as_dict(choices[0])
+    delta = as_dict(choice.get("delta"))
+    content = delta.get("content")
+    if (choice.get("index") != 0 or not isinstance(choice.get("delta"), dict)
+            or delta.get("tool_calls") or delta.get("function_call")
+            or (content is not None and not isinstance(content, str))):
+        raise NativeChatStreamError("The native chat stream returned a non-text choice.")
+    if finish_reason:
+        # An accounting frame can repeat the terminal choice, the assistant role
+        # and empty content fields without extending the response.
+        if (has_usage and choice.get("finish_reason") == finish_reason
+                and all(value in (None, "", [], {}) or (key == "role" and value == "assistant")
+                        for key, value in delta.items())):
+            return None
+        raise NativeChatStreamError("The native chat stream changed its terminal choice.")
+    return content
 
 
 def provider_stream_error_status(error: object) -> int | None:
@@ -75,6 +170,60 @@ def provider_stream_error_status(error: object) -> int | None:
         if isinstance(category, str) and (status := _STREAM_ERROR_STATUSES.get(category)) is not None:
             return status
     return 529 if provider_reports_overload(json.dumps(error, ensure_ascii=False)) else None
+
+
+def _without_input_echoes(payload: dict[str, Any]) -> dict[str, Any]:
+    """Keep the provider result and correlation but never its copy of the input."""
+    return {key: value for key, value in payload.items() if key not in _INPUT_ECHO_FIELDS}
+
+
+def _private_provider_exception(exc: Exception, model_name: str) -> Exception:
+    """Retain local control flow and retry classification without provider detail."""
+    if isinstance(exc, ProviderHTTPError):
+        return ProviderHTTPError(exc.status_code, model_name, _PRIVATE_PROVIDER_ERROR)
+    if isinstance(exc, ProviderAuthenticationError):
+        return ProviderAuthenticationError(
+            _PRIVATE_PROVIDER_ERROR, status_code=exc.status_code, relogin_required=exc.relogin_required,
+        )
+    if isinstance(exc, EmbeddedRequestLimitExceeded):
+        return EmbeddedRequestLimitExceeded(_PRIVATE_PROVIDER_ERROR)
+    if isinstance(exc, ChildWaitRequested):
+        return ChildWaitRequested(_PRIVATE_PROVIDER_ERROR)
+    if isinstance(exc, LLMCallTimeoutError):
+        return LLMCallTimeoutError(_PRIVATE_PROVIDER_ERROR)
+    if isinstance(exc, httpx.TransportError):
+        return httpx.TransportError(_PRIVATE_PROVIDER_ERROR)
+    if isinstance(exc, ProviderUnavailableError):
+        return ProviderUnavailableError(_PRIVATE_PROVIDER_ERROR)
+    if provider_reports_overload(str(exc)):
+        return ProviderHTTPError(529, model_name, _PRIVATE_PROVIDER_ERROR)
+    if isinstance(exc, NativeChatStreamError):
+        return NativeChatStreamError(_PRIVATE_PROVIDER_ERROR)
+    return RuntimeError(_PRIVATE_PROVIDER_ERROR)
+
+
+async def _reject_private_provider_response(
+    upstream: httpx.Response, client: httpx.AsyncClient, call_id: UUID, llm: LLM,
+) -> JSONResponse:
+    """Do not read a provider rejection body that could repeat the physical request."""
+    status_code = upstream.status_code
+    response_headers = _response_headers(upstream, call_id)
+    try:
+        await llm_call_service.finalize_call(
+            call_id, trace={}, status="error",
+            error=f"{_PRIVATE_PROVIDER_ERROR} (HTTP {status_code})",
+            input_rate=llm.cost_per_input_token,
+            cached_input_rate=llm.cost_per_cached_input_token,
+            output_rate=llm.cost_per_output_token,
+        )
+    finally:
+        await upstream.aclose()
+        await client.aclose()
+    return JSONResponse(
+        content={"error": {"message": _PRIVATE_PROVIDER_ERROR}},
+        status_code=status_code,
+        headers=response_headers,
+    )
 
 
 async def require_managed_runtime_context(managed_runtime_request: bool, task_id: UUID | None) -> None:
@@ -157,18 +306,30 @@ async def _run_stream_cleanup(
             )
 
 
-async def _finish_cancelled_request(client: httpx.AsyncClient, call_id: UUID, llm: LLM) -> None:
-    """A cancellation before response headers must not leave a running call or client."""
+async def _finish_cancelled_request(
+    client: httpx.AsyncClient, call_id: UUID, llm: LLM, *, upstream: httpx.Response | None = None,
+) -> None:
+    """A cancellation before reading the provider body still owns its transport and call."""
     async def finalize() -> None:
         await llm_call_service.finalize_call(
-            call_id, trace={}, status="cancelled", error="LLM request cancelled before response headers.",
+            call_id, trace={}, status="cancelled", error=(
+                "LLM request cancelled before response headers." if upstream is None
+                else "LLM request cancelled before reading the response body."
+            ),
             input_rate=llm.cost_per_input_token,
             cached_input_rate=llm.cost_per_cached_input_token,
             output_rate=llm.cost_per_output_token,
         )
 
+    async def close() -> None:
+        try:
+            if upstream is not None:
+                await upstream.aclose()
+        finally:
+            await client.aclose()
+
     await _run_stream_cleanup(finalize, call_id=call_id, operation_name="request cancellation")
-    await _run_stream_cleanup(client.aclose, call_id=call_id, operation_name="request cleanup")
+    await _run_stream_cleanup(close, call_id=call_id, operation_name="request cleanup")
 
 
 def _response_headers(upstream: httpx.Response, call_id: UUID) -> dict[str, str]:
@@ -466,6 +627,12 @@ async def proxy_chat_completion(
     sdk_request: bool = False,
     request_timeout: dict[str, float | None] | None = None,
     retain_image_preview: bool = True,
+    trace_request_body: dict[str, Any] | None = None,
+    upstream_transport: httpx.AsyncBaseTransport | None = None,
+    on_text_delta: Callable[[str], Awaitable[None]] | None = None,
+    native_stream_events: bool = False,
+    native_text_only: bool = True,
+    native_gateway: bool = False,
 ) -> JSONResponse | StreamingResponse:
     # Route to the selected provider, record the trace, and forward the payload. The gateway never
     # manufactures an LLM answer. Provider policies adapt generation controls after routing;
@@ -474,6 +641,8 @@ async def proxy_chat_completion(
 
     await require_managed_runtime_context(managed_runtime_request, task_id)
 
+    private_input = trace_request_body is not None
+    durable_body = as_dict(compact_trace_images(trace_request_body, retain_preview=False)) if private_input else None
     if not preserve_message_history:
         body["messages"] = clean_request_messages(body.get("messages"))
     forwarded = dict(body)
@@ -542,9 +711,14 @@ async def proxy_chat_completion(
         )
 
         stream = bool(forwarded.get("stream", False))
+        native_stream = upstream_transport is not None and stream and not sdk_request and native_text_only
+        if native_stream_events and not native_stream:
+            raise ValueError("Native chat events require a streaming native transport.")
         bridge_transport_nonstream = (
             transport is not None and transport.stream_only and not stream
         )
+        if upstream_transport is not None and transport is not None:
+            raise ValueError("The native transport requires a Chat Completions provider.")
 
         if purpose is None:
             if managed_runtime_request:
@@ -557,8 +731,6 @@ async def proxy_chat_completion(
                 purpose = LLMCallPurpose.PROCESS_EXEC
 
         deadline = LLMCallDeadline()
-        from .image_trace import compact_trace_images
-
         async def start_call(trace_body: dict[str, Any]) -> LLMCall:
             return await llm_call_service.create_running_call(
                 purpose=purpose,
@@ -580,7 +752,10 @@ async def proxy_chat_completion(
                 effective_model=llm.llm_name,
                 reasoning_effort=applied_reasoning,
                 stream=stream,
-                request_body=trace_body if retain_image_preview else compact_trace_images(trace_body, retain_preview=False),
+                request_body=(
+                    durable_body if durable_body is not None else
+                    trace_body if retain_image_preview else compact_trace_images(trace_body, retain_preview=False)
+                ),
                 is_subscription=bool(getattr(llm, "is_subscription", False)),
                 sdk_request=sdk_request,
             )
@@ -618,9 +793,9 @@ async def proxy_chat_completion(
 
     base_url = openai_protocol_base_url(connection)
     canonical_forwarded = dict(forwarded)
-    client = httpx.AsyncClient(
-        timeout=PROXY_TIMEOUT if request_timeout is None else httpx.Timeout(**request_timeout),
-    )
+    timeout = PROXY_TIMEOUT if request_timeout is None else httpx.Timeout(**request_timeout)
+    client = (httpx.AsyncClient(timeout=timeout) if upstream_transport is None
+              else httpx.AsyncClient(timeout=timeout, transport=upstream_transport))
     upstream_stream = stream or bridge_transport_nonstream
     try:
         async with deadline.enforce():
@@ -649,9 +824,15 @@ async def proxy_chat_completion(
                 if api_key:
                     headers["Authorization"] = f"Bearer {api_key}"
                 endpoint = f"{base_url}/chat/completions"
-            upstream = await _send_best_effort(
-                client, endpoint, headers, forwarded, stream=upstream_stream, before_retry=before_retry,
-            )
+            if native_stream:
+                # This pilot admits one physical request and does not renegotiate it.
+                upstream = await client.send(
+                    client.build_request("POST", endpoint, headers=headers, json=forwarded), stream=True,
+                )
+            else:
+                upstream = await _send_best_effort(
+                    client, endpoint, headers, forwarded, stream=upstream_stream, before_retry=before_retry,
+                )
             if transport is not None and upstream.status_code == 401:
                 await upstream.aclose()
                 rejected = upstream
@@ -678,33 +859,44 @@ async def proxy_chat_completion(
         await _finish_cancelled_request(client, call.id, llm)
         raise
     except (ProviderAuthenticationError, EmbeddedRequestLimitExceeded, ChildWaitRequested) as exc:
+        error = _private_provider_exception(exc, llm.llm_name) if private_input else exc
         await client.aclose()
         await llm_call_service.finalize_call(
             call.id,
             trace={},
             status="error",
-            error=str(exc),
+            error=str(error),
             input_rate=llm.cost_per_input_token,
             cached_input_rate=llm.cost_per_cached_input_token,
             output_rate=llm.cost_per_output_token,
         )
+        if private_input:
+            raise error from None
         raise
     except Exception as exc:
+        error = _private_provider_exception(exc, llm.llm_name) if private_input else exc
         await client.aclose()
         await llm_call_service.finalize_call(
             call.id,
             trace={},
             status="error",
-            error=str(exc),
+            error=str(error),
             input_rate=llm.cost_per_input_token,
             cached_input_rate=llm.cost_per_cached_input_token,
             output_rate=llm.cost_per_output_token,
         )
+        if private_input:
+            raise error from None
         if sdk_request and isinstance(exc, httpx.TransportError):
+            raise
+        if native_stream and isinstance(exc, (httpx.TransportError, LLMCallTimeoutError)):
             raise
         raise RuntimeError(render_prompt(
             await tr("llm_api.errors.provider_connection_error"), error=exc
         )) from exc
+
+    if private_input and not upstream.is_success:
+        return await _reject_private_provider_response(upstream, client, call.id, llm)
 
     if not stream:
         try:
@@ -726,16 +918,19 @@ async def proxy_chat_completion(
                         deadline=deadline,
                     )
                 except Exception as exc:
+                    error = _private_provider_exception(exc, llm.llm_name) if private_input else exc
                     await llm_call_service.finalize_call(
                         call.id,
                         trace={},
                         raw_response="",
                         status="error",
-                        error=str(exc),
+                        error=str(error),
                         input_rate=llm.cost_per_input_token,
                         cached_input_rate=llm.cost_per_cached_input_token,
                         output_rate=llm.cost_per_output_token,
                     )
+                    if private_input:
+                        raise error from None
                     raise RuntimeError(render_prompt(
                         await tr("llm_api.errors.provider_connection_error"),
                         error=exc,
@@ -764,16 +959,31 @@ async def proxy_chat_completion(
             )
             empty_answer = (expects_embedded_output and trace.get("finish_reason") == "stop"
                             and not trace.get("tool_calls") and not str(trace.get("response_text") or "").strip())
-            provider_success = provider_success and not empty_answer
-            if empty_answer:
-                payload = {"error": {"message": _EMPTY_EMBEDDED_ANSWER}}
-            error_detail = _EMPTY_EMBEDDED_ANSWER if empty_answer else str(payload.get("error") or payload)
+            native_tool_request = (bool(body.get("tools")) and body.get("tool_choice") != "none"
+                                   and trace.get("finish_reason") == "tool_calls" and bool(trace.get("tool_calls")))
+            incomplete_native_answer = (upstream_transport is not None and not sdk_request and not native_gateway and provider_success
+                                        and not native_tool_request and (
+                                            trace.get("finish_reason") != "stop" or bool(trace.get("tool_calls"))
+                                        ))
+            provider_success = provider_success and not empty_answer and not incomplete_native_answer
+            if empty_answer or incomplete_native_answer:
+                payload = {"error": {"message": _EMPTY_EMBEDDED_ANSWER if empty_answer else
+                                     "The provider returned an incomplete native chat turn."}}
+            error_detail = None
+            if private_input:
+                payload = (_without_input_echoes(payload) if provider_success else
+                           {"error": {"message": _PRIVATE_PROVIDER_ERROR}})
+                raw_response = json.dumps(payload, ensure_ascii=False) if provider_success else ""
+                if not provider_success:
+                    error_detail = _PRIVATE_PROVIDER_ERROR
+            elif not provider_success:
+                error_detail = _EMPTY_EMBEDDED_ANSWER if empty_answer else str(payload.get("error") or payload)
             await llm_call_service.finalize_call(
                 call.id,
-                trace=trace,
+                trace=trace if provider_success or not private_input else {},
                 raw_response=raw_response,
                 status="completed" if provider_success else "error",
-                error=None if provider_success else error_detail,
+                error=error_detail,
                 input_rate=llm.cost_per_input_token,
                 cached_input_rate=llm.cost_per_cached_input_token,
                 output_rate=llm.cost_per_output_token,
@@ -833,28 +1043,55 @@ async def proxy_chat_completion(
             output_rate=llm.cost_per_output_token,
         ))
 
-        async def track_payload(payload: dict[str, Any]) -> None:
+        async def track_payload(payload: dict[str, Any], *, native_text: str | None = None) -> None:
             nonlocal first_token_at
             if (failure := payload.get("error")) is not None:
                 # HTTP 200 can still end with an SSE provider error. Fail the
                 # physical call before forwarding it, so accounting and failover
                 # see the same terminal outcome as the SDK.
+                if native_stream and isinstance(payload.get("usage"), dict):
+                    trace.add_payload({"usage": payload["usage"]})
                 if status_code := provider_stream_error_status(failure):
-                    raise ModelHTTPError(status_code, llm.llm_name, "The provider sent an error during generation.")
+                    raise ProviderHTTPError(status_code, llm.llm_name, "The provider sent an error during generation.")
+                if native_stream:
+                    raise NativeChatStreamError("The provider sent an error during native text generation.")
                 raise RuntimeError("The provider sent an unclassified error during generation.")
+            if native_stream and not native_stream_events:
+                native_text = _native_text_delta(payload, finish_reason=trace.finish_reason)
             changed = trace.add_payload(payload)
             if first_token_at is None and changed:
                 first_token_at = datetime.now(timezone.utc)
             if changed:
                 updates.changed()
+            if native_text and on_text_delta is not None:
+                await on_text_delta(native_text)
 
         def check_terminal_output() -> None:
+            if native_stream and (trace.finish_reason != "stop" or not any(part.strip() for part in trace.response_parts)):
+                raise NativeChatStreamError("The native chat stream did not finish with a complete text answer.")
             if (expects_embedded_output and trace.finish_reason == "stop" and not trace.tools
                     and not any(part.strip() for part in trace.response_parts)):
                 raise ProviderUnavailableError(_EMPTY_EMBEDDED_ANSWER)
 
         try:
-            if stream_adapter is not None:
+            if native_stream_events:
+                async for line in deadline.iterate(upstream.aiter_lines(), completed=lambda: stream_completed):
+                    try:
+                        frame = _NATIVE_CHAT_FRAME.validate_json(line)
+                    except ValidationError:
+                        raise NativeChatStreamError("Invalid frame from the Rust chat stream.") from None
+                    if isinstance(frame, _NativeChatFailure):
+                        raise NativeChatStreamError(frame.message)
+                    if stream_completed:
+                        raise NativeChatStreamError("Data followed the Rust chat stream terminator.")
+                    if isinstance(frame, _NativeChatChunk):
+                        await track_payload(frame.payload, native_text=frame.text)
+                    else:
+                        stream_completed = True
+                        yield b"data: [DONE]\n\n"
+                if not stream_completed:
+                    raise NativeChatStreamError("The Rust chat stream ended without a terminal frame.")
+            elif stream_adapter is not None:
                 async for line in deadline.iterate(upstream.aiter_lines(), completed=lambda: bool(stream_adapter and stream_adapter.terminal)):
                     decoded_event: dict[str, Any] | None = None
                     if line.startswith("data:"):
@@ -887,7 +1124,11 @@ async def proxy_chat_completion(
                 yield b"data: [DONE]\n\n"
             else:
                 received_done = False
-                async for line in deadline.iterate(upstream.aiter_lines(), completed=lambda: bool(trace.finish_reason)):
+                async for line in deadline.iterate(
+                    upstream.aiter_lines(), completed=lambda: received_done if native_stream else bool(trace.finish_reason),
+                ):
+                    if native_stream and received_done and line.startswith("data:"):
+                        raise NativeChatStreamError("Data followed the native chat stream terminator.")
                     if line.startswith("data:") and line[5:].strip() == "[DONE]":
                         check_terminal_output()
                         received_done = True
@@ -896,13 +1137,23 @@ async def proxy_chat_completion(
                         try:
                             decoded = json.loads(line[5:].strip())
                             if not isinstance(decoded, dict):
+                                if native_stream or private_input:
+                                    raise NativeChatStreamError("Invalid native chat stream data.")
                                 yield (line + "\n").encode("utf-8")
                                 continue
-                            await track_payload(as_dict(decoded))
+                            payload = as_dict(decoded)
+                            if private_input:
+                                # Keep generated choices and usage, not upstream echoes of the input.
+                                payload = _without_input_echoes(payload)
+                                line = "data: " + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                            await track_payload(payload)
                         except json.JSONDecodeError:
-                            pass
+                            if native_stream or private_input:
+                                raise NativeChatStreamError("Invalid native chat stream JSON.") from None
                     yield (line + "\n").encode("utf-8")
                 if not received_done:
+                    if native_stream:
+                        raise NativeChatStreamError("The native chat stream ended without its terminator.")
                     if not trace.finish_reason:
                         raise RuntimeError("the provider stream ended before its terminal response")
                     check_terminal_output()
@@ -911,7 +1162,8 @@ async def proxy_chat_completion(
             # Some clients disconnect after the terminal chunk without waiting for SSE [DONE].
             # A provider finish reason proves generation completed, so do not turn successful
             # work and tool effects into a task error.
-            if trace.finish_reason:
+            completed_on_cancel = stream_completed if native_stream else bool(trace.finish_reason)
+            if completed_on_cancel:
                 status = "completed"
                 error = None
             else:
@@ -920,10 +1172,14 @@ async def proxy_chat_completion(
             raise
         except Exception as exc:
             status = "error"
+            if private_input:
+                safe_error = _private_provider_exception(exc, llm.llm_name)
+                error = str(safe_error)
+                raise safe_error from None
             error = str(exc)
             raise
         finally:
-            if status == "completed" and not stream_completed and not trace.finish_reason:
+            if status == "completed" and not stream_completed and (native_stream or not trace.finish_reason):
                 # ASGI may close an async body iterator with GeneratorExit rather than
                 # CancelledError. An incomplete stream must still stop being reported as
                 # a live LLM call immediately.
@@ -995,6 +1251,9 @@ async def proxy_responses(
     force_reasoning_effort: bool = False,
     sdk_request: bool = False,
     request_timeout: dict[str, float | None] | None = None,
+    trace_request_body: dict[str, Any] | None = None,
+    upstream_transport: httpx.AsyncBaseTransport | None = None,
+    stream_arguments_normalized: bool = False,
 ) -> JSONResponse | StreamingResponse:
     """Forward a native Responses call and persist one correlated ``LLMCall``."""
 
@@ -1004,7 +1263,10 @@ async def proxy_responses(
 
     requested_model = str(model_code or body.get("model") or "")
     forwarded = dict(body)
-    trace_body = {"messages": responses_request_messages(body)}
+    private_input = trace_request_body is not None
+    trace_source = (as_dict(compact_trace_images(trace_request_body, retain_preview=False))
+                    if private_input else body)
+    trace_body = {"messages": responses_request_messages(trace_source)}
     async with get_db_session():
         cancelled_message = await tr("llm_api.client_disconnected") if body.get("stream") else ""
         task_reasoning = (
@@ -1072,6 +1334,13 @@ async def proxy_responses(
         )
         connection = provider_connection(provider, api_key)
         transport = responses_transport_for(connection)
+        if upstream_transport is not None and transport is not None:
+            if not supports_native_responses_upstream(transport):
+                raise ValueError("The Responses bridge does not support native HTTP transport.")
+            if operation == "create" and not sdk_request:
+                from .native_responses_route import add_native_reasoning_include
+
+                add_native_reasoning_include(forwarded, connection, llm.llm_name)
         _remove_galaris_fields(forwarded)
         parameter_policy = request_parameter_policy_for(connection, llm.llm_name)
         forwarded = await apply_generation_capacity(
@@ -1123,9 +1392,9 @@ async def proxy_responses(
     forwarded["model"] = llm.llm_name
     _remove_galaris_fields(forwarded)
     canonical_forwarded = dict(forwarded)
-    client = httpx.AsyncClient(
-        timeout=PROXY_TIMEOUT if request_timeout is None else httpx.Timeout(**request_timeout),
-    )
+    timeout = PROXY_TIMEOUT if request_timeout is None else httpx.Timeout(**request_timeout)
+    client = (httpx.AsyncClient(timeout=timeout) if upstream_transport is None
+              else httpx.AsyncClient(timeout=timeout, transport=upstream_transport))
     try:
         async with deadline.enforce():
             if transport is not None:
@@ -1165,33 +1434,42 @@ async def proxy_responses(
         await _finish_cancelled_request(client, call.id, llm)
         raise
     except ProviderAuthenticationError as exc:
+        error = _private_provider_exception(exc, llm.llm_name) if private_input else exc
         await client.aclose()
         await llm_call_service.finalize_call(
             call.id,
             trace={},
             status="error",
-            error=str(exc),
+            error=str(error),
             input_rate=llm.cost_per_input_token,
             cached_input_rate=llm.cost_per_cached_input_token,
             output_rate=llm.cost_per_output_token,
         )
+        if private_input:
+            raise error from None
         raise
     except Exception as exc:
+        error = _private_provider_exception(exc, llm.llm_name) if private_input else exc
         await client.aclose()
         await llm_call_service.finalize_call(
             call.id,
             trace={},
             status="error",
-            error=str(exc),
+            error=str(error),
             input_rate=llm.cost_per_input_token,
             cached_input_rate=llm.cost_per_cached_input_token,
             output_rate=llm.cost_per_output_token,
         )
+        if private_input:
+            raise error from None
         if sdk_request and isinstance(exc, httpx.TransportError):
             raise
         raise RuntimeError(
             render_prompt(await tr("llm_api.errors.provider_connection_error"), error=exc)
         ) from exc
+
+    if private_input and not upstream.is_success:
+        return await _reject_private_provider_response(upstream, client, call.id, llm)
 
     if not stream and not upstream_stream:
         try:
@@ -1206,13 +1484,21 @@ async def proxy_responses(
             response_status = str(payload.get("status") or "").lower()
             provider_success = provider_success and response_status != "failed"
             trace = responses_response_trace(payload) if provider_success else {}
-            error_detail = payload.get("error") or payload
+            error_detail = None
+            if private_input:
+                payload = (_without_input_echoes(payload) if provider_success else
+                           {"error": {"message": _PRIVATE_PROVIDER_ERROR}})
+                raw_response = json.dumps(payload, ensure_ascii=False) if provider_success else ""
+                if not provider_success:
+                    error_detail = _PRIVATE_PROVIDER_ERROR
+            elif not provider_success:
+                error_detail = str(payload.get("error") or payload)
             await llm_call_service.finalize_call(
                 call.id,
                 trace=trace,
                 raw_response=raw_response,
                 status="completed" if provider_success else "error",
-                error=None if provider_success else str(error_detail),
+                error=error_detail,
                 input_rate=llm.cost_per_input_token,
                 cached_input_rate=llm.cost_per_cached_input_token,
                 output_rate=llm.cost_per_output_token,
@@ -1253,7 +1539,7 @@ async def proxy_responses(
         return JSONResponse(content=payload, status_code=upstream.status_code, headers=_response_headers(upstream, call.id))
 
     stream_trace = ResponsesStreamTrace()
-    async def relay_responses() -> AsyncIterator[bytes]:
+    async def relay_responses() -> AsyncGenerator[bytes, None]:
         first_token_at: datetime | None = None
         status = "completed"
         error: str | None = None
@@ -1266,7 +1552,8 @@ async def proxy_responses(
         ))
         try:
             lines = deadline.iterate(upstream.aiter_lines(), completed=lambda: stream_trace.terminal)
-            async for line in complete_function_argument_deltas(lines):
+            frames = lines if stream_arguments_normalized else complete_function_argument_deltas(lines)
+            async for line in frames:
                 decoded_event: dict[str, Any] | None = None
                 if line.startswith("data:"):
                     data = line[5:].strip()
@@ -1275,8 +1562,21 @@ async def proxy_responses(
                             decoded = json.loads(data)
                         except json.JSONDecodeError:
                             decoded = None
+                        if private_input and not isinstance(decoded, dict):
+                            raise RuntimeError(_PRIVATE_PROVIDER_ERROR)
                         if isinstance(decoded, dict):
                             decoded_event = as_dict(decoded)
+                            if private_input:
+                                response = as_dict(decoded_event.get("response"))
+                                if decoded_event.get("type") in {"error", "response.failed"}:
+                                    failure = as_dict(decoded_event.get("error") or response.get("error") or decoded_event)
+                                    if status_code := provider_stream_error_status(failure):
+                                        raise ProviderHTTPError(status_code, llm.llm_name, _PRIVATE_PROVIDER_ERROR)
+                                    raise RuntimeError(_PRIVATE_PROVIDER_ERROR)
+                                decoded_event = _without_input_echoes(decoded_event)
+                                if "response" in decoded_event:
+                                    decoded_event["response"] = _without_input_echoes(response)
+                                line = "data: " + json.dumps(decoded_event, ensure_ascii=False, separators=(",", ":"))
                             changed = stream_trace.add_event(decoded_event)
                             if changed and first_token_at is None:
                                 first_token_at = datetime.now(timezone.utc)
@@ -1300,6 +1600,10 @@ async def proxy_responses(
             raise
         except Exception as exc:
             status = "error"
+            if private_input:
+                safe_error = _private_provider_exception(exc, llm.llm_name)
+                error = str(safe_error)
+                raise safe_error from None
             error = str(exc)
             raise
         finally:
@@ -1355,9 +1659,9 @@ async def proxy_responses(
             headers=_response_headers(upstream, call.id),
         )
 
-    return StreamingResponse(
+    return OwnedResponsesStream(
         relay_responses(),
-        media_type="text/event-stream",
+        abandon=lambda: _finish_cancelled_request(client, call.id, llm, upstream=upstream),
         headers={
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",

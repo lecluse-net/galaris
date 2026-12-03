@@ -231,7 +231,7 @@ async def test_pdf_without_file_or_vision_support_supplies_text_and_visual_trans
     from app import agent as agent_facade, file_share
     from app.chat.tests.test_native_facade import _scope
     from app.file_share import ResourceContext
-    from app.harness.media import prepare_native_inputs, message_native_parts
+    from app.harness.media import message_media_parts, prepare_native_inputs
     from core.document import PreparedDocument, DocumentPage
 
     agent, _, _ = await _scope(db)
@@ -252,7 +252,7 @@ async def test_pdf_without_file_or_vision_support_supplies_text_and_visual_trans
     message = TaskMessage(resource_uris=[uri])
     for _ in range(2):
         inputs = await prepare_native_inputs(LLM(input_image=False, input_file=False), ResourceContext(agent.id, "internal"), [message], [])
-        parts = message_native_parts(message, inputs)
+        parts = message_media_parts(message, inputs)
         assert all(isinstance(part, str) for part in parts)
         assert "OCR source text" in str(parts) and "Synthetic diagram description" in str(parts)
     analyze.assert_awaited_once()

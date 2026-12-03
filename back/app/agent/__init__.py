@@ -86,6 +86,7 @@ from .facade import (
     aggregate_llm_run_usage,
     cancel,
     conversation_driver_for_agent,
+    prepare_voice_mcp_admission,
     request_call_recovery,
     build_task_context,
     list_driver_specs,
@@ -150,6 +151,7 @@ from .conversation_context import (
     message_history_prefix,
     message_history_text,
     message_prompt,
+    strip_leading_message_metadata,
 )
 from .executor_prompts import ExecutorPromptContext, build_executor_prompt_tree
 from .instructions import executor_instructions as executor_instructions
@@ -332,6 +334,7 @@ __all__ = [
     "conversation_context_block",
     "ConversationReplyFilter",
     "conversation_reply_text",
+    "strip_leading_message_metadata",
     "current_message_data",
     "linked_work_context",
     "build_task_context",
@@ -361,6 +364,7 @@ __all__ = [
     "resolve_driver",
     "resolve_conversation_model",
     "conversation_driver_for_agent",
+    "prepare_voice_mcp_admission",
     "register_context_provider",
     "register_driver_spec",
     "register_agent_profile_observer",

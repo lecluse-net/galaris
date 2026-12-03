@@ -3,6 +3,7 @@
 import asyncio
 import json
 import socket
+import sys
 from uuid import uuid4
 from uuid import UUID
 
@@ -74,11 +75,6 @@ def test_invalid_fixed_choices_are_rejected(definition):
 async def test_external_discovery_releases_database_connection_and_preserves_parent_writes(
     committed_database, synthetic_mcp,
 ):
-    from pydantic_ai import RunContext
-    from pydantic_ai.models.test import TestModel
-    from pydantic_ai.usage import RunUsage
-    from app.services.live_external import LiveConnectionToolset
-
     url, _ = synthetic_mcp
     async with get_db_session() as db:
         title = Title(label="Synthetic short discovery", gender="X")
@@ -94,18 +90,19 @@ async def test_external_discovery_releases_database_connection_and_preserves_par
         connection = Connection(agent_id=agent.id, service_id=tool.id, active=True)
         db.add(connection)
         await db.flush()
-        identifiers = agent.id, connection.id, tool.id
+        agent_id = agent.id
         tool_name = f"{tool.code}_lookup"
-    mounted = LiveConnectionToolset(*identifiers)
-    run_ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
+
+    async with get_db_session():
+        mounted = await build_agent_mcp(agent_id, runtime="internal")
+
     async with get_db_session() as parent:
-        tools = await mounted.get_tools(run_ctx)
-        assert tool_name in tools
+        assert tool_name in {tool.name for tool in await mounted.list_tools()}
         assert not parent.in_transaction(), "MCP discovery must not borrow the long-running parent session"
 
         pending = Service(code=f"pending_{uuid4().hex}", label="Synthetic pending change")
         parent.add(pending)
-        assert tool_name in await mounted.get_tools(run_ctx)
+        assert tool_name in {tool.name for tool in await mounted.list_tools()}
         assert pending in parent.new, "Discovery must neither autoflush nor commit its caller's writes"
         await parent.rollback()
 
@@ -426,6 +423,7 @@ async def test_stdio_configuration_is_redacted_and_refresh_never_launches_it(exi
         raise AssertionError("An administrative refresh must not construct an executable transport")
 
     monkeypatch.setattr(mcp_loader, "_external_transport", refuse_transport)
+    monkeypatch.setattr(mcp_loader, "discover_native_stdio_tools", refuse_transport)
     refreshed = result(await mcp.service_catalog_refresh(ctx, service_code=service_code))
     assert not attempts
     assert not refreshed["refresh"]["complete"]
@@ -589,7 +587,8 @@ async def test_native_mounted_admin_revocation(committed_database):
 
 
 @pytest.mark.asyncio
-async def test_external_mounted_server_rechecks_permissions_and_credentials(committed_database, synthetic_mcp):
+async def test_external_mounted_server_rechecks_permissions_and_credentials(committed_database, synthetic_mcp,
+                                                                            monkeypatch):
     url, calls = synthetic_mcp
     async with get_db_session() as db:
         title = Title(label="Synthetic external MCP", gender="X")
@@ -611,51 +610,33 @@ async def test_external_mounted_server_rechecks_permissions_and_credentials(comm
         await db.flush()
         connection_id = connection.id
         await connection_service.set_param(connection_id, "token", "synthetic-initial-token")
-    async with get_db_session():
-        server = await build_agent_mcp(agent_id, runtime="internal")
-    async with Client(server) as client:
-        corrected = await client.call_tool(f"{code}_lookup", {"value": "first", "unused": "private"})
-        assert not corrected.is_error
-        warning = json.loads(corrected.content[-1].text)
-        assert warning["ignored_parameters"] == ["unused"]
-        assert warning["available_parameters"] == ["value"]
+    with monkeypatch.context() as without_sdk:
+        # Collection and other tests can have loaded the SDK already.
+        cached_sdk = tuple(name for name in sys.modules if name.startswith("pydantic_ai."))
+        for name in ("pydantic_ai", *cached_sdk):
+            without_sdk.setitem(sys.modules, name, None)
         async with get_db_session():
-            await connection_service.set_connection_function_state(connection_id, "lookup", "disabled")
-        assert (await client.call_tool(f"{code}_lookup", {"value": "revoked"}, raise_on_error=False)).is_error
-        assert calls == ["first"]
-        async with get_db_session():
-            await connection_service.set_connection_function_state(connection_id, "lookup", "default")
-            await connection_service.set_param(connection_id, "token", "synthetic-rotated-token")
-        assert not (await client.call_tool(f"{code}_lookup", {"value": "restored"})).is_error
-        async with get_db_session():
-            await connection_service.set_connection_active(connection_id, False)
-        assert (await client.call_tool(f"{code}_lookup", {"value": "inactive"}, raise_on_error=False)).is_error
-        assert calls == ["first", "restored"]
-        assert calls.headers == ["Bearer synthetic-initial-token", "Bearer synthetic-rotated-token"]
-
-    from pydantic_ai import RunContext
-    from pydantic_ai.models.test import TestModel
-    from pydantic_ai.usage import RunUsage
-    from app.services.live_external import LiveConnectionToolset
-
-    async with get_db_session():
-        await connection_service.set_connection_active(connection_id, True)
-    mounted = LiveConnectionToolset(agent_id, connection_id, service_id)
-    run_ctx = RunContext(deps=None, model=TestModel(), usage=RunUsage())
-    tools = await mounted.get_tools(run_ctx)
-    name = f"{code}_lookup"
-    corrected = await mounted.call_tool(name, {"value": "pydantic-first", "unused": "private"}, run_ctx, tools[name])
-    assert corrected[-1]["ignored_parameters"] == ["unused"]
-    async with get_db_session():
-        await connection_service.set_param(connection_id, "token", "synthetic-pydantic-rotation")
-    await mounted.call_tool(name, {"value": "pydantic-rotation"}, run_ctx, tools[name])
-    assert calls.headers[-2:] == ["Bearer synthetic-rotated-token", "Bearer synthetic-pydantic-rotation"]
-    async with get_db_session():
-        await connection_service.set_connection_function_state(connection_id, "lookup", "disabled")
-    with pytest.raises(PermissionError):
-        await mounted.call_tool(name, {"value": "pydantic-revoked"}, run_ctx, tools[name])
-    assert calls[-2:] == ["pydantic-first", "pydantic-rotation"]
-
+            server = await build_agent_mcp(agent_id, runtime="internal")
+        async with Client(server) as client:
+            assert f"{code}_lookup" in {tool.name for tool in await client.list_tools()}
+            corrected = await client.call_tool(f"{code}_lookup", {"value": "first", "unused": "private"})
+            assert not corrected.is_error
+            warning = json.loads(corrected.content[-1].text)
+            assert warning["ignored_parameters"] == ["unused"]
+            assert warning["available_parameters"] == ["value"]
+            async with get_db_session():
+                await connection_service.set_connection_function_state(connection_id, "lookup", "disabled")
+            assert (await client.call_tool(f"{code}_lookup", {"value": "revoked"}, raise_on_error=False)).is_error
+            assert calls == ["first"]
+            async with get_db_session():
+                await connection_service.set_connection_function_state(connection_id, "lookup", "default")
+                await connection_service.set_param(connection_id, "token", "synthetic-rotated-token")
+            assert not (await client.call_tool(f"{code}_lookup", {"value": "restored"})).is_error
+            async with get_db_session():
+                await connection_service.set_connection_active(connection_id, False)
+            assert (await client.call_tool(f"{code}_lookup", {"value": "inactive"}, raise_on_error=False)).is_error
+            assert calls == ["first", "restored"]
+            assert calls.headers == ["Bearer synthetic-initial-token", "Bearer synthetic-rotated-token"]
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["complete", "partial"])

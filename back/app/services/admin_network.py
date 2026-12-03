@@ -7,6 +7,7 @@ import ipaddress
 import socket
 from typing import cast
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx2 as httpx
@@ -87,9 +88,26 @@ class PinnedMcpTransport(httpx.AsyncBaseTransport):
         await self.transport.aclose()
 
 
+@dataclass(frozen=True)
+class McpAddressPin:
+    scheme: str
+    host: str
+    port: int
+    address: str
+
+    def matches(self, url: str) -> bool:
+        return origin(url, allow_query=True) == (self.scheme, self.host, self.port)
+
+
+class PinnedMcpDiagnosticClient(httpx.AsyncClient):
+    """The internally constructed diagnostic client, including its admitted address."""
+
+    def __init__(self, url: str, address: str) -> None:
+        self.address_pin = McpAddressPin(*origin(url), address)
+        super().__init__(transport=PinnedMcpTransport(url, address), follow_redirects=False,
+                         timeout=15, trust_env=False)
+
+
 async def diagnostic_client(url: str, *, allow_private: bool) -> httpx.AsyncClient:
     address = await resolve_destination(url, allow_private=allow_private)
-    return httpx.AsyncClient(
-        transport=PinnedMcpTransport(url, address), follow_redirects=False,
-        timeout=15, trust_env=False,
-    )
+    return PinnedMcpDiagnosticClient(url, address)

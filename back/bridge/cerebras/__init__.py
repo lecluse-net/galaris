@@ -3,14 +3,11 @@
 from app.llm.provider_catalog import ProviderProfile
 from app.llm.provider_facade import register_provider
 from app.llm.provider_facade import CHAT_PARAMETERS, RequestParameterPolicy, register_request_parameter_policy
-from pydantic_ai.providers.cerebras import CerebrasProvider
+from app.llm.facade import endpoint_model_profile
 
 
 def _request_parameters(model: str) -> RequestParameterPolicy:
-    profile = CerebrasProvider.model_profile(model) or {}
-    efforts = ("low", "medium", "high") if profile.get("thinking_always_enabled", False) else (
-        ("none",) if profile.get("supports_thinking", False) else ()
-    )
+    efforts = endpoint_model_profile("cerebras", model).efforts
     return RequestParameterPolicy(chat=CHAT_PARAMETERS - {"logit_bias", "user"}, efforts=efforts)
 
 

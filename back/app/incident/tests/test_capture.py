@@ -26,12 +26,17 @@ async def test_conversation_recovery_requires_durable_success(db, monkeypatch, s
     import asyncio
 
     from app.agent import ExecutionResult
-    from app.conversation import controller, scheduler
+    from app.conversation import controller, facade, scheduler
     from app.conversation.contracts import ConversationExecutionError, ConversationLeaseLostError, ConversationOutcome
     from app.conversation.service import admit_message, claim_next_round
     from app.conversation.tests.test_service import _install_messenger, _message, _scope
     from app.incident import service
     from core import failure_journal
+
+    # This rollback fixture shares one connection. External activity adapters
+    # are not part of the incident recovery contract and must not run a
+    # cancellable publication query on that same connection.
+    monkeypatch.setattr(facade, "_activity_listeners", set())
 
     agent, connection, room = await _scope(db)
     message = await _message(db, connection, room, 1, "Check a synthetic calculation")
@@ -215,12 +220,13 @@ async def test_native_diagnostic_is_durable_private_and_enriched_without_duplica
 
 
 @pytest.mark.asyncio
-async def test_old_tool_checkpoint_does_not_duplicate_its_failure_after_upgrade(db, monkeypatch):
+async def test_old_tool_checkpoint_does_not_duplicate_its_failure_after_upgrade(inference_db, monkeypatch):
     from app.agent import facade
     from app.agent.contracts import AIMessage
     from app.incident import service
     from core import failure_journal
 
+    db = inference_db
     monkeypatch.setattr(failure_journal, "_record_isolated", service.record_failure_isolated)
     request = await _request(db)
     message = "Native call rejected. Error reference: abc123def456"
@@ -231,6 +237,11 @@ async def test_old_tool_checkpoint_does_not_duplicate_its_failure_after_upgrade(
         trace={"historical": True},
     ))
     await db.commit()
+
+    async def reject_orm(*_args):
+        pytest.fail("The independent incident used the contextual ORM writer.")
+
+    monkeypatch.setattr(service, "record_failure", reject_orm)
     await facade._record_tool_failure(request, AIMessage(
         type="tool", tool_name="file_read", content=message, success=False,
         tool_call_external_id="historical-call",
@@ -251,10 +262,19 @@ def test_administrative_exception_diagnostics_redact_quoted_secrets_and_urls():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("existing", [False, True])
 async def test_failed_llm_finalization_snapshots_full_trace(
-    db: AsyncSession,
+    inference_db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
+    existing: bool,
 ) -> None:
+    from app.incident import service
+    from app.incident.models import FailurePattern
+    from core.failure_journal import FailureEvent
+    from core.native_runtime import RuntimeFeature, runtime_binary
+
+    assert runtime_binary(RuntimeFeature.PHYSICAL_CALL_INCIDENTS) is not None
+    db = inference_db
     call = LLMCall(
         id=uuid4(),
         provider_name="Provider",
@@ -269,12 +289,25 @@ async def test_failed_llm_finalization_snapshots_full_trace(
         started_at=datetime.now(timezone.utc),
     )
     db.add(call)
+    await db.flush()
+    previous_id = None
+    if existing:
+        previous = await service.record_failure(db, FailureEvent(
+            idempotency_key=f"llm-call:{call.id}", kind="llm",
+            error_message="Earlier observation",
+            trace={"earlier": {"password": "synthetic-older-secret"}},
+        ))
+        previous_id = previous.id
     await db.commit()
     monkeypatch.setattr(llm_call_service.websocket, "emit", AsyncMock())
 
+    def reject_orm():
+        pytest.fail("The failed call used the old independent ORM writer.")
+
+    monkeypatch.setattr(llm_call_service, "AsyncSessionLocal", reject_orm)
     await llm_call_service.finalize_call(
         call.id,
-        trace={"response_text": "partial", "usage": {"total_tokens": 3}},
+        trace={"response_text": "partial", "usage": {"total_tokens": 3, "token": "synthetic-new-secret"}},
         raw_response='{"error":"provider failure"}',
         status="error",
         error="ProviderError: unavailable",
@@ -290,6 +323,14 @@ async def test_failed_llm_finalization_snapshots_full_trace(
     assert trace is not None
     assert trace.payload["llm_call"]["prompt"] == "private prompt"
     assert trace.payload["llm_call"]["raw_response"] == '{"error":"provider failure"}'
+    assert trace.payload["llm_call"]["usage"]["token"] == "[REDACTED]"
+    assert "$.llm_call.usage.token" in trace.redacted_fields
+    if existing:
+        assert incident.id == previous_id
+        assert trace.payload["earlier"]["password"] == "[REDACTED]"
+        assert "$.earlier.password" in trace.redacted_fields
+    pattern = await db.get(FailurePattern, incident.pattern_id)
+    assert pattern is not None and pattern.occurrence_count == 1
 
 
 def test_retry_prompt_keeps_tool_call_identifier() -> None:

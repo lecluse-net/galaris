@@ -5,13 +5,14 @@ from sqlalchemy.orm import joinedload, selectinload
 from typing import List
 
 from core.database import get_db
-from core.i18n import tr
-from core.user import notify_user_access_changed, user_service
+from core.i18n import render_prompt, tr
+from core.user import get_current_user_id, notify_user_access_changed, user_service
 from .context import role_id_ctx
-from .admin_guard import AdministratorConflictError, preserve_administrator, preserve_admin_role
-from . import assignment_service
+from .admin_guard import AdministratorConflictError, preserve_admin_role
+from . import assignment_service, assignment_storage
 from .logic import check_privilege
 from .models import Privilege, Role, Assignment, PrivilegeList, RolePrivilege
+from .role_privileges import active_role_codes
 from .schemas import (
     Privilege as PrivilegeSchema,
     PrivilegeCreate,
@@ -46,12 +47,9 @@ async def _detail(key: str) -> str:
     return await tr(f"authorize_api.errors.{key}")
 
 
-async def _guard_admin(*, role: Role | None = None, assignment_id: int | None = None) -> None:
+async def _guard_admin(*, role: Role) -> None:
     try:
-        if role is not None:
-            await preserve_admin_role(role)
-        if assignment_id is not None:
-            await preserve_administrator(assignment_id=assignment_id)
+        await preserve_admin_role(role)
     except AdministratorConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -67,25 +65,13 @@ async def list_privileges(db: AsyncSession = Depends(get_db)):
 
 @router.get("/my-privileges", response_model=List[str])
 @authorize(privileges=[])  # Any authenticated user can access their own privileges
-async def get_my_privileges(db: AsyncSession = Depends(get_db)) -> List[str]:
-    """
-    Get the list of privilege codes for the current user's active role.
-    Returns an empty list if no role is active.
-    """
+async def get_my_privileges() -> list[str]:
+    """Project the current user's grants from the live assignment in this role."""
+    user_id = get_current_user_id()
     role_id = role_id_ctx.get()
-    
-    if not role_id:
+    if user_id is None or role_id is None:
         return []
-    
-    # Get privileges for the current role
-    result = await db.execute(
-        select(Privilege.code)
-        .join(RolePrivilege)
-        .where(RolePrivilege.role_id == role_id)
-    )
-    
-    privilege_codes = result.scalars().all()
-    return list(privilege_codes)
+    return await active_role_codes(user_id, role_id)
 
 
 @router.post("/privileges", response_model=PrivilegeSchema, status_code=status.HTTP_201_CREATED)
@@ -362,21 +348,24 @@ async def create_assignment(
 
 @router.delete("/assignments/{id}", status_code=status.HTTP_204_NO_CONTENT)
 @authorize(privileges=Privileges.MANAGE_ASSIGNMENT)
-async def delete_assignment(
-    id: int,
-    db: AsyncSession = Depends(get_db)
-):
-    await _guard_admin(assignment_id=id)
-    result = await db.execute(select(Assignment).where(Assignment.id == id))
-    assignment = result.scalar_one_or_none()
-    if not assignment:
+async def delete_assignment(id: int) -> None:
+    actor = await user_service.get_current_user()
+    if actor is None:
+        raise HTTPException(
+            status_code=401, detail=await _detail("not_authenticated"), headers={"WWW-Authenticate": "Bearer"},
+        )
+    result = await assignment_storage.delete_assignment(
+        id, user_id=actor.id, auth_version=actor.auth_version, role_id=role_id_ctx.get(),
+    )
+    outcome = result["status"]
+    if outcome == "forbidden":
+        raise HTTPException(status_code=403, detail=render_prompt(
+            await _detail("missing_privilege"), privileges=[Privileges.MANAGE_ASSIGNMENT],
+        ))
+    if outcome == "not_found":
         raise HTTPException(status_code=404, detail=await _detail("assignment_not_found"))
-    
-    user_id = assignment.user_id
-    await db.delete(assignment)
-    await db.commit()
-    await notify_user_access_changed(user_id)
-    return None
+    if outcome == "last_administrator":
+        raise HTTPException(status_code=409, detail=await tr("user_api.errors.last_administrator"))
 
 
 # ==================== Context Switching ====================

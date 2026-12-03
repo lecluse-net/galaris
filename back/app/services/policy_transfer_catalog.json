@@ -1,0 +1,16 @@
+{
+  "galaris": {
+    "agent": ["agent_list","agent_get","team_list","team_members"],
+    "service": ["services_list"],
+    "goal": ["goal_update_suivi","goal_run_now","goal_ask_referrer","goal_retrospective_evidence","goal_retrospective_learn","goal_retrospective_record"],
+    "process": ["process_start","process_analyze_run","process_activity_complete","process_activity_question","process_create","process_update","process_validate","process_history","process_restore","process_archive","process_share","process_run_occurrence","process_run_children","process_run_metrics","process_run_control","process_run_cancel","process_run_retry","process_run_signal"],
+    "contact": ["contact_list","contact_get","contact_create","contact_update"],
+    "task": ["task_run","task_get","task_update","task_cancel","task_stop","task_work_update"],
+    "document": ["document_analyze","document_analysis_get","document_analysis_cancel"]
+  },
+  "conversation": {
+    "document": ["document_show"],
+    "task": ["task_list","task_pause","task_resume","task_run","task_get","task_cancel","task_retry","task_submit","task_status","task_stop_conversation","conversation_task_submit","conversation_task_list","conversation_task_status","conversation_task_pause","conversation_task_resume","conversation_task_retry","conversation_task_stop","task_work_update"],
+    "process": ["process_start_conversation","process_prepare","process_pending","process_respond","conversation_process_start","conversation_process_prepare","conversation_process_pending","conversation_process_respond"]
+  }
+}

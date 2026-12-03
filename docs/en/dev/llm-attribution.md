@@ -25,8 +25,9 @@ explicitly leave attribution empty.
 | Direct LLM API, personal dictation, one-off Lab operations, document analysis, images, audio summaries, and multimedia | With no higher-priority source, prefer the authenticated account, then the requester stored on the inference, the requester on the call, and finally the identity stored with a multimedia generation. |
 | System work, removed source, or insufficient surviving provenance | Use `NULL` when no usable evidence is available. The agent's current manager and the resource owner are never used as fallbacks. |
 
-Admission and the [DbAdmin action](dbadmin.md) share the same projection. Adding the column
-triggers a batched backfill after any legacy cost transfer. The backfill covers archived
+Admission and the Rust [DbAdmin action](dbadmin.md) share the same SQL projection. Adding the column
+triggers a batched backfill after any legacy cost transfer. If that transfer fails, attribution
+remains pending even after the column exists. The backfill covers archived
 traces and preserves existing assignments. It uses surviving historical links, so older
 voice or messaging transcriptions with no recorded source can remain unassigned.
 A `correlation_ref` supplied by a standalone inference client provides no identity evidence.

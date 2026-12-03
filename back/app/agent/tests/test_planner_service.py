@@ -4,6 +4,7 @@ The suite mocks task persistence, LLM planning, and scheduler wake-up to verify 
 sequential execution, finalization, aggregation, failure handling, and parent resumption.
 """
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -14,7 +15,7 @@ from pydantic import ValidationError
 
 from datetime import datetime, timedelta, timezone
 
-from app.agent import planner_service
+from app.agent import planner_service, planner_state
 from app.task import task_service
 from app.task import runner as task_runner
 from app.task import TaskMessage
@@ -27,9 +28,22 @@ from app.agent.planner_service import (
     resume_parent,
 )
 from app.agent.contracts import AgentRunContext, WorkingResource, WorkingSet
+from app.agent.execution_errors import HarnessExecutionError
 from app.services.catalog import catalog_entry_from_definition, catalog_from_entries
 from app.task.schemas import TaskCreate
 from core.params import Params
+
+
+@pytest.fixture(params=(False, True), ids=("python", "rust"))
+def planning_runtime(request, monkeypatch: pytest.MonkeyPatch) -> None:
+    native = request.param
+    if native:
+        assert planner_state.runtime_binary(planner_state.RuntimeFeature.PLANNER) is not None
+        monkeypatch.setattr(planner_state, "_python_action", lambda _state: pytest.fail(
+            "The Rust Planner must decide this transition."
+        ))
+    else:
+        monkeypatch.setattr(planner_state, "runtime_binary", lambda _feature: None)
 
 
 def _task(**kw: Any) -> Task:
@@ -401,6 +415,7 @@ async def test_build_plan_passes_canonical_history_to_prompt(
         )
     )
     monkeypatch.setattr(planner_service, "run_structured", structured)
+    monkeypatch.setattr(planner_service, "rust_planning_available", lambda _llm: False)
 
     await planner_service._build_plan(task)  # pyright: ignore[reportPrivateUsage]
 
@@ -685,7 +700,7 @@ async def test_plan_child_inherits_exact_messaging_address(
         message_group_id="!room:example.test",
     )
 
-    await planner_service._create_child(parent, 0)  # pyright: ignore[reportPrivateUsage]
+    await planner_service._ensure_children(parent)  # pyright: ignore[reportPrivateUsage]
 
     task_create, _child = mocks["created"][0]
     assert task_create.messenger_connection_id == 73
@@ -716,7 +731,7 @@ async def test_plan_child_inherits_frozen_conversation_snapshot(
         },
     )
 
-    await planner_service._create_child(parent, 0)  # pyright: ignore[reportPrivateUsage]
+    await planner_service._ensure_children(parent)  # pyright: ignore[reportPrivateUsage]
 
     task_create, _child = mocks["created"][0]
     assert task_create.messages is not None
@@ -747,6 +762,7 @@ async def test_high_plan_leaf_executes_directly_without_preparation(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("planning_runtime")
 async def test_advance_activates_next_child_with_previous_result(mocks: dict[str, Any]) -> None:
     parent = _task(
         plan={"steps": [{"objective": "o1", "label": "l1"}, {"objective": "o2", "label": "l2"}], "cursor": 0},
@@ -1227,19 +1243,17 @@ async def test_failure_runs_requested_report_without_resuming_work(mocks, monkey
                   data={"plan_step": 2, "pause_reasons": ["plan"]}, paused=True)
     children = [failed, dependent, report]
     mocks["get_children"].side_effect = lambda identity: children if identity == parent.id else []
-    activate = AsyncMock()
-    monkeypatch.setattr(planner_service, "_activate_step", activate)
     synthesis = AsyncMock(side_effect=RuntimeError("Synthetic synthesis failure") if synthesis_fails else None,
                           return_value=("Synthetic model repetition; Report saved", 0.0))
     monkeypatch.setattr(planner_service, "_synthesize", synthesis)
 
     await advance(parent)
 
-    assert parent.status == TaskStatus.PLAN
+    assert parent.status == TaskStatus.PLAN and parent.paused
     assert parent.plan["cursor"] == 2
     assert dependent.data["plan_skipped"] is True
-    assert report.status == TaskStatus.DISPATCH
-    activate.assert_awaited_once_with(parent, 2, children)
+    assert report.status == TaskStatus.DISPATCH and not report.paused
+    task_runner.go_next.assert_called_once_with(report.id)
     context = planner_service._shared_results(parent, children, 2)
     assert "Synthetic model repetition" in context
     assert f"galaris://task/{failed.id}" in context
@@ -1255,7 +1269,7 @@ async def test_failure_runs_requested_report_without_resuming_work(mocks, monkey
         assert "Report saved" in synthesis.await_args.args[1]
     # Replayed parent wake-ups do not execute the report a second time.
     await advance(parent)
-    assert activate.await_count == 1
+    task_runner.go_next.assert_called_once_with(report.id)
 
 
 def test_large_failure_context_keeps_closing_report_in_bounded_synthesis():
@@ -1332,6 +1346,7 @@ async def test_root_task_communicates_final_synthesis(mocks: dict[str, Any], mon
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("completed_steps", [0, 2])
+@pytest.mark.usefixtures("planning_runtime")
 async def test_abort_when_child_error(mocks: dict[str, Any], completed_steps: int) -> None:
     previous = [
         _task(status=TaskStatus.SUCCESS, data={"plan_step": index},
@@ -1505,6 +1520,7 @@ async def test_abort_closes_pending_descendants_of_failed_group(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("planning_runtime")
 async def test_advance_noop_when_current_child_not_terminal(mocks: dict[str, Any]) -> None:
     parent = _task(
         plan={"steps": [{"objective": "o1", "label": "l1"}], "cursor": 0},
@@ -1517,6 +1533,25 @@ async def test_advance_noop_when_current_child_not_terminal(mocks: dict[str, Any
     # A spurious wake-up leaves the task suspended without a new child or finalization.
     assert parent.paused is True
     assert len(mocks["created"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_failed_runtime_does_not_apply_a_planner_transition(mocks, monkeypatch):
+    parent = _task(plan={"steps": [{"objective": "Verify the sample", "label": "Verify"}], "cursor": 0})
+    child = _task(status=TaskStatus.SUCCESS, data={"plan_step": 0})
+    mocks["get_children"].return_value = [child]
+    assert planner_state.runtime_binary(planner_state.RuntimeFeature.PLANNER) is not None
+
+    @asynccontextmanager
+    async def stalled_runtime(*_args):
+        yield SimpleNamespace(send=AsyncMock(), receive=AsyncMock(side_effect=TimeoutError))
+
+    monkeypatch.setattr(planner_state, "native_process", stalled_runtime)
+    with pytest.raises(HarnessExecutionError) as error:
+        await advance(parent)
+    assert error.value.failure.retry == "safe" and error.value.failure.effects == "none"
+    assert parent.plan["cursor"] == 0 and parent.status == TaskStatus.PLAN
+    assert not mocks["created"]
 
 
 @pytest.mark.asyncio
@@ -2041,6 +2076,7 @@ async def test_blocked_leaf_aborts_plan(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("planning_runtime")
 async def test_blocked_leaf_inserts_one_recovery_before_later_steps(
     mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2122,14 +2158,15 @@ async def test_blocked_leaf_inserts_one_recovery_before_later_steps(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recorded_status", ["planning", "replan"])
 async def test_blocked_recovery_is_attempted_only_once(
-    mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    mocks: dict[str, Any], monkeypatch: pytest.MonkeyPatch, recorded_status: str,
 ) -> None:
     parent = _task(
         plan={"steps": [{"objective": "Retry safely", "label": "Recovery"}], "cursor": 0},
         data={
             "blocked_recovery": {
-                "status": "replan",
+                "status": recorded_status,
                 "blocked_task_id": str(uuid4()),
                 "blocked_label": "Initial operation",
             }

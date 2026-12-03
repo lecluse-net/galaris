@@ -16,6 +16,7 @@ default: dict[str, object] = {
         "round_not_found": "Conversation round not found.",
         "explicit_task_started": "It’s now running in the background. I’ll send the result here as soon as it is ready.",
         "direct_task_started": "I created and started the Task “${objective}”. I’ll post its result here when it finishes.",
+        "task_creation_denied": "The Task was not created because the action was not authorized.",
         "task_directive_missing_objective": "Add an objective after the command to create the Task.",
         "task_directive_conflicting_route": "Choose exactly one of @exec or @plan for this Task.",
         "task_directive_conflicting_effort": "Choose either @standard or @high, and do not combine @standard with @plan.",

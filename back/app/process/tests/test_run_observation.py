@@ -14,7 +14,6 @@ from app.connection import Connection
 from app.process import process_service
 from app.process.bpmn import Actor, Node
 from app.process.wait_events import ProcessSignal, signal_run
-from app.process.dbadmin import _backfill_run_participants
 from app.process.mcp import process_admin_list_runs
 from app.process.resource_facade import read_process_run_resource
 from app.process.native_definitions import create, update
@@ -176,14 +175,6 @@ async def test_process_sharing_and_revocable_dedicated_admin_apply_to_every_run_
     assert (await resource_list(denied_ctx, runs_uri)).entries == []
     with pytest.raises(PermissionError):
         await process_admin_list_runs(admin_ctx)
-    # Legacy runs get the same frozen projection, without altering their graph.
-    frozen = run.launch_snapshot["definition"]
-    run.launch_snapshot = {key: item for key, item in run.launch_snapshot.items() if key != "participant_agents"}
-    await db.commit()
-    await _backfill_run_participants(db); await db.commit()
-    await _backfill_run_participants(db); await db.commit()
-    assert run.launch_snapshot["participant_agents"] == sorted([owner.id, participant.id])
-    assert run.launch_snapshot["definition"] == frozen
 
 
 @pytest.mark.asyncio

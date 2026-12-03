@@ -8,7 +8,10 @@ Usage:
     >>> await dispatcher_service.run(task)
 """
 
+from uuid import UUID
+
 from core.i18n import current_language, t
+from core.native_runtime import RuntimeFeature, runtime_binary
 
 from .contracts import AgentTask, DispatchResult, ExecutionResult, HarnessFailure, TaskPhase, TaskTransition
 from .dispatcher import get_dispatcher
@@ -96,6 +99,11 @@ async def _update_task_status(task: AgentTask, status: TaskPhase) -> None:
         from .workflow import route_to_driver_pipeline
 
         route_to_driver_pipeline(task)
+        if isinstance(getattr(task, "lease_token", None), UUID) and runtime_binary(
+            RuntimeFeature.LEGACY_DIRECT_DISPATCH_ADMISSION,
+        ) is not None:
+            await task_port.save_execution_route(task)
+            return
     await task_port.save(task)
 
 

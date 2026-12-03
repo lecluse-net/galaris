@@ -67,7 +67,7 @@ from app.task.models import Task, TaskAttempt, TaskAttemptStatus, TaskStatus
 from app.task import parse_working_set
 from app.topic import Topic
 from app.services.models import Service
-from tests.conftest import responses_sse  # noqa: F401
+from tests.conftest import chat_completions_sse, responses_sse  # noqa: F401
 
 
 async def _scope(db: AsyncSession, *, user_id: int | None = None) -> tuple[Agent, Connection, Room]:
@@ -723,6 +723,7 @@ async def test_internal_messenger_turn_exposes_background_task_admission(
     responses_sse,
 ) -> None:
     from app.llm import LlmProfile
+    from app.llm.provider_errors import ProviderHTTPError
     from app.llm.provider_models import LLM, LLMProvider
     from app.task import runner
 
@@ -757,11 +758,12 @@ async def test_internal_messenger_turn_exposes_background_task_admission(
         assert request.url.host == "openrouter.ai"
         body = json.loads(request.content)
         requests.append(body)
-        assert body["tool_choice"] == "required"
+        [tool] = body["tools"]
+        assert tool["type"] == "function"
+        assert body["tool_choice"] == {"type": "function", "name": tool["name"]}
         assert body["stream"] is True
         if provider_outcome == "unavailable":
             return httpx.Response(503, json={"error": {"message": "Provider unavailable"}})
-        tool = next(tool for tool in body["tools"] if tool["type"] == "function")
         # Exercise output validation inside the actual admission workflow.
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=responses_sse({"id": f"resp-{len(requests)}", "object": "response",
             "created_at": 1, "status": "completed", "model": llm.llm_name,
@@ -795,10 +797,9 @@ async def test_internal_messenger_turn_exposes_background_task_admission(
     assert turn.pending_interactions == ()
 
     if provider_outcome != "success":
-        from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior
-
-        error_type = ModelHTTPError if provider_outcome == "unavailable" else UnexpectedModelBehavior
-        with pytest.raises(error_type):
+        error_type = ProviderHTTPError if provider_outcome == "unavailable" else ValueError
+        error_text = "HTTP 503" if provider_outcome == "unavailable" else "valid output within the admitted limits"
+        with pytest.raises(error_type, match=error_text):
             await turn.admit_background_task(turn.objective)
         assert len(requests) == (1 if provider_outcome == "unavailable" else 3)
         assert await db.scalar(select(ConversationTaskLink).where(ConversationTaskLink.round_id == round_.id)) is None
@@ -829,6 +830,1019 @@ async def test_internal_messenger_turn_exposes_background_task_admission(
     calls = list((await db.scalars(select(LLMCall).where(LLMCall.conversation_round_id == round_.id))).all())
     assert len(calls) == 2
     assert all(call.status == "completed" for call in calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("engine", "restart", "fallback"), [
+    ("sdk", False, False), ("responses", False, False), ("chat", False, False),
+    ("responses", True, False), ("chat", True, False), ("responses", True, True), ("chat", False, True),
+    ("openai", True, False),
+    pytest.param("chat", "enrolled", True, id="chat-fallback-enrolled-before-dispatch"),
+])
+async def test_chat_rust_streams_and_closes_a_superseded_request(
+    inference_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, unused_tcp_port: int,
+    responses_sse, chat_completions_sse, engine: str, restart: bool | str, fallback: bool,
+) -> None:
+    from aiohttp import web
+
+    from app.agent import DispatchDecision, DispatchResult
+    from app.agent.contracts import ConversationWorkAnalysis
+    from app.chat.tests.test_native_facade import _scope as chat_scope
+    from app.conversation import control_round, controller, facade, scheduler
+    from app.harness import conversation as harness, rust_reply
+    from app.llm import LlmProfile, legacy_protocol_decoder
+    from app.harness.contracts import RUST_HARNESS_CODE
+    from app.llm.models import LLMInference
+    from app.llm.provider_models import LLM, LLMProvider
+    from app.messenger import create_internal_room, inbound, native_facade
+    from app.messenger.events import Signal
+    from app.messenger.service import handle_incoming
+    from core import settings
+    from core.util import get_encryption_service
+
+    db = inference_db
+    native, chat = engine != "sdk", engine == "chat"
+    agent, owner, _ = await chat_scope(db)
+    provider_code = "openai-api" if engine == "openai" else "deepseek" if chat else "openrouter"
+    provider = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == provider_code))
+    if provider is None:
+        provider = LLMProvider(name="Synthetic provider", catalog_code=provider_code)
+        db.add(provider)
+    provider.base_url = f"http://127.0.0.1:{unused_tcp_port}/v1"
+    provider.api_key = get_encryption_service().encrypt("synthetic-key")
+    provider.is_active = True
+    llm = LLM(code=f"rust-chat-{uuid4()}", label="Synthetic model",
+              llm_name="gpt-5.4" if engine == "openai" else "deepseek-chat" if chat else "deepseek/deepseek-chat",
+              provider=provider, cost_per_input_token=1, cost_per_output_token=2)
+    db.add(llm)
+    await db.flush()
+    profile = LlmProfile(label="Rust Chat", text_low_llm_id=llm.id)
+    db.add(profile)
+    await db.flush()
+    agent.profile_id = profile.id
+    agent.agent_driver = RUST_HARNESS_CODE
+    backup_id = None
+    backup_profile_id = None
+    if fallback:
+        backup_code = "openrouter" if chat else "deepseek"
+        backup = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == backup_code))
+        if backup is None:
+            backup = LLMProvider(name="Synthetic backup provider", catalog_code=backup_code)
+            db.add(backup)
+        backup.base_url = provider.base_url
+        backup.api_key = get_encryption_service().encrypt("synthetic-backup-key")
+        backup.is_active = True
+        backup_model = LLM(code=f"rust-backup-{uuid4()}", label="Synthetic fallback model",
+            llm_name="deepseek/deepseek-chat" if chat else "deepseek-chat", provider=backup,
+            cost_per_input_token=1, cost_per_output_token=2)
+        db.add(backup_model)
+        await db.flush()
+        backup_profile = LlmProfile(label="Synthetic fallback profile", text_low_llm_id=backup_model.id)
+        db.add(backup_profile)
+        await db.flush()
+        backup_id, backup_profile_id = backup_model.id, backup_profile.id
+        agent.fallback_profile_id = backup_profile_id
+    agent_id, owner_id, llm_id = agent.id, owner.id, llm.id
+    await db.commit()
+    room = await create_internal_room(actor_user_id=owner_id, agent_id=agent_id)
+    assert room is not None
+    room_id = room.id
+
+    monkeypatch.setattr(settings, "APP_ENV", "dev")
+    signal = Signal("synthetic-rust-chat")
+    signal.connect(handle_incoming)
+    monkeypatch.setattr(inbound, "message_received", signal)
+    monkeypatch.setattr(scheduler, "_shutdown_requested", False)
+    monkeypatch.setattr(controller, "run", harness.HarnessConversationController().run)
+    monkeypatch.setattr(harness, "dispatch_conversation", AsyncMock(return_value=DispatchResult(
+        prompt="Synthetic routing", decision=DispatchDecision(route="EXEC"),
+    )))
+    monkeypatch.setattr(harness, "analyze_conversation_work", AsyncMock(return_value=ConversationWorkAnalysis()))
+    if native:
+        monkeypatch.setattr(harness, "create_agent", AsyncMock(side_effect=AssertionError("The reply must run in Rust.")))
+        monkeypatch.setattr(legacy_protocol_decoder, "decode_protocol",
+                            AsyncMock(side_effect=AssertionError("The relay must decode the reply in Rust.")))
+
+    async def python_http(_transport, request):
+        assert request.method == "GET", "The Rust pilot must make the Responses POST."
+        return httpx.Response(200, json={"data": []})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", python_http)
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", python_http)
+    first_reply, draft = "Première réponse synthétique.", "Ébauche à interrompre."
+    reasoning = "Vérifier le contexte synthétique."
+    first_progress, draft_progress, finish, disconnected = (asyncio.Event() for _ in range(4))
+    durable = asyncio.Event()
+    if restart == "enrolled":
+        from app.conversation.checkpoint_journal import RoundCheckpointWriter
+
+        save = RoundCheckpointWriter.save
+
+        async def hold_before_dispatch(self, checkpoint):
+            await save(self, checkpoint)
+            profile_slot = checkpoint.data["rust_reply"]["profile_slot"]
+            if profile_slot["failed_primary_id"] is not None and not durable.is_set():
+                durable.set()
+                await asyncio.Future()
+
+        monkeypatch.setattr(RoundCheckpointWriter, "save", hold_before_dispatch)
+    elif restart:
+        relay = rust_reply.relay_native_turn
+
+        async def hold_after_commit(*args, **kwargs):
+            result = await relay(*args, **kwargs)
+            if not durable.is_set():
+                durable.set()
+                await asyncio.Future()
+            return result
+
+        monkeypatch.setattr(rust_reply, "relay_native_turn", hold_after_commit)
+    runtime_events = []
+
+    async def publish(_room_id, event):
+        assert _room_id == room_id
+        runtime_events.append(event)
+        if event.message is not None and event.message.type == "text":
+            for value, progress in ((first_reply, first_progress), (draft, draft_progress)):
+                if value in event.message.content:
+                    progress.set()
+
+    monkeypatch.setattr(facade, "publish_runtime_event", publish)
+    requests = []
+    routes = []
+
+    async def respond(request):
+        body = await request.json()
+        assert body["stream"] is True
+        if native:
+            assert not body.get("tools")
+        if engine == "openai":
+            assert body["include"] == ["reasoning.encrypted_content"] and body["store"] is False
+        auth = request.headers.get("Authorization")
+        routes.append(auth)
+        if fallback and len(routes) == 1:
+            assert auth == "Bearer synthetic-key"
+            return web.json_response({"error": {"message": "Synthetic unavailability"}}, status=503)
+        assert auth == ("Bearer synthetic-backup-key" if fallback and not requests else "Bearer synthetic-key")
+        requests.append(body)
+        initial = len(requests) == 1
+        text = first_reply if initial else draft
+        completed = {
+            "id": f"resp-{len(requests)}", "object": "response", "created_at": 1,
+            "model": body["model"], "status": "completed",
+            "output": [{
+                "id": "answer", "type": "message", "role": "assistant", "status": "completed",
+                "content": [{"type": "output_text", "text": text, "annotations": []}],
+            }],
+            "usage": {"input_tokens": 12, "output_tokens": 3, "total_tokens": 15},
+        }
+        if native and not chat:
+            completed["output"].insert(0, {"type": "reasoning", "id": "thought", "status": "completed", "summary": [
+                {"type": "summary_text", "text": reasoning},
+            ]})
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream; charset=utf-8"})
+        await response.prepare(request)
+        if chat:
+            head = chat_completions_sse(body["model"], text=text, terminal=False, reasoning=reasoning)
+            await response.write(head.encode())
+            if initial:
+                await finish.wait()
+                wire = chat_completions_sse(body["model"], text=text, reasoning=reasoning)
+                await response.write(wire.removeprefix(head).encode())
+            else:
+                try:
+                    await asyncio.Future()
+                finally:
+                    disconnected.set()
+            return response
+        for event in responses_sse(completed).strip().split("\n\n"):
+            payload = json.loads(event.removeprefix("data: "))
+            event_name = payload["type"]
+            lines = json.dumps(payload, ensure_ascii=False, indent=2).splitlines()
+            frame = "\r\n".join([f"event: {event_name}", *(f"data: {line}" for line in lines)])
+            await response.write((frame + "\r\n\r\n").encode())
+            if event_name == "response.output_text.delta":
+                if initial:
+                    await finish.wait()
+                else:
+                    try:
+                        await asyncio.Future()
+                    finally:
+                        disconnected.set()
+        return response
+
+    async def post(text: str, *, reply_only: bool = native) -> None:
+        async with get_db_session():
+            saved = await native_facade.publish_internal_message(
+                user_id=owner_id, room_id=room_id, client_message_id=uuid4(), text=text,
+                release_request_transaction=True,
+            )
+            assert saved is not None
+        if reply_only:
+            async with get_db_session() as observer:
+                round_ = await observer.scalar(select(ConversationRound).where(
+                    ConversationRound.room_id == room_id, ConversationRound.status.in_(("OPEN", "FROZEN")),
+                ).order_by(ConversationRound.created_at.desc()).limit(1))
+                assert round_ is not None
+                await control_round(room_id, round_.id, "respond", expected_attempt=round_.attempt_count)
+
+    async def run_round() -> tuple[UUID, asyncio.Task[None]]:
+        async with get_db_session():
+            claimed = await claim_next_round("rust-chat-worker")
+            assert claimed is not None and claimed.lease_token is not None
+            return claimed.id, asyncio.create_task(scheduler._execute(claimed.id, claimed.lease_token))
+
+    server = web.Application()
+    server.router.add_post("/v1/chat/completions" if chat else "/v1/responses", respond)
+    runner = web.AppRunner(server, handler_cancellation=True)
+    await runner.setup()
+    work = None
+    try:
+        await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
+        first_prompt = "Mémorise le nom inventé Zéphyr."
+        async with asyncio.timeout(15):
+            await post(first_prompt)
+            first_round, work = await run_round()
+            if restart == "enrolled":
+                await durable.wait()
+                assert routes == ["Bearer synthetic-key"]
+                work.cancel()
+                await asyncio.gather(work, return_exceptions=True)
+                assert work.cancelled()
+                recovered, work = await run_round()
+                assert recovered == first_round
+            progress = asyncio.create_task(first_progress.wait())
+            try:
+                await asyncio.wait({work, progress}, return_when=asyncio.FIRST_COMPLETED)
+                if work.done() and not first_progress.is_set():
+                    await work
+                    async with get_db_session() as observer:
+                        failed = await observer.get(ConversationRound, first_round)
+                        pytest.fail(f"The reply stopped before opening a stream: {failed.last_error if failed else None}")
+            finally:
+                progress.cancel()
+                await asyncio.gather(progress, return_exceptions=True)
+            assert not work.done()
+            finish.set()
+            if restart is True:
+                await durable.wait()
+                work.cancel()
+                await asyncio.gather(work, return_exceptions=True)
+                if not work.cancelled():
+                    work.result()
+                assert work.cancelled()
+                recovered, work = await run_round()
+                assert recovered == first_round
+            await work
+
+            next_prompt = "Rappelle le nom."
+            await post(next_prompt)
+            interrupted_round, work = await run_round()
+            await draft_progress.wait()
+            await post("Réponds avec la couleur inventée à la place.", reply_only=False)
+            await work
+            await disconnected.wait()
+        assert len(requests) == 2
+        assert routes == (["Bearer synthetic-key", "Bearer synthetic-backup-key", "Bearer synthetic-key"]
+                          if fallback else ["Bearer synthetic-key"] * 2)
+        assert all(text in json.dumps(requests[1]["messages" if chat else "input"], ensure_ascii=False)
+                   for text in (first_prompt, first_reply, next_prompt))
+        async with get_db_session() as observer:
+            succeeded = await observer.get(ConversationRound, first_round)
+            superseded = await observer.get(ConversationRound, interrupted_round)
+            assert succeeded is not None and succeeded.status == "SUCCEEDED"
+            assert superseded is not None and superseded.status == "SUPERSEDED"
+            messages = list(await observer.scalars(select(Message).where(
+                Message.messenger_room_id == room_id, Message.direction == "outbound",
+            )))
+            assert [message.text for message in messages] == [first_reply]
+            model_ids = [llm_id] if backup_id is None else [llm_id, backup_id]
+            calls = list(await observer.scalars(select(LLMCall).where(
+                LLMCall.llm_id.in_(model_ids), LLMCall.purpose == "conversation.text",
+            )))
+            ledger = {call.conversation_round_id: call for call in calls if call.status != "error"}
+            assert ledger[first_round].status == "completed" and ledger[first_round].total_tokens == 15
+            assert ledger[interrupted_round].status == "cancelled"
+            if fallback:
+                [failed] = [call for call in calls if call.status == "error"]
+                successful = ledger[first_round]
+                assert failed.conversation_round_id == first_round and failed.llm_id == llm_id
+                assert successful.llm_id == backup_id and successful.fallback_from_llm_id == llm_id
+                assert successful.fallback_profile_id == backup_profile_id and "503" in successful.fallback_reason
+                assert set(succeeded.execution_result["metadata"]["llm_call_ids"]) == {str(failed.id), str(successful.id)}
+            admitted = list(await observer.scalars(select(LLMInference).where(
+                LLMInference.request["purpose"].astext == "conversation.text",
+            )))
+            assert len(admitted) == 2 + int(fallback) and all(item.request["rust_transport"] for item in admitted)
+            if native:
+                assert succeeded.execution_result["metadata"]["inference_backend"] == "rust_conversation_reply"
+                assert all(item.request["rust_chat_stream"] is chat for item in admitted)
+                assert any(event.message is not None and event.message.tool_name == "thinking"
+                           and event.message.content == reasoning for event in runtime_events)
+                assert any(message["tool_name"] == "thinking" and message["content"] == reasoning
+                           for message in succeeded.execution_result["messages"])
+        terminal = [(event.round_id, event.success) for event in runtime_events if event.kind == "finished"]
+        if restart:
+            assert (first_round, True) in terminal and terminal.count((first_round, True)) == 1
+            assert terminal[-1] == (interrupted_round, False)
+        else:
+            assert terminal == [(first_round, True), (interrupted_round, False)]
+    finally:
+        finish.set()
+        if work is not None:
+            work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider_code", "scenario"), [
+    pytest.param(provider, case, id=f"{provider}-{case}")
+    for provider in ("openrouter", "deepseek", "openai-api")
+    for case in (
+        "success", "restart", "restart_journal", "restart_journal_pruned", "restart_partial",
+        "restart_completed", "restart_legacy", "revoked", "cancel", "wrong_target",
+        "compare", "compare_restart", "compare_revoked", "compare_denied",
+        "compare_duplicate", "compare_wrong_target", "compare_missing",
+    )
+] + [
+    pytest.param("openai-api", f"legacy_{case}", id=f"legacy-{case}")
+    for case in ("success", "restart", "revoked", "initial_ask", "hidden", "old_checkpoint", "older_attempt", "budget")
+])
+async def test_chat_rust_read_owns_the_turn_and_reuses_the_receipt(
+    inference_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, unused_tcp_port: int,
+    responses_sse, chat_completions_sse, scenario: str, provider_code: str,
+) -> None:
+    from aiohttp import web
+
+    from app.agent import DispatchDecision, DispatchResult
+    from app.agent.contracts import AgentRunCheckpoint
+    from app.chat.tests.test_native_facade import _scope as chat_scope
+    from app.connection.facade import set_connection_function_state
+    from app.conversation import controller, facade, scheduler
+    from app.conversation.checkpoint_journal import RoundCheckpointWriter, read_checkpoint_payload
+    from app.harness import conversation as harness, rust_conversation
+    from app.llm import LlmProfile
+    from app.harness.contracts import RUST_HARNESS_CODE
+    from app.llm.provider_models import LLM, LLMProvider
+    from app.messenger import create_internal_room, inbound, native_facade
+    from app.messenger.events import Signal
+    from app.messenger.service import handle_incoming
+    from app.services import sync_integrated_service_connections
+    from core import settings
+    from core.params import runtime_settings
+    from core.util import get_encryption_service
+
+    db = inference_db
+    legacy_internal = scenario.startswith("legacy_")
+    if legacy_internal:
+        scenario = scenario.removeprefix("legacy_")
+    stays_legacy = scenario in {"initial_ask", "hidden", "old_checkpoint", "older_attempt", "budget"}
+    chat = provider_code == "deepseek"
+    agent, owner, _ = await chat_scope(db)
+    await sync_integrated_service_connections(agent.id)
+    task_connection = await db.scalar(select(Connection).join(Service).where(
+        Connection.agent_id == agent.id, Service.code == "task",
+    ))
+    assert task_connection is not None
+    task_connection_id = task_connection.id
+    await set_connection_function_state(task_connection_id, "task_get",
+                                        "ask" if scenario == "initial_ask" else "enabled", commit=False)
+    task_agent = (await chat_scope(db))[0] if scenario == "hidden" else agent
+    task = Task(label="Catalogue synthétique", objective="<p>Vérifier le catalogue.</p>",
+                agent_id=task_agent.id, status=TaskStatus.SUCCESS)
+    comparing = scenario.startswith("compare")
+    other_agent = agent
+    if scenario in {"compare_denied", "compare_revoked"}:
+        other_agent, _, _ = await chat_scope(db)
+    other_task = Task(label="Index synthétique", objective="<p>Vérifier l’index.</p>",
+                      agent_id=other_agent.id if scenario == "compare_denied" else agent.id, status=TaskStatus.EXEC)
+    if comparing:
+        db.add(other_task)
+    provider = await db.scalar(select(LLMProvider).where(LLMProvider.catalog_code == provider_code))
+    if provider is None:
+        provider = LLMProvider(name="Synthetic provider", catalog_code=provider_code)
+        db.add(provider)
+    provider.base_url = f"http://127.0.0.1:{unused_tcp_port}/v1"
+    provider.api_key = get_encryption_service().encrypt("synthetic-key")
+    provider.is_active = True
+    llm = LLM(code=f"rust-chat-read-{uuid4()}", label="Synthetic text model",
+              llm_name="gpt-5.4" if provider_code == "openai-api" else "deepseek-chat" if chat else "deepseek/deepseek-chat",
+              provider=provider, cost_per_input_token=1, cost_per_output_token=2)
+    db.add_all([task, llm])
+    await db.flush()
+    profile = LlmProfile(label="Rust Chat read", text_low_llm_id=llm.id)
+    db.add(profile)
+    await db.flush()
+    agent.profile_id = profile.id
+    durable_driver = "internal"
+    configured_driver = durable_driver if legacy_internal else RUST_HARNESS_CODE
+    agent.agent_driver = configured_driver
+    agent_id, owner_id, llm_id = agent.id, owner.id, llm.id
+    first_task_id, other_agent_id = task.id, other_agent.id
+    task_uri = f"galaris://task/{task.id}"
+    other_uri = f"galaris://task/{other_task.id}"
+    targets = [task_uri, other_uri] if comparing else [task_uri]
+    prompt = f"Compare l’avancement de ces deux tâches :\n{task_uri}\n{other_uri}" if comparing else task_uri
+    await db.commit()
+    room = await create_internal_room(actor_user_id=owner_id, agent_id=agent_id)
+    assert room is not None
+    room_id = room.id
+
+    monkeypatch.setattr(settings, "APP_ENV", "prod" if legacy_internal else "dev")
+    if scenario == "budget":
+        monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_REQUESTS", 1)
+    signal = Signal("synthetic-rust-chat-read")
+    signal.connect(handle_incoming)
+    monkeypatch.setattr(inbound, "message_received", signal)
+    monkeypatch.setattr(scheduler, "_shutdown_requested", False)
+    monkeypatch.setattr(controller, "run", harness.HarnessConversationController().run)
+    dispatcher = (AsyncMock(wraps=harness.dispatch_conversation) if legacy_internal else
+                  AsyncMock(return_value=DispatchResult(prompt="Synthetic routing", decision=DispatchDecision(route="EXEC"))))
+    monkeypatch.setattr(harness, "dispatch_conversation", dispatcher)
+    old_mounted = asyncio.Event()
+    if legacy_internal:
+        async def verify_legacy_mount(*_args, **_kwargs):
+            old_mounted.set()
+            raise RuntimeError("The original Chat runtime remains selected.")
+
+        monkeypatch.setattr(harness, "build_conversation_toolset", verify_legacy_mount)
+    tool = AsyncMock(wraps=rust_conversation.execute_native_mcp_tool)
+    monkeypatch.setattr(rust_conversation, "execute_native_mcp_tool", tool)
+
+    async def python_http(_transport, request):
+        assert request.method == "GET", "The Rust pilot must make the Responses POST."
+        return httpx.Response(200, json={"data": []})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", python_http)
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", python_http)
+    ready_to_answer, visible, disconnected = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    bound_native_rounds: set[UUID] = set()
+    save = RoundCheckpointWriter.save
+
+    async def save_with_restart(self, checkpoint):
+        native = checkpoint.data.get("rust_conversation_read", {})
+        if (scenario in {"restart", "restart_legacy", "revoked"} and native.get("phase") == "answering"
+                and not ready_to_answer.is_set()):
+            ready_to_answer.set()
+            await asyncio.Future()
+        if (scenario in {"restart_journal", "restart_journal_pruned"}
+                and native.get("phase") == "completed" and not ready_to_answer.is_set()):
+            ready_to_answer.set()
+            await asyncio.Future()
+        if scenario == "restart_legacy" and native.get("phase") == "read":
+            (receipt,) = native.pop("receipts")
+            (native["task_uri"],) = native.pop("task_uris")
+            native["call_id"], native["receipt"] = receipt["call_id"], receipt["content"]
+        await save(self, checkpoint)
+        if legacy_internal and native.get("phase") == "read" and self.round_id not in bound_native_rounds:
+            async with get_db_session() as observer:
+                row = await observer.get(ConversationRound, self.round_id)
+                assert row is not None and row.encrypted_checkpoint is not None
+                assert row.driver_code == durable_driver
+                payload = await asyncio.to_thread(read_checkpoint_payload, row.encrypted_checkpoint)
+                assert payload["driver_code"] == durable_driver and payload["runtime_run_id"] == str(self.round_id)
+                assert payload["data"]["rust_conversation_read"]["receipts"][0]["task_uri"] == task_uri
+                bound_native_rounds.add(self.round_id)
+        if (scenario in {"compare_restart", "compare_revoked"} and native.get("phase") == "read"
+                and len(native.get("receipts", [])) == 1 and not ready_to_answer.is_set()):
+            ready_to_answer.set()
+            await asyncio.Future()
+        if scenario == "restart_completed" and native.get("phase") == "completed" and not ready_to_answer.is_set():
+            ready_to_answer.set()
+            await asyncio.Future()
+
+    monkeypatch.setattr(RoundCheckpointWriter, "save", save_with_restart)
+    answer = {
+        "compare_denied": "Le catalogue est terminé. L’avancement de l’index est indisponible.",
+    }.get(scenario, "Le catalogue est terminé et l’index est en cours." if comparing
+          else "Le catalogue synthétique est terminé.")
+    events = []
+
+    async def publish(_room_id, event):
+        assert _room_id == room_id
+        events.append(event)
+        if event.message is not None and answer in event.message.content:
+            visible.set()
+
+    monkeypatch.setattr(facade, "publish_runtime_event", publish)
+    requests = []
+    opaque = {"type": "reasoning", "id": "opaque", "summary": [], "encrypted_content": "synthetic-read-state"}
+
+    async def respond(request):
+        body = await request.json()
+        initial = not requests
+        requests.append(body)
+        assert request.headers.get("Authorization") == "Bearer synthetic-key" and body["stream"] is True
+        if provider_code == "openai-api":
+            assert body["include"] == ["reasoning.encrypted_content"] and body["store"] is False
+        history = body["messages" if chat else "input"]
+        if initial:
+            [definition] = [item["function"] if chat else item for item in body["tools"]]
+            assert definition["name"] == "task_get"
+            if provider_code == "openai-api":
+                assert definition["strict"] is False
+            assert history[-1]["content"] == prompt
+            assert definition["parameters"]["properties"]["task_id"]["enum"] == targets
+            called = list(targets)
+            if scenario in {"wrong_target", "compare_wrong_target"}:
+                called[-1] = f"galaris://task/{uuid4()}"
+            if scenario == "compare_duplicate":
+                called[-1] = called[0]
+            if scenario == "compare_missing":
+                called.pop()
+            output = [{
+                "id": f"tool-item-{index}", "type": "function_call", "name": "task_get",
+                "call_id": f"read-call-{index}", "arguments": json.dumps({"task_id": target}), "status": "completed",
+            } for index, target in enumerate(called)]
+            if provider_code == "openai-api":
+                output.insert(0, opaque)
+        else:
+            assert not body.get("tools")
+            call_ids = [f"read-call-{index}" for index in range(len(targets))]
+            if chat:
+                request_items = history[-len(targets):]
+                assistant = history[-len(targets) - 1]
+                assert [item["id"] for item in assistant["tool_calls"]] == call_ids
+                assert [item["tool_call_id"] for item in request_items] == call_ids
+                receipts = [json.loads(item["content"]) for item in request_items]
+            else:
+                request_items = history[-2 * len(targets):]
+                if provider_code == "openai-api":
+                    assert history[-2 * len(targets) - 1] == opaque
+                assert [item["call_id"] for item in request_items] == call_ids * 2
+                receipts = [json.loads(item["output"]) for item in request_items[len(targets):]]
+            assert receipts[0]["resource_uri"] == task_uri and receipts[0]["status"] == "SUCCESS"
+            if scenario == "compare_denied":
+                assert receipts[1] == {"error": "task_unavailable"}
+            elif comparing:
+                assert receipts[1]["resource_uri"] == other_uri and receipts[1]["status"] == "EXEC"
+            output = [{"id": "answer", "type": "message", "role": "assistant", "status": "completed",
+                       "content": [{"type": "output_text", "annotations": [], "text": answer}]}]
+        if chat:
+            pause = not initial and scenario in {"cancel", "restart_partial"}
+            wire = chat_completions_sse(
+                body["model"], text="" if initial else answer, terminal=not pause,
+                tools=[(item["name"], item["call_id"], item["arguments"]) for item in output] if initial else (),
+            )
+            if not pause:
+                return web.Response(text=wire, content_type="text/event-stream")
+            partial = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await partial.prepare(request)
+            await partial.write(wire.encode())
+            try:
+                await asyncio.Future()
+            finally:
+                disconnected.set()
+            return partial
+        stream = responses_sse({
+            "id": f"resp-{len(requests)}", "object": "response", "model": body["model"],
+            "created_at": 1, "status": "completed", "output": output,
+            "usage": {"input_tokens": 12, "output_tokens": 3, "total_tokens": 15},
+        }, empty_terminal=initial)
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        events_to_send = []
+        for frame in stream.strip().split("\n\n"):
+            payload = json.loads(frame.removeprefix("data: "))
+            if payload["type"] == "response.function_call_arguments.delta":
+                args = payload["delta"]
+                events_to_send.extend({**payload, "delta": part} for part in (args[:9], args[9:]))
+            else:
+                events_to_send.append(payload)
+        if initial and scenario == "compare":
+            # Both calls are open before either one's argument fragments arrive.
+            second = next(i for i, payload in enumerate(events_to_send) if (
+                payload["type"] == "response.output_item.added" and payload["output_index"] == 1
+            ))
+            events_to_send.insert(2, events_to_send.pop(second))
+        for sequence, payload in enumerate(events_to_send):
+            payload["sequence_number"] = sequence
+            await response.write(f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode())
+            if scenario in {"cancel", "restart_partial"} and payload["type"] == "response.output_text.delta":
+                try:
+                    await asyncio.Future()
+                finally:
+                    disconnected.set()
+        return response
+
+    async def post(text: str) -> None:
+        async with get_db_session():
+            assert await native_facade.publish_internal_message(
+                user_id=owner_id, room_id=room_id, client_message_id=uuid4(), text=text,
+                release_request_transaction=True,
+            ) is not None
+
+    async def start_round():
+        async with get_db_session():
+            claimed = await claim_next_round("rust-chat-read-worker")
+            assert claimed is not None and claimed.lease_token is not None
+            assert claimed.driver_code == durable_driver
+            return claimed.id, asyncio.create_task(scheduler._execute(claimed.id, claimed.lease_token))
+
+    server = web.Application()
+    server.router.add_post("/v1/chat/completions" if chat else "/v1/responses", respond)
+    runner = web.AppRunner(server, handler_cancellation=True)
+    await runner.setup()
+    work = None
+    try:
+        await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
+        async with asyncio.timeout(18):
+            await post(prompt)
+            if scenario in {"old_checkpoint", "older_attempt"}:
+                # Claim through the normal owner before simulating a previous
+                # worker that died without using the Rust reader.
+                async with get_db_session():
+                    claimed = await claim_next_round("original-legacy-worker")
+                    assert claimed is not None and claimed.lease_token is not None
+                    prior_id, prior_lease = claimed.id, claimed.lease_token
+                if scenario == "old_checkpoint":
+                    await RoundCheckpointWriter(prior_id, prior_lease).save(AgentRunCheckpoint(
+                        durable_driver, str(prior_id), "running",
+                        data={"version": 5, "resume_safe": True, "message_history": [], "effects": []},
+                    ))
+                async with get_db_session():
+                    await conversation_service.interrupt_round(prior_id, lease_token=prior_lease)
+            round_id, work = await start_round()
+            if scenario.startswith("restart") or scenario in {"revoked", "compare_restart", "compare_revoked"}:
+                await (visible if scenario == "restart_partial" else ready_to_answer).wait()
+                work.cancel()
+                await asyncio.gather(work, return_exceptions=True)
+                assert work.cancelled() and len(requests) == (
+                    2 if scenario in {"restart_journal", "restart_journal_pruned", "restart_partial",
+                                      "restart_completed"} else 1
+                )
+                tool.assert_awaited_once()
+                if scenario == "restart_partial":
+                    await disconnected.wait()
+                if scenario == "restart_journal_pruned":
+                    from sqlalchemy import delete
+                    from app.llm.models import LLMCallEvent
+
+                    async with get_db_session() as observer:
+                        last_call = await observer.scalar(select(LLMCall.id).where(
+                            LLMCall.llm_id == llm_id, LLMCall.conversation_round_id == round_id,
+                        ).order_by(LLMCall.started_at.desc()).limit(1))
+                        await observer.execute(delete(LLMCallEvent).where(
+                            LLMCallEvent.call_id == last_call, LLMCallEvent.payload["kind"].astext == "wire",
+                        ))
+                if scenario == "revoked":
+                    async with get_db_session():
+                        await set_connection_function_state(task_connection_id, "task_get", "ask")
+                if scenario == "compare_revoked":
+                    async with get_db_session() as observer:
+                        first_task = await observer.get(Task, first_task_id)
+                        assert first_task is not None
+                        first_task.agent_id = other_agent_id
+                recovered, work = await start_round()
+                assert recovered == round_id
+            if scenario == "cancel":
+                await visible.wait()
+                await post("Interromps la réponse et change de sujet.")
+            await work
+            if scenario == "cancel":
+                await disconnected.wait()
+        async with get_db_session() as observer:
+            saved = await observer.get(ConversationRound, round_id)
+            assert saved is not None and saved.driver_code == durable_driver
+            configured = await observer.get(Agent, agent_id)
+            assert configured is not None and configured.agent_driver == configured_driver
+            messages = list(await observer.scalars(select(Message).where(
+                Message.messenger_room_id == room_id, Message.direction == "outbound",
+            )))
+            calls = list(await observer.scalars(select(LLMCall).where(
+                LLMCall.llm_id == llm_id, LLMCall.conversation_round_id == round_id,
+            ).order_by(LLMCall.started_at)))
+            if stays_legacy:
+                assert old_mounted.is_set() and not requests and not calls and not messages
+                tool.assert_not_called()
+                if scenario == "old_checkpoint":
+                    assert saved.encrypted_checkpoint is not None
+                    payload = await asyncio.to_thread(read_checkpoint_payload, saved.encrypted_checkpoint)
+                    assert payload["driver_code"] == "internal" and payload["runtime_run_id"] == str(round_id)
+                    assert payload["data"]["message_history"] == [] and "rust_conversation_read" not in payload["data"]
+                else:
+                    assert saved.encrypted_checkpoint is None
+                return
+            if legacy_internal:
+                assert not old_mounted.is_set()
+                dispatcher.assert_awaited_once()
+                assert bound_native_rounds == {round_id}
+            if scenario in {"wrong_target", "revoked", "compare_revoked",
+                            "compare_duplicate", "compare_wrong_target", "compare_missing"}:
+                assert tool.await_count == int(scenario in {"revoked", "compare_revoked"})
+                assert len(calls) == len(requests) == 1
+                assert not messages and not saved.effect_started
+                assert saved.last_error
+            else:
+                assert [call.kwargs["arguments"]["task_id"] for call in tool.await_args_list] == (
+                    [task_uri] if scenario == "compare_denied" else targets
+                )
+                assert len(calls) == len(requests) == 2
+                assert calls[0].status == "completed" and calls[0].total_tokens == 15
+                assert calls[1].status == ("cancelled" if scenario in {"cancel", "restart_partial"} else "completed")
+                if scenario == "cancel":
+                    assert saved.status == "SUPERSEDED" and not messages and not saved.effect_started
+                elif scenario in {"restart_partial", "restart_journal_pruned"}:
+                    assert not messages and not saved.effect_started and saved.last_error
+                    assert not any(event.kind == "finished" and event.success for event in events)
+                else:
+                    assert saved.status == "SUCCEEDED" and saved.delivery_state == "DELIVERED"
+                    assert saved.execution_result["metadata"]["inference_backend"] == "rust_conversation_read"
+                    assert [message.text for message in messages] == [answer]
+                    assert saved.execution_result["usage"]["tool_calls"] == len(targets)
+                    assert saved.execution_result["cost"] == pytest.approx(sum(call.cost for call in calls))
+                    assert sum(event.kind == "finished" and event.success for event in events) == 1
+    finally:
+        if work is not None:
+            work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", [
+    "approved", "denied", "restart_after_commit", "tool_error_after_commit", "changed_arguments",
+    "corrected_objective", "invalid_objective", "superseded_during_objective",
+])
+async def test_chat_rust_task_creation_uses_human_approval_and_recovers_the_committed_link(
+    inference_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, unused_tcp_port: int, responses_sse,
+    scenario: str,
+) -> None:
+    from aiohttp import web
+
+    from app.chat.tests.test_native_facade import _scope as chat_scope
+    from app.connection.facade import set_connection_function_state
+    from app.conversation import controller, scheduler, task_objective
+    from app.harness import conversation as harness
+    from app.llm import LlmProfile
+    from app.harness.contracts import RUST_HARNESS_CODE
+    from app.llm.provider_models import LLM, LLMProvider
+    from app.messenger import create_internal_room, inbound, native_facade
+    from app.messenger.events import Signal
+    from app.messenger.service import handle_incoming
+    from app.services import sync_integrated_service_connections
+    from app.services.authorization_models import ActionAuthorization
+    from app.services.authorization_notifications import deliver_authorization_notifications
+    from app.services.facade import answer_action, wake_authorization_context
+    from app.task import runner as task_runner, task_service
+    from core import settings
+    from core.util import get_encryption_service
+    from tests.authorization_fixtures import grant_privileges
+
+    db = inference_db
+    agent, owner, other_user = await chat_scope(db)
+    await grant_privileges(db, owner.id, "PERMISSION_DECIDE")
+    await grant_privileges(db, other_user.id, "PERMISSION_DECIDE")
+    await sync_integrated_service_connections(agent.id)
+    task_connection = await db.scalar(select(Connection).join(Service).where(
+        Connection.agent_id == agent.id, Service.code == "task",
+    ))
+    assert task_connection is not None
+    await set_connection_function_state(task_connection.id, "task_run", "ask", commit=False)
+    provider = (await db.scalars(select(LLMProvider).where(LLMProvider.catalog_code == "openrouter"))).one()
+    provider.base_url = f"http://127.0.0.1:{unused_tcp_port}/v1"
+    provider.api_key = get_encryption_service().encrypt("synthetic-key")
+    provider.is_active = True
+    llm = LLM(code=f"rust-chat-create-{uuid4()}", label="Synthetic text model", llm_name="deepseek/deepseek-chat",
+              provider=provider, cost_per_input_token=1, cost_per_output_token=2)
+    executor_llm = LLM(code=f"rust-chat-objective-{uuid4()}", label="Synthetic objective model",
+                       llm_name="openai/gpt-4o-mini", provider=provider, cost_per_input_token=1, cost_per_output_token=2)
+    db.add_all([llm, executor_llm])
+    await db.flush()
+    profile = LlmProfile(label="Rust Chat create", text_low_llm_id=llm.id, text_standard_llm_id=executor_llm.id)
+    db.add(profile)
+    await db.flush()
+    agent.profile_id = profile.id
+    agent.agent_driver = RUST_HARNESS_CODE
+    agent_id, owner_id, other_user_id, llm_id = agent.id, owner.id, other_user.id, llm.id
+    executor_llm_id = executor_llm.id
+    await db.commit()
+    room = await create_internal_room(actor_user_id=owner_id, agent_id=agent_id)
+    assert room is not None
+    room_id = room.id
+
+    monkeypatch.setattr(settings, "APP_ENV", "dev")
+    signal = Signal("synthetic-rust-chat-create")
+    signal.connect(handle_incoming)
+    monkeypatch.setattr(inbound, "message_received", signal)
+    monkeypatch.setattr(scheduler, "_shutdown_requested", False)
+    monkeypatch.setattr(controller, "run", harness.HarnessConversationController().run)
+    dispatch = AsyncMock(side_effect=AssertionError("The exact Rust creation request needs no dispatcher rerun."))
+    monkeypatch.setattr(harness, "dispatch_conversation", dispatch)
+    monkeypatch.setattr(task_runner, "go_next", lambda *_args, **_kwargs: None)
+    after_commit = asyncio.Event()
+    committed_ids: list[UUID] = []
+
+    async def publish_created(task):
+        committed_ids.append(task.id)
+        if scenario == "restart_after_commit":
+            after_commit.set()
+            await asyncio.Future()
+        if scenario == "tool_error_after_commit":
+            raise RuntimeError("Synthetic notification failure after Task creation.")
+
+    monkeypatch.setattr(task_service, "publish_created", publish_created)
+    target = f"document://{uuid4()}"
+    objective = f"Mettre à jour le catalogue du document {target}."
+    label = "Catalogue synthétique"
+    generate = AsyncMock(side_effect=AssertionError("The Rust pilot must own preparation and validation retries."))
+    monkeypatch.setattr(task_objective, "run_structured", generate)
+
+    async def python_http(_transport, request):
+        assert request.method == "GET", "The Rust pilot must make both Responses POST requests."
+        return httpx.Response(200, json={"data": []})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", python_http)
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", python_http)
+    requests = []
+    objective_requests = []
+    objective_streaming, objective_disconnected = asyncio.Event(), asyncio.Event()
+    prompt = f"Crée une tâche : {objective}"
+    arguments = {"objective": f"<p>{objective}</p>", "label": objective}
+
+    async def respond(request):
+        body = await request.json()
+        requests.append(body)
+        assert request.headers.get("Authorization") == "Bearer synthetic-key" and body["stream"] is True
+        (tool,) = body["tools"]
+        if tool["name"] == "task_run":
+            assert body["input"][-1]["content"] == prompt
+            assert {name: shape["enum"][0] for name, shape in tool["parameters"]["properties"].items()} == arguments
+            model_arguments = {**arguments, "label": "Autre tâche"} if scenario == "changed_arguments" else arguments
+            call_id = "creation-call"
+        else:
+            assert tool["name"] == "task_objective"
+            objective_requests.append(body)
+            attempt = len(objective_requests)
+            assert objective in body["input"][0]["content"]
+            if attempt > 1:
+                previous = body["input"][-1]
+                assert previous["type"] == "function_call_output"
+                assert previous["call_id"] == f"objective-{attempt - 1}" and previous["output"]
+            supplemental = f"<p>Actualiser les chiffres dans {target}.</p>"
+            binding = {"target": target, "request_quote": objective,
+                       "context_quote": f"Le document ciblé est {target}."}
+            if scenario == "corrected_objective" and attempt == 1:
+                supplemental = f"<p>Utiliser document://{uuid4()}.</p>"
+            elif scenario == "invalid_objective" or (scenario == "corrected_objective" and attempt == 2):
+                binding["request_quote"] = "La demande n’autorise pas ce texte inventé."
+            model_arguments = {"label": label, "objective": supplemental, "write_targets": [binding]}
+            call_id = f"objective-{attempt}"
+        item = {"id": f"item-{call_id}", "type": "function_call", "name": tool["name"], "call_id": call_id,
+                "arguments": json.dumps(model_arguments), "status": "completed"}
+        wire = responses_sse({
+            "id": f"resp-{call_id}", "object": "response", "model": body["model"],
+            "created_at": 1, "status": "completed", "output": [item],
+            "usage": {"input_tokens": 15, "output_tokens": 10, "total_tokens": 25},
+        }, empty_terminal=True)
+        if scenario == "superseded_during_objective" and tool["name"] == "task_objective":
+            response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await response.prepare(request)
+            await response.write((wire.split("\n\n", 1)[0] + "\n\n").encode())
+            objective_streaming.set()
+            try:
+                await asyncio.Future()
+            finally:
+                objective_disconnected.set()
+        return web.Response(text=wire, content_type="text/event-stream")
+
+    async def start_round():
+        async with get_db_session():
+            claimed = await claim_next_round("rust-chat-create-worker")
+            assert claimed is not None and claimed.lease_token is not None
+            return claimed.id, asyncio.create_task(scheduler._execute(claimed.id, claimed.lease_token))
+
+    server = web.Application()
+    server.router.add_post("/v1/responses", respond)
+    runner = web.AppRunner(server, handler_cancellation=True)
+    await runner.setup()
+    work = None
+    try:
+        await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
+        async with asyncio.timeout(25):
+            async with get_db_session():
+                assert await native_facade.publish_internal_message(
+                    user_id=owner_id, room_id=room_id, client_message_id=uuid4(), text=prompt,
+                    release_request_transaction=True,
+                ) is not None
+            round_id, work = await start_round()
+            await work
+            assert len(requests) == 1
+            async with get_db_session() as observer:
+                saved = await observer.get(ConversationRound, round_id)
+                assert saved is not None and not saved.effect_started
+                assert await observer.scalar(select(Task.id).where(Task.agent_id == agent_id)) is None
+                approvals = list(await observer.scalars(select(ActionAuthorization).where(
+                    ActionAuthorization.agent_id == agent_id, ActionAuthorization.context_key == f"round:{round_id}",
+                )))
+                if scenario == "changed_arguments":
+                    assert not approvals and saved.last_error
+                    generate.assert_not_awaited()
+                    dispatch.assert_not_awaited()
+                    return
+                (approval,) = approvals
+                assert saved.status == "WAITING_APPROVAL"
+                assert approval.status == "pending" and approval.capability_name == "task_run"
+                assert saved.execution_result["authorization_requests"] == [str(approval.id)]
+                approval_id = approval.id
+            await deliver_authorization_notifications()
+            async with get_db_session() as observer:
+                approval = await observer.get(ActionAuthorization, approval_id)
+                assert approval is not None and approval.interaction_id is not None
+                assert not await answer_action(approval_id, user_id=other_user_id, approved=True)
+                if scenario != "denied":
+                    assert await answer_action(approval_id, user_id=owner_id, approved=True)
+                else:
+                    assert await answer_action(approval_id, user_id=owner_id, approved=False)
+            assert await wake_authorization_context(agent_id, f"round:{round_id}")
+            resumed_id, work = await start_round()
+            assert resumed_id == round_id
+            if scenario == "superseded_during_objective":
+                await objective_streaming.wait()
+                async with get_db_session():
+                    assert await native_facade.publish_internal_message(
+                        user_id=owner_id, room_id=room_id, client_message_id=uuid4(), text="Changeons de sujet.",
+                        release_request_transaction=True,
+                    ) is not None
+            if scenario == "restart_after_commit":
+                await after_commit.wait()
+                work.cancel()
+                await asyncio.gather(work, return_exceptions=True)
+                assert work.cancelled() and len(committed_ids) == 1
+                async with get_db_session() as observer:
+                    interrupted_approval = await observer.get(ActionAuthorization, approval_id)
+                    assert interrupted_approval.status in {"executing", "outcome_unknown"}
+                resumed_id, work = await start_round()
+                assert resumed_id == round_id
+            await work
+            if scenario == "superseded_during_objective":
+                await objective_disconnected.wait()
+        dispatch.assert_not_awaited()
+        generate.assert_not_awaited()
+        expected_attempts = 0 if scenario == "denied" else 3 if scenario in {"corrected_objective", "invalid_objective"} else 1
+        assert len(requests) == 1 + expected_attempts
+        assert len(objective_requests) == expected_attempts
+        async with get_db_session() as observer:
+            saved = await observer.get(ConversationRound, round_id)
+            tasks = list(await observer.scalars(select(Task).where(Task.agent_id == agent_id)))
+            if scenario in {"invalid_objective", "superseded_during_objective"}:
+                assert saved is not None and not saved.effect_started
+                assert not tasks and not committed_ids
+                assert await observer.scalar(select(ConversationTaskLink.task_id).where(
+                    ConversationTaskLink.round_id == round_id,
+                )) is None
+                if scenario == "superseded_during_objective":
+                    assert saved.status == "SUPERSEDED"
+                    cancelled_call = await observer.scalar(select(LLMCall).where(
+                        LLMCall.llm_id == executor_llm_id, LLMCall.conversation_round_id == round_id,
+                    ))
+                    assert cancelled_call is not None and cancelled_call.status == "cancelled"
+                else:
+                    assert saved.last_error
+                return
+            assert saved is not None and saved.status == "SUCCEEDED" and saved.delivery_state == "DELIVERED"
+            delivered = list(await observer.scalars(select(Message).join(
+                ConversationRoundMessage, ConversationRoundMessage.message_id == Message.id,
+            ).where(ConversationRoundMessage.round_id == round_id, ConversationRoundMessage.role == "output")))
+            assert [message.text for message in delivered] == [saved.execution_result["result"]]
+            call = (await observer.scalars(select(LLMCall).where(
+                LLMCall.llm_id == llm_id, LLMCall.conversation_round_id == round_id,
+            ))).one()
+            assert call.status == "completed" and call.total_tokens == 25
+            assert saved.execution_result["cost"] == pytest.approx(call.cost)
+            approval = await observer.get(ActionAuthorization, approval_id)
+            if scenario == "denied":
+                assert approval.status == "denied" and not tasks and not committed_ids
+                assert await observer.scalar(select(ConversationTaskLink.task_id).where(
+                    ConversationTaskLink.round_id == round_id,
+                )) is None
+                generate.assert_not_awaited()
+            else:
+                (task,) = tasks
+                assert committed_ids == [task.id] and task.label == label and saved.effect_started
+                assert objective in task.objective
+                assert f"Actualiser les chiffres dans {target}" in task.objective
+                assert task.data["_resolved_write_targets"] == [{
+                    "target": target, "request_quote": objective, "context_quote": target,
+                }]
+                prep_calls = list(await observer.scalars(select(LLMCall).where(
+                    LLMCall.llm_id == executor_llm_id, LLMCall.conversation_round_id == round_id,
+                    LLMCall.purpose == "conversation.task_objective",
+                )))
+                assert len(prep_calls) == expected_attempts and all(row.status == "completed" for row in prep_calls)
+                assert task.cost == pytest.approx(sum(row.cost for row in prep_calls))
+                assert await observer.scalar(select(ConversationTaskLink.task_id).where(
+                    ConversationTaskLink.round_id == round_id,
+                )) == task.id
+                assert approval.status == "completed"
+                assert saved.execution_result["result"].count(label) == 1
+                assert saved.execution_result["usage"]["tool_calls"] == 1
+    finally:
+        if work is not None:
+            work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
+        await runner.cleanup()
 
 
 @pytest.mark.asyncio
@@ -1670,7 +2684,8 @@ async def test_room_work_projection_starts_at_oldest_displayed_message(
 
 
 @pytest.mark.asyncio
-async def test_room_never_claims_two_rounds_concurrently(committed_database) -> None:
+@pytest.mark.parametrize("release", ["stale_result", "expired"])
+async def test_room_never_claims_two_rounds_concurrently(committed_database, release) -> None:
     from core.user import UserModel
 
     async def claim(worker: str) -> ConversationRound | None:
@@ -1696,12 +2711,19 @@ async def test_room_never_claims_two_rounds_concurrently(committed_database) -> 
     assert all(round_ is None for round_ in await asyncio.gather(
         *(claim(f"busy-worker-{index}") for index in range(4))
     ))
-    async with get_db_session():
-        assert not await mark_effect_if_fresh(running.id, lease_token=running.lease_token)
-        assert await complete_round(
-            running.id, ConversationOutcome(text="réponse obsolète"),
-            lease_token=running.lease_token,
-        ) == "SUPERSEDED"
+    async with get_db_session() as db:
+        if release == "expired":
+            expired = await db.get(ConversationRound, running.id)
+            assert expired is not None
+            expired.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            await db.commit()
+            assert await claim_next_round("recover-expired") is None
+        else:
+            assert not await mark_effect_if_fresh(running.id, lease_token=running.lease_token)
+            assert await complete_round(
+                running.id, ConversationOutcome(text="réponse obsolète"),
+                lease_token=running.lease_token,
+            ) == "SUPERSEDED"
 
     claims = await asyncio.gather(*(claim(f"successor-{index}") for index in range(4)))
     successors = [round_ for round_ in claims if round_ is not None]
@@ -1889,7 +2911,8 @@ async def test_preparation_interruption_preserves_inputs_and_starts_successor(co
 
 
 @pytest.mark.asyncio
-async def test_expired_round_heartbeat_cannot_resurrect_its_owner(db):
+async def test_expired_round_heartbeat_cannot_resurrect_its_owner(inference_db):
+    db = inference_db
     agent, connection, room = await _scope(db)
     message = await _message(db, connection, room, 1, "Prépare le rapport")
     await admit_message(message, agent_id=agent.id, connection_id=connection.id)
@@ -1926,11 +2949,12 @@ async def test_recovered_round_uses_pydantic_after_harness_retirement(db, driver
 
 
 @pytest.mark.asyncio
-async def test_expired_retired_round_keeps_its_checkpoint_and_excludes_its_input_from_the_successor(db):
+async def test_expired_retired_round_keeps_its_checkpoint_and_excludes_its_input_from_the_successor(inference_db):
     from app.agent.contracts import AgentRunCheckpoint
     from app.services.facade import canonical_authorization_snapshot
     from core.util import get_encryption_service
 
+    db = inference_db
     agent, connection, room = await _scope(db)
     first = await _message(db, connection, room, 1, "Historical synthetic instruction")
     assert await admit_message(first, agent_id=agent.id, connection_id=connection.id)
@@ -1959,7 +2983,8 @@ async def test_expired_retired_round_keeps_its_checkpoint_and_excludes_its_input
 
 
 @pytest.mark.asyncio
-async def test_repeated_worker_restarts_do_not_exhaust_conversation_retries(db):
+async def test_repeated_worker_restarts_do_not_exhaust_conversation_retries(inference_db):
+    db = inference_db
     agent, connection, room = await _scope(db)
     message = await _message(db, connection, room, 1, "Prepare a synthetic report")
     assert await admit_message(message, agent_id=agent.id, connection_id=connection.id)
@@ -2162,12 +3187,22 @@ async def test_reply_only_mode_survives_pause_and_resume(db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("state", ["completed", "preparing_task", "unknown", "missing", "corrupt"])
-async def test_worker_restart_preserves_receipts_and_refuses_uncertain_mutations(db, state):
+@pytest.mark.parametrize("state", [
+    "completed", "preparing_task", "unknown", "missing", "corrupt", "other_owner", "malformed_result",
+])
+async def test_worker_restart_preserves_receipts_and_refuses_uncertain_mutations(inference_db, monkeypatch, state):
     from dataclasses import replace
     from app.agent import AgentRunCheckpoint
+    from app.conversation import native_scheduler
     from app.conversation.contracts import ConversationLeaseLostError
+    from app.services.facade import canonical_authorization_snapshot
+    from core.util import get_encryption_service
 
+    def forbid_policy_callback(*_args):
+        pytest.fail("The Conversation scheduler delegated its checkpoint verdict to Python.")
+
+    monkeypatch.setattr(native_scheduler, "_fact", forbid_policy_callback)
+    db = inference_db
     agent, connection, room = await _scope(db)
     message = await _message(db, connection, room, 1, "Prepare a synthetic report")
     assert await admit_message(message, agent_id=agent.id, connection_id=connection.id)
@@ -2181,7 +3216,7 @@ async def test_worker_restart_preserves_receipts_and_refuses_uncertain_mutations
     checkpoint = AgentRunCheckpoint(driver_code="internal", runtime_run_id=str(round_.id),
         status="interrupted", data={"version": 5, "resume_safe": state != "unknown", "effects": [effect],
                                     "message_history": [{"synthetic": "x" * 16000}]})
-    if state not in {"missing", "corrupt"}:
+    if state not in {"missing", "corrupt", "other_owner", "malformed_result"}:
         # Reusing a driver's mutable list must not change the comparison base
         # after commit. The second entry changes type while preserving equality in Python.
         history = checkpoint.data["message_history"]
@@ -2199,6 +3234,13 @@ async def test_worker_restart_preserves_receipts_and_refuses_uncertain_mutations
         assert await turn.assert_fresh_before_effect()
     if state == "corrupt":
         round_.encrypted_checkpoint = "invalid encrypted checkpoint"
+    if state in {"other_owner", "malformed_result"}:
+        forged = json.loads(canonical_authorization_snapshot(checkpoint))
+        if state == "other_owner":
+            forged["runtime_run_id"] = str(uuid4())
+        else:
+            forged["result"] = {"prompt": "Synthetic", "messages": [{"type": "text", "content": []}]}
+        round_.encrypted_checkpoint = get_encryption_service().encrypt(json.dumps(forged))
     round_.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
     await db.commit()
     recovered = await claim_next_round("replacement-worker")
@@ -2216,6 +3258,8 @@ async def test_worker_restart_preserves_receipts_and_refuses_uncertain_mutations
         await db.refresh(round_)
         assert round_.status == "ERROR_RESOLVED"
         assert "potentially started" not in round_.last_error
+        if state in {"corrupt", "other_owner", "malformed_result"}:
+            assert round_.last_error == "Conversation recovery checkpoint is unreadable; effects were not replayed."
         assert round_.encrypted_checkpoint is not None or state == "missing"
 
 
@@ -2341,7 +3385,8 @@ async def test_new_input_after_shutdown_preserves_the_before_after_effect_bounda
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("receipt_kind", ["none", "final", "other"])
-async def test_response_delivery_recovery_never_sends_twice(db, monkeypatch, receipt_kind):
+async def test_response_delivery_recovery_never_sends_twice(inference_db, monkeypatch, receipt_kind):
+    db = inference_db
     agent, connection, room = await _scope(db)
     message = await _message(db, connection, room, 1, "Read a synthetic report")
     assert await admit_message(message, agent_id=agent.id, connection_id=connection.id)
@@ -2371,6 +3416,10 @@ async def test_response_delivery_recovery_never_sends_twice(db, monkeypatch, rec
     outputs = list(await db.scalars(select(ConversationRoundMessage).where(
         ConversationRoundMessage.round_id == round_.id, ConversationRoundMessage.role == "output")))
     assert len(outputs) == int(receipt_saved)
+    if receipt_saved:
+        await db.refresh(response)
+        assert outputs[0].message_id == response.id
+        assert CONVERSATION_OUTPUT_PENDING_METADATA_KEY not in response.metadata_
 
 
 @pytest.mark.asyncio
@@ -3304,11 +4353,14 @@ async def test_terminal_task_success_skips_only_an_already_delivered_result(
     (TaskStatus.SUCCESS, None, "retried"),
     (TaskStatus.SUCCESS, None, "unchanged"),
 ])
-async def test_conversation_task_resume_uses_the_durable_state(db, monkeypatch, initial_status, reasons, action):
+async def test_conversation_task_resume_uses_the_durable_state(inference_db, monkeypatch, initial_status, reasons, action):
     from app.conversation import ConversationTurn
-    from app.conversation.mcp import task_resume
+    from app.conversation.mcp import task_pause, task_resume
     from app.services import McpToolContext
+    from app.task import native_tree
 
+    assert native_tree.retry_supported()
+    db = inference_db
     agent, connection, room = await _scope(db)
     original_result = {"prompt": "", "result": "Previous result", "success": initial_status == TaskStatus.SUCCESS}
     data = {"receipt": "existing-effect"}
@@ -3363,6 +4415,12 @@ async def test_conversation_task_resume_uses_the_durable_state(db, monkeypatch, 
     assert repeated["action"] == "unchanged"
     assert repeated["revision"] == result["revision"]
     wake.assert_not_called()
+    if reasons == ["user", "await"]:
+        paused = await task_pause(ctx, task_id=uri)
+        assert paused["resource_uri"] == uri
+        await db.refresh(task)
+        assert task.paused and task.data["pause_reasons"] == ["await", "user"]
+        assert task.data["receipt"] == "existing-effect"
 
 
 @pytest.mark.asyncio

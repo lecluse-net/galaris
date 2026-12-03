@@ -174,6 +174,7 @@ async def test_environment_cleanup_requires_valid_internal_keys_but_ignores_old_
 @pytest.mark.asyncio
 @pytest.mark.parametrize("legacy", ["", "existing-signing-key-preserved-0000001"])
 async def test_internal_signing_key_is_generated_ignoring_environment_and_survives_restart(db, monkeypatch, legacy):
+    import hmac
     import jwt
     from sqlalchemy import delete, select
     from core import settings
@@ -181,7 +182,7 @@ async def test_internal_signing_key_is_generated_ignoring_environment_and_surviv
     from core.params.models import Param
     from core.secrets import auth_secret_key
     from core.util import decrypt_value, encrypt_value
-    from core.user.mfa_service import _recovery_hash
+    from core.user.mfa_service import _hash_recovery_codes
 
     master = settings.ENCRYPTION_MASTER_KEY
     canary = encrypt_value('preexisting-encrypted-data')
@@ -194,14 +195,15 @@ async def test_internal_signing_key_is_generated_ignoring_environment_and_surviv
     stored = await db.scalar(select(Param.value).where(Param.name == Params.AUTH_SECRET_KEY))
     assert stored != first and decrypt_value(stored) == first
     token = jwt.encode({'sub': 'existing-session'}, first, algorithm=settings.ALGORITHM)
-    recovery = _recovery_hash('recovery-code')
+    recovery = _hash_recovery_codes(['recovery-code'])
+    assert recovery == [hmac.digest(first.encode(), b'RECOVERYCODE', 'sha256').hex()]
     monkeypatch.delenv('AUTH_SECRET_KEY')
     second = await reconcile_dataset(db, datasets()[0])
     await params_service.refresh()
     assert second.inserted == second.updated == second.removed == 0
     assert auth_secret_key() == first
     assert jwt.decode(token, auth_secret_key(), algorithms=[settings.ALGORITHM])['sub'] == 'existing-session'
-    assert _recovery_hash('recovery-code') == recovery
+    assert _hash_recovery_codes(['recovery-code']) == recovery
     assert decrypt_value(canary) == 'preexisting-encrypted-data'
     assert settings.ENCRYPTION_MASTER_KEY == master
 

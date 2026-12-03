@@ -249,7 +249,8 @@ def classify_tool_failure(exc: Exception) -> ToolFailure:
         return ToolFailure("capacity", error_type, http_status=status_code)
     if status_code == 429:
         return ToolFailure("rate_limited", error_type, http_status=status_code)
-    if status_code is not None and status_code >= 500:
+    if status_code is not None and 400 <= status_code <= 599:
+        # Providers can return non-standard HTTP errors without this being a local MCP failure.
         return ToolFailure("provider", error_type, http_status=status_code)
 
     # Preserve the current filesystem failure before inspecting a handled lookup.

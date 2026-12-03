@@ -1,8 +1,10 @@
-"""Exercise the real SDK, gateway and PostgreSQL; replace only provider HTTP."""
+"""Exercise the text transports, gateway and PostgreSQL with synthetic provider HTTP."""
 
 import asyncio
+import builtins
 import json
 from datetime import datetime, timedelta, timezone
+from importlib.util import find_spec, resolve_name
 from uuid import UUID, uuid4
 
 import httpx
@@ -76,6 +78,8 @@ async def configure_provider(db, monkeypatch, responses_sse):
                 {"content": text[:3]},
                 {"content": text[3:]},
             ]
+            if fragments := response_mode.get("inline_thinking"):
+                deltas = [{"content": fragment} for fragment in fragments]
             choose_tools = response_mode.get("tool_calls_for")
             calls = choose_tools(self.body) if choose_tools is not None else []
             finish_reason = "stop"
@@ -187,6 +191,18 @@ async def configure_provider(db, monkeypatch, responses_sse):
                     }
                 else:
                     terminal["output"][1]["content"][0]["text"] = text
+            elif (choose_tools := response_mode.get("tool_calls_for")) is not None:
+                calls = choose_tools(body)
+                if calls:
+                    terminal["output"][1:] = [
+                        {"type": "function_call", "id": f"fc-{index}", "call_id": identity,
+                         "name": name, "arguments": json.dumps(arguments), "status": "completed"}
+                        for index, (identity, name, arguments) in enumerate(calls)
+                    ]
+                elif response_mode["outputs"] is not None:
+                    terminal["output"][1]["content"][0]["text"] = response_mode["outputs"][len(requests) - 1]
+            if not body.get("stream") and response_mode.get("responses_json"):
+                return httpx.Response(200, json=terminal)
             return httpx.Response(
                 200, content=responses_sse(terminal), headers={"content-type": "text/event-stream"}
             )
@@ -208,7 +224,9 @@ async def configure_provider(db, monkeypatch, responses_sse):
 
     class ProviderClient(original):
         def __init__(self, **kwargs):
-            super().__init__(**kwargs, transport=httpx.MockTransport(respond))
+            # This fixture checks the gateway and journaling, not its HTTP client.
+            # Physical Rust HTTP is exercised against loopback in its own recipe.
+            super().__init__(**{**kwargs, "transport": httpx.MockTransport(respond)})
 
     monkeypatch.setattr(proxy_service.httpx, "AsyncClient", ProviderClient)
     return llm, requests, response_mode
@@ -231,28 +249,59 @@ def request_for(llm):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("native", [False, True], ids=["sdk", "rust"])
 @pytest.mark.parametrize("subscription", [False, True])
 @pytest.mark.parametrize("sampling_supported", [False, True])
 @pytest.mark.parametrize("protocol", ["chat", "responses"])
 async def test_text_stream_is_durable_and_readback_never_calls_provider(
-    db, provider, monkeypatch, subscription, sampling_supported, protocol
+    db, provider, monkeypatch, native, subscription, sampling_supported, protocol
 ):
-    from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
+    from app.llm import rust_text
 
-    # Declare the SDK capability instead of depending on a model family's current
-    # defaults. The real SDK still builds and filters the HTTP request.
-    for model_type in (OpenAIChatModel, OpenAIResponsesModel):
-        original_profile = model_type.profile.func
+    sdk_imports: list[str] = []
+    if native:
+        original_wire_profile = rust_text.wire_model_profile
 
-        def declared_profile(model, original_profile=original_profile):
-            profile = dict(original_profile(model))
-            unsupported = set(profile.get("openai_unsupported_model_settings", ()))
-            if not sampling_supported:
-                unsupported.add("temperature")
-            profile["openai_unsupported_model_settings"] = tuple(unsupported)
-            return profile
+        def declared_wire_profile(model):
+            profile = original_wire_profile(model)
+            if sampling_supported:
+                return profile
+            return profile.model_copy(update={"unsupported_parameters": (*profile.unsupported_parameters, "temperature")})
 
-        monkeypatch.setattr(model_type, "profile", property(declared_profile))
+        monkeypatch.setattr(rust_text, "wire_model_profile", declared_wire_profile)
+
+        # Refuse the adapters even when another scenario already imported them.
+        original_import = builtins.__import__
+        legacy_modules = {
+            "app.llm.legacy_inference", "app.llm.legacy_protocol_decoder", "app.llm.legacy_provider_profile",
+            "app.llm.profile_fallback", "app.llm.pydantic_ai_utils", "app.llm.text_inference",
+        }
+
+        def require_native_import(name, globals=None, locals=None, fromlist=(), level=0):
+            package = globals.get("__package__") if globals else None
+            module = resolve_name("." * level + name, package) if level and package else name
+            for candidate in (module, *(f"{module}.{attribute}" for attribute in (fromlist or ()))):
+                if candidate in legacy_modules or candidate == "pydantic_ai" or candidate.startswith("pydantic_ai."):
+                    sdk_imports.append(candidate)
+                    raise ImportError(f"Native text must not import {candidate}.")
+            return original_import(name, globals, locals, fromlist, level)
+
+        monkeypatch.setattr(builtins, "__import__", require_native_import)
+    else:
+        if find_spec("pydantic_ai") is None:
+            pytest.skip("The historical text transport requires Pydantic AI.")
+        from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
+
+        monkeypatch.setattr(rust_text, "text_wire_available", lambda _parameters: False)
+        for model_type in (OpenAIChatModel, OpenAIResponsesModel):
+            def declared_profile(model, original_profile=model_type.profile.func):
+                profile = dict(original_profile(model))
+                unsupported = set(profile.get("openai_unsupported_model_settings", ()))
+                if not sampling_supported:
+                    unsupported.add("temperature")
+                return {**profile, "openai_unsupported_model_settings": tuple(unsupported)}
+
+            monkeypatch.setattr(model_type, "profile", property(declared_profile))
     llm, requests, _ = provider
     llm.is_subscription = subscription
     if protocol == "responses":
@@ -267,15 +316,17 @@ async def test_text_stream_is_durable_and_readback_never_calls_provider(
 
     request = request_for(llm).model_copy(update={"reasoning_effort": "low"})
     result = await run_text_inference(request, on_event=receive)
+    assert (result.metadata.get("inference_backend") == "rust_text") is native
     assert len(requests) == 1
     assert requests[0]["stream"] is True
     if sampling_supported:
         assert requests[0]["temperature"] == 0.2
     else:
-        # The SDK applies the declared restriction before the gateway sees it.
+        # Both builders apply the declared restriction before the gateway sees it.
         assert "temperature" not in requests[0]
     saved_request = await db.scalar(select(LLMCallEvent).where(LLMCallEvent.sequence == 0))
     assert saved_request.payload["request"]["parameters"]["temperature"] == 0.2
+    assert ("sdk_messages" in saved_request.payload["request"]) is not native
     if protocol == "chat":
         assert requests[0].get("max_tokens", requests[0].get("max_completion_tokens")) == 64
         assert [m["content"] for m in requests[0]["messages"]] == [
@@ -311,6 +362,60 @@ async def test_text_stream_is_durable_and_readback_never_calls_provider(
     assert len(requests) == 1
     with pytest.raises(LookupError):
         await read_inference_events(call_id, agent_ids=[])
+    assert not sdk_imports, f"Native text attempted to load SDK code: {sdk_imports}"
+
+
+@pytest.mark.asyncio
+async def test_native_text_splits_provider_reasoning_delimiters_across_sse_events(provider):
+    llm, requests, mode = provider
+    mode["inline_thinking"] = ["<th", "ink>Je réfléchis.</th", "ink>Bon", "jour !"]
+    result = await run_text_inference(request_for(llm))
+
+    assert len(requests) == 1
+    assert result.metadata["inference_backend"] == "rust_text"
+    assert result.result == "Bonjour !"
+    assert [(message.tool_name, message.content) for message in result.messages] == [
+        ("thinking", "Je réfléchis."), (None, "Bonjour !"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["provider", "observer"])
+async def test_native_text_changes_protocol_only_after_a_declared_http_rejection(db, provider, monkeypatch, failure):
+    from dataclasses import replace
+
+    from app.llm import rust_text
+    from app.llm.provider_errors import ProviderHTTPError
+
+    llm, requests, mode = provider
+    llm.provider.base_url = "https://api.openai.com/v1"
+    await db.commit()
+    policy_for_model = rust_text.responses_policy_for_model
+
+    def with_fallback(model):
+        return replace(policy_for_model(model), chat_fallback_statuses=frozenset({404}))
+
+    monkeypatch.setattr(rust_text, "responses_policy_for_model", with_fallback)
+    if failure == "observer":
+        observer_error = ProviderHTTPError(404, "synthetic-observer", {})
+
+        async def receive(_event):
+            raise observer_error
+
+        with pytest.raises(ProviderHTTPError) as error:
+            await run_text_inference(request_for(llm), on_event=receive)
+        assert error.value is observer_error
+        assert len(requests) == 1
+        return
+    mode["first_error"] = (404, {"message": "Synthetic unsupported endpoint"})
+    result = await run_text_inference(request_for(llm))
+
+    assert result.metadata["inference_backend"] == "rust_text"
+    assert result.result == "Bonjour !"
+    assert "input" in requests[0] and "messages" in requests[1]
+    assert len(requests) == 2
+    saved_results = [await read_inference_result(UUID(key)) for key in result.metadata["llm_call_ids"]]
+    assert [terminal.success for terminal in saved_results] == [False, True]
 
 
 @pytest.mark.asyncio
@@ -329,6 +434,7 @@ async def test_journal_survives_caller_rollback_without_committing_its_changes(
         await db.flush()
 
         result = await run_text_inference(request_for(llm))
+        assert result.metadata["inference_backend"] == "rust_text"
         call_id = UUID(result.metadata["llm_call_ids"][0])
         await db.rollback()
 

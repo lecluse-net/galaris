@@ -3,6 +3,7 @@ from importlib import import_module
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .task_read_receipts import authorize_text_revision_receipt as authorize_text_revision_receipt
     from .document_sharing import document_actor as document_actor
     from .folder_tree import read_folder_tree as read_folder_tree
     from .folder_resources import describe_folder as describe_folder_resource, list_folder as list_folder_resources
@@ -137,6 +138,8 @@ _EXPORTS["list_folder_resources"] = ("folder_resources", "list_folder")
 __all__ += ["describe_folder_resource", "list_folder_resources", "document_actor"]
 _EXPORTS["read_folder_tree"] = ("folder_tree", "read_folder_tree")
 __all__.append("read_folder_tree")
+_EXPORTS["authorize_text_revision_receipt"] = ("task_read_receipts", "authorize_text_revision_receipt")
+__all__.append("authorize_text_revision_receipt")
 
 from .resource_summaries import (
     count_pending as count_pending_document_summaries, claim_one as claim_document_summary,

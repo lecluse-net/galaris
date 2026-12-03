@@ -42,7 +42,7 @@ def has_prepared_runtime_run(agent_id: int, target_ref: str) -> bool:
 async def request_call_recovery(driver_code: str, run_id: UUID) -> bool:
     active = _active.get(run_id)
     driver = active_driver(driver_code, run_id)
-    if active is None or not isinstance(driver, DriverCallRecoveryControl):
+    if active is None or not isinstance(driver, DriverCallRecoveryControl) or not driver.spec.supports_call_recovery:
         return False
     descriptor = active[1].target.descriptor if active[1].target is not None else None
     if descriptor is not None and not {"cancellation", "local_interrupt"} <= descriptor.effective:

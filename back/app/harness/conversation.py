@@ -1,4 +1,4 @@
-"""Low-latency conversation controller for the internal Pydantic AI harness."""
+"""Low-latency conversation controller with native and legacy execution paths."""
 
 from __future__ import annotations
 
@@ -11,13 +11,8 @@ import time
 from datetime import datetime
 from dataclasses import replace
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping, Sequence
-from typing import cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
-
-from pydantic_ai import RunContext
-from pydantic_ai.capabilities import Hooks
-from pydantic_ai.messages import InstructionPart, ModelRequest, ToolReturnPart
-from pydantic_ai.models import ModelRequestContext
 
 from app.agent import (
     AIMessage,
@@ -29,7 +24,9 @@ from app.agent import (
     AgentRunRequest,
     AgentSnapshot,
     ExecutionResult,
+    HarnessCheckpointError,
     agent_service,
+    assess_checkpoint,
     build_agent_run_context,
     dispatch_conversation,
     capture_conversation_contact_infos,
@@ -57,7 +54,7 @@ from app.conversation import (
     run_preparation,
 )
 from app.llm import llm_correlation_scope, llm_service
-from app.llm.facade import EmbeddedRoundInference, embedded_media_inference
+from app.llm.facade import EmbeddedRoundInference, conversation_rust_transport, embedded_media_inference
 from app.messenger import build_conversation_session
 from app.agent.contracts import TaskMessage as Message
 from app.agent.contracts import AgentRunControl, ResolvedModel, ConversationWorkAnalysis
@@ -70,14 +67,28 @@ from core.i18n import t
 from core.params import Params, params_service
 from core.params import runtime_settings
 
-from .mcp_toolset import build_conversation_toolset
-from .conversation_interrupt import ConversationInterruption
-from .conversation_protocol import ConversationTurnProtocol
-from .runtime import Agent, create_agent
+from .mcp_toolset import build_conversation_client, build_conversation_toolset, sdk_conversation_toolset
+from .contracts import RUST_HARNESS_CODE
+from .rust_conversation import has_rust_conversation_read_checkpoint, try_rust_conversation_read
+from .rust_reply import try_rust_reply
+from .rust_tool_turn import has_rust_tool_checkpoint, legacy_local_chat_candidate, try_rust_tool_turn
+from .rust_task_creation import try_rust_task_creation
 from .checkpoint import HarnessRunCheckpoint
+from .legacy_chat_resume import resume_legacy_chat_reply
 from .skills import build_internal_skill_capabilities
 from .prompt import harness_system_prompt_tree
 from .tool_results import decode_tool_result, reported_tool_failure
+
+if TYPE_CHECKING:
+    from pydantic_ai import RunContext
+    from pydantic_ai.models import ModelRequestContext
+    from .runtime import Agent, AgentRuntime, create_agent
+else:
+    async def create_agent(**kwargs: Any) -> AgentRuntime:
+        """Load the compatibility runtime only when a legacy turn needs it."""
+        from .runtime import create_agent as create_legacy_agent
+
+        return await create_legacy_agent(**kwargs)
 
 
 _PENDING_INTERACTION_PROMPT_LIMIT = 6
@@ -95,6 +106,8 @@ async def _process_launch_evidence(
     This supplies facts to the executor, without judging its prose, forcing an
     action, or adding a second inference/retry path to the controller (ADR 0101).
     """
+    from pydantic_ai.messages import InstructionPart, ModelRequest, ToolReturnPart
+
     launches: list[str] = []
     for message in ctx.messages:
         if not isinstance(message, ModelRequest) or message.run_id != ctx.run_id:
@@ -651,11 +664,17 @@ def _context_task_data(turn: ConversationTurn) -> dict[str, object]:
 
 
 class HarnessConversationController:
-    """Run canonical conversations with Pydantic AI."""
+    """Run canonical conversations through the configured harness."""
 
     async def run(self, turn: ConversationTurn) -> ConversationOutcome:
         async with get_db_session():
-            stop_task_id = None if turn.force_response else _stop_target(turn)
+            if turn.origin == "voice" and turn.driver_code == RUST_HARNESS_CODE:
+                return await _recover_native_voice_conversation(turn)
+            if (saved_reply := await resume_legacy_chat_reply(turn)) is not None:
+                return saved_reply
+            resuming_rust_tools = has_rust_tool_checkpoint(turn)
+            resuming_native = resuming_rust_tools or has_rust_conversation_read_checkpoint(turn)
+            stop_task_id = None if turn.force_response or resuming_native else _stop_target(turn)
             if stop_task_id is not None:
                 from app.conversation.mcp import task_cancel
 
@@ -690,7 +709,7 @@ class HarnessConversationController:
                 directive_text,
                 task_requested=turn.direct_task_requested,
             )
-            if direct_task is not None and not turn.force_response:
+            if direct_task is not None and not turn.force_response and not resuming_native:
                 if direct_task.error is not None:
                     return _deterministic_text_outcome(
                         turn,
@@ -738,6 +757,10 @@ class HarnessConversationController:
                     started_at=started_at,
                 )
 
+            native_creation = await try_rust_task_creation(turn)
+            if native_creation is not None:
+                return native_creation
+
             current_message_id = str(
                 current_message.get("external_message_id")
                 or current_message.get("id")
@@ -772,7 +795,7 @@ class HarnessConversationController:
                 except ValueError:
                     continue
             dispatch_messages.extend(turn.messages)
-            dispatch_result = None if turn.force_response else await run_preparation(turn, lambda: dispatch_conversation(
+            dispatch_result = None if turn.force_response or resuming_native else await run_preparation(turn, lambda: dispatch_conversation(
                 round_id=turn.round_id,
                 run_id=turn.round_id,
                 agent_id=turn.agent_id,
@@ -879,21 +902,17 @@ class HarnessConversationController:
                 raise RuntimeError(
                     "No conversation model is configured in the agent's effective profile."
                 )
+            native_read = await try_rust_conversation_read(
+                turn, llm, selected=getattr(agent, "agent_driver", None) == RUST_HARNESS_CODE,
+                legacy_internal=getattr(agent, "agent_driver", None) == "internal",
+                reasoning_effort=reasoning_effort, history=history,
+            )
+            if native_read is not None:
+                return native_read
             current_messages = [Message.model_validate(raw) for raw in turn.messages]
-            media_origin = None
-            if turn.admit_inference is not None and any(
+            has_media = any(
                 message.resource_references for message in (*current_messages, *history)
-            ):
-                admission = await turn.admit_inference(ResolvedModel(
-                    id=llm.id, code=llm.code, model_name=llm.llm_name, label=llm.label,
-                    requested_effort="standard", reasoning_effort=reasoning_effort,
-                ))
-                media_origin = EmbeddedRoundInference(
-                    round_id=turn.round_id, run_id=turn.round_id, attempt_id=admission.attempt_id,
-                    agent_id=turn.agent_id, driver_code=turn.driver_code, audio=turn.origin == "voice",
-                    model_id=llm.id, model_code=llm.code, reasoning_effort=reasoning_effort,
-                    request_limit=admission.request_limit,
-                )
+            )
             title = getattr(agent, "title", None)
             from app.conversation.facade import current_turn_scope
 
@@ -942,6 +961,10 @@ class HarnessConversationController:
             if checkpoint is not None:
                 turn = replace(turn, produced_document_references=checkpoint.produced_document_references)
             toolset = None
+            native_client = None
+            rust_selected = getattr(agent, "agent_driver", None) == RUST_HARNESS_CODE
+            legacy_internal = getattr(agent, "agent_driver", None) == "internal"
+            fresh_legacy_local = legacy_internal and legacy_local_chat_candidate(turn, llm)
             presentations: list[McpPresentation] = []
 
             def present(result: McpPresentation) -> None:
@@ -958,7 +981,10 @@ class HarnessConversationController:
                     **({"mcp_presentation_sink": present}
                        if turn.origin == "text" and turn.messaging_context.get("platform") == "internal" else {}),
                 }
-                toolset, tool_advertisement = await build_conversation_toolset(turn.agent_id, resources=resources)
+                if rust_selected or resuming_rust_tools or fresh_legacy_local:
+                    native_client, tool_advertisement = await build_conversation_client(turn.agent_id, resources=resources)
+                else:
+                    toolset, tool_advertisement = await build_conversation_toolset(turn.agent_id, resources=resources)
                 process_advertisement = await build_agent_process_advertisement(
                     turn.agent_id,
                     tool_advertisement.tool_names,
@@ -966,7 +992,7 @@ class HarnessConversationController:
                     relevance_query=turn.objective,
                     include_execution_guidance=False,
                 )
-            work_analysis = await run_preparation(turn, lambda: analyze_conversation_work(
+            work_analysis = ConversationWorkAnalysis() if resuming_rust_tools else await run_preparation(turn, lambda: analyze_conversation_work(
                 agent=agent, agent_id=turn.agent_id, round_id=turn.round_id, run_id=turn.round_id,
                 objective=_dispatch_request(turn),
                 history="\n".join(message_prompt(message) for message in history[-10:]),
@@ -984,6 +1010,76 @@ class HarnessConversationController:
                 )
                 or ""
             )
+            current_prompt = _current_turn_prompt(turn, context)
+
+            def instructions(*, has_skills: bool = False) -> str:
+                return _system_prompt(
+                    turn,
+                    agent,
+                    tool_advertisement=tool_advertisement.text,
+                    process_advertisement=process_advertisement,
+                    tool_names=tool_advertisement.tool_names,
+                    context=context,
+                    executor="conversation",
+                    has_prior_history=bool(history),
+                    has_skills=has_skills,
+                    suffix=prompt_suffix,
+                    action_policy=action_policy,
+                    dispatch_analysis=work_analysis,
+                )
+
+            system_prompt = instructions()
+            safe_memory_context = memory_context_trace(context.metadata)
+            trace_context: dict[str, object] = {
+                "dispatch_result": dispatch_trace,
+                **({"memory_context": safe_memory_context} if safe_memory_context is not None else {}),
+            }
+            native_reply = await try_rust_reply(
+                turn, llm, selected=rust_selected,
+                legacy_internal=legacy_internal,
+                has_media=has_media, reasoning_effort=reasoning_effort, history=history,
+                prompt=current_prompt, instructions=system_prompt, preparation_cost=dispatch_cost,
+                preparation_time=dispatch_time, context_metadata=trace_context,
+            )
+            if native_reply is not None:
+                return native_reply
+            native_tools = await try_rust_tool_turn(
+                turn, llm, selected=rust_selected, client=native_client, checkpoint=checkpoint,
+                fresh_legacy_local=fresh_legacy_local,
+                eligible=(
+                    turn.origin == "text" and not turn.force_response
+                    and (turn.editor_tool_surface is None or (
+                        turn.editor_tool_surface == "document" and turn.document_editor_id is not None
+                    ) or (
+                        turn.editor_tool_surface == "process" and turn.process_editor_code is not None
+                        and turn.process_editor_revision is not None
+                    ))
+                ),
+                reasoning_effort=reasoning_effort, history=history,
+                prompt=current_prompt, instructions=system_prompt, preparation_cost=dispatch_cost,
+                preparation_time=dispatch_time, context_metadata=trace_context,
+            )
+            if native_tools is not None:
+                return replace(native_tools, mcp_presentations=tuple(presentations))
+
+            media_origin = None
+            if turn.admit_inference is not None and has_media:
+                admission = await turn.admit_inference(ResolvedModel(
+                    id=llm.id, code=llm.code, model_name=llm.llm_name, label=llm.label,
+                    requested_effort="standard", reasoning_effort=reasoning_effort,
+                ))
+                media_origin = EmbeddedRoundInference(
+                    round_id=turn.round_id, run_id=turn.round_id, attempt_id=admission.attempt_id,
+                    agent_id=turn.agent_id, driver_code=turn.driver_code, audio=turn.origin == "voice",
+                    model_id=llm.id, model_code=llm.code, reasoning_effort=reasoning_effort,
+                    request_limit=admission.request_limit,
+                )
+
+            # Only unselected or unsupported native paths reach this SDK adapter.
+            # Native failures and suspended effects propagate without redispatch.
+            from .conversation_interrupt import ConversationInterruption
+            from .conversation_protocol import ConversationTurnProtocol
+
             async def pending_interruption() -> bool:
                 if turn.should_suspend is not None and turn.should_suspend():
                     return True
@@ -993,28 +1089,18 @@ class HarnessConversationController:
                 ConversationInterruption(pending_interruption, wait_for_change=turn.wait_for_interrupt)
                 if turn.should_interrupt is not None or turn.should_suspend is not None else None
             )
+            if native_client is not None:
+                toolset = sdk_conversation_toolset(turn.agent_id, native_client)
             skills = [] if turn.force_response else await build_internal_skill_capabilities(turn.agent_id)
             capabilities = list(skills)
             if not turn.force_response and "process_start_conversation" in tool_advertisement.tool_names:
+                from pydantic_ai.capabilities import Hooks
+
                 capabilities.append(Hooks(before_model_request=_process_launch_evidence, id="conversation-process-evidence"))
-            current_prompt = _current_turn_prompt(turn, context)
             capabilities.append(ConversationTurnProtocol(turn.objective, current_prompt).hooks)
             runtime = await create_agent(
                 llm=llm,
-                system_prompt=_system_prompt(
-                    turn,
-                    agent,
-                    tool_advertisement=tool_advertisement.text,
-                    process_advertisement=process_advertisement,
-                    tool_names=tool_advertisement.tool_names,
-                    context=context,
-                    executor="conversation",
-                    has_prior_history=bool(history),
-                    has_skills=bool(skills),
-                    suffix=prompt_suffix,
-                    action_policy=action_policy,
-                    dispatch_analysis=work_analysis,
-                ),
+                system_prompt=instructions(has_skills=True) if skills else system_prompt,
                 mcp_servers=[toolset] if toolset is not None else [],
                 response_only=turn.force_response,
                 capabilities=(
@@ -1123,7 +1209,11 @@ class HarnessConversationController:
 
             try:
                 if media_origin is None:
-                    await execute(current_prompt)
+                    with conversation_rust_transport(
+                        turn.origin == "text" and not has_media
+                        and getattr(agent, "agent_driver", None) == RUST_HARNESS_CODE
+                    ):
+                        await execute(current_prompt)
                 else:
                     with llm_correlation_scope(media_origin.correlation_ref):
                         async with get_db_session(), embedded_media_inference(media_origin):
@@ -1144,7 +1234,7 @@ class HarnessConversationController:
                     await interruption.close()
             if turn.should_suspend is not None and turn.should_suspend():
                 raise ConversationSuspended
-            traced_runtime = cast(Agent, runtime)
+            traced_runtime = cast("Agent", runtime)
             terminal_output = getattr(traced_runtime, "terminal_output", None)
             text = conversation_reply_text(
                 terminal_output if isinstance(terminal_output, str) else "".join(chunks)
@@ -1154,7 +1244,6 @@ class HarnessConversationController:
                     str(traced_runtime.error).strip()
                     or "Conversation model failed."
                 )
-            safe_memory_context = memory_context_trace(context.metadata)
             execution_result = ExecutionResult(
                 prompt=_logged_conversation_prompt(history, current_prompt),
                 system_prompt=traced_runtime.system_prompt,
@@ -1247,11 +1336,11 @@ def _voice_turn_messaging_context(request: AgentRunRequest) -> dict[str, object]
     return messaging_context
 
 
-async def stream_voice_conversation(
+async def _prepare_voice_turn(
     request: AgentRunRequest,
-) -> AsyncGenerator[AgentEvent, None]:
-    """Run a voice turn through the selected conversational engine and governed tools."""
-
+    *,
+    publish_progress: Callable[[AIMessage], Awaitable[None]] | None = None,
+) -> tuple[ConversationTurn, list[Message], AgentRunContext, HarnessRunCheckpoint]:
     raw_conversation_round_id = request.task_data.get("conversation_round_id")
     conversation_round_id = (
         UUID(str(raw_conversation_round_id))
@@ -1294,12 +1383,11 @@ async def stream_voice_conversation(
         origin="voice",
         driver_code=request.driver_code,
         assert_fresh_before_effect=request.control.before_conversation_effect,
+        admit_inference=request.control.admit_conversation_inference,
+        publish_progress=publish_progress,
         resume_checkpoint=request.resume_checkpoint,
         save_checkpoint=request.save_checkpoint,
     )
-    llm = await llm_service.get_llm(request.model.id)
-    if llm is None:
-        raise RuntimeError(f"Conversation model {request.model.id} is unavailable.")
     context = AgentRunContext(
         system_instructions=request.system_instructions,
         shared_context=request.shared_context,
@@ -1312,13 +1400,18 @@ async def stream_voice_conversation(
     checkpoint = HarnessRunCheckpoint(request)
     turn = replace(turn, produced_document_references=checkpoint.produced_document_references)
     await release_db_transaction()
-    resources: dict[str, object] = {"conversation_turn": turn}
-    toolset, tool_advertisement = await build_conversation_toolset(request.agent_id, resources=resources)
+    return turn, history, context, checkpoint
+
+
+async def _voice_system_prompt(
+    turn: ConversationTurn, agent: object, history: Sequence[Message], context: AgentRunContext,
+    tool_advertisement: AgentToolAdvertisement, *, has_skills: bool,
+) -> str:
     process_advertisement = await build_agent_process_advertisement(
-        request.agent_id,
+        turn.agent_id,
         tool_advertisement.tool_names,
         launch_tool_name="process_start_conversation",
-        relevance_query=request.objective,
+        relevance_query=turn.objective,
         include_execution_guidance=False,
     )
     prompt_suffix = await executor_instructions("voice")
@@ -1326,19 +1419,104 @@ async def stream_voice_conversation(
         await params_service.get_or_default(Params.AI_CONVERSATION_ACTION_POLICY)
         or ""
     )
-    capabilities = await build_internal_skill_capabilities(request.agent_id)
-    system_prompt = _system_prompt(
+    return _system_prompt(
         turn,
-        request.agent,
+        agent,
         tool_advertisement=tool_advertisement.text,
         process_advertisement=process_advertisement,
         tool_names=tool_advertisement.tool_names,
         context=context,
         executor="voice",
         has_prior_history=bool(history),
-        has_skills=bool(capabilities),
+        has_skills=has_skills,
         suffix=prompt_suffix,
         action_policy=action_policy,
+    )
+
+
+async def run_native_voice_conversation(
+    request: AgentRunRequest, *, on_message: Callable[[AIMessage], Awaitable[None]] | None = None,
+) -> ExecutionResult:
+    """Drive a leased voice turn with the native provider and governed MCP loop."""
+    if (request.control.admit_conversation_inference is None or request.save_checkpoint is None
+            or request.control.before_conversation_effect is None
+            or request.control.conversation_tool_lock is None):
+        raise PermissionError("Rust voice requires a live, leased conversation turn.")
+    if request.resume_checkpoint is not None and (
+            request.resume_checkpoint.driver_code != request.driver_code
+            or request.resume_checkpoint.runtime_run_id != str(request.run_id)):
+        raise PermissionError("The saved voice turn belongs to a different runtime.")
+    started_at = time.monotonic()
+    turn, history, context, checkpoint = await _prepare_voice_turn(request, publish_progress=on_message)
+    llm = await llm_service.get_llm(request.model.id)
+    if llm is None or llm.code != request.model.code:
+        raise RuntimeError("The admitted voice model is unavailable.")
+    client, advertisement = await build_conversation_client(turn.agent_id, resources={"conversation_turn": turn})
+    system_prompt = await _voice_system_prompt(turn, request.agent, history, context, advertisement, has_skills=False)
+    safe_memory_context = memory_context_trace(context.metadata)
+    outcome = await try_rust_tool_turn(
+        turn, llm, selected=True, eligible=True, client=client, checkpoint=checkpoint,
+        reasoning_effort=request.model.reasoning_effort, history=history,
+        prompt=turn.objective, instructions=system_prompt, preparation_cost=0,
+        preparation_time=time.monotonic() - started_at,
+        context_metadata={"memory_context": safe_memory_context} if safe_memory_context is not None else {},
+        tool_lock=request.control.conversation_tool_lock,
+    )
+    if outcome is None or outcome.execution_result is None:
+        raise RuntimeError("The admitted voice provider or tool catalogue does not support the native turn.")
+    return outcome.execution_result
+
+
+async def _recover_native_voice_conversation(turn: ConversationTurn) -> ConversationOutcome:
+    """Resume the recorded loop after an approval, with the usual text handoff."""
+    previous = turn.resume_checkpoint
+    if (previous is None or not has_rust_tool_checkpoint(turn) or turn.save_checkpoint is None
+            or not (await asyncio.to_thread(assess_checkpoint, previous)).resumable):
+        raise HarnessCheckpointError("A resumed Rust voice turn requires its original journal.")
+    agent = await agent_service.get(turn.agent_id)
+    if agent is None:
+        raise PermissionError("The voice agent is unavailable.")
+    model = await llm_service.get_profile_llm(model_usages.CONVERSATION, agent=agent)
+    if model is None:
+        raise RuntimeError("The admitted voice model is unavailable.")
+    effort = await llm_service.get_profile_reasoning_effort(model_usages.CONVERSATION, agent=agent)
+    checkpoint = HarnessRunCheckpoint(AgentRunRequest(
+        run_id=turn.round_id, task_id=None, driver_code=turn.driver_code, effort="standard",
+        objective=turn.objective, agent=AgentSnapshot(
+            id=agent.id, code=agent.code, first_name=agent.first_name, last_name=agent.last_name,
+            driver_code=turn.driver_code,
+        ),
+        model=ResolvedModel(model.id, model.code, model.llm_name, model.label, "standard", reasoning_effort=effort),
+        resume_checkpoint=turn.resume_checkpoint, control=AgentRunControl(save_checkpoint=turn.save_checkpoint),
+    ))
+    turn = replace(turn, produced_document_references=checkpoint.produced_document_references)
+    await release_db_transaction()
+    client, _ = await build_conversation_client(turn.agent_id, resources={"conversation_turn": turn})
+    outcome = await try_rust_tool_turn(
+        turn, model, selected=True, eligible=True, client=client, checkpoint=checkpoint,
+        reasoning_effort=effort, history=(), prompt="", instructions="",
+        context_metadata={}, preparation_cost=0, preparation_time=0,
+    )
+    if outcome is None:
+        raise HarnessCheckpointError("The saved Rust voice turn is unavailable.")
+    return outcome
+
+
+async def stream_voice_conversation(
+    request: AgentRunRequest,
+) -> AsyncGenerator[AgentEvent, None]:
+    """Run a voice turn through the historical SDK adapter."""
+    turn, history, context, checkpoint = await _prepare_voice_turn(request)
+    conversation_round_id = turn.round_id if request.task_data.get("conversation_round_id") else None
+    llm = await llm_service.get_llm(request.model.id)
+    if llm is None:
+        raise RuntimeError(f"Conversation model {request.model.id} is unavailable.")
+    toolset, tool_advertisement = await build_conversation_toolset(
+        request.agent_id, resources={"conversation_turn": turn},
+    )
+    capabilities = await build_internal_skill_capabilities(request.agent_id)
+    system_prompt = await _voice_system_prompt(
+        turn, request.agent, history, context, tool_advertisement, has_skills=bool(capabilities),
     )
     runtime = await create_agent(
         llm=llm,
@@ -1379,7 +1557,7 @@ async def stream_voice_conversation(
     except Exception as exc:
         failure = str(exc).strip() or type(exc).__name__
 
-    traced_runtime = cast(Agent, runtime)
+    traced_runtime = cast("Agent", runtime)
     if not failure and traced_runtime.error:
         failure = str(traced_runtime.error).strip() or "Conversation model failed."
     if failure and not failure_emitted:

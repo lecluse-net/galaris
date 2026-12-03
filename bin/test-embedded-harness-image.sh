@@ -7,8 +7,8 @@ image=$(docker image inspect --format '{{.Id}}' "${EMBEDDED_HARNESS_IMAGE:?Set E
 revision=${EMBEDDED_HARNESS_REVISION:?Set EMBEDDED_HARNESS_REVISION to the revision expected in that image}
 mode=${EMBEDDED_HARNESS_MODE:-full}
 case "$mode" in
-  smoke|full) ;;
-  *) printf 'EMBEDDED_HARNESS_MODE must be full or smoke\n' >&2; exit 2 ;;
+  smoke|task|full) ;;
+  *) printf 'EMBEDDED_HARNESS_MODE must be full, task, or smoke\n' >&2; exit 2 ;;
 esac
 project="galaris-embedded-image-$$"
 report=${EMBEDDED_HARNESS_REPORT_DIR:-"$PWD/artifacts/embedded-harness-image/$project"}

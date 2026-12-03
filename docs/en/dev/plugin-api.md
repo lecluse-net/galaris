@@ -75,6 +75,9 @@ Documents and their revisions retain their source.
   `host_identity` identifies the current build, including for development override.
 - Distinguish `installed`, `selected` and `active`. A selected release can lose compatibility
   or fail to load effectively. Read its state and events after a lost response.
+- `legacy_executable` identifies a release that used the retired Python contract.
+  The registry deactivates these installations at startup and retains their history.
+  Attempts to install or activate such releases return HTTP 409.
 - Different ZIP bytes under the same code and version are rejected (`version_conflict`).
   After `preview_changed`, preview again. Reinstalling the same bundle reuses its release.
   A revoked archive cannot be activated again.

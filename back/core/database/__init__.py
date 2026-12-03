@@ -15,8 +15,11 @@ from .database import (
 
 from .history import HistoryMixin
 from .model_loader import load_models
+from .native import NativePostgresError, postgres_process, run_postgres_command
+from .native_notifications import postgres_notification_stream
+from .native_transport import NativePostgresCommand, committed_native_write
 from .vector import Vector
-from .notifications import after_commit, watch_committed_changes
+from .notifications import after_commit, notify_committed_update, watch_committed_changes
 
 __all__ = [
     "engine",
@@ -31,5 +34,12 @@ __all__ = [
     "load_models",
     "Vector",
     "after_commit",
+    "notify_committed_update",
     "watch_committed_changes",
+    "NativePostgresError",
+    "NativePostgresCommand",
+    "committed_native_write",
+    "postgres_process",
+    "postgres_notification_stream",
+    "run_postgres_command",
 ]

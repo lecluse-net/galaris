@@ -73,6 +73,8 @@ default: dict[str, object] = {
             "modified_concurrently": "Task ${task_id} was modified by another transaction.",
             "immutable_fields": "Fields cannot be changed after the task starts: ${fields}",
             "action_running": "An action is currently running on this task.",
+            "native_run_disabled": "The native Task scheduler is not enabled.",
+            "native_run_unsupported": "The native scheduler cannot start this Task in its current state.",
             "active_delete": "Task ${task_id} is active. Cancel it before deleting it.",
             "cancelled_by_user": "Task cancelled by a user.",
             "force_terminated_by_user": "Task force-terminated by a user.",

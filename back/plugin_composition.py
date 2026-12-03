@@ -2,18 +2,18 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from importlib.util import module_from_spec, spec_from_file_location
-from pathlib import Path
-import sys
-from tempfile import TemporaryDirectory
-from types import MappingProxyType
 
 from app.document.formats import DocumentFormatDefinition, PluginDocumentEditor, prepare_plugin_document_formats
+from app.document.native_codecs import prepare_native_document_format
+from app.document.wasm_codec import prepare_wasm_document_format
 from app.file_share import FileShareBridge, prepare_plugin_file_share_bridges
+from app.file_share.native_http_files import prepare_native_http_files
+from app.llm.native_provider_profile import validate_native_provider_profile
 from app.llm.provider_catalog import ProviderProfile, prepare_plugin_providers
 from app.plugin.bundles import Bundle
-from app.plugin.contracts import ConverterContribution, DocumentContribution, FileShareProtocolContribution, PluginRuntimeContext, ProviderContribution
-from app.plugin.runtime import register_runtime, runtime_endpoint
+from app.plugin.contracts import ConverterContribution, DocumentContribution, FileShareProtocolContribution, ProviderContribution
+from app.plugin.native_preview import prepare_wasm_preview
+from app.plugin.runtime import register_runtime
 from core.preview import PreviewConverter
 from core.preview.conversion import prepare_plugin_converters
 
@@ -27,36 +27,19 @@ class _PreparedRelease:
 _loaded: dict[str, _PreparedRelease] = {}
 
 
-def _invoke(bundle: Bundle, contribution: DocumentContribution | ProviderContribution | ConverterContribution | FileShareProtocolContribution,
-            entry: str) -> object:
-    module_name = f"galaris_plugin_{bundle.digest}_{contribution.code.replace('.', '_').replace('-', '_')}"
-    with TemporaryDirectory(prefix="galaris-plugin-") as folder:
-        entry_point = Path(folder) / "plugin.py"
-        entry_point.write_bytes(bundle.assets[contribution.path])
-        spec = spec_from_file_location(module_name, entry_point)
-        if spec is None or spec.loader is None:
-            raise ValueError("Missing executable plugin entry point")
-        module = module_from_spec(spec)
-        sys.modules[module_name] = module
-        try:
-            spec.loader.exec_module(module)
-            factory: object = getattr(module, entry, None)
-            if not callable(factory):
-                raise ValueError(f"Backend entry point must export {entry}")
-            endpoints = {item.code: endpoint for item in bundle.manifest.runtime_requirements
-                         if (endpoint := runtime_endpoint(item)) is not None}
-            result: object = factory(PluginRuntimeContext(MappingProxyType(endpoints)))
-            return result
-        finally:
-            sys.modules.pop(module_name, None)
-
-
 def _load_format(bundle: Bundle, contribution: DocumentContribution) -> DocumentFormatDefinition:
-    definition = _invoke(bundle, contribution, "plugin_format")
-    if (not isinstance(definition, DocumentFormatDefinition) or definition.code != contribution.code
-            or definition.provider != bundle.manifest.code or definition.version != contribution.version
-            or definition.contract_version != contribution.contract_version or definition.storage_kind != "file"):
-        raise ValueError("Document format does not match the signed declaration")
+    if (wasm := contribution.wasm) is not None:
+        definition = prepare_wasm_document_format(
+            contribution.code, bundle.manifest.code, contribution.version,
+            bundle.assets[contribution.path], bundle.assets[contribution.initial_path],
+            media_type=wasm.media_type, source_extension=wasm.source_extension,
+            max_input_bytes=wasm.max_input_bytes, max_text_bytes=wasm.max_text_bytes,
+            qualified=bundle.wasm_qualified,
+        )
+    else:
+        definition = prepare_native_document_format(
+            contribution.code, bundle.manifest.code, contribution.version, bundle.assets[contribution.path],
+        )
     return replace(definition, plugin_editor=PluginDocumentEditor(
         module_url=f"/api/plugins/assets/{bundle.digest}/{contribution.code}.mjs",
         label=contribution.label.model_dump(),
@@ -64,29 +47,32 @@ def _load_format(bundle: Bundle, contribution: DocumentContribution) -> Document
 
 
 def _load_profile(bundle: Bundle, contribution: ProviderContribution) -> ProviderProfile:
-    profile = _invoke(bundle, contribution, "plugin_provider")
-    if not isinstance(profile, ProviderProfile) or profile.code != contribution.code:
-        raise ValueError("Provider profile does not match the signed declaration")
-    return profile
+    definition = validate_native_provider_profile(bundle.assets[contribution.path])
+    return ProviderProfile(
+        code=contribution.code, display_name=contribution.label.en, provider_type="openai_compatible",
+        auth_type=definition.auth_type, base_url=definition.base_url, token_url=None,
+        documentation_url="", icon="smart_toy", color="solaire-blue", native_chat_completions=True,
+    )
 
 
 def _load_converter(bundle: Bundle, contribution: ConverterContribution) -> PreviewConverter:
-    converter = _invoke(bundle, contribution, "plugin_converter")
-    if not isinstance(converter, PreviewConverter) or converter.name != contribution.code:
-        raise ValueError("Preview converter does not match the signed declaration")
-    return converter
+    if contribution.wasm is None:
+        raise ValueError("The preview converter requires a WebAssembly module")
+    return prepare_wasm_preview(
+        contribution.code, bundle.manifest.version, bundle.assets[contribution.path], contribution.wasm,
+        qualified=bundle.wasm_qualified,
+    )
 
 
 def _load_file_share_bridge(bundle: Bundle, contribution: FileShareProtocolContribution) -> FileShareBridge:
-    bridge = _invoke(bundle, contribution, "plugin_file_share_protocol")
-    if not isinstance(bridge, FileShareBridge) or bridge.service != contribution.code:
-        raise ValueError("File-sharing protocol does not match the signed declaration")
-    return bridge
+    return prepare_native_http_files(contribution.code, contribution.label.en, bundle.assets[contribution.path])
 
 
 def _prepare(bundles: tuple[Bundle, ...]) -> Callable[[], None]:
     candidate: dict[str, _PreparedRelease] = {}
     for bundle in bundles:
+        if bundle.manifest.legacy_executable:
+            raise ValueError("The plugin requires the retired Python execution contract")
         prepared = _loaded.get(bundle.digest)
         if prepared is None:
             prepared = _PreparedRelease(

@@ -1,7 +1,9 @@
 import asyncio
+import builtins
 import json
 import threading
 from datetime import datetime, timedelta, timezone
+from importlib.util import resolve_name
 from uuid import uuid4
 
 import pytest
@@ -9,9 +11,15 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import event, select, text, update
 
+from app.agent.contracts import AIResult
 from core.database import get_db_session
+from core.native_runtime import RuntimeFeature, runtime_binary
 from app.llm import llm_call_service
-from app.llm import inference_execution as execution, inference_store as store
+from app.llm import inference_journal as journal
+from app.llm import (
+    inference_execution as execution, inference_lifecycle as lifecycle,
+    inference_reader as reader, inference_store as store,
+)
 from app.llm import inference_notifications as notifications
 from app.llm.call_capture import InferenceOwner, inference_owner
 from app.llm.facade import (
@@ -22,7 +30,7 @@ from app.llm.facade import (
     stream_inference,
     read_inference_result,
 )
-from app.llm.models import LLMCall, LLMInference, LLMInferenceAttempt
+from app.llm.models import LLMCall, LLMCallEvent, LLMInference, LLMInferenceAttempt
 from app.llm.inference_journal import append_events
 from tests.test_text_inference import configure_provider, request_for
 
@@ -66,6 +74,141 @@ async def state(key, expected):
             if snapshot.status == "failed":
                 pytest.fail(str(snapshot.attempts[-1].result))
             await asyncio.sleep(0.02)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("protocol", "stream"), [
+    ("chat", False), ("chat", True), ("responses", False), ("responses", True),
+])
+async def test_durable_wire_codec_does_not_invoke_the_legacy_sdk(runtime, monkeypatch, protocol, stream):
+    # Refuse the compatibility path even if a previous test cached an SDK module.
+    # Keep attempts visible if a gateway branch catches the ImportError.
+    sdk_imports: list[str] = []
+    import_module = builtins.__import__
+    legacy_adapters = {
+        "app.llm.legacy_inference", "app.llm.legacy_protocol_decoder",
+        "app.llm.legacy_provider_profile", "app.llm.pydantic_ai_utils",
+    }
+
+    def require_native_import(name, globals=None, locals=None, fromlist=(), level=0):
+        package = globals.get("__package__") if globals else None
+        module = resolve_name("." * level + name, package) if level and package else name
+        for candidate in (module, *(f"{module}.{attribute}" for attribute in (fromlist or ()))):
+            if candidate in legacy_adapters or candidate == "pydantic_ai" or candidate.startswith("pydantic_ai."):
+                sdk_imports.append(candidate)
+                raise ImportError(f"The native gateway must not import {candidate}.")
+        return import_module(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", require_native_import)
+
+    from app.llm.contracts import ProtocolInferenceRequest
+    from app.llm.protocol_inference import protocol_response
+
+    _, model, requests, mode = runtime
+    mode.update(concurrent=True, chat_json="Bonjour !", responses_json=True)
+
+    key = uuid4()
+    request = ProtocolInferenceRequest(
+        llm_id=model.id, protocol=protocol, sdk_request=True, prompt="Synthetic wire request",
+        purpose="lab.mechanism_run",
+        body={"model": model.code, "stream": stream,
+              "messages" if protocol == "chat" else "input": [{"role": "user", "content": "Synthetic wire request"}]},
+    )
+    response = await protocol_response(request, inference_id=key)
+    if stream:
+        wire = b"".join([chunk if isinstance(chunk, bytes) else chunk.encode() async for chunk in response.body_iterator])
+        assert b"[DONE]" in wire if protocol == "chat" else b"response.completed" in wire
+    else:
+        assert ("choices" if protocol == "chat" else "output") in json.loads(response.body)
+    snapshot = await state(key, "completed")
+    result = snapshot.attempts[-1].result
+    assert result.result == "Bonjour !"
+    assert result.metadata["stream_decoder" if stream else "response_decoder"] == "rust"
+    assert len(requests) == 1
+    assert not sdk_imports
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("native", [False, True], ids=["compatibility-reader", "rust-reader"])
+async def test_reopening_historical_transcript_preserves_opaque_parts_without_provider_calls(
+    runtime, monkeypatch, native,
+):
+    from app.llm.call_capture import TextCallCapture, text_call_capture
+
+    _, llm, requests, _ = runtime
+    if native:
+        assert runtime_binary(RuntimeFeature.INFERENCE_TRANSCRIPT) is not None
+
+        async def reject_python_reader(*_args):
+            pytest.fail("Rust should read this archive without the Python compatibility reader.")
+
+        monkeypatch.setattr(store, "transcript", reject_python_reader)
+    else:
+        supported = reader._command.supported
+        monkeypatch.setattr(reader._command, "supported",
+                            lambda feature=None: feature != RuntimeFeature.INFERENCE_TRANSCRIPT and supported(feature))
+
+    # Write the archived request and response representation directly at the
+    # real journal boundary. No historical SDK or provider needs to be loaded.
+    inputs = [
+        {"kind": "request", "parts": [{"part_kind": "user-prompt", "content": [
+            {"kind": "image-url", "url": "synthetic://image", "provider_metadata": {"opaque": "à"}}
+        ]}]}
+    ]
+    outputs = [
+        {"kind": "response", "provider_response_id": "synthetic-response", "parts": [
+            {"part_kind": "thinking", "signature": "opaque-signed-data", "content": "synthetic"},
+            {"part_kind": "tool-call", "tool_call_id": "synthetic-call", "args": '{"value": 1}'},
+            {"part_kind": "future-provider-part", "metadata": {"n": 2**100 + 1, "null": None}},
+        ]}
+    ]
+    request = request_for(llm)
+    key = await lifecycle.create(request, inference_id=None, authority=None, prepared=False)
+    claimed = await lifecycle.claim(key)
+    assert claimed is not None
+    owner, _ = claimed
+
+    async def ignore_event(_event):
+        pass
+
+    capture = TextCallCapture({
+        **request.model_dump(mode="json"), "sdk_messages": inputs, "pydantic_ai_version": "2.61.0",
+    }, ignore_event)
+    owner_token = inference_owner.set(owner)
+    capture_token = text_call_capture.set(capture)
+    try:
+        async with get_db_session():
+            call = await llm_call_service.create_running_call(
+                purpose=request.purpose, task_id=None, agent_run_id=None, agent_id=None, llm_id=llm.id,
+                provider_name="synthetic", provider_code=None, requested_model=llm.llm_name,
+                effective_model=llm.llm_name, stream=True, request_body={},
+            )
+        await llm_call_service.finalize_call(call.id, trace={})
+        result = AIResult(prompt=request.prompt, system_prompt=request.system_prompt, result="Bonjour !")
+        async with journal.attempt_journal(owner):
+            await journal.persist_events(call.id, [{
+                "kind": "result", "result": result.model_dump(mode="json"), "sdk_response": outputs,
+            }])
+    finally:
+        text_call_capture.reset(capture_token)
+        inference_owner.reset(owner_token)
+
+    # Resume without starting a worker. The new attempt must not borrow the
+    # physical call transcript from the one already journaled.
+    await lifecycle.command(key, "pause", uuid4(), expected_revision=None)
+    await lifecycle.finish(owner, result, interrupted=False)
+    assert (await read_inference(key)).status == "paused"
+    await lifecycle.command(key, "resume", uuid4(), expected_revision=None)
+    attempt, next_attempt = (await read_inference(key)).attempts
+    assert attempt.id == owner.attempt_id and attempt.call_ids == [call.id]
+
+    reopened = await reader.transcript(key, attempt.id)
+    assert reopened == [*inputs, *outputs]
+    assert type(reopened[1]["parts"][2]["metadata"]["n"]) is int
+    assert await reader.transcript(key, next_attempt.id) == []
+    with pytest.raises(LookupError):
+        await reader.transcript(uuid4(), attempt.id)
+    assert requests == []
 
 
 @pytest.mark.asyncio
@@ -153,6 +296,772 @@ async def test_provider_capacity_survives_worker_loss_until_reconciliation(runti
         if contender is not None:
             contender.cancel()
             await asyncio.gather(contender, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_native_physical_admission_preserves_attribution_and_budget(runtime, monkeypatch):
+    from decimal import Decimal
+
+    from app.llm.budget import BudgetUnavailable, bounds
+    from app.llm.budget_models import InferenceBudget, InferenceCreditGrant
+    from app.llm.call_capture import TextCallCapture, text_call_capture
+    from app.llm.models import LLMProviderPermit
+    from app.llm.provider_models import LLM, LLMProvider
+    from core.user import UserModel
+
+    assert runtime_binary(RuntimeFeature.PHYSICAL_CALL_ADMISSION) is not None
+    db, model, _, _ = runtime
+    user = UserModel(email="native-budget@example.test", hashed_password="unused")
+    provider = LLMProvider(name="Alternate synthetic provider", base_url="https://alternate.test/v1",
+                           provider_type="openai_compatible")
+    db.add_all([user, provider])
+    await db.flush()
+    policy = InferenceBudget(user_id=user.id, session_limit=Decimal("1"), weekly_limit=Decimal("1"),
+                             monthly_limit=Decimal("1"), weekly_reset_hour=25)
+    alternate = LLM(llm_provider_id=provider.id, code="native-budget-alternate",
+                    label="Alternate", llm_name="alternate")
+    db.add_all([policy, alternate])
+    await db.commit()
+    account = user.id
+
+    async def reject_contextual(*_args, **_kwargs):
+        pytest.fail("A standard physical call used contextual Python admission.")
+
+    monkeypatch.setattr(llm_call_service, "_persist_running_call", reject_contextual)
+
+    async def noop(_event):
+        pass
+
+    async def reserve(model_id):
+        async with get_db_session():
+            return await llm_call_service.create_running_call(
+                purpose=None, task_id=None, agent_run_id=None, agent_id=None, llm_id=model_id,
+                provider_name="synthetic", provider_code=None, requested_model="synthetic",
+                effective_model="synthetic", stream=False, request_body={}, requester_user_id=account,
+            )
+
+    capture = TextCallCapture({"prompt": "Synthetic journal payload"}, noop)
+    token = text_call_capture.set(capture)
+    try:
+        call = await reserve(model.id)
+    finally:
+        text_call_capture.reset(token)
+    assert call.user_id == account and capture.call_ids == [call.id]
+    permit = await db.get(LLMProviderPermit, call.id)
+    entry = await db.scalar(select(LLMCallEvent).where(LLMCallEvent.call_id == call.id))
+    await db.refresh(policy)
+    assert permit is not None and permit.provider_id == model.llm_provider_id
+    assert entry is not None and entry.sequence == 0 and entry.payload == {
+        "kind": "request", "request": capture.request,
+    }
+    assert policy.session_started_at == call.started_at
+
+    # A different provider has capacity but shares the same account budget.
+    with pytest.raises(BudgetUnavailable) as busy:
+        await reserve(alternate.id)
+    assert busy.value.detail()["code"] == "inference_budget_busy"
+    await llm_call_service.finalize_call(call.id, trace={})
+    await db.execute(update(LLMCall).where(LLMCall.id == call.id).values(
+        status="error", inference_cost=1.25, deleted_at=datetime.now(timezone.utc)))
+    # Only the credit bound to this weekly window offsets spending. The
+    # archived failure still counts against all three envelopes.
+    week_start, _ = bounds("weekly", call.started_at, policy)
+    db.add_all([
+        InferenceCreditGrant(id=uuid4(), user_id=account, period="weekly", amount=Decimal("0.5"),
+                             window_start=week_start),
+        InferenceCreditGrant(id=uuid4(), user_id=account, period="monthly", amount=Decimal("9")),
+    ])
+    await db.commit()
+    with pytest.raises(BudgetUnavailable) as exhausted:
+        await reserve(alternate.id)
+    assert exhausted.value.detail()["periods"] == ["session", "monthly"]
+    _, month_end = bounds("monthly", call.started_at, policy)
+    assert exhausted.value.resets_at == month_end
+    assert await db.scalar(select(LLMCall.id).where(LLMCall.llm_id == alternate.id)) is None
+    assert await db.scalar(select(LLMProviderPermit.call_id).where(
+        LLMProviderPermit.provider_id == provider.id)) is None
+
+
+@pytest.mark.asyncio
+async def test_native_physical_admission_cancels_the_call_when_ack_is_interrupted(runtime, monkeypatch):
+    from app.llm import call_admission, provider_scheduler
+    from app.llm.models import LLMProviderPermit
+
+    assert runtime_binary(RuntimeFeature.PHYSICAL_CALL_ADMISSION) is not None
+    db, model, _, _ = runtime
+    committed = asyncio.Event()
+    finish = asyncio.Event()
+    reserve = call_admission.reserve
+
+    async def delay_ack(body, *, scoped, conversation=None):
+        result = await reserve(body, scoped=scoped, conversation=conversation)
+        assert result.state == "admitted"
+        committed.set()
+        await finish.wait()
+        return result
+
+    monkeypatch.setattr(call_admission, "reserve", delay_ack)
+
+    async def start_call():
+        async with get_db_session():
+            return await llm_call_service.create_running_call(
+                purpose=None, task_id=None, agent_run_id=None, agent_id=None, llm_id=model.id,
+                provider_name="synthetic", provider_code=None, requested_model="synthetic",
+                effective_model="synthetic", stream=True, request_body={},
+            )
+
+    caller = asyncio.create_task(start_call())
+    try:
+        await asyncio.wait_for(committed.wait(), 10)
+        caller.cancel()
+        await asyncio.sleep(0)
+        caller.cancel()
+        await asyncio.sleep(0)
+        assert not caller.done()
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(caller, 10)
+        trace = await db.scalar(select(LLMCall).where(LLMCall.llm_id == model.id))
+        assert trace is not None and trace.status == "cancelled"
+        assert await db.get(LLMProviderPermit, trace.id) is None
+        assert trace.id not in provider_scheduler.active_call_ids()
+    finally:
+        finish.set()
+        caller.cancel()
+        await asyncio.gather(caller, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_native_physical_admission_rechecks_subscription_policy_after_queuing(runtime, monkeypatch):
+    from app.llm import provider_scheduler, subscription_policy
+    from app.llm.models import LLMProviderPermit
+    from app.llm.provider_models import LLMProvider
+    from app.llm.subscription_policy import CHATGPT_CATALOG_CODE, SubscriptionAccessError
+    from core.i18n import tr
+
+    assert runtime_binary(RuntimeFeature.SCOPED_CALL_ADMISSION) is not None
+    db, model, _, _ = runtime
+    acquire = provider_scheduler.acquire_call
+    model_id, provider_id = model.id, model.llm_provider_id
+    # The physical transaction must read the committed flag, not this cache.
+    monkeypatch.setattr(subscription_policy, "_chatgpt_acknowledged", False)
+
+    async def reject_contextual(*_args, **_kwargs):
+        pytest.fail("A scoped subscription used contextual Python admission.")
+
+    monkeypatch.setattr(llm_call_service, "_persist_running_call", reject_contextual)
+
+    async def require_subscription(provider_id, limit, priority, **keys):
+        async with get_db_session() as editor:
+            await editor.execute(update(LLMProvider).where(LLMProvider.id == provider_id).values(
+                catalog_code=CHATGPT_CATALOG_CODE, subscription_acknowledged=True, user_id=None))
+        return await acquire(provider_id, limit, priority, **keys)
+
+    monkeypatch.setattr(provider_scheduler, "acquire_call", require_subscription)
+    with pytest.raises(SubscriptionAccessError) as denied:
+        await llm_call_service.create_running_call(
+            purpose=None, task_id=None, agent_run_id=None, agent_id=None, llm_id=model_id,
+            provider_name="synthetic", provider_code=None, requested_model="synthetic",
+            effective_model="synthetic", stream=False, request_body={},
+        )
+    assert str(denied.value) == await tr("llm_api.errors.subscription_owner_required")
+    assert await db.scalar(select(LLMCall.id).where(LLMCall.llm_id == model_id)) is None
+    assert await db.scalar(select(LLMProviderPermit.call_id).where(
+        LLMProviderPermit.provider_id == provider_id)) is None
+
+
+@pytest.mark.asyncio
+async def test_native_task_admission_rechecks_the_attempt_waits_and_logical_quota(runtime, monkeypatch):
+    from app.agent import Agent, Title
+    from app.agent.contracts import ChildWaitRequested, ConsoleReceiptRequired, ToolAuthorizationPending
+    from app.llm.call_capture import TextCallCapture, text_call_capture
+    from app.llm.embedded_runtime import EmbeddedRequestLimitExceeded, EmbeddedTaskInference
+    from app.llm.models import LLMProviderPermit
+    from app.task import Task, TaskStatus
+    from app.task.models import TaskAttempt
+    from core.user import UserModel
+
+    assert runtime_binary(RuntimeFeature.SCOPED_CALL_ADMISSION) is not None
+    db, model, _, _ = runtime
+    requester = UserModel(email="scoped-task@example.test", hashed_password="unused")
+    db.add(requester)
+    await db.flush()
+    agent = Agent(code="scoped-task", user_id=requester.id, first_name="Synthetic", last_name="Task",
+                  title_id=await db.scalar(select(Title.id).limit(1)))
+    db.add(agent)
+    await db.flush()
+    lease, run_id = uuid4(), uuid4()
+    admitted = {"request_run_id": str(run_id), "driver_code": "rust_task_pilot",
+                "model_id": model.id, "model_code": model.code, "reasoning_effort": None}
+    task = Task(label="Scoped reservation", objective="<p>Synthetic objective</p>", agent_id=agent.id,
+                requester_user_id=requester.id, status=TaskStatus.EXEC, lease_token=lease,
+                lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+                data={"_agent_run_identity": admitted})
+    db.add(task)
+    await db.flush()
+    attempt = TaskAttempt(task_id=task.id, attempt_number=1, phase="EXEC", worker_id="synthetic",
+                          lease_token=lease, data={"agent_run": admitted})
+    db.add(attempt)
+    await db.commit()
+    origin = EmbeddedTaskInference(
+        task_id=task.id, attempt_id=attempt.id, agent_id=agent.id, run_id=run_id,
+        model_id=model.id, model_code=model.code, request_limit=1,
+    )
+
+    async def reject_python(*_args, **_kwargs):
+        pytest.fail("Task physical reservation used the contextual Python writer.")
+
+    monkeypatch.setattr(llm_call_service, "_persist_running_call", reject_python)
+
+    async def noop(_event):
+        pass
+
+    async def reserve(admission=origin, *, sdk=False):
+        capture = TextCallCapture({"prompt": "Synthetic Task request"}, noop, embedded_origin=admission)
+        token = text_call_capture.set(capture)
+        try:
+            async with get_db_session():
+                return await llm_call_service.create_running_call(
+                    purpose="agent.exec", task_id=task.id, task_attempt_id=attempt.id,
+                    agent_run_id=run_id, agent_id=agent.id, llm_id=model.id, provider_name="synthetic",
+                    provider_code=None, requested_model=model.code, effective_model=model.llm_name,
+                    stream=False, request_body={}, sdk_request=sdk,
+                )
+        finally:
+            text_call_capture.reset(token)
+
+    for status, error in [
+        ("waiting_for_children", ChildWaitRequested),
+        ("waiting_for_console_receipt", ConsoleReceiptRequired),
+        ("waiting_for_authorization", ToolAuthorizationPending),
+    ]:
+        attempt.data = {"agent_run": admitted, "agent_checkpoint": {"request_run_id": str(run_id), "status": status}}
+        await db.commit()
+        with pytest.raises(error):
+            await reserve()
+
+    attempt.data = {"agent_run": admitted}
+    await db.commit()
+    with pytest.raises(PermissionError, match="admitted run and model"):
+        await reserve(origin.model_copy(update={"model_code": "unadmitted"}))
+    with pytest.raises(PermissionError, match="internal Pydantic harness"):
+        await reserve(None, sdk=True)
+    assert await db.scalar(select(LLMCall.id).where(LLMCall.task_id == task.id)) is None
+
+    call = await reserve()
+    assert call.requester_user_id == requester.id and call.user_id == requester.id
+    assert await db.get(LLMProviderPermit, call.id) is not None
+    await llm_call_service.finalize_call(call.id, trace={})
+    await db.execute(update(LLMCall).where(LLMCall.id == call.id).values(deleted_at=datetime.now(timezone.utc)))
+    await db.commit()
+    with pytest.raises(EmbeddedRequestLimitExceeded):
+        await reserve()
+
+    # The internal SDK gets the same execution fence without the external
+    # model selector check or the embedded run's physical request quota.
+    internal = {**admitted, "driver_code": "internal"}
+    task.data = {"_agent_run_identity": internal}
+    attempt.data = {"agent_run": internal}
+    await db.commit()
+    sdk = await reserve(None, sdk=True)
+    assert sdk.id != call.id and sdk.task_attempt_id == attempt.id
+    await llm_call_service.finalize_call(sdk.id, trace={})
+    task.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    await db.commit()
+    with pytest.raises(PermissionError, match="no longer active"):
+        await reserve(None, sdk=True)
+    assert (await db.get(LLMCall, sdk.id)).status == "completed"
+    assert await db.get(LLMProviderPermit, sdk.id) is None
+
+
+@pytest.mark.asyncio
+async def test_native_subscription_requires_current_owner_and_rejects_archived_mail_provenance(runtime, monkeypatch):
+    from app.agent import Agent, Title
+    from app.connection import Connection
+    from app.llm.models import LLMProviderPermit
+    from app.llm.subscription_policy import MailSubscriptionAccessError, SubscriptionAccessError, llm_execution_scope
+    from app.messenger import Message
+    from app.task import Task
+    from app.llm.tests.test_subscription_policy import _user
+    from tests.protocol_tools import protocol_tool
+
+    assert runtime_binary(RuntimeFeature.SCOPED_CALL_ADMISSION) is not None
+    db, model, _, _ = runtime
+    owner, other = await _user(db, "native-license"), await _user(db, "native-mismatch")
+    model.provider.catalog_code = "openai-codex"
+    model.provider.user_id = owner.id
+    model.provider.subscription_acknowledged = True
+    agent = Agent(code="native-license", user_id=owner.id, first_name="Synthetic", last_name="Subscription",
+                  title_id=await db.scalar(select(Title.id).limit(1)))
+    db.add(agent)
+    await db.flush()
+    service = await protocol_tool(db, "mail")
+    connection = Connection(agent_id=agent.id, service_id=service.id)
+    db.add(connection)
+    await db.flush()
+    message = Message(connection_id=connection.id, service_id=service.id, platform="mail",
+                      remote_message_id="synthetic-license-message", direction="inbound", requester_user_id=owner.id)
+    db.add(message)
+    await db.flush()
+    parent = Task(agent_id=agent.id, label="Archived Mail parent", messenger_message_id=message.id)
+    db.add(parent)
+    await db.flush()
+    child = Task(agent_id=agent.id, label="Current Mail descendant", parent_id=parent.id, requester_user_id=owner.id)
+    db.add(child)
+    parent.soft_delete()
+    message.soft_delete()
+    await db.commit()
+
+    async def reject_python(*_args, **_kwargs):
+        pytest.fail("A physical subscription decision fell back to the Python transaction.")
+
+    monkeypatch.setattr(llm_call_service, "_persist_running_call", reject_python)
+
+    async def reserve():
+        async with get_db_session():
+            return await llm_call_service.create_running_call(
+                purpose=None, task_id=None, agent_run_id=None, agent_id=None, llm_id=model.id,
+                provider_name="synthetic", provider_code="openai-codex", requested_model="synthetic",
+                effective_model="synthetic", stream=False, request_body={}, is_subscription=True,
+                requester_user_id=owner.id,
+            )
+
+    with llm_execution_scope(requester_user_id=other.id), pytest.raises(SubscriptionAccessError, match="owner"):
+        await reserve()
+    with llm_execution_scope(messenger_origin=True), pytest.raises(SubscriptionAccessError, match="Messenger"):
+        await reserve()
+    with (
+        llm_execution_scope(requester_user_id=owner.id, source_kind="task", source_id=str(child.id)),
+        pytest.raises(MailSubscriptionAccessError),
+    ):
+        await reserve()
+    assert await db.scalar(select(LLMCall.id).where(LLMCall.llm_id == model.id)) is None
+    assert await db.scalar(select(LLMProviderPermit.call_id).where(
+        LLMProviderPermit.provider_id == model.llm_provider_id)) is None
+    with llm_execution_scope(requester_user_id=owner.id):
+        call = await reserve()
+    assert call.is_subscription and call.user_id == owner.id
+    await llm_call_service.finalize_call(call.id, trace={})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["round", "deep"])
+async def test_native_conversation_admission_refences_after_access_check(runtime, monkeypatch, kind):
+    from app.agent.contracts import ToolAuthorizationPending
+    from app.chat.tests.test_native_facade import _scope
+    from app.conversation.models import ConversationRound, ConversationRoundAttempt, DeepSession, DeepSubmission
+    from app.llm import call_admission
+    from app.llm.call_capture import TextCallCapture, text_call_capture
+    from app.llm.embedded_runtime import EmbeddedDeepInference, EmbeddedRoundInference
+    from app.llm.models import LLMProviderPermit
+    from app.messenger import Message, create_internal_room
+    from core.util import get_encryption_service
+
+    assert runtime_binary(RuntimeFeature.CONVERSATION_CHECKPOINT_CODEC) is not None
+    db, model, _, _ = runtime
+    agent, requester, _ = await _scope(db)
+    await db.commit()
+    room = await create_internal_room(actor_user_id=requester.id, agent_id=agent.id)
+    assert room is not None
+    lease, claimed = uuid4(), uuid4()
+    expires = datetime.now(timezone.utc) + timedelta(minutes=5)
+    binding = {"model_id": model.id, "model_code": model.code, "reasoning_effort": None, "request_limit": 1}
+    round_id = None
+    if kind == "round":
+        round_id = uuid4()
+        db.add(ConversationRound(id=round_id, room_id=room.id, status="RUNNING", driver_code="claude_embedded",
+                                 lease_token=lease, lease_expires_at=expires, requester_user_id=requester.id))
+        await db.flush()
+        db.add(ConversationRoundAttempt(id=claimed, round_id=round_id, attempt_number=1, worker_id="synthetic",
+                                        lease_token=lease, inference_admission=binding))
+        origin = EmbeddedRoundInference(round_id=round_id, run_id=round_id, attempt_id=claimed, audio=False,
+                                         agent_id=agent.id, model_id=model.id, model_code=model.code, request_limit=1,
+                                         driver_code="claude_embedded")
+        update_attempt = update(ConversationRound).where(ConversationRound.id == round_id)
+        stop = update_attempt.values(status="PAUSED")
+    else:
+        message = Message(connection_id=room.connection_id, platform="internal", direction="inbound",
+                          remote_message_id="deep-physical-admission", messenger_room_id=room.id,
+                          requester_user_id=requester.id)
+        session = DeepSession(room_id=room.id, requester_user_id=requester.id, agent_id=agent.id,
+                              driver_code="claude_embedded", target={})
+        db.add_all([message, session])
+        await db.flush()
+        db.add(DeepSubmission(id=claimed, session_id=session.id, message_id=message.id, state="running",
+                              lease_token=lease, lease_until=expires, inference_admission={**binding, "claim": str(lease)}))
+        origin = EmbeddedDeepInference(session_id=session.id, run_id=claimed, attempt_id=lease,
+                                       agent_id=agent.id, model_id=model.id, model_code=model.code, request_limit=1)
+        update_attempt = update(DeepSubmission).where(DeepSubmission.id == claimed)
+        stop = update_attempt.values(stop_requested=True)
+    await db.commit()
+
+    checked = []
+
+    async def accept_after_stop(_origin, raw):
+        checked.append(json.loads(raw)["kind"])
+        # A previous positive ACL result must not admit an invalidated lease.
+        # This update must complete while the ACL bridge is running.
+        async with get_db_session() as editor:
+            await editor.execute(stop)
+
+    async def reject_python(*_args, **_kwargs):
+        pytest.fail("A scoped conversation used the contextual Python writer.")
+
+    monkeypatch.setattr(llm_call_service, "_persist_running_call", reject_python)
+
+    async def noop(_event):
+        pass
+
+    async def reserve(origin):
+        token = text_call_capture.set(TextCallCapture({"prompt": "Synthetic"}, noop, embedded_origin=origin))
+        try:
+            async with get_db_session():
+                return await llm_call_service.create_running_call(
+                    purpose=origin.purpose, task_id=None, agent_run_id=None, conversation_round_id=round_id,
+                    agent_id=agent.id, llm_id=model.id, provider_name="synthetic", provider_code=None,
+                    requested_model=model.code, effective_model=model.llm_name, stream=True, request_body={},
+                )
+        finally:
+            text_call_capture.reset(token)
+
+    if kind == "round":
+        # A live attempt with no authorized input does not reserve anything.
+        with pytest.raises(PermissionError, match="contact authorization"):
+            await reserve(origin)
+        assert await db.scalar(select(LLMCall.id).where(LLMCall.llm_id == model.id)) is None
+        # This scenario deliberately injects an external ACL callback so the
+        # lease can be revoked while the callback is in flight.
+        monkeypatch.setattr("app.messenger.native_contact_catalog", lambda: None)
+
+    async def accept_scope(_origin, raw):
+        assert "checkpoint" not in json.loads(raw), "The native lane sent ciphertext to the access callback."
+
+    monkeypatch.setattr(call_admission, "_check_conversation_access", accept_scope)
+    record = get_encryption_service().encrypt('{"checkpoint":{"status":"waiting_for_authorization"}}')
+    await db.execute(update_attempt.values(encrypted_checkpoint=record))
+    await db.commit()
+    with pytest.raises(ToolAuthorizationPending):
+        await reserve(origin)
+    await db.execute(update_attempt.values(encrypted_checkpoint=record[1:]))
+    await db.commit()
+    with pytest.raises(PermissionError, match="encrypted conversation checkpoint is invalid"):
+        await reserve(origin)
+    await db.execute(update_attempt.values(encrypted_checkpoint=None))
+    await db.commit()
+
+    monkeypatch.setattr(call_admission, "_check_conversation_access", accept_after_stop)
+    with pytest.raises(PermissionError, match="admitted"):
+        await reserve(origin.model_copy(update={"request_limit": 2}))
+    assert not checked
+    async with asyncio.timeout(10):
+        with pytest.raises(PermissionError, match="no longer active"):
+            await reserve(origin)
+    assert checked == [kind]
+    assert await db.scalar(select(LLMCall.id).where(LLMCall.llm_id == model.id)) is None
+    assert await db.scalar(select(LLMProviderPermit.call_id).where(
+        LLMProviderPermit.provider_id == model.llm_provider_id)) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_kind", ["human", "inherited_peer"])
+async def test_round_provider_permit_rechecks_canonical_contact_without_python(runtime, monkeypatch, source_kind):
+    from app.agent.models import Agent
+    from app.chat.tests.test_native_facade import _scope
+    from app.connection import Connection
+    from app.connection.models import ConnectionParam
+    from app.conversation.models import ConversationRound, ConversationRoundAttempt, ConversationRoundMessage
+    from app.llm import call_admission
+    from app.llm.call_capture import TextCallCapture, text_call_capture
+    from app.llm.embedded_runtime import EmbeddedRoundInference
+    from app.llm.models import LLMProviderPermit
+    from app.messenger import Message, MessengerUser, create_internal_room
+    from app.services import ServiceModel
+    from core.util import get_encryption_service
+
+    db, model, _, _ = runtime
+    agent, requester, new_manager = await _scope(db)
+    await db.commit()
+    room = await create_internal_room(actor_user_id=requester.id, agent_id=agent.id)
+    assert room is not None
+    connection = await db.get(Connection, room.connection_id)
+    tool = None
+    requester_id = requester.id if source_kind == "human" else None
+    if source_kind == "human":
+        identity = await db.scalar(select(MessengerUser).where(
+            MessengerUser.service_id == connection.service_id, MessengerUser.galaris_user_id == requester.id,
+        ))
+    else:
+        identity = MessengerUser(service_id=connection.service_id, external_id="synthetic-inherited-account")
+        peer = Agent(user_id=new_manager.id, title_id=agent.title_id, first_name="Synthetic", last_name="Sender",
+                     code=f"synthetic-inherited-llm-{uuid4().hex[:12]}")
+        db.add_all([identity, peer])
+        await db.flush()
+        peer_connection = Connection(agent_id=peer.id, service_id=connection.service_id, active=True)
+        db.add(peer_connection)
+        await db.flush()
+        param = "synthetic_contact_account"
+        db.add_all([
+            ConnectionParam(connection_id=connection.id, param_name=param, param_value="recipient"),
+            ConnectionParam(connection_id=peer_connection.id, param_name="services.management_scope", param_value="all"),
+        ])
+        tool = await db.get(ServiceModel, connection.service_id)
+        assert tool is not None
+        tool.messenger_config = {"service": "internal", "param_map": {"user_id": param}}
+        tool.connection_schema = {"params": {param: {"type": "password", "required": False}}}
+        tool.global_params = {param: {"value": get_encryption_service().encrypt(identity.external_id)}}
+    assert identity is not None
+    round_id, lease, attempt = uuid4(), uuid4(), uuid4()
+    message = Message(
+        connection_id=connection.id, service_id=connection.service_id, platform="internal", direction="inbound",
+        remote_message_id="synthetic-native-contact", messenger_room_id=room.id,
+        user_id=identity.external_id, messenger_user_id=identity.id, requester_user_id=requester_id,
+    )
+    db.add_all([message, ConversationRound(
+        id=round_id, room_id=room.id, status="RUNNING", driver_code="internal", lease_token=lease,
+        lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5), requester_user_id=requester_id,
+    )])
+    await db.flush()
+    db.add_all([
+        ConversationRoundMessage(round_id=round_id, message_id=message.id, role="input", sequence=1),
+        ConversationRoundAttempt(id=attempt, round_id=round_id, attempt_number=1, worker_id="synthetic",
+                                 lease_token=lease, inference_admission={
+                                     "model_id": model.id, "model_code": model.code, "reasoning_effort": None,
+                                     "request_limit": 3,
+                                 }),
+    ])
+    await db.commit()
+
+    def forbid_python(*_args):
+        pytest.fail("The canonical Chat contact went through the Python ACL callback.")
+
+    monkeypatch.setattr(call_admission, "_check_conversation_access", forbid_python)
+    origin = EmbeddedRoundInference(round_id=round_id, run_id=round_id, attempt_id=attempt, audio=False,
+                                   agent_id=agent.id, model_id=model.id, model_code=model.code, request_limit=3,
+                                   driver_code="internal")
+
+    async def noop(_event):
+        pass
+
+    async def reserve():
+        token = text_call_capture.set(TextCallCapture({"prompt": "Synthetic"}, noop, embedded_origin=origin))
+        try:
+            async with get_db_session():
+                return await llm_call_service.create_running_call(
+                    purpose=origin.purpose, task_id=None, agent_run_id=None, conversation_round_id=round_id,
+                    agent_id=agent.id, llm_id=model.id, provider_name="synthetic", provider_code=None,
+                    requested_model=model.code, effective_model=model.llm_name, stream=True, request_body={},
+                )
+        finally:
+            text_call_capture.reset(token)
+
+    first = await reserve()
+    assert first.requester_user_id == requester_id
+    await llm_call_service.finalize_call(first.id, trace={})
+    if tool is None:
+        agent.user_id = new_manager.id
+    else:
+        tool.global_params = {param: {"value": get_encryption_service().encrypt("replacement-account")}}
+    await db.commit()
+    with pytest.raises(PermissionError, match="contact authorization"):
+        await reserve()
+    assert list(await db.scalars(select(LLMCall.id).where(LLMCall.conversation_round_id == round_id))) == [first.id]
+    assert await db.scalar(select(LLMProviderPermit.call_id).where(
+        LLMProviderPermit.provider_id == model.llm_provider_id)) is None
+
+
+@pytest.mark.asyncio
+async def test_native_admission_freezes_one_identity_and_projects_queued_work(runtime, monkeypatch):
+    from app.llm.subscription_policy import LLMExecutionAuthority
+
+    assert runtime_binary(RuntimeFeature.INFERENCE_ADMISSION) is not None
+    _, llm, requests, _ = runtime
+
+    async def reject_orm(*_args, **_kwargs):
+        pytest.fail("The autonomous admission used an ORM write or projection.")
+
+    for operation in ("create", "read", "pending_admissions"):
+        monkeypatch.setattr(store, operation, reject_orm)
+    key = uuid4()
+    request = request_for(llm).model_copy(update={"deadline_seconds": 300.0, "system_prompt": ""})
+    assert await asyncio.gather(*(prepare_inference(request, inference_id=key) for _ in range(2))) == [key] * 2
+    prepared = await read_inference(key)
+    assert prepared.status == "prepared" and len(prepared.attempts) == 1
+    with pytest.raises(ValueError, match="identity"):
+        await prepare_inference(request.model_copy(update={"prompt": "Different synthetic prompt"}), inference_id=key)
+    assert (await read_inference(key)) == prepared
+
+    authority = LLMExecutionAuthority(source_kind="synthetic", source_id="mail-run", messenger_origin=True)
+    queued = await lifecycle.create(request, inference_id=None, authority=authority, prepared=False)
+    # Historic rows can omit a default. Verify without rewriting the existing
+    # request or allowing an identity to acquire a different authority.
+    async with get_db_session() as writer:
+        await writer.execute(text("UPDATE llm_inferences SET request = request - 'system_prompt' WHERE id = :key"),
+                             {"key": queued})
+    assert await lifecycle.create(request, inference_id=queued, authority=authority, prepared=False) == queued
+    with pytest.raises(ValueError, match="identity"):
+        await lifecycle.create(request, inference_id=queued, authority=None, prepared=False)
+    [next_job] = await reader.pending(())
+    queued_snapshot = await read_inference(queued)
+    assert next_job.id == queued and next_job.provider_id == llm.llm_provider_id
+    assert next_job.limit == 1
+    assert next_job.deadline_at == queued_snapshot.deadline_at
+    assert next_job.context.owner == 'source:["synthetic","mail-run"]'
+    assert await reader.pending((queued,)) == []
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_native_permit_maintenance_renews_running_calls_and_reaps_only_terminal_ones(runtime):
+    from app.llm.models import LLMProviderPermit
+    from app.llm.provider_permits import subscribe
+
+    assert runtime_binary(RuntimeFeature.INFERENCE_ADMISSION) is not None
+    db, llm, _, _ = runtime
+    call = await llm_call_service.create_running_call(
+        purpose=None, task_id=None, agent_run_id=None, agent_id=None, llm_id=llm.id,
+        provider_name="synthetic", provider_code=None, requested_model="synthetic",
+        effective_model="synthetic", stream=True, request_body={},
+    )
+    past = datetime.now(timezone.utc) - timedelta(minutes=5)
+
+    async def expire():
+        await db.execute(update(LLMProviderPermit).where(LLMProviderPermit.call_id == call.id).values(expires_at=past))
+        await db.commit()
+
+    async def permit():
+        async with get_db_session() as check:
+            return await check.get(LLMProviderPermit, call.id)
+
+    try:
+        await expire()
+        await lifecycle.recover_expired()
+        assert (await permit()).expires_at == past
+        assert await lifecycle.renew_provider_permits([call.id])
+        assert (await permit()).expires_at > datetime.now(timezone.utc)
+        await expire()
+        await db.execute(update(LLMCall).where(LLMCall.id == call.id).values(status="cancelled"))
+        await db.commit()
+        assert await lifecycle.renew_provider_permits([call.id])
+        assert (await permit()).expires_at == past
+        with subscribe(db.get_bind().engine, llm.llm_provider_id) as released:
+            await asyncio.wait_for(released.wait(), 5)
+            released.clear()
+            await lifecycle.recover_expired()
+            await asyncio.wait_for(released.wait(), 5)
+        assert await permit() is None
+    finally:
+        await llm_call_service.finalize_call(call.id, trace={}, status="cancelled")
+
+
+@pytest.mark.asyncio
+async def test_native_call_settlement_fences_progress_and_releases_capacity_after_commit(runtime, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.llm.models import LLMProviderPermit
+    from app.llm.provider_permits import subscribe
+    from core.database import NativePostgresError
+
+    assert runtime_binary(RuntimeFeature.PHYSICAL_CALL_LIFECYCLE) is not None
+    db, llm, _, _ = runtime
+    call = await llm_call_service.create_running_call(
+        purpose=None, task_id=None, agent_run_id=None, agent_id=None, llm_id=llm.id,
+        provider_name="synthetic", provider_code=None, requested_model="synthetic",
+        effective_model="synthetic", stream=True, request_body={},
+    )
+    emit = AsyncMock()
+    monkeypatch.setattr(llm_call_service.websocket, "emit", emit)
+
+    def reject_orm():
+        pytest.fail("The call used the old independent ORM writer.")
+
+    monkeypatch.setattr(llm_call_service, "AsyncSessionLocal", reject_orm)
+    await llm_call_service.record_provider_receipt(call.id, "first-provider-receipt")
+    await llm_call_service.record_provider_receipt(call.id, "duplicate-provider-receipt")
+    await llm_call_service.update_running_call(call.id, trace={"response_text": "Partial", "usage": {"cost": .5}})
+    first_progress = emit.await_args.args[2]
+    assert first_progress["response_text"] == {"append": "Partial"}
+    assert first_progress["upstream_request_id"] == "first-provider-receipt"
+    await llm_call_service.update_running_call(call.id, trace={"response_text": "Partial text"})
+    second_progress = emit.await_args.args[2]
+    assert second_progress["base_updated_at"] == first_progress["updated_at"]
+    assert second_progress["response_text"] == {"append": " text"}
+
+    with subscribe(db.get_bind().engine, llm.llm_provider_id) as released:
+        await asyncio.wait_for(released.wait(), 5)
+        released.clear()
+        # A failed trace write may not release the reserved provider place.
+        with pytest.raises(NativePostgresError):
+            await llm_call_service.finalize_call(call.id, trace={}, effective_model="x" * 301)
+        async with get_db_session() as checker:
+            assert (await checker.get(LLMCall, call.id)).status == "running"
+            assert await checker.get(LLMProviderPermit, call.id) is not None
+        assert not released.is_set()
+
+        await llm_call_service.finalize_call(call.id, trace={"response_text": "Final"})
+        await asyncio.wait_for(released.wait(), 5)
+        async with get_db_session() as checker:
+            assert await checker.get(LLMProviderPermit, call.id) is None
+            saved = await checker.get(LLMCall, call.id)
+            assert saved.status == "completed" and saved.response_text == "Final"
+            assert saved.cost == .5
+            completed_at = saved.completed_at
+
+    emit.reset_mock()
+    await asyncio.gather(
+        llm_call_service.update_running_call(call.id, trace={"response_text": "Late partial"}),
+        llm_call_service.finalize_call(call.id, trace={"usage": {"cost": .9}}),
+        llm_call_service.record_provider_receipt(call.id, "late-receipt"),
+    )
+    async with get_db_session() as checker:
+        saved = await checker.get(LLMCall, call.id)
+        assert saved.completed_at == completed_at and saved.cost == .5
+        assert saved.response_text == "Final" and saved.upstream_request_id == "first-provider-receipt"
+    emit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_native_incident_failure_keeps_the_call_and_releases_capacity(runtime, monkeypatch):
+    from unittest.mock import Mock
+
+    from app.incident.models import FailureIncident, FailurePattern
+    from app.llm import call_lifecycle
+    from app.llm.models import LLMProviderPermit
+    from app.llm.provider_permits import subscribe
+
+    assert runtime_binary(RuntimeFeature.PHYSICAL_CALL_INCIDENTS) is not None
+    db, llm, _, _ = runtime
+    call = await llm_call_service.create_running_call(
+        purpose=None, task_id=None, agent_run_id=None, agent_id=None, llm_id=llm.id,
+        provider_name="synthetic", provider_code=None, requested_model="synthetic",
+        effective_model="synthetic", stream=True, request_body={},
+    )
+    prepare = call_lifecycle.prepare_native_failure
+    fingerprints = []
+
+    def malformed_incident(event, previous_trace=None):
+        body = prepare(event, previous_trace)
+        assert body is not None
+        fingerprints.append(body["fingerprint"])
+        body["event"]["agent_id"] = 2_147_483_647  # absent FK, after the pattern write
+        return body
+
+    warning = Mock()
+    monkeypatch.setattr(call_lifecycle, "prepare_native_failure", malformed_incident)
+    monkeypatch.setattr(call_lifecycle, "logger", Mock(error=warning))
+    with subscribe(db.get_bind().engine, llm.llm_provider_id) as released:
+        await asyncio.wait_for(released.wait(), 5)
+        released.clear()
+        await llm_call_service.finalize_call(call.id, trace={"usage": {"cost": .5}},
+                                             status="error", error="Synthetic provider error")
+        await asyncio.wait_for(released.wait(), 5)
+    assert len(fingerprints) == 1
+    warning.assert_called_once()
+    async with get_db_session() as checker:
+        saved = await checker.get(LLMCall, call.id)
+        assert saved.status == "error" and saved.error == "Synthetic provider error" and saved.cost == .5
+        assert await checker.get(LLMProviderPermit, call.id) is None
+        assert await checker.scalar(select(FailureIncident.id).where(FailureIncident.llm_call_id == call.id)) is None
+        assert await checker.scalar(select(FailurePattern.id).where(FailurePattern.fingerprint == fingerprints[0])) is None
 
 
 @pytest.mark.asyncio
@@ -359,7 +1268,15 @@ async def test_queued_inference_controls_never_start_the_provider(runtime, actio
 
 
 @pytest.mark.asyncio
-async def test_prepared_inference_starts_once_and_commands_use_expected_revision(runtime):
+async def test_prepared_inference_starts_once_and_commands_use_expected_revision(runtime, monkeypatch):
+    assert runtime_binary(RuntimeFeature.INFERENCE_LIFECYCLE) is not None
+
+    async def reject_python_lifecycle(*_args, **_kwargs):
+        pytest.fail("The autonomous worker used the legacy lifecycle transaction.")
+
+    for name in ("command", "claim", "heartbeat", "finish", "execution_authority"):
+        monkeypatch.setattr(store, name, reject_python_lifecycle)
+
     _, llm, requests, _ = runtime
     key = uuid4()
     request = request_for(llm)
@@ -384,6 +1301,18 @@ async def test_prepared_inference_starts_once_and_commands_use_expected_revision
     replay = await control_inference(key, "replay", expected_revision=completed.revision)
     await state(replay.replay_id, "completed")
     assert len(requests) == 2
+
+    prepared_ids = [await prepare_inference(request) for _ in range(2)]
+    shared = uuid4()
+    contenders = await asyncio.gather(*(
+        control_inference(other, "pause", command_id=shared) for other in prepared_ids
+    ), return_exceptions=True)
+    refused, = [item for item in contenders if isinstance(item, ValueError)]
+    assert "identity" in str(refused)
+    statuses = sorted([snapshot.status for snapshot in await asyncio.gather(*(
+        read_inference(other) for other in prepared_ids
+    ))])
+    assert statuses == ["paused", "prepared"] and len(requests) == 2
 
 
 @pytest.mark.asyncio
@@ -494,19 +1423,19 @@ async def test_commits_wake_every_reader_even_between_read_and_wait(runtime, mon
     empty_reads = 0
     both_read = asyncio.Event()
     release = asyncio.Event()
-    original = store.read_event_batch
+    original = reader.messages
 
     async def read_then_pause(*args, **kwargs):
         nonlocal empty_reads
-        status, batch = await original(*args, **kwargs)
+        attempt_id, status, batch = await original(*args, **kwargs)
         if not batch and empty_reads < 2:
             empty_reads += 1
             if empty_reads == 2:
                 both_read.set()
             await release.wait()
-        return status, batch
+        return attempt_id, status, batch
 
-    monkeypatch.setattr(store, "read_event_batch", read_then_pause)
+    monkeypatch.setattr(reader, "messages", read_then_pause)
     consumers = [asyncio.create_task(anext(reader)) for reader in (stream, second)]
     try:
         await asyncio.wait_for(both_read.wait(), 5)
@@ -754,15 +1683,21 @@ async def test_queued_stop_and_duplicate_admission_never_contact_provider(runtim
 async def test_concurrent_executors_claim_only_one_provider_request(runtime):
     _, llm, requests, _ = runtime
     key = await execution.transaction(lambda: store.create(request_for(llm)))
+    admitted = await read_inference(key)
+    assert not admitted.request.rust_text_wire
     await asyncio.gather(execution.execute(key), execution.execute(key))
     result = await read_inference(key)
     assert result.status == "completed"
+    assert result.request == admitted.request
+    assert result.attempts[0].id == admitted.attempts[0].id
+    if runtime_binary(RuntimeFeature.TEXT_WIRE) is not None:
+        assert result.attempts[0].result.metadata["inference_backend"] == "rust_text"
     assert len(requests) == 1
     assert len(result.attempts[0].call_ids) == 1
 
 
 @pytest.mark.asyncio
-async def test_silent_stream_does_no_sql_then_wakes_without_transferring_histories(runtime):
+async def test_silent_stream_does_no_sql_then_wakes_without_transferring_histories(runtime, monkeypatch):
     db, llm, _, mode = runtime
     mode["gate"] = asyncio.Event()
     request = request_for(llm).model_copy(update={"prompt": "Synthetic context. " * 10_000})
@@ -774,6 +1709,15 @@ async def test_silent_stream_does_no_sql_then_wakes_without_transferring_histori
         owner = InferenceOwner(key, attempt.id, attempt.lease_token)
     transferred_histories = []
     idle_queries = []
+    reads = 0
+    read_messages = reader.messages
+
+    async def count_read(*args):
+        nonlocal reads
+        reads += 1
+        return await read_messages(*args)
+
+    monkeypatch.setattr(reader, "messages", count_read)
 
     def observe_columns(_connection, cursor, _statement, _parameters, _context, _many):
         if "llm_inference" in _statement.lower() or "llm_call_event" in _statement.lower():
@@ -790,8 +1734,11 @@ async def test_silent_stream_does_no_sql_then_wakes_without_transferring_histori
         # Let the initial read catch up, then measure the same silent interval
         # before/after the change. An idle subscriber must not scan PostgreSQL.
         await asyncio.sleep(0.1)
+        settled_reads = reads
+        assert settled_reads >= 1
         idle_queries.clear()
         await asyncio.sleep(0.7)
+        assert reads == settled_reads
         assert idle_queries == [], f"{len(idle_queries)} SQL statements while the provider was silent"
         assert await execution.transaction(lambda: store.heartbeat(owner)) == "running"
         async with get_db_session():
@@ -1004,7 +1951,13 @@ async def test_execution_restores_saved_authority_instead_of_first_caller_contex
 
 
 @pytest.mark.asyncio
-async def test_expired_lease_preserves_partial_rejects_late_writer_and_requires_resume(runtime):
+async def test_expired_lease_preserves_partial_rejects_late_writer_and_requires_resume(runtime, monkeypatch):
+    assert runtime_binary(RuntimeFeature.INFERENCE_LIFECYCLE) is not None
+
+    async def reject_python_recovery():
+        pytest.fail("Recovery fell back to the legacy transaction.")
+
+    monkeypatch.setattr(store, "recover_expired", reject_python_recovery)
     db, llm, requests, mode = runtime
     mode["gate"] = asyncio.Event()
     key = await start_inference(request_for(llm))
@@ -1020,7 +1973,7 @@ async def test_expired_lease_preserves_partial_rejects_late_writer_and_requires_
         )
     )
     await db.commit()
-    await execution.transaction(store.recover_expired)
+    assert await lifecycle.recover_expired() == 1
     interrupted = await state(key, "interrupted")
     assert interrupted.attempts[0].result.messages[0].content == "Je réfléchis."
     assert (await read_inference_result(first.call_id)).success is False
@@ -1051,6 +2004,189 @@ async def test_expired_lease_preserves_partial_rejects_late_writer_and_requires_
     completed = await state(key, "completed")
     assert len(completed.attempts) == 2
     assert len(requests) == 2
+    with pytest.raises(store.LostInferenceLease):
+        await lifecycle.heartbeat(old_owner)
+    with pytest.raises(store.LostInferenceLease):
+        await lifecycle.finish(old_owner, AIResult(prompt="Late result"), interrupted=False)
+    model_id = llm.id
+    token = inference_owner.set(old_owner)
+    try:
+        with pytest.raises(store.LostInferenceLease):
+            await llm_call_service.create_running_call(
+                purpose=None, task_id=None, agent_run_id=None, agent_id=None, llm_id=model_id,
+                provider_name="synthetic", provider_code=None, requested_model="synthetic",
+                effective_model="synthetic", stream=False, request_body={},
+            )
+    finally:
+        inference_owner.reset(token)
+    assert len((await db.scalars(select(LLMCall.id).where(LLMCall.llm_id == model_id))).all()) == 2
+    assert await read_inference(key) == completed
+
+
+@pytest.mark.asyncio
+async def test_native_terminal_keeps_the_full_structured_payload(runtime):
+    _, llm, requests, _ = runtime
+    key = await execution.transaction(lambda: store.create(request_for(llm)))
+    claimed = await lifecycle.claim(key)
+    assert claimed is not None
+    owner, _ = claimed
+    payload = {"number": 2**100, "data": "é" * (8 * 1024 * 1024 + 128)}
+    await lifecycle.finish(owner, AIResult(prompt="Synthetic result", structured_output=payload), interrupted=False)
+    [done] = [event async for event in stream_inference(key)]
+    assert done.kind == "result" and done.result.structured_output == payload
+    assert (await read_inference(key)).attempts[0].result.structured_output == payload
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_attempt_journal_commits_atomic_ordered_batches_without_the_orm_writer(runtime, monkeypatch):
+    assert runtime_binary(RuntimeFeature.INFERENCE_JOURNAL) is not None
+
+    async def reject_python_writer(*_args):
+        pytest.fail("The autonomous worker used the legacy journal writer.")
+
+    monkeypatch.setattr(journal, "append_events", reject_python_writer)
+    db, llm, _, mode = runtime
+    gate = mode["gate"] = asyncio.Event()
+    key = await start_inference(request_for(llm))
+    stream = stream_inference(key)
+    try:
+        first = await asyncio.wait_for(anext(stream), 10)
+        attempt = await db.get(LLMInferenceAttempt, first.attempt_id)
+        assert attempt is not None and attempt.lease_token is not None
+        owner = InferenceOwner(key, attempt.id, attempt.lease_token)
+        stale = InferenceOwner(key, attempt.id, uuid4())
+
+        # A second physical call under the active attempt lets us drive
+        # concurrent batches without relying on the provider's chunk timing.
+        call = LLMCall(inference_attempt_id=attempt.id, cost=0.25, cost_estimated=False,
+                       input_tokens=7, usage={"input_tokens": 7})
+        db.add(call)
+        await db.flush()
+        db.add(LLMCallEvent(call_id=call.id, sequence=0, payload={"kind": "request"}))
+        await db.commit()
+        baseline = await db.scalar(select(LLMInference.event_sequence).where(LLMInference.id == key))
+        message = {"kind": "message", "message": first.message.model_dump(mode="json")}
+        wire = {"kind": "wire", "wire": {"synthetic": True}}
+
+        async def write(writer, *events):
+            async with journal.attempt_journal(writer):
+                return await journal.persist_events(call.id, list(events))
+
+        with notifications.subscribe("messages", key) as messages, notifications.subscribe("wire", key) as wires:
+            with pytest.raises(store.LostInferenceLease):
+                await write(stale, message)
+            with pytest.raises(ValueError, match="terminal result must be the last"):
+                await write(owner, {"kind": "result", "result": {}}, wire)
+            assert not messages.is_set() and not wires.is_set()
+
+            first_batch, second_batch = await asyncio.gather(write(owner, message, wire), write(owner, message))
+            seen = sorted((event for batch in (first_batch, second_batch) for event in batch),
+                          key=lambda event: event["sequence"])
+            assert [event["sequence"] for event in seen] == [1, 2, 3]
+            assert messages.is_set() and wires.is_set()
+            last, = await write(owner, {"kind": "result", "result": {"cost": 100}})
+            assert last["sequence"] == 4 and last["result"]["cost"] == 0.25
+            assert last["result"]["usage"]["input_tokens"] == 7
+            assert last["result"]["usage"]["token_quality"] == "exact"
+            assert last["result"]["usage"]["cost_quality"] == "exact"
+            with pytest.raises(ValueError, match="already terminal"):
+                await write(owner, message)
+
+        async with get_db_session() as reader:
+            rows = list(await reader.scalars(select(LLMCallEvent)
+                        .where(LLMCallEvent.call_id == call.id, LLMCallEvent.sequence > 0)
+                        .order_by(LLMCallEvent.sequence)))
+            assert [row.payload for row in rows] == [*seen, last]
+            assert [row.inference_sequence for row in rows] == list(range(baseline + 1, baseline + 5))
+            assert all(row.inference_id == key for row in rows)
+    finally:
+        gate.set()
+        await stream.aclose()
+    await state(key, "completed")
+
+
+@pytest.mark.asyncio
+async def test_native_cursor_reconnects_across_pages_and_keeps_each_attempt_separate(runtime, monkeypatch):
+    assert runtime_binary(RuntimeFeature.INFERENCE_CURSOR) is not None
+
+    async def reject_python_reader(*_args):
+        pytest.fail("The committed stream used the legacy journal reader.")
+
+    monkeypatch.setattr(store, "read_event_batch", reject_python_reader)
+    fixture_db, llm, _, mode = runtime
+    mode["gate"] = asyncio.Event()
+    key = await start_inference(request_for(llm))
+    stream = stream_inference(key)
+    try:
+        first = await asyncio.wait_for(anext(stream), 10)
+        await control_inference(key, "pause")
+        paused = await state(key, "paused")
+        expected = [first, await asyncio.wait_for(anext(stream), 10)]
+        assert expected[-1].kind == "result"
+        with pytest.raises(StopAsyncIteration):
+            await anext(stream)
+        mode["gate"].set()
+        await control_inference(key, "resume")
+        completed = await state(key, "completed")
+        assert paused.attempts[0].id != completed.attempts[-1].id
+    finally:
+        await stream.aclose()
+
+    attempt_id, status, first_page = await reader.messages(key, first.attempt_id, 0, 1)
+    assert attempt_id == first.attempt_id and status == "paused"
+    assert first_page == expected[:1]
+    attempt_id, status, final_page = await reader.messages(key, attempt_id, first.sequence, 1)
+    assert status == "paused" and final_page == expected[1:]
+    assert (await reader.messages(key, attempt_id, final_page[0].sequence, 1))[2] == []
+    latest, status, _ = await reader.messages(key, None, 10**40, 1)
+    assert latest == completed.attempts[-1].id and status == "completed"
+    with pytest.raises(LookupError):
+        await reader.messages(uuid4(), attempt_id, 0)
+
+    # Cancel an actual PostgreSQL read in flight, then reuse the pool. A late
+    # reply from the cancelled conversation must not become the next page.
+    await fixture_db.commit()
+    async with get_db_session() as blocker:
+        await blocker.execute(text("SET LOCAL lock_timeout = '2s'"))
+        await blocker.execute(text("LOCK TABLE llm_call_events IN ACCESS EXCLUSIVE MODE"))
+        cancelled = asyncio.create_task(reader.messages(key, attempt_id, 0))
+        try:
+            async with get_db_session() as observer:
+                async with asyncio.timeout(5):
+                    while not await observer.scalar(text("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_stat_activity
+                            WHERE datname = current_database()
+                            AND application_name = 'galaris-inference-cursor'
+                            AND wait_event_type = 'Lock'
+                        )
+                    """)):
+                        await observer.rollback()
+                        await asyncio.sleep(0.01)
+            cancelled.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await cancelled
+        finally:
+            cancelled.cancel()
+            await asyncio.gather(cancelled, return_exceptions=True)
+            await blocker.rollback()
+    _, reopened_status, reopened = await reader.messages(key, latest, 0)
+    assert reopened_status == "completed"
+    assert reopened and all(event.attempt_id == latest for event in reopened)
+
+    # Historical recovery can have committed a terminal JSONB value larger
+    # than a native control frame. Reopening must preserve it in full.
+    historical = await execution.transaction(lambda: store.create(request_for(llm), prepared=True))
+    historical_payload = {**reopened[-1].result.model_dump(mode="json"),
+        "metadata": {"content": "é" * (8 * 1024 * 1024 + 128), "number": 2**100}}
+    async with get_db_session() as writer:
+        await writer.execute(update(LLMInferenceAttempt)
+            .where(LLMInferenceAttempt.inference_id == historical)
+            .values(status="completed", final_sequence=1, result=historical_payload))
+    _, historical_status, [terminal] = await reader.messages(historical, None, 0)
+    assert historical_status == "completed"
+    assert terminal.result.metadata == historical_payload["metadata"]
 
 
 @pytest.mark.asyncio

@@ -10,7 +10,7 @@ from .contracts import DecisionInferenceRequest
 from .decision_contracts import ChoiceQuestion, DecisionResult
 from .inference_execution import run_decision
 from .provider_models import LLM
-from .structured_service import StructuredInferenceResult
+from .contracts import StructuredInferenceResult
 
 
 _explicit_models: ContextVar[tuple[LLM, LLM] | None] = ContextVar(

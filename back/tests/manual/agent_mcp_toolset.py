@@ -7,7 +7,7 @@ Usage:
 
 import os
 from loguru import logger
-from app.harness.mcp_toolset import build_agent_mcp_toolset
+from app.harness.mcp_legacy import build_agent_mcp_toolset
 
 
 async def main() -> None:

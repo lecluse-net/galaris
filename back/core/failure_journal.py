@@ -58,11 +58,15 @@ RecordInSession = Callable[[AsyncSession, FailureEvent], Awaitable[object | None
 RecordIsolated = Callable[[FailureEvent], Awaitable[object | None]]
 MarkRecovered = Callable[[UUID], Awaitable[int]]
 ReadRunFailures = Callable[[Collection[UUID]], Awaitable[dict[UUID, RunFailureSummary]]]
+PrepareNativeFailure = Callable[[FailureEvent, dict[str, Any] | None], dict[str, Any] | None]
+NotifyNativeFailure = Callable[[FailureEvent, str], None]
 
 _record_in_session: RecordInSession | None = None
 _record_isolated: RecordIsolated | None = None
 _mark_recovered: MarkRecovered | None = None
 _read_run_failures: ReadRunFailures | None = None
+_prepare_native_failure: PrepareNativeFailure | None = None
+_notify_native_failure: NotifyNativeFailure | None = None
 
 
 def register_failure_journal(
@@ -71,14 +75,35 @@ def register_failure_journal(
     record_isolated: RecordIsolated,
     mark_recovered: MarkRecovered,
     read_run_failures: ReadRunFailures | None = None,
+    prepare_native: PrepareNativeFailure | None = None,
+    notify_native: NotifyNativeFailure | None = None,
 ) -> None:
     """Bind the application-owned implementation at the composition root."""
 
     global _record_in_session, _record_isolated, _mark_recovered, _read_run_failures
+    global _prepare_native_failure, _notify_native_failure
     _record_in_session = record_in_session
     _record_isolated = record_isolated
     _mark_recovered = mark_recovered
     _read_run_failures = read_run_failures
+    _prepare_native_failure = prepare_native
+    _notify_native_failure = notify_native
+
+
+def prepare_native_failure(
+    event: FailureEvent, previous_trace: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Classify and sanitize a failure without accessing the caller's database."""
+    if _prepare_native_failure is None:
+        logger.warning("Failure journal is not registered; event key={} was not persisted", event.idempotency_key)
+        return None
+    return _prepare_native_failure(event, previous_trace)
+
+
+def notify_native_failure(event: FailureEvent, incident_id: str) -> None:
+    """Publish the same diagnostic as the contextual writer after commit."""
+    if _notify_native_failure is not None:
+        _notify_native_failure(event, incident_id)
 
 
 async def record_failure_in_session(
@@ -120,6 +145,8 @@ __all__ = [
     "FailureEvent",
     "FailureKind",
     "mark_failure_run_recovered",
+    "notify_native_failure",
+    "prepare_native_failure",
     "RunFailureSummary",
     "read_taskless_run_failures",
     "record_failure_event",

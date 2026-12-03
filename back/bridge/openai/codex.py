@@ -30,6 +30,7 @@ from .codex_responses import (
 
 class CodexBridge:
     stream_only = True
+    supports_native_upstream = True
 
     async def get_quota(self, connection: ProviderConnection) -> ProviderQuota:
         if connection.id is None:

@@ -1,0 +1,20 @@
+[package]
+name = "galaris-backup"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+flate2 = "1"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+# tar-rs 0.4.46 with upstream PAX length-prefix fix pending (#476).
+# Keep this pin until the official release passes the historical fixture.
+tar = { package = "lns-tar", version = "=0.4.46", default-features = false }
+tempfile = "3"
+zeroize = "1"

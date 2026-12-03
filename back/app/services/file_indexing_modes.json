@@ -1,0 +1,5 @@
+{
+  "affine": ["excluded", "known_uris"],
+  "nextcloud": ["excluded", "known_uris", "recursive"],
+  "samba": ["excluded", "known_uris", "recursive"]
+}

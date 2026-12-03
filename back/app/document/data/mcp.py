@@ -1,16 +1,42 @@
 """Dataset-owned deterministic data operations exposed through File Sharing."""
 
 import json
+from collections.abc import Mapping
 from uuid import UUID
 
-from app.services import McpToolContext, mcp_tool
+from pydantic import JsonValue
+from sqlalchemy import select
 
+from app.services import McpToolContext, mcp_tool
+from core.database import get_db
+
+from .access import accessible_clause
+from .models import Dataset
 from .query import DatasetQuery, query_dataset
+
+
+async def _reuse_query(ctx: McpToolContext, arguments: Mapping[str, JsonValue], saved: JsonValue) -> bool:
+    uri = arguments.get("uri")
+    if not isinstance(uri, str) or not uri.startswith("data://") or not isinstance(saved, dict):
+        return False
+    try:
+        identity = UUID(uri.removeprefix("data://"))
+    except ValueError:
+        return False
+    revision = saved.get("revision")
+    query = arguments.get("query")
+    if type(revision) is not int or revision < 1 or saved.get("uri") != f"data://{identity}" or not isinstance(query, dict):
+        return False
+    expected = query.get("expected_revision")
+    return (expected is None or expected == revision) and await get_db().scalar(select(Dataset.id).where(
+        Dataset.id == identity, accessible_clause(ctx.agent_id),
+    )) is not None
 
 
 @mcp_tool("file_sharing", name="dataset_query", approval="enabled",
     approval_reason="Governed bounded read without a new sensitive effect",
     effect_policy="read", concurrency_policy="safe",
+    task_read_reuse=_reuse_query,
     description=(
         "Query one accessible data:// UUID without downloading its complete JSON. "
         "Use RFC 6901 JSON pointers, empty for root; an array at query.path becomes rows. "

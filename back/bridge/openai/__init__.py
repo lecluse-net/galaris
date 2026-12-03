@@ -2,7 +2,6 @@
 
 from dataclasses import replace
 
-from pydantic_ai.profiles.openai import openai_model_profile
 
 from app.llm.provider_catalog import ProviderProfile
 from app.llm.provider_facade import (
@@ -28,6 +27,7 @@ from .codex_models import chatgpt_model_profile
 from .parameters import model_parameter_policy, chatgpt_parameter_policy
 from app.llm.provider_facade import register_request_parameter_policy
 from app.llm.facade import register_realtime_transcription_provider
+from app.llm.facade import openai_wire_profile
 from .resources import OpenAIResourceDiscovery
 from .realtime import OpenAIRealtime
 from .transcription import OpenAITranscription
@@ -90,7 +90,7 @@ register_managed_runtime_authentication(CODEX_PROFILE.code, CODEX_BRIDGE)
 register_chat_transport(CODEX_PROFILE.code, CODEX_BRIDGE)
 register_responses_transport(CODEX_PROFILE.code, CODEX_BRIDGE)
 RESPONSES_POLICY = ProviderResponsesPolicy(
-    model_profile=openai_model_profile,
+    native_model_profile=openai_wire_profile,
     supports_compaction=True,
     store=False,
     reasoning_context="all_turns",
@@ -102,7 +102,7 @@ register_responses_policy(
     CODEX_PROFILE.code,
     # The subscription endpoint returns 404 for /responses/compact. Let the
     # harness bound history locally; OpenAI API compaction remains available.
-    replace(RESPONSES_POLICY, model_profile=chatgpt_model_profile,
+    replace(RESPONSES_POLICY, native_model_profile=chatgpt_model_profile,
             supports_compaction=False),
 )
 register_runtime_policy(

@@ -1,6 +1,7 @@
 """Validate durable launch data before any external execution or file access."""
 
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
@@ -17,6 +18,8 @@ class LaunchSnapshot(BaseModel):
     service_code: str = ""
     input: dict[str, Any] = Field(default_factory=dict)
     files: list[ProcessFileRef] = Field(default_factory=lambda: list[ProcessFileRef]())
+    # Local proof for a lost Task tool reply, never part of the engine payload.
+    task_tool_operation: UUID | None = Field(default=None, exclude=True)
 
     @field_validator("input", "files", mode="before")
     @classmethod

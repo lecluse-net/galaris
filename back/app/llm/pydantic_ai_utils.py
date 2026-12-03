@@ -38,13 +38,22 @@ from app.llm.provider_facade import (
     ProviderResponsesPolicy,
     ReasoningEffort,
     request_parameter_policy_for,
-    responses_policy_for,
 )
-from app.llm.provider_catalog import resolve_provider_profile
-from app.llm.resource_discovery import provider_connection
+from app.llm.resource_discovery import provider_connection, responses_policy_for_model as _responses_policy_for_llm
 from app.llm.costing import token_cost
 from app.llm.proxy_service import PROXY_TIMEOUT, proxy_chat_completion, proxy_responses
 from .native_media import native_audio_format, native_media_requires_chat, supports_native_input
+from .provider_catalog import resolve_provider_profile
+from .legacy_provider_profile import sdk_model_profile
+
+
+def _sdk_profile(llm: LLM) -> ModelProfile | None:
+    """The SDK alone needs its full schema transformers and provider tools."""
+    provider = getattr(llm, "provider", None)
+    resolved = resolve_provider_profile(
+        catalog_code=getattr(provider, "catalog_code", None), base_url=getattr(provider, "base_url", "") or "",
+    )
+    return sdk_model_profile(resolved.code if resolved is not None else "", llm.llm_name)
 
 
 def _compatible_model_profile(llm: LLM, profile: ModelProfile | None) -> ModelProfile | None:
@@ -155,9 +164,15 @@ class _InternalLLMTransport(httpx2.AsyncBaseTransport):
             capture = text_call_capture.get()
             if capture is not None and capture.request.get("process_run_id") is not None:
                 options["process_run_id"] = UUID(str(capture.request["process_run_id"]))
+            if (capture is not None and self._llm.id in capture.rust_transport_llm_ids
+                    and request.url.path in {"/chat/completions", "/responses"}):
+                from .rust_chat import rust_protocol_transport, uses_bridged_responses
+
+                if request.url.path == "/responses" or not uses_bridged_responses(self._llm):
+                    options["upstream_transport"] = rust_protocol_transport(self._llm)
             chat = proxy_chat_completion
             responses = proxy_responses
-            if self._durable and text_call_capture.get() is None:
+            if self._durable and capture is None:
                 from . import protocol_inference
 
                 chat = protocol_inference.proxy_chat_completion
@@ -282,7 +297,7 @@ class InternalLLMResponsesModel(OpenAIResponsesModel):
         super().__init__(
             llm.llm_name,
             provider=_InternalLLMProvider(transport),
-            profile=_compatible_model_profile(llm, policy.model_profile(llm.llm_name)),
+            profile=_compatible_model_profile(llm, _sdk_profile(llm)),
             settings=_responses_policy_settings(policy, reasoning_effort),
         )
         self.llm = llm
@@ -359,15 +374,7 @@ class InternalLLMChatModel(OpenAIChatModel):
             reasoning_effort=reasoning_effort,
             durable=durable,
         )
-        provider = getattr(llm, "provider", None)
-        policy = (
-            responses_policy_for(provider_connection(provider, None))
-            if provider is not None else None
-        )
-        sdk_profile = (
-            policy.model_profile(llm.llm_name)
-            if policy is not None else openai_model_profile(llm.llm_name)
-        )
+        sdk_profile = _sdk_profile(llm)
         profile = _compatible_model_profile(
             llm,
             merge_profile(
@@ -471,23 +478,6 @@ def _estimate_request_usage(
         default=str,
     )
     return RequestUsage(input_tokens=max(1, math.ceil((len(history) + len(parameters)) / 4)) + media_reserve)
-
-
-def _responses_policy_for_llm(llm: LLM) -> ProviderResponsesPolicy | None:
-    provider = getattr(llm, "provider", None)
-    if provider is None:
-        return None
-    profile = resolve_provider_profile(
-        catalog_code=getattr(provider, "catalog_code", None),
-        base_url=str(getattr(provider, "base_url", "") or ""),
-    )
-    if profile is None or not profile.supports_responses:
-        return None
-    connection = provider_connection(provider, None)
-    if connection.catalog_code is None:
-        connection = replace(connection, catalog_code=profile.code)
-    policy = responses_policy_for(connection)
-    return policy
 
 
 def llm_supports_native_responses(llm: LLM) -> bool:

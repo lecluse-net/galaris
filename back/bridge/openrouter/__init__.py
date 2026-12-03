@@ -1,7 +1,5 @@
 """OpenRouter provider bridge registration."""
 
-from pydantic_ai.providers.openrouter import OpenRouterProvider
-
 from app.llm import register_media_provider
 from app.llm.provider_catalog import ProviderProfile
 from app.llm.provider_facade import (
@@ -27,7 +25,7 @@ from .usage import OpenRouterUsageAccounting
 from .image import OpenRouterImageGeneration
 from .multimedia import OpenRouterMedia
 from .decisions import OpenRouterDecisions
-from app.llm.facade import register_decision_provider
+from app.llm.facade import openrouter_wire_profile, register_decision_provider
 
 
 def _request_parameters(model: str) -> RequestParameterPolicy:
@@ -87,7 +85,7 @@ register_image_generation_provider(PROFILE.code, OpenRouterImageGeneration())
 register_responses_policy(
     PROFILE.code,
     ProviderResponsesPolicy(
-        model_profile=OpenRouterProvider.model_profile,
+        native_model_profile=openrouter_wire_profile,
         store=False,
         send_reasoning_ids=False,
     ),

@@ -7,6 +7,7 @@ from typing import cast
 
 from app.agent import Agent
 
+from .browser_port import TaskBrowserPort as TaskBrowserPort, register_task_browser_port as register_task_browser_port
 from .contracts import HarnessAction, HarnessCapability, HarnessSupervisor
 
 
@@ -106,11 +107,13 @@ def _require_capability(
 
 __all__ = [
     "HarnessSupervisorNotFoundError",
+    "TaskBrowserPort",
     "UnsupportedHarnessCapabilityError",
     "capabilities",
     "logs",
     "refresh",
     "register_harness_supervisor",
+    "register_task_browser_port",
     "run_action",
     "status",
     "supervisor_for",

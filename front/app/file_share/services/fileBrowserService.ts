@@ -1,4 +1,5 @@
 import { api } from '@/core/api'
+import { canonicalResourceLink } from '@/core/util/facade'
 
 export interface FileScheme {
   scheme: string
@@ -18,6 +19,7 @@ export interface FileEntry {
   size: number | null
   modified_at?: string | null
   capabilities: string[]
+  attachment_collection_uri?: string | null
   metadata?: Record<string, unknown>
 }
 export interface FileListing {
@@ -26,6 +28,19 @@ export interface FileListing {
   ancestors?: FileEntry[]
   truncated: boolean
   next_cursor: string | null
+}
+
+const attachmentCollectionSuffix = '/attachments/'
+
+export function isDocumentAttachmentCollection(uri: string): boolean {
+  return uri.startsWith('document://') && uri.endsWith(attachmentCollectionSuffix) && canonicalResourceLink(uri)
+}
+
+/** Use only the canonical collection explicitly granted for this Document leaf. */
+export function documentAttachmentCollection(entry: FileEntry): string | null {
+  const uri = entry.attachment_collection_uri
+  return !entry.is_collection && typeof uri === 'string'
+    && uri === entry.uri + attachmentCollectionSuffix && isDocumentAttachmentCollection(uri) ? uri : null
 }
 
 export const fileBrowserService = {

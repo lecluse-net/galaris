@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
+import sys
 from dataclasses import replace
+from textwrap import dedent
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -37,6 +40,80 @@ from app.harness.checkpoint import (
     wrap_toolsets,
 )
 from app.harness.checkpoint_policy import InternalCheckpointPolicy
+
+
+def test_settled_checkpoint_history_is_preserved_and_uncertain_effect_blocks_without_sdk():
+    result = subprocess.run(
+        [sys.executable, "-c", dedent("""
+            import asyncio
+            import json
+            import sys
+            from importlib.abc import MetaPathFinder
+            from uuid import uuid4
+
+            class WithoutPydanticAI(MetaPathFinder):
+                def find_spec(self, fullname, path=None, target=None):
+                    if fullname == "pydantic_ai" or fullname.startswith("pydantic_ai."):
+                        raise ImportError("Unexpected SDK dependency: " + fullname)
+
+            sys.meta_path.insert(0, WithoutPydanticAI())
+            from app.agent.contracts import AgentRunCheckpoint, AgentRunRequest, AgentSnapshot, ResolvedModel
+            from app.harness.checkpoint import HarnessRunCheckpoint, ToolOutcomeUnknownError, checkpoint_is_safe
+
+            history = [
+                {"kind": "request", "parts": [{"part_kind": "user-prompt", "content": "Inspect report"}]},
+                {"kind": "response", "provider_response_id": "resp-1", "parts": [
+                    {"part_kind": "thinking", "content": "", "signature": "opaque-synthetic-signature"},
+                    {"part_kind": "tool-call", "tool_name": "lookup", "tool_call_id": "reused", "args": {}},
+                ]},
+                {"kind": "request", "parts": [
+                    {"part_kind": "tool-return", "tool_name": "lookup", "tool_call_id": "reused", "content": "done"},
+                ]},
+            ]
+            saved = AgentRunCheckpoint(
+                driver_code="internal", runtime_run_id="synthetic", status="interrupted",
+                data={"version": 5, "resume_safe": True, "message_history": history, "effects": [{
+                    "id": "settled", "tool_name": "lookup", "tool_call_id": "reused", "status": "completed",
+                }]},
+            )
+            assert checkpoint_is_safe(saved)
+
+            def journal():
+                return HarnessRunCheckpoint(AgentRunRequest(
+                    run_id=uuid4(), task_id=None, driver_code="internal", effort="standard", objective="Inspect report",
+                    agent=AgentSnapshot(id=3, code="test", first_name="Test", last_name="Agent", driver_code="internal"),
+                    model=ResolvedModel(id=7, code="test", model_name="provider/model", label="Test", requested_effort="standard"),
+                    resume_checkpoint=saved,
+                ))
+
+            async def check_resume():
+                settled = journal()
+                original = json.dumps(history)
+                await settled.prepare_resume()
+                assert json.dumps(settled.history) == original
+
+                history.append({"kind": "response", "provider_response_id": "resp-2", "parts": [
+                    {"part_kind": "tool-call", "tool_name": "write", "tool_call_id": "reused", "args": {}},
+                ]})
+                saved.data["effects"].append({
+                    "id": "unconfirmed", "tool_name": "write", "tool_call_id": "reused",
+                    "status": "started", "policy_version": 5, "effect_policy": "non_idempotent",
+                })
+                blocked = journal()
+                original = json.dumps(history)
+                try:
+                    await blocked.prepare_resume()
+                except ToolOutcomeUnknownError:
+                    assert blocked.effects[-1]["status"] == "outcome_unknown"
+                    assert json.dumps(blocked.history) == original
+                else:
+                    raise AssertionError("An unrelated earlier receipt must not confirm an uncertain effect")
+
+            asyncio.run(check_resume())
+        """)],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.asyncio
@@ -503,18 +580,20 @@ async def test_recorded_tool_failure_does_not_block_resume_or_reexecute(authoriz
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mismatch", [None, "call", "tool"])
+@pytest.mark.parametrize("legacy_retry", [False, True])
 async def test_legacy_unknown_effect_uses_only_its_own_recorded_failure(
-    mismatch: str | None,
+    mismatch: str | None, legacy_retry: bool,
 ) -> None:
     save = AsyncMock()
     journal = HarnessRunCheckpoint(_request(save_checkpoint=save))
     history = [ModelResponse(parts=[ToolCallPart("console_exec", {}, "call-1")])]
     await journal.started(name="console_exec", arguments={}, messages=history, tool_call_id="call-1")
-    history.append(ModelRequest(parts=[RetryPromptPart(
-        content=[{"type": "missing", "loc": ("command",), "msg": "command required", "input": {}}],
-        tool_name="another_tool" if mismatch == "tool" else "console_exec",
-        tool_call_id="another-call" if mismatch == "call" else "call-1",
-    )]))
+    validation_errors = [{"type": "missing", "loc": ("command",), "msg": "command required", "input": {}}]
+    name = "another_tool" if mismatch == "tool" else "console_exec"
+    call_id = "another-call" if mismatch == "call" else "call-1"
+    retry = (RetryPromptPart(content=validation_errors, tool_name=name, tool_call_id=call_id) if legacy_retry else
+        ToolReturnPart(content=validation_errors, tool_name=name, tool_call_id=call_id, outcome="retried"))
+    history.append(ModelRequest(parts=[retry]))
     await journal.interrupted(history)
     saved = cast(AgentRunCheckpoint, save.await_args.args[0])
     saved.data["effects"][0]["status"] = "outcome_unknown"
@@ -625,12 +704,13 @@ async def test_parallel_tool_results_become_resumable_only_when_all_are_durable(
     assert returned.outcome == ("retried" if first_failed else "success")
 
 
-def test_unknown_internal_checkpoint_version_is_not_replayed() -> None:
+@pytest.mark.parametrize("version", [999, "5", 5.2, True, None, {}])
+def test_unknown_internal_checkpoint_version_is_not_replayed(version: object) -> None:
     checkpoint = AgentRunCheckpoint(
         driver_code="internal",
         runtime_run_id="run-old",
         status="running",
-        data={"version": 999, "resume_safe": True},
+        data={"version": version, "resume_safe": True},
     )
     journal = HarnessRunCheckpoint(_request(resume_checkpoint=checkpoint))
 

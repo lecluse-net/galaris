@@ -32,7 +32,7 @@ code, including after removal.
 | **Sample MCP** | `plugins/sample/mcp/` | Signed Service preset using `http.mcp`. The connection owns the MCP endpoint. |
 | **Drawing (Sample)** | `plugins/sample/drawing/` | Native development contribution. Select **Drawing (Sample)** when creating a Document. |
 | **Drawing (ZIP)** | `plugins/sample/drawing/` | Signed executable archive. Create the **Drawing (ZIP)** format after activation. |
-| **Sample AI Provider** | `plugins/sample/provider/` | Executable archive. Configure the OpenAI-compatible profile in development using `sample-token`. |
+| **Sample AI Provider** | `plugins/sample/provider/` | Manifest version 3. Configure the Chat Completions profile in development using `sample-token`. |
 | **Sample Preview Converter** | `plugins/sample/preview/` | Executable archive. Request a preview of a UTF-8 `.sample-note` attachment after activation. |
 | **Sample Data** | `plugins/sample/data/` | Signed JSON template. Download it from the card and import it into Documents. |
 | **Sample File Sharing** | `plugins/sample/file_share/` | Protocol and Service preset in one ZIP. In dev, activate, create a Service from the preset, then set `sample-token` on its Connection. The connection test and `file_read` on `sample-storage://note.txt` use that Connection. |
@@ -46,10 +46,11 @@ plugins/sample/
 ├── rest/                     manifest and services/sample-rest.yaml
 ├── mcp/                      manifest and services/sample-mcp.yaml
 ├── provider/                 provider profile and source manifest
-├── preview/                  preview converter and source manifest
+├── preview/                  source manifest, WebAssembly module added when staging the ZIP
 ├── data/                     declared, versioned JSON template
 ├── drawing/
-│   ├── __init__.py            codec, initial PNG and register()
+│   ├── __init__.py            development sample registration
+│   ├── codec.json             Rust PNG codec selector for the ZIP
 │   ├── index.ts               registration and inert snapshot
 │   ├── manifest.json          sample identity and document capability
 │   ├── bundle.json             installable release manifest
@@ -57,7 +58,7 @@ plugins/sample/
 │   ├── DrawingEditor.vue     drawing editor
 │   ├── DrawingPreview.vue    historical revision reader
 │   └── messages.ts           French, English and Chinese UI text
-├── native.py                 provider and conversion examples
+├── native.py                 Python provider registration example for the hybrid runtime
 ├── inventory.py              development sample inventory
 ├── fixtures.py               local REST and MCP targets
 └── package.py                digests, signature and deterministic ZIP
@@ -96,7 +97,8 @@ The [document format contract](document-formats.md) defines the host API. The
 Drawing sample uses code and provider `sample.drawing` and format version `1`
 on both sides. Its backend entry point registers a validator, MIME type,
 initial bytes and declared capabilities. It accepts a single PNG frame, up to
-2048 pixels per side and 8 MiB.
+2048 pixels per side and 8 MiB. Documents generates the canvas, validates
+the PNG, and compares revisions in Rust.
 
 The frontend registers the drawing editor, a revision reader and an inert PNG
 snapshot for PDF. The editor only uses the provided `DocumentContentSource` and
@@ -129,7 +131,10 @@ docker cp "$frontend:/tmp/sample-drawing-build" "$staging/drawing"
 docker cp "$staging/drawing" "$backend:$work/drawing"
 docker exec "$backend" python -m plugins.sample.package build "$work/publisher.pem" "$work/drawing" "$work/sample-drawing.zip"
 docker exec "$backend" python -m plugins.sample.package build "$work/publisher.pem" plugins/sample/provider "$work/sample-provider.zip"
-docker exec "$backend" python -m plugins.sample.package build "$work/publisher.pem" plugins/sample/preview "$work/sample-preview.zip"
+docker exec "$backend" mkdir -p "$work/preview/backend"
+docker exec "$backend" cp plugins/sample/preview/manifest.json "$work/preview/manifest.json"
+docker exec "$backend" cp /opt/galaris/samples/preview-note.wasm "$work/preview/backend/sample.preview.wasm"
+docker exec "$backend" python -m plugins.sample.package build "$work/publisher.pem" "$work/preview" "$work/sample-preview.zip"
 docker exec "$backend" python -m plugins.sample.package build "$work/publisher.pem" plugins/sample/data "$work/sample-data.zip"
 ```
 
@@ -139,16 +144,41 @@ Copy the ZIPs as you did for REST and MCP. Have the operator approve `sample` in
 Deactivate and uninstall the release, then verify the original download. Drawing
 (Sample) keeps its separate checkout format code.
 
+## Build a Rust preview converter
+
+Start from the [Rust module compiled by the integration test](../../../back/app/plugin/tests/fixtures/preview_note.rs).
+Compile it for the `wasm32v1-none` target and place the module at
+`backend/<code>.wasm` in the plugin directory. Declare manifest version 3 and
+[preview contract 2](plugin-bundles.md), then use
+`plugins.sample.package build` to sign the directory.
+
+After approving the executable publisher and activating the release, preview
+an attachment with the extension declared in the manifest. Compare the preview
+and original bytes, then deactivate the release and reopen the same attachment.
+
+## Build a Rust document codec
+
+Start from the [Rust binary note codec](../../../back/app/plugin/tests/fixtures/document_note.rs).
+Compile with the `wasm32v1-none` target and place the module and starter source
+in `backend/`. Include the browser editor module in `frontend/`. Declare
+manifest version 3 and the [document format contract](plugin-bundles.md), then
+hash the three files and sign the archive with `plugins.sample.package build`.
+
+After activation, create a document from the starter source. Save a valid revision,
+check that new terms are found in the library, then try invalid input and reopen
+the previous version. Verify source and history access with two users and after
+deactivation.
+
 ## Extension point index
 
 | Capability | Public contract and reference |
 |---|---|
 | REST and MCP | [Services catalogue](service-catalog.md), Sample REST and Sample MCP. |
 | Mail and Calendar | [Capabilities and protocols](../../../project/decisions/0274-provider-tool-protocols.md), [protocol configuration tests](../../../back/app/services/tests/test_protocols.py). |
-| AI provider | [Provider registration](../../../back/app/llm/provider_facade.py), `plugins/sample/provider/` archive. The profile uses the host's OpenAI-compatible protocol. |
+| AI provider | [Rust provider declaration](../../../back/app/llm/provider_profile.rs), `plugins/sample/provider/` archive. The profile uses Chat Completions over the Rust transport. |
 | Document format | [Format façade](document-formats.md), Drawing and [synthetic structured format](../../../back/app/document/tests/test_formats.py). |
 | Resource reader | `registerResourceViewer` and `ResourceViewerSource`, used by `front/test-support/browser/ResourceViewerHarness.vue`. |
-| Preview converter | [PreviewConverter](../../../back/core/preview/contracts.py), `plugins/sample/preview/` archive and [its host contract tests](../../../back/core/preview/tests/test_conversion.py). |
+| Preview converter | [WebAssembly converter contract](plugin-bundles.md), `plugins/sample/preview/` manifest and [signed archive and source-preservation test](../../../back/app/plugin/tests/test_samples.py). |
 | Installable file protocol | [`FileShareBridge`](../../../back/app/file_share/bridges.py) and the Sample File Sharing archive. Galaris owns Connections and access control. |
 | Messenger bridge | [Messenger façade](../../../back/app/messenger/facade.py), [bridge configuration tests](../../../back/app/messenger/tests/test_bridge_configuration.py). |
 | Process engine | [ProcessEngine](process-engines.md), [synthetic engine](../../../back/app/process/fake_engine.py). |
@@ -293,11 +323,11 @@ Connection credentials stay on the server.
 
 | Case | Example to follow and scenario to verify |
 |---|---|
-| Signed document format | The Drawing Sample build wraps the codec in `plugin_format(context)` and exports `createFormat(host)` for the browser. A document opens an authorized PNG, saves against the observed revision and provides a historical preview. Verify that the original can still be downloaded after removal. |
+| Signed document format | The Drawing Sample build signs the Rust PNG codec selector in manifest version 3 and exports `createFormat(host)` for the browser. A document opens an authorized PNG, saves against the observed revision and provides a historical preview. Verify that the original can still be downloaded after removal. |
 | Document editor with references | Use `host.DocumentLink`, `host.DocumentCard` and `host.DocumentEmbed` in the Vue module to compose references. The editor chooses modes per resource type. Declare Embed support on both sides and supply a complete read-only viewer so other documents can embed the format. [Reference contract](document-references.md) |
-| AI provider | Sample AI Provider returns a `ProviderProfile` from `plugin_provider(context)` and uses the host's OpenAI-compatible transport. Verify a response through a synthetic Connection and its parameters. |
-| Attachment conversion | Sample Preview Converter returns a `PreviewConverter` from `plugin_converter(context)`. It recognizes `.sample-note`, reads a bounded amount, validates UTF-8 and produces a temporary preview. Verify an ordinary download preserves the original bytes. |
-| File protocol | Sample File Sharing publishes `plugin_file_share_protocol(context)` and a preset in the same ZIP. Test listing and reading `note.txt` through Connection parameters, then verify that the read-only transport refuses writes. |
+| AI provider | Sample AI Provider declares its endpoint and authentication mode in signed JSON. Verify a Chat Completions response through a synthetic provider connection and its separately configured key. |
+| Attachment conversion | Sample Preview Converter uses its Rust WebAssembly module for `.sample-note`. It validates bounded UTF-8 input and uppercases ASCII letters in the temporary preview. Verify an ordinary download preserves the original bytes. |
+| File protocol | Sample File Sharing publishes a signed Rust HTTP file catalogue and a Service preset in the same ZIP. Test listing and reading `note.txt` through each agent’s Connection, then verify that the read-only transport refuses writes. |
 
 ## Agent authoring workflow
 

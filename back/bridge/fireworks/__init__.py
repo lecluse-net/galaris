@@ -1,7 +1,6 @@
 """Fireworks AI provider bridge registration."""
 
-from pydantic_ai.providers.fireworks import FireworksProvider
-
+from app.llm.facade import endpoint_model_profile
 from app.llm.provider_catalog import ProviderProfile
 from app.llm.provider_facade import (
     ProviderResponsesPolicy,
@@ -41,7 +40,7 @@ register_image_generation_provider(PROFILE.code, FireworksImageGeneration())
 register_responses_policy(
     PROFILE.code,
     ProviderResponsesPolicy(
-        model_profile=FireworksProvider.model_profile,
+        native_model_profile=lambda model: endpoint_model_profile("fireworks", model).wire,
         store=False,
         send_reasoning_ids=False,
     ),

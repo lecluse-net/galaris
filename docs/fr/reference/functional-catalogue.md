@@ -699,7 +699,7 @@ suivie d’une rédaction peut ajouter un appel.
 Sources : [décisions par profil](../../../back/app/llm/profile_decisions.py),
 [inférence spécialisée](../../../back/app/llm/decision_service.py),
 [garanties des workflows](../../../back/tests/test_decision_workflows.py),
-[configuration initiale](../../../back/app/llm/initial_configuration.py).
+[configuration initiale](../../../back/app/llm/profile_dbadmin.rs).
 
 ### Fournisseurs présents dans le dépôt
 
@@ -5212,7 +5212,7 @@ Sources : [dashboard](../../../back/app/dashboard/schemas.py), [appels LLM](../.
 |---|---|
 | Architecture modulaire | Activation explicite backend/frontend ; `core` fournit l’infrastructure, `app` les domaines métier et `bridge` les systèmes externes. Façades/contrats publics et ports de composition encadrent les dépendances ; contrôles statiques de frontières, cycles et dette. |
 | API | FastAPI, validation Pydantic, contrats HTTP/WebSocket, documentation OpenAPI et API compatibles de modèles/agents ; authentification, RBAC et ACL appliqués côté serveur. |
-| Persistance | PostgreSQL/pgvector, SQLAlchemy async, transactions, historique et verrouillage optimiste ; leases et claims pour répartir les exécutions durables. DbAdmin dérive le schéma et applique les contributions idempotentes. |
+| Persistance | PostgreSQL/pgvector, SQLAlchemy async et SQLx, transactions, historique et verrouillage optimiste ; leases et claims pour répartir les exécutions durables. DbAdmin applique le catalogue SQL embarqué et les contributions idempotentes. |
 | Orchestration | Agent fournit façade, registre, résolution, dispatcher, planner et résultat ; Harness exécute Pydantic AI ou Claude Agent embarqué ; tâche possède états, tentatives et scheduler. Les drivers rendent un unique résultat terminal après leurs événements. |
 | Messages | Messenger possède conversations, capacités, journal entrant et déduplication ; les bridges traduisent les protocoles. Les fichiers conservent leur URI et provenance dans la chronologie. |
 | Ressources | Document possède les documents typés, Memory les souvenirs personnels, Process le BPMN et ses runs, Storage les octets. File Sharing unifie leurs URI sans déplacer leur autorité ni leurs droits. |
@@ -5304,7 +5304,7 @@ Dans **Administrer → Plugins**, choisissez une version au catalogue ou inspect
   locaux les autres outils, voix ou médias configurés.
 - Conservation des données durables dans PostgreSQL et les volumes/providers déclarés ; ressources
   externes conservant leur identité canonique.
-- Base déclarative gérée par **DbAdmin**, qui dérive le schéma SQLAlchemy et encapsule Atlas.
+- Base déclarative gérée par **DbAdmin**, qui utilise le catalogue SQL embarqué dans Rust et encapsule Atlas.
 - Synchronisation des tables, contraintes, index, privilèges et datasets de référence ; contributions
   idempotentes et actions de données bornées lorsque le changement le demande.
 - En développement, `make sync-db` applique la convergence sans redémarrage ; en production,

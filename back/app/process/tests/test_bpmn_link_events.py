@@ -3,10 +3,11 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from app.process import native_engine, process_service, registry
+from app.process import bpmn_convergence, native_engine, process_service, registry
 from app.process.bpmn import BPMN, DC, DI, Flow, compile_bpmn, to_bpmn
 from app.process.bpmn_document import edit_document_graph
 from app.process.bpmn_imports import snapshot_sources
+from app.process.engine import ProcessEngineError
 from app.process.native_definitions import DefinitionConflictError, create, read, update, validate_bpmn_document, validate_revision
 from app.process.native_runs import inspect_run
 
@@ -245,13 +246,14 @@ async def test_links_inside_an_embedded_process_route_to_one_catch_per_token(db,
 
 
 @pytest.mark.asyncio
-async def test_inclusive_join_waits_for_the_path_that_reaches_it_through_a_link(db, native, monkeypatch):
+@pytest.mark.parametrize("gateway", ["inclusive", "parallel"])
+async def test_join_waits_for_the_path_that_reaches_it_through_a_link(db, native, monkeypatch, gateway):
     owner, _ = native
     owner_id = owner.id
     at = datetime(2026, 1, 1, tzinfo=timezone.utc)
     monkeypatch.setattr(native_engine, "now", lambda: at)
-    body = LINK_PATH.replace('<endEvent id="leave"/>', '''
-        <parallelGateway id="split"/><inclusiveGateway id="join"/><endEvent id="leave"/>
+    body = LINK_PATH.replace('<endEvent id="leave"/>', f'''
+        <parallelGateway id="split"/><{gateway}Gateway id="join"/><endEvent id="leave"/>
         <intermediateCatchEvent id="timer"><timerEventDefinition><timeDuration>PT5S</timeDuration></timerEventDefinition></intermediateCatchEvent>
         <sequenceFlow id="branch" sourceRef="enter" targetRef="split"/>
         <sequenceFlow id="fast" sourceRef="split" targetRef="join"/>
@@ -264,6 +266,17 @@ async def test_inclusive_join_waits_for_the_path_that_reaches_it_through_a_link(
     await armed(db, run_id, "join")
     waiting = await inspect_run(run_id, owner_id)
     assert waiting["node_statuses"].get("leave") is None
+    [original] = [node for node in waiting["nodes"] if node["node_key"] == "join"]
+    assert original["status"] == "waiting"
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(bpmn_convergence, "runtime_binary", lambda _feature: None)
+        with pytest.raises(ProcessEngineError, match="native BPMN convergence") as failure:
+            await process_service.refresh_run(run_id)
+        assert failure.value.retryable
+    after_failure = await inspect_run(run_id, owner_id)
+    assert after_failure["status"] not in process_service.TERMINAL_STATUSES
+    assert after_failure["nodes"] == waiting["nodes"]
 
     registry.register(native_engine.NativeProcessEngine())
     db.expire_all()
@@ -272,4 +285,9 @@ async def test_inclusive_join_waits_for_the_path_that_reaches_it_through_a_link(
     assert result.status == "success", result.error_message
     run = await inspect_run(run_id, owner_id)
     assert run["node_statuses"]["incoming"] == "success"
+    arrivals = [node for node in run["nodes"] if node["node_key"] == "join"]
+    assert len(arrivals) == 2 and all(node["status"] == "success" for node in arrivals)
+    assert original["id"] in {node["id"] for node in arrivals}
     assert [node["node_key"] for node in run["nodes"]].count("leave") == 1
+    await process_service.refresh_run(run_id)
+    assert (await inspect_run(run_id, owner_id))["nodes"] == run["nodes"]

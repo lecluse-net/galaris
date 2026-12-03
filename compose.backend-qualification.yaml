@@ -1,0 +1,27 @@
+# Overlay for one targeted run against a sealed local backend image.
+services:
+  backend:
+    build: !reset null
+    image: ${BACKEND_QUALIFICATION_IMAGE:?select the validated image ID}
+    pull_policy: never
+    env_file: !reset []
+    user: "${BACKEND_QUALIFICATION_UID:?required}:${BACKEND_QUALIFICATION_GID:?required}"
+    environment:
+      TMPDIR: /run/galaris-tests
+      XDG_CACHE_HOME: /run/galaris-tests/cache
+      PYTHONPYCACHEPREFIX: /run/galaris-tests/bytecode
+    volumes: !override
+      - type: bind
+        source: ${BACKEND_QUALIFICATION_TREE:?select the frozen sources}
+        target: /repo
+        read_only: true
+      - type: bind
+        source: ${BACKEND_QUALIFICATION_REPORT:?select the report directory}
+        target: /repo/artifacts
+    tmpfs:
+      - /run/galaris-tests:mode=1777
+      - /data:mode=1777
+
+networks:
+  default:
+    internal: true

@@ -62,6 +62,13 @@ Agent runtime
    → résolution de la tâche d’attente éventuelle
 ```
 
+Pour une activité d’outil d’un Process natif, le moteur conserve
+l’intention et le reçu métier. Rust ouvre le contexte Task avec son bail et
+sa tentative dans un seul commit. Le worker revérifie l’état d’arrêt et la
+preuve de possession de Process avant de contacter le Service. À la reprise,
+un reçu déjà acquis ne relance pas l’outil. Rust l’applique au contexte Task,
+clôt la tentative et libère son bail dans la même transaction.
+
 ## Découverte par l’agent
 
 Le serveur MCP écarte avant validation les arguments sans effet dans le contexte de
@@ -233,6 +240,19 @@ le consentement humain porte sur l’appel corrigé. Voir
    fenêtre configurée.
 4. Le run `queued` et son `ProcessStartJob` sont écrits avant l’appel distant.
 5. Le worker démarre l’engine avec un `correlation_id` et un callback token propres au run.
+
+Lorsqu’un accord est nécessaire, Services réserve son exécution différée dans
+PostgreSQL. La réponse immédiate de l’outil ne clôt pas l’accord. Avant
+l’effet, Rust relit sous verrou le permis, son responsable, la fonction
+de la connexion, ainsi que l’objectif et la pause de la tâche liée.
+Si les paramètres ont changé depuis la préparation, le worker relit la
+configuration avant toute exécution. Seul un changement de la configuration
+signée invalide l’accord, pas un changement de libellé du Service.
+Les questions d’accord et les réveils sont traités sous bail. Un worker
+dont le bail a expiré ne peut plus acquitter la livraison ni modifier
+le travail repris par un autre.
+Rust conserve le reçu chiffré, distingue une exécution sans résultat connu
+d’un échec confirmé et empêche un second résultat de remplacer le premier.
 
 ## Progression et fin
 

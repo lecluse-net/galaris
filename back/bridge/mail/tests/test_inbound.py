@@ -19,6 +19,7 @@ from app.services.authorization_models import ActionAuthorization
 from app.services.models import Service
 from core.database import get_db_session
 from bridge.mail import inbound, service
+from bridge.mail import native_inbound
 from bridge.mail.contracts import MailMessageDetail, MailMessageRef, MailSearchPage, MailSearchQuery, StaleMailMessageReference
 from bridge.mail.models import MailInboundReceipt
 from .test_chat_approvals import _setup_mail_chat
@@ -474,6 +475,7 @@ async def test_repeated_admission_survives_concurrent_delivery_and_revocation(in
     from app.connection.models import ConnectionParam
 
     config, _manager, _outsider, read = inbox
+    assert native_inbound.committed_policy_supported()
     async with get_db_session():
         await connections.set_connection_function_state(config.connection_id, "mail_process", "enabled")
     async def deliver():
@@ -485,15 +487,43 @@ async def test_repeated_admission_survives_concurrent_delivery_and_revocation(in
         row = await db.scalar(select(MailInboundReceipt))
         connection = await connections.get_connection(config.connection_id)
         message = MailMessenger(config, service_id=connection.service_id).message(_summary(71))
+        proof = (config.connection_id, config.agent_id, row.message_ref, message.id)
+        assert (await native_inbound.match(*proof, row.sender_address.upper())).id == row.id
+        assert (await native_inbound.match(*proof, "forged@example.org")).state == "denied"
+        assert (await native_inbound.match(
+            config.connection_id, config.agent_id + 1, row.message_ref, message.id, row.sender_address,
+        )).state == "denied"
         # A different provider identifier cannot reuse the approved mail's room.
         message.id = 'forged-provider-message'
         with pytest.raises(MissingInboundTaskError):
             await dispatch_incoming(message)
         assert await db.scalar(select(func.count()).select_from(Task)) == 1
-        await connections.set_connection_function_state(config.connection_id, "mail_process", "disabled")
-        with pytest.raises(PermissionError):
-            await service.get_message(config.agent_id, row.message_ref)
+        # A committed receipt must read the live cascade from PostgreSQL, not
+        # accept a precomputed host verdict or an override for another capability.
+        with monkeypatch.context() as patches:
+            host_policy = AsyncMock(side_effect=AssertionError("settled receipt resolved policy in Python"))
+            patches.setattr(connections, "resolve_function", host_policy)
+            await connections.set_service_function_state(connection.service_id, "mail_process", "disabled")
+            await connections.set_connection_function_state(
+                config.connection_id, "mail_process", "disabled", capability_kind="prompt",
+            )
+            assert (await service.get_message(config.agent_id, row.message_ref)).body == "Synthetic private body"
+            await connections.set_connection_function_state(config.connection_id, "mail_process", "default")
+            with pytest.raises(PermissionError, match="blocked"):
+                await service.get_message(config.agent_id, row.message_ref)
+            await connections.set_service_function_state(connection.service_id, "mail_process", "enabled")
+            await connections.set_connection_function_state(config.connection_id, "mail_process", "disabled")
+            with pytest.raises(PermissionError, match="blocked"):
+                await service.get_message(config.agent_id, row.message_ref)
+            host_policy.assert_not_awaited()
         await connections.set_connection_function_state(config.connection_id, "mail_process", "enabled")
+        reference = row.message_ref
+        # A local update that is only flushed must still win for this caller.
+        await connections.set_connection_function_state(config.connection_id, "mail_process", "disabled", commit=False)
+        with pytest.raises(PermissionError, match="blocked"):
+            await service.get_message(config.agent_id, reference)
+        await db.rollback()
+        await db.refresh(row)
         db.add(ConnectionParam(connection_id=config.connection_id, param_name="imap_host", param_value="changed.example.org"))
         await db.commit()
         read.reset_mock()
@@ -540,6 +570,11 @@ async def test_receipt_recovers_an_admission_without_a_task(inbox, monkeypatch):
         assert receipt.admitted_at is None
         assert await db.scalar(select(func.count()).select_from(Task)) == 0
         receipt_id = receipt.id
+        fingerprint = receipt.configuration_fingerprint
+        generation = receipt.authorization_generation
+        assert fingerprint is not None
+        proof = (receipt_id, config.connection_id, config.agent_id, summary.ref)
+        assert (await native_inbound.acknowledge(*proof, generation, fingerprint)).state == "task_missing"
         # Simulate a receipt incorrectly marked admitted by an earlier version.
         receipt.status, receipt.admitted_at = "admitted", receipt.read_at
         message = (await db.scalars(select(Message).where(
@@ -557,6 +592,11 @@ async def test_receipt_recovers_an_admission_without_a_task(inbox, monkeypatch):
             agent_ids=frozenset({config.agent_id}), include_task=True)
         assert receipt is not None and receipt.status == "admitted"
         assert receipt.task_uri == f"galaris://task/{task.id}"
+        assert (await native_inbound.acknowledge(*proof, generation + 1, fingerprint)).state == "changed"
+        assert (await native_inbound.acknowledge(*proof, generation, fingerprint)).state == "admitted"
+        same = await inbound.get_receipt(receipt_id, current_user_id=manager,
+            agent_ids=frozenset({config.agent_id}))
+        assert same is not None and same.admitted_at == receipt.admitted_at
         assert task.contact_memory_item_id is not None
         from app.messenger import inbound_task_connection
         assert await inbound_task_connection(task.id, agent_id=config.agent_id, platform="mail") == config.connection_id
@@ -566,6 +606,8 @@ async def test_receipt_recovers_an_admission_without_a_task(inbox, monkeypatch):
         assert [item.task_uri for item in page.items] == [receipt.task_uri]
         task.soft_delete()
         await db.commit()
+        # A Task deleted just after dispatch still proves admission.
+        assert (await native_inbound.acknowledge(*proof, generation, fingerprint)).state == "admitted"
         await inbound.resume_receipts(config.connection_id, repair_admissions=True)
         assert await db.scalar(select(func.count()).select_from(Task)) == 0
         page = await inbound.list_receipts(current_user_id=manager, agent_ids=frozenset({config.agent_id}),

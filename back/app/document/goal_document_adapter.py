@@ -7,10 +7,8 @@ from app.share import ShareGrant
 from uuid import UUID
 
 from sqlalchemy import delete, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.goal import (
-    Goal,
     GoalDocumentKind,
     GoalDocumentStore,
     register_goal_document_store,
@@ -26,36 +24,6 @@ from core.storage import get_storage
 
 def _document_title(kind: GoalDocumentKind, goal_title: str) -> str:
     return f"{goal_title} — Suivi"
-
-
-async def reconcile_goal_document_paths(session: AsyncSession) -> int:
-    """Repair tracking titles without assigning any personal classification."""
-
-    rows = (
-        await session.execute(
-            select(Document, Goal.title)
-            .join(
-                Goal,
-                or_(
-                    Goal.tracking_document_id == Document.id,
-                ),
-            )
-        )
-    ).all()
-    changed = 0
-    for item, goal_title in rows:
-        raw_kind = item.metadata_.get("goal_document_kind")
-        if raw_kind == "tracking":
-            kind: GoalDocumentKind = "tracking"
-        else:
-            continue
-        expected_title = _document_title(kind, str(goal_title))
-        if item.title == expected_title:
-            continue
-        item.title = expected_title
-        changed += 1
-    await session.flush()
-    return changed
 
 
 class DocumentGoalDocumentStore(GoalDocumentStore):
@@ -209,6 +177,5 @@ def register_goal_document_adapter() -> None:
 
 __all__ = [
     "DocumentGoalDocumentStore",
-    "reconcile_goal_document_paths",
     "register_goal_document_adapter",
 ]

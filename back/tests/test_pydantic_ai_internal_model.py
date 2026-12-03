@@ -440,10 +440,13 @@ async def test_task_objective_output_respects_provider_tool_forcing_and_validati
     monkeypatch, catalog_code, model_name, reasoning_effort, responses_sse,
 ) -> None:
     from app.conversation.task_objective import _GeneratedTaskFields
-    from app.llm import run_structured
+    from app.llm import run_structured, rust_structured_provider
     from app.llm.provider_facade import adapt_request_parameters, request_parameter_policy_for
     from app.llm.resource_discovery import provider_connection
 
+    # This unit exercises the SDK serializer with an in-memory model, not
+    # native admission, which requires a persisted provider and model.
+    monkeypatch.setattr(rust_structured_provider, "scoped_output_binary", lambda: None)
     llm = _catalog_llm(catalog_code, model_name)
     policy = request_parameter_policy_for(provider_connection(llm.provider, None), model_name)
     requests = []

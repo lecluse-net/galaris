@@ -7,25 +7,48 @@ from app.memory.tests.document_fixtures import create_document_reference, edit_d
 """Preserve native text bytes, history and transactions when moving into SQL."""
 
 from hashlib import sha256
-from uuid import uuid4
+import json
+from pathlib import Path
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select, text
 
-from core.dbadmin import SchemaTransitionSet
 from app.memory import service
-from app.memory.content_migration import inline_content_complete, migrate_inline_content, needs_inline_content
 from app.memory.models import MemoryItem, MemoryRevision
 from app.document import Document, DocumentRevision
 from app.memory.schemas import MemoryItemCreate, MemoryItemUpdate, MemoryPayload
-from core.storage import get_storage
+from core.database import run_postgres_command
 
 
-def test_inline_migration_follows_content_columns_only():
-    assert needs_inline_content(SchemaTransitionSet(added_columns=frozenset({"documents.content"})))
-    assert needs_inline_content(SchemaTransitionSet(added_tables=frozenset({"memory_items"})))
-    assert not needs_inline_content(SchemaTransitionSet())
-    assert not needs_inline_content(SchemaTransitionSet(added_columns=frozenset({"documents.title"})))
+async def run_inline_text_action(delta: dict[str, list[str]] | None = None) -> dict:
+    return json.loads(await run_postgres_command(
+        "/usr/local/bin/galaris-runtime", "dbadmin-run-native-action", {
+            "key": "app.memory.inline_text_contents", "phase": "after_expand",
+            "delta": delta if delta is not None else {"added_columns": ["documents.content"]},
+        }, timeout=40,
+    ))
+
+
+@pytest.fixture
+def native_text_files():
+    paths: list[Path] = []
+
+    def write(payload: bytes, *, managed: bool = False) -> tuple[str, Path]:
+        reference = str(uuid4())
+        root = Path("/data/files") / reference[:2] / reference[2:4] if managed else Path("/data/memory") / reference[:2]
+        root.mkdir(parents=True, exist_ok=True)
+        path = root / reference
+        with path.open("xb") as file:
+            file.write(payload)
+        paths.append(path)
+        return reference, path
+
+    try:
+        yield write
+    finally:
+        for path in paths:
+            path.unlink(missing_ok=True)
 
 
 @pytest.mark.asyncio
@@ -66,14 +89,25 @@ async def test_standalone_json_memory_keeps_its_exact_text_in_sql(db, agents, me
 
 
 @pytest.mark.asyncio
-async def test_migration_copies_all_owners_exactly_and_retains_sources_on_replay(db, agents, memory_storage, monkeypatch):
-    from core import settings
-    monkeypatch.setattr(type(settings), "GALARIS_MEMORY_ROOT", str(memory_storage))
+async def test_migration_copies_all_owners_exactly_and_retains_sources_on_replay(
+    dbadmin_db, committed_agents, memory_storage, native_text_files,
+):
+    db = dbadmin_db
     await db.execute(text("DROP TABLE IF EXISTS galaris_migration.memory_text_contents"))
-    owner, _reader = agents
+    owner, _reader = committed_agents
     payload = "<p>Invented café 🧪</p>\r\n".encode()
-    storage = get_storage()
-    ref = await storage.create(payload)
+    ref, source = native_text_files(payload)
+    summary_ref, managed_source = native_text_files(payload, managed=True)
+    await db.execute(text("""
+        CREATE TABLE public.memory_summary_revisions (
+            id uuid PRIMARY KEY, provider_code text NOT NULL, resource_id text NOT NULL,
+            content_hash text NOT NULL, content text
+        )
+    """))
+    await db.execute(text("""
+        INSERT INTO public.memory_summary_revisions(id,provider_code,resource_id,content_hash)
+        VALUES (gen_random_uuid(),'native',:ref,:digest)
+    """), {"ref": summary_ref, "digest": sha256(payload).hexdigest()})
     item = MemoryItem(id=uuid4(), node_kind="memory", owner_agent_id=owner.id,
         title="Synthetic legacy document", provider_code="native", resource_id=ref,
         content_type="text", media_type="text/html", content_hash=sha256(payload).hexdigest(),
@@ -94,28 +128,41 @@ async def test_migration_copies_all_owners_exactly_and_retains_sources_on_replay
         content=None, content_hash=sha256(payload).hexdigest(), title=item.title, content_type="text", media_type="text/html"))
     identity, owner_id = item.id, owner.id
     await db.commit()
-    delta = SchemaTransitionSet(added_columns=frozenset({"documents.content"}))
-    assert not await inline_content_complete(db, delta)
-    await migrate_inline_content(db, delta)
-    await db.commit()
-    assert await inline_content_complete(db, delta)
-    await migrate_inline_content(db, delta)
-    await db.commit()
-    assert await db.scalar(text("SELECT count(*) FROM galaris_migration.memory_text_contents")) == 4
-    assert (memory_storage / ref[:2] / ref).read_bytes() == payload
+    assert (await run_inline_text_action({"added_columns": ["documents.title"]}))["status"] == "skipped"
+    assert (await run_inline_text_action({"added_tables": ["documents"]}))["status"] == "applied"
+    assert (await run_inline_text_action())["status"] == "already_satisfied"
+    assert await db.scalar(text("SELECT count(*) FROM galaris_migration.memory_text_contents")) == 5
+    assert source.read_bytes() == managed_source.read_bytes() == payload
     for table in ("memory_items", "documents", "memory_revisions", "document_revisions"):
         assert await db.scalar(text(f"SELECT convert_to(content, 'UTF8') FROM {table} WHERE resource_id=:ref"), {"ref": ref}) == payload
+    assert await db.scalar(text("SELECT convert_to(content, 'UTF8') FROM memory_summary_revisions")) == payload
     await db.execute(text("UPDATE documents SET content='synthetic corruption' WHERE resource_id=:ref"), {"ref": ref})
-    assert not await inline_content_complete(db, delta)
-    await db.rollback()
+    await db.commit()
+    corrupted = await run_inline_text_action()
+    assert corrupted["status"] == "failed" and "verification failed" in corrupted["message"]
+    await db.execute(text("UPDATE documents SET content=:body WHERE resource_id=:ref"),
+                     {"body": payload.decode(), "ref": ref})
+    await db.commit()
     # A later legitimate revision must not make the immutable migration backup
     # overwrite new text or block a replay on another schema transition.
     await documents.update_item(identity, DocumentUpdate(expected_revision=1,
         payload=DocumentPayload(text="<p>New synthetic working version.</p>")), actor_agent_id=owner_id)
-    assert await inline_content_complete(db, delta)
-    await migrate_inline_content(db, delta)
-    await db.commit()
+    assert (await run_inline_text_action({}))["status"] == "already_satisfied"
     assert (await documents.get_item(identity, agent_id=owner_id))[1] == b"<p>New synthetic working version.</p>"
+
+    # Atlas can retire the summary source. Reopening its archive must still
+    # validate the immutable bytes and must not silently repair damaged data.
+    await db.execute(text("DROP TABLE public.memory_summary_revisions"))
+    await db.execute(text("""
+        UPDATE galaris_migration.memory_text_contents SET sha256 = repeat('0', 64)
+        WHERE table_name = 'memory_summary_revisions'
+    """))
+    await db.commit()
+    damaged = await run_inline_text_action()
+    assert damaged["status"] == "failed" and "verification failed" in damaged["message"]
+    assert await db.scalar(text("""
+        SELECT sha256 FROM galaris_migration.memory_text_contents WHERE table_name = 'memory_summary_revisions'
+    """)) == "0" * 64
 
 
 @pytest.mark.asyncio
@@ -142,26 +189,59 @@ async def test_failed_inline_write_rolls_back_content_and_history_together(db, a
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["missing", "checksum", "nul", "encoding"])
-async def test_bad_source_aborts_without_overwriting_or_deleting_it(db, agents, memory_storage, monkeypatch, failure):
-    from core import settings
-    monkeypatch.setattr(type(settings), "GALARIS_MEMORY_ROOT", str(memory_storage))
+@pytest.mark.parametrize("failure", ["missing", "checksum", "nul", "encoding", "symlink"])
+async def test_bad_source_aborts_without_overwriting_or_deleting_it(
+    dbadmin_db, committed_agents, native_text_files, failure,
+):
+    db = dbadmin_db
     await db.execute(text("DROP TABLE IF EXISTS galaris_migration.memory_text_contents"))
-    payload = {"nul": b"kept\x00payload", "encoding": b"\xff\xfe"}.get(failure, b"original synthetic payload")
-    ref = await get_storage().create(payload)
-    source = memory_storage / ref[:2] / ref
-    item = MemoryItem(owner_agent_id=agents[0].id, node_kind="memory", provider_code="native",
+    payload = {"nul": b"kept\x00payload", "encoding": b"\xff\xfe", "symlink": b"earlier synthetic row"}.get(
+        failure, b"original synthetic payload",
+    )
+    ref, source = native_text_files(payload)
+    earlier_ref, earlier_path = native_text_files(b"earlier synthetic row")
+    owner_id = committed_agents[0].id
+    item = MemoryItem(id=UUID(int=(1 << 128) - 1), owner_agent_id=owner_id,
+        node_kind="memory", provider_code="native",
         resource_id=ref, content_type="text", media_type="text/plain", title="Synthetic protected source",
         content_hash=sha256(payload).hexdigest(), size_bytes=len(payload), search_text="", keywords=[], metadata_={})
-    db.add(item)
+    earlier = MemoryItem(id=UUID(int=1), owner_agent_id=owner_id, node_kind="memory", provider_code="native",
+        resource_id=earlier_ref, content_type="text", media_type="text/plain", title="Synthetic first in batch",
+        content_hash=sha256(earlier_path.read_bytes()).hexdigest(), search_text="", keywords=[], metadata_={})
+    db.add_all([earlier, item])
     await db.commit()
     if failure == "missing":
         source.unlink()
     elif failure == "checksum":
         source.write_bytes(b"changed synthetic source")
+    elif failure == "symlink":
+        source.unlink()
+        source.symlink_to(earlier_path)
     before = source.read_bytes() if source.exists() else None
-    with pytest.raises((ValueError, FileNotFoundError)):
-        await migrate_inline_content(db, SchemaTransitionSet())
-    await db.rollback()
+    receipt = await run_inline_text_action()
+    assert receipt["status"] == "failed" and "migration sources were preserved" in receipt["message"]
     assert (source.read_bytes() if source.exists() else None) == before
+    assert earlier_path.read_bytes() == b"earlier synthetic row"
     assert await db.scalar(text("SELECT content FROM memory_items WHERE resource_id=:ref"), {"ref": ref}) is None
+    assert await db.scalar(text("SELECT content FROM memory_items WHERE resource_id=:ref"), {"ref": earlier_ref}) is None
+    assert await db.scalar(text("SELECT to_regclass('galaris_migration.memory_text_contents') IS NULL"))
+
+    if failure == "missing":
+        # Restore the original bytes, then resume the existing action without
+        # another schema transition. Both rows and their backups publish together.
+        source.write_bytes(payload)
+        assert (await run_inline_text_action({}))["status"] == "applied"
+        assert (await run_inline_text_action({}))["status"] == "skipped"
+        assert (await run_inline_text_action())["status"] == "already_satisfied"
+        rows = (await db.execute(text("""
+            SELECT target.resource_id, convert_to(target.content, 'UTF8'), backup.sha256
+            FROM public.memory_items target
+            JOIN galaris_migration.memory_text_contents backup ON
+                backup.table_name = 'memory_items' AND backup.row_key = target.id
+            WHERE target.resource_id IN (:first, :second)
+        """), {"first": earlier_ref, "second": ref})).all()
+        assert {key: (body, digest) for key, body, digest in rows} == {
+            key: (blob, sha256(blob).hexdigest())
+            for key, blob in ((earlier_ref, earlier_path.read_bytes()), (ref, payload))
+        }
+        assert source.read_bytes() == payload

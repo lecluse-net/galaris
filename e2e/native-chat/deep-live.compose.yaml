@@ -1,0 +1,4 @@
+# Keep the production Socket mount while the isolated network shares loopback.
+services:
+  backend:
+    command: [--bootstrap-compiled, --conversation-scheduler, --socket-avatar]

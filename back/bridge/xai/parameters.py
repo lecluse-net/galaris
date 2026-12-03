@@ -1,14 +1,11 @@
 """xAI controls use Grok's capabilities, not OpenAI reasoning restrictions."""
 
-from pydantic_ai.profiles.grok import grok_model_profile
-
 from app.llm import CHAT_PARAMETERS, RESPONSES_PARAMETERS, RequestParameterPolicy
+from app.llm.facade import endpoint_model_profile
 
 
 def model_parameter_policy(model: str) -> RequestParameterPolicy:
-    profile = grok_model_profile(model) or {}
-    native = profile.get("grok_reasoning_efforts", frozenset[str]())
-    efforts = tuple(effort for effort in ("none", "low", "medium", "high", "xhigh") if effort in native)
+    efforts = endpoint_model_profile("xai", model).efforts
     return RequestParameterPolicy(
         chat=CHAT_PARAMETERS, responses=RESPONSES_PARAMETERS,
         efforts=efforts, reasoning_fields=frozenset({"effort", "summary"}),

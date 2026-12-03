@@ -1,13 +1,20 @@
+import json
+import subprocess
+import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
+from textwrap import dedent
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic_ai import Agent as PydanticAgent
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from app.harness import runtime
+from app.agent import HarnessCheckpointError
+from app.harness import runtime, rust_skills
 from app.harness.skills import (
     _MAX_INLINE_SKILL_INSTRUCTIONS_CHARS,
     _build_capability,
@@ -17,7 +24,9 @@ from app.harness.skills import (
     read_skill_resource,
     skill_guide_instructions,
 )
+from app.skill import interface as skill_interface
 from app.skill import skill_service, storage
+from core.native_runtime import RuntimeFeature, runtime_binary
 
 
 @pytest.mark.asyncio
@@ -100,6 +109,118 @@ def _write_skill(root: Path, code: str) -> None:
         encoding="utf-8",
     )
     (directory / "references/guide.md").write_text("Use primary sources.\n", encoding="utf-8")
+
+
+def test_native_and_claude_skills_work_without_pydantic_ai(tmp_path: Path) -> None:
+    _write_skill(tmp_path, "research")
+    result = subprocess.run(
+        [sys.executable, "-c", dedent(r"""
+            import asyncio
+            import json
+            import sys
+            from contextlib import asynccontextmanager
+            from importlib.abc import MetaPathFinder
+            from unittest.mock import AsyncMock, patch
+
+            class WithoutPydanticAI(MetaPathFinder):
+                def find_spec(self, fullname, path=None, target=None):
+                    if fullname == "pydantic_ai" or fullname.startswith("pydantic_ai."):
+                        raise ImportError("Unexpected SDK dependency: " + fullname)
+
+            sys.meta_path.insert(0, WithoutPydanticAI())
+            from app.harness import claude_skills, rust_skills
+            from app.skill import interface, skill_service, storage
+
+            @asynccontextmanager
+            async def session():
+                yield
+
+            async def exercise():
+                assigned = AsyncMock(return_value=["research"])
+                with (
+                    patch.object(type(storage.settings), "GALARIS_SKILLS_ROOT", sys.argv[1]),
+                    patch.object(skill_service, "get_assigned_codes", assigned),
+                    patch.object(interface, "personal_packages", AsyncMock(return_value=[])),
+                    patch.object(claude_skills, "get_db_session", session),
+                    patch.object(rust_skills, "get_db_session", session),
+                ):
+                    claude = await claude_skills.ClaudeSkills.build(42)
+                    rust = await rust_skills.native_skills(42)
+                    assert rust_skills.skill_manifest(rust) == [
+                        {"id": "research", "description": "Research workflow.", "guide": None},
+                    ]
+                    read = {"id": "research", "path": "references/guide.md"}
+                    assert (await claude.call(claude_skills.READ_SKILL, read)).is_error
+                    assert not (await claude.call(claude_skills.LOAD_SKILL, {"id": "research"})).is_error
+                    output = await claude.call(claude_skills.READ_SKILL, read)
+                    assert not output.is_error and output.content[0].text == "Use primary sources.\n"
+                    guide, loaded = await rust_skills.invoke_skill(42, rust, rust_skills.LOAD_SKILL, {"id": "research"})
+                    assert loaded and "Read references/guide.md when needed." in json.loads(guide)
+                    content, success = await rust_skills.invoke_skill(42, rust, rust_skills.READ_SKILL, read)
+                    assert success and json.loads(content) == "Use primary sources.\n"
+
+                    assigned.return_value = []
+                    assert (await claude.call(claude_skills.READ_SKILL, read)).is_error
+                    _, success = await rust_skills.invoke_skill(42, rust, rust_skills.READ_SKILL, read)
+                    assert not success
+
+            asyncio.run(exercise())
+        """), str(tmp_path)],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", ["Instructions de recherche. \t\x1f", "É" * 12_001], ids=["inline", "indexed"])
+async def test_packaged_skill_projection_preserves_legacy_receipts_and_live_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str,
+) -> None:
+    assert runtime_binary(RuntimeFeature.SKILL_GUIDE) is not None
+    _write_skill(tmp_path, "research")
+    guide_file = tmp_path / "research/SKILL.md"
+    guide_text = guide_file.read_text(encoding="utf-8") + "\n## Recherche ##\u2028\n\n" + body
+    guide_file.write_text(guide_text, encoding="utf-8")
+    expected = skill_guide_instructions("research", guide_text, rust_skills.READ_SKILL, skill_id="research")
+    expected_receipt = json.dumps(expected, ensure_ascii=False)
+
+    @asynccontextmanager
+    async def session():
+        yield
+
+    def reject_python_projection(*args, **kwargs):
+        raise AssertionError("Expected the packaged Rust skill projection")
+
+    assigned = AsyncMock(return_value=["research"])
+    monkeypatch.setattr(type(storage.settings), "GALARIS_SKILLS_ROOT", str(tmp_path))
+    monkeypatch.setattr(rust_skills, "get_db_session", session)
+    monkeypatch.setattr(rust_skills, "skill_guide_instructions", reject_python_projection)
+    monkeypatch.setattr(skill_service, "get_assigned_codes", assigned)
+    monkeypatch.setattr(skill_interface, "personal_packages", AsyncMock(return_value=[]))
+
+    deferred = await rust_skills.native_skills(42)
+    assert rust_skills.skill_manifest(deferred) == [{
+        "id": "research", "description": "Research workflow.", "guide": None,
+    }]
+    assert await rust_skills.settle_skill(
+        42, deferred, rust_skills.LOAD_SKILL, {"id": "research"},
+        saved_content=expected_receipt, saved_success=True,
+    ) == (expected_receipt, True)
+
+    guide_file.write_text(guide_text.replace("## Recherche", "## Nouvelle recherche"), encoding="utf-8")
+    with pytest.raises(HarnessCheckpointError, match="content or its authorization changed"):
+        await rust_skills.settle_skill(
+            42, deferred, rust_skills.LOAD_SKILL, {"id": "research"},
+            saved_content=expected_receipt, saved_success=True,
+        )
+
+    guide_file.write_text(guide_text, encoding="utf-8")
+    (tmp_path / "research/runtime.yaml").write_text("loading: eager\n", encoding="utf-8")
+    eager = await rust_skills.native_skills(42)
+    assert eager[0].guide == expected
+    assigned.return_value = []
+    with pytest.raises(HarnessCheckpointError, match="authorized package"):
+        await rust_skills.authorize_active_skills(42, eager, ["research"])
 
 
 @pytest.mark.asyncio

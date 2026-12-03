@@ -18,7 +18,7 @@ from core.i18n import render_prompt, t
 from .transport import FileTransport
 from .file_contracts import FileEntry
 from .service_references import normalize_source_reference
-from app.services.contracts import FileIndexingMode
+from app.services.contracts import FileIndexingMode, builtin_file_indexing_modes
 
 
 class AffineResourceTransport(AffineFileClient):
@@ -136,6 +136,7 @@ register(
     FileShareBridge(
         service="affine",
         label="AFFiNE (blobs)",
+        indexing_modes=builtin_file_indexing_modes("affine"),
         params=(
             # AFFiNE uses an email/password session rather than a token. The workspace is
             # supplied at the start of each operation path.

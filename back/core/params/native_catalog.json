@@ -1,0 +1,1396 @@
+{
+  "bootstrap": {
+    "AGENDA_CONTEXT_DAYS": {
+      "value": "10"
+    },
+    "AGENDA_CONTEXT_MAX_EVENTS": {
+      "value": "10"
+    },
+    "ALLOW_USER_REGISTRATION": {
+      "value": "false"
+    },
+    "AUTH_SECRET_KEY": {
+      "value": null
+    },
+    "BROWSER_CONTENT_MAX_CHARS": {
+      "legacy_environment": {
+        "kind": "integer",
+        "maximum": 200000,
+        "minimum": 1000
+      },
+      "value": "20000"
+    },
+    "BROWSER_EXECUTOR_TIMEOUT_SECONDS": {
+      "legacy_environment": {
+        "kind": "float",
+        "maximum": 180.0,
+        "minimum": 5.0
+      },
+      "value": "45.0"
+    },
+    "BROWSER_HTML_MAX_BYTES": {
+      "legacy_environment": {
+        "kind": "integer",
+        "maximum": 750000,
+        "minimum": 10000
+      },
+      "value": "500000"
+    },
+    "BROWSER_MAX_SESSIONS": {
+      "legacy_environment": {
+        "kind": "integer",
+        "maximum": 256,
+        "minimum": 1
+      },
+      "value": "32"
+    },
+    "BROWSER_SCREENSHOT_MAX_TILES": {
+      "legacy_environment": {
+        "kind": "integer",
+        "maximum": 30,
+        "minimum": 1
+      },
+      "value": "8"
+    },
+    "BROWSER_SCREENSHOT_MAX_TOTAL_BYTES": {
+      "legacy_environment": {
+        "kind": "integer",
+        "maximum": 100000000,
+        "minimum": 1000000
+      },
+      "value": "25000000"
+    },
+    "BROWSER_SCREENSHOT_TILE_HEIGHT": {
+      "legacy_environment": {
+        "kind": "integer",
+        "maximum": 10000,
+        "minimum": 500
+      },
+      "value": "3000"
+    },
+    "BROWSER_SESSION_TTL_SECONDS": {
+      "legacy_environment": {
+        "kind": "integer",
+        "maximum": 3600,
+        "minimum": 10
+      },
+      "value": "120"
+    },
+    "BROWSER_VIEWPORT_HEIGHT": {
+      "legacy_environment": {
+        "kind": "integer",
+        "maximum": 2160,
+        "minimum": 240
+      },
+      "value": "900"
+    },
+    "BROWSER_VIEWPORT_WIDTH": {
+      "legacy_environment": {
+        "kind": "integer",
+        "maximum": 3840,
+        "minimum": 320
+      },
+      "value": "1440"
+    },
+    "CONTACT_CAPTURE_ENABLED": {
+      "value": "true"
+    },
+    "DEFAULT_LANGUAGE": {
+      "value": ""
+    },
+    "DREAM_ATTACHMENT_DOCUMENT_ENABLED": {
+      "value": "false"
+    },
+    "DREAM_ATTACHMENT_IMAGE_ENABLED": {
+      "value": "false"
+    },
+    "DREAM_ATTACHMENT_TEXT_ENABLED": {
+      "value": "false"
+    },
+    "DREAM_ATTACHMENT_VIDEO_ENABLED": {
+      "value": "false"
+    },
+    "DREAM_CLAIM_TIMEOUT_SECONDS": {
+      "value": "300.0"
+    },
+    "DREAM_ENABLED": {
+      "value": "true"
+    },
+    "DREAM_EXPERIENCE_MAX_CHARS": {
+      "value": "4000"
+    },
+    "DREAM_EXPERIENCE_MAX_ITEMS": {
+      "value": "2"
+    },
+    "DREAM_EXPERIENCE_MODE": {
+      "value": "off"
+    },
+    "DREAM_FILE_RESCAN_SCHEDULE": {
+      "value": "weekly_midnight"
+    },
+    "DREAM_LEASE_SECONDS": {
+      "value": "600"
+    },
+    "DREAM_MAX_ATTEMPTS": {
+      "value": "5"
+    },
+    "DREAM_POLL_SECONDS": {
+      "value": "1.0"
+    },
+    "DREAM_RESOURCE_SUMMARY_MIN_CHANGED_CHARS": {
+      "value": "100"
+    },
+    "DREAM_RESOURCE_SUMMARY_MIN_CHARS": {
+      "value": "1000"
+    },
+    "DREAM_TOPIC_CREATION_MODE": {
+      "value": "propose"
+    },
+    "GALARIS_INTERNAL_MESSENGER_MAX_BYTES": {
+      "legacy_environment": {
+        "kind": "integer",
+        "minimum": 1000000
+      },
+      "value": "10000000000"
+    },
+    "HARNESS_MANAGER_GALARIS_API_URL": {
+      "legacy_environment": {
+        "kind": "manager_url"
+      },
+      "value": ""
+    },
+    "HARNESS_MANAGER_SECRET": {
+      "legacy_environment": {
+        "kind": "fernet_key"
+      },
+      "value": ""
+    },
+    "HARNESS_MANAGER_URL": {
+      "legacy_environment": {
+        "kind": "manager_url"
+      },
+      "value": "http://host.docker.internal:8485"
+    },
+    "HTTP_RATE_LIMIT_PER_MINUTE": {
+      "value": "1000"
+    },
+    "INCIDENT_TRACE_RETENTION_DAYS": {
+      "value": "0"
+    },
+    "LLM_CALL_TIMEOUT_MINUTES": {
+      "value": "30"
+    },
+    "LLM_TRACE_RETENTION_DAYS": {
+      "value": "0"
+    },
+    "LOCALIZATION": {
+      "value": ""
+    },
+    "LOGFIRE_TOKEN": {
+      "legacy_environment": {
+        "kind": "logfire_token"
+      },
+      "value": ""
+    },
+    "MEMORY_AGING_AFTER_DAYS": {
+      "value": "365"
+    },
+    "MEMORY_AGING_MODE": {
+      "value": "manual"
+    },
+    "MEMORY_AUTOMATION_MAX_ATTEMPTS": {
+      "value": "5"
+    },
+    "MEMORY_AUTOMATION_POLL_SECONDS": {
+      "value": "5.0"
+    },
+    "MEMORY_CAPTURE_ENABLED": {
+      "value": "true"
+    },
+    "MEMORY_CAPTURE_MIN_CHARS": {
+      "value": "120"
+    },
+    "MEMORY_CONTEXT_ENABLED": {
+      "value": "true"
+    },
+    "MEMORY_CONTEXT_MAX_CHARS": {
+      "value": "12000"
+    },
+    "MEMORY_CONTEXT_MAX_ITEMS": {
+      "value": "8"
+    },
+    "MEMORY_CONTRADICTION_MODE": {
+      "value": "manual"
+    },
+    "MEMORY_DUPLICATE_SIMILARITY_THRESHOLD": {
+      "value": "0.92"
+    },
+    "MEMORY_FORGET_AFTER_DAYS": {
+      "value": "0"
+    },
+    "MEMORY_LINK_RECONCILIATION_INTERVAL_HOURS": {
+      "value": "24"
+    },
+    "MEMORY_LINK_RECONCILIATION_TRIGGER_MODE": {
+      "value": "after_dream_and_scheduled"
+    },
+    "MEMORY_RECALL_AUTHORITY_WEIGHT": {
+      "value": "0.08"
+    },
+    "MEMORY_RECALL_CANDIDATE_LIMIT": {
+      "value": "48"
+    },
+    "MEMORY_RECALL_CENTRALITY_WEIGHT": {
+      "value": "0.07"
+    },
+    "MEMORY_RECALL_DIVERSITY_LAMBDA": {
+      "value": "0.2"
+    },
+    "MEMORY_RECALL_FRESHNESS_WEIGHT": {
+      "value": "0.05"
+    },
+    "MEMORY_RECALL_GRAPH_WEIGHT": {
+      "value": "0.15"
+    },
+    "MEMORY_RECALL_LEXICAL_WEIGHT": {
+      "value": "0.2"
+    },
+    "MEMORY_RECALL_SEMANTIC_QUERY_MAX_CHARS": {
+      "value": "1500"
+    },
+    "MEMORY_RECALL_SEMANTIC_WEIGHT": {
+      "value": "0.45"
+    },
+    "MEMORY_RECALL_SUGGESTED_LINK_WEIGHT": {
+      "value": "0.25"
+    },
+    "MEMORY_RECALL_TOPIC_WEIGHT": {
+      "value": "0.35"
+    },
+    "MEMORY_RESOURCE_MAX_BYTES": {
+      "legacy_environment": {
+        "kind": "integer",
+        "minimum": 1024
+      },
+      "value": "100000000"
+    },
+    "MEMORY_TEMPORAL_LOOKAHEAD_HOURS": {
+      "value": "24"
+    },
+    "MESSENGER_CONTENT_MAX_MB": {
+      "value": "1000"
+    },
+    "MESSENGER_DRIVER": {
+      "value": "nextcloud_talk"
+    },
+    "MESSENGER_ENABLED_CHANNELS": {
+      "value": "[\"internal\"]"
+    },
+    "MESSENGER_MATRIX_HOMESERVER": {
+      "value": ""
+    },
+    "MESSENGER_MATRIX_SYNC_TIMEOUT_MS": {
+      "value": "30000"
+    },
+    "MESSENGER_MAX_INLINE_MB": {
+      "legacy_environment": {
+        "kind": "float",
+        "maximum": 1000,
+        "minimum": 0.95367431640625
+      },
+      "obsolete_defaults": [
+        "4",
+        "4.0"
+      ],
+      "value": "3.814697265625"
+    },
+    "MESSENGER_NEXTCLOUD_TALK_BASE_URL": {
+      "value": ""
+    },
+    "MESSENGER_NEXTCLOUD_TALK_HPB_URL": {
+      "value": ""
+    },
+    "MESSENGER_NEXTCLOUD_TALK_INBOUND": {
+      "value": "polling"
+    },
+    "MESSENGER_NEXTCLOUD_TALK_LONGPOLL_TIMEOUT": {
+      "value": "30"
+    },
+    "MESSENGER_NEXTCLOUD_TALK_ROOM_DISCOVERY_INTERVAL": {
+      "value": "30.0"
+    },
+    "MESSENGER_ONE_BOT_PLATFORM": {
+      "value": ""
+    },
+    "MESSENGER_ONE_BOT_SECRET_KEY": {
+      "value": ""
+    },
+    "MESSENGER_SESSION_MAX_CHARS": {
+      "value": "20000"
+    },
+    "MESSENGER_SESSION_MAX_MESSAGES": {
+      "value": "40"
+    },
+    "MESSENGER_TELEGRAM_POLL_TIMEOUT_S": {
+      "value": "30"
+    },
+    "MESSENGER_TELEGRAM_UPDATE_MAX_AGE_SECONDS": {
+      "value": "300"
+    },
+    "MESSENGER_VOICE_MAX_DURATION_MINUTES": {
+      "value": "15"
+    },
+    "MESSENGER_WHATSAPP_APP_SECRET": {
+      "value": ""
+    },
+    "MESSENGER_WHATSAPP_GRAPH_URL": {
+      "value": "https://graph.facebook.com"
+    },
+    "MESSENGER_WHATSAPP_GRAPH_VERSION": {
+      "value": "v23.0"
+    },
+    "MESSENGER_WHATSAPP_HTTP_TIMEOUT_S": {
+      "value": "30.0"
+    },
+    "MESSENGER_WHATSAPP_VERIFY_TOKEN": {
+      "value": ""
+    },
+    "MESSENGER_WHATSAPP_WEBHOOK_MAX_BYTES": {
+      "obsolete_defaults": [
+        "1048576"
+      ],
+      "value": "1000000"
+    },
+    "PLATFORM_SMTP_AUTHENTICATION": {
+      "value": "auto"
+    },
+    "PLATFORM_SMTP_FROM": {
+      "value": ""
+    },
+    "PLATFORM_SMTP_HOST": {
+      "value": ""
+    },
+    "PLATFORM_SMTP_PASSWORD": {
+      "value": ""
+    },
+    "PLATFORM_SMTP_PORT": {
+      "value": "587"
+    },
+    "PLATFORM_SMTP_SECURITY": {
+      "value": "starttls"
+    },
+    "PLATFORM_SMTP_USERNAME": {
+      "value": ""
+    },
+    "PROCESS_ENGINE_DEFAULT": {
+      "value": "n8n"
+    },
+    "PROCESS_FILE_REF_TTL_SECONDS": {
+      "value": "3600"
+    },
+    "PROCESS_GALARIS_BASE_URL": {
+      "value": ""
+    },
+    "PROCESS_IDEMPOTENCY_WINDOW_SECONDS": {
+      "value": "300"
+    },
+    "PROCESS_N8N_API_TOKEN": {
+      "value": ""
+    },
+    "PROCESS_N8N_BASE_URL": {
+      "value": ""
+    },
+    "PROCESS_N8N_CALLBACK_AUTH_HEADER": {
+      "value": "X-Galaris-Callback-Token"
+    },
+    "PROCESS_N8N_WEBHOOK_AUTH_HEADER": {
+      "value": "X-Galaris-Webhook-Token"
+    },
+    "PROCESS_N8N_WEBHOOK_AUTH_TOKEN": {
+      "value": ""
+    },
+    "PROCESS_N8N_WEBHOOK_BASE_URL": {
+      "value": ""
+    },
+    "PROCESS_REFRESH_MAX_FAILURES": {
+      "value": "10"
+    },
+    "PROCESS_REFRESH_STALENESS_SECONDS": {
+      "value": "30"
+    },
+    "PROCESS_REFRESH_TIMEOUT_SECONDS": {
+      "value": "5.0"
+    },
+    "PROCESS_RETENTION_EVENTS_DAYS": {
+      "value": "90"
+    },
+    "PROCESS_RETENTION_OUTPUT_DAYS": {
+      "value": "0"
+    },
+    "PROCESS_RETENTION_RAW_SNAPSHOT_DAYS": {
+      "value": "30"
+    },
+    "PROCESS_RETENTION_RUN_DAYS": {
+      "value": "0"
+    },
+    "PROCESS_SANITIZE_MAX_BYTES": {
+      "obsolete_defaults": [
+        "65536"
+      ],
+      "value": "64000"
+    },
+    "PROCESS_START_MAX_RETRIES": {
+      "value": "5"
+    },
+    "PROCESS_START_RETRY_BACKOFF_SECONDS": {
+      "value": "5.0"
+    },
+    "PROCESS_START_TIMEOUT_SECONDS": {
+      "value": "15.0"
+    },
+    "PROCESS_WAIT_MAX_SECONDS": {
+      "value": "7200"
+    },
+    "PYDANTIC_AI_BINARY_INPUT_MAX_BYTES": {
+      "legacy_environment": {
+        "kind": "integer",
+        "maximum": 1048576000,
+        "minimum": 1024
+      },
+      "obsolete_defaults": [
+        "20971520"
+      ],
+      "value": "20000000"
+    },
+    "SEARCH_DEFAULT_LANGUAGE": {
+      "value": "en"
+    },
+    "SEARCH_TIMEOUT": {
+      "value": "10"
+    },
+    "SKILL_LEARNING_ACTIVATION_SCORE": {
+      "legacy_parameter": "DREAM_SKILL_ACTIVATION_SCORE",
+      "value": "0.75"
+    },
+    "SKILL_LEARNING_MAX_ACTIVE": {
+      "legacy_parameter": "DREAM_SKILL_MAX_ACTIVE",
+      "value": "20"
+    },
+    "SKILL_LEARNING_MIN_EVIDENCE": {
+      "legacy_parameter": "DREAM_SKILL_MIN_EVIDENCE",
+      "value": "3"
+    },
+    "TASK_ACTION_MAX_ATTEMPTS": {
+      "value": "3"
+    },
+    "TASK_ACTION_RETRY_BASE_SECONDS": {
+      "value": "2.0"
+    },
+    "TASK_ACTION_TIMEOUT_SECONDS": {
+      "value": "1800"
+    },
+    "TASK_AGENT_MAX_REQUESTS": {
+      "value": "200"
+    },
+    "TASK_AGENT_MAX_TOOL_CALLS": {
+      "value": "5000"
+    },
+    "TASK_ASK_AGENT_MAX_ROUNDS": {
+      "value": "5"
+    },
+    "TASK_ASK_AGENT_TIMEOUT_SECONDS": {
+      "value": "7200"
+    },
+    "TASK_BUDGET_SHARE_GOAL": {
+      "value": "false"
+    },
+    "TASK_NETWORK_MAX_ATTEMPTS": {
+      "value": "8"
+    },
+    "TASK_NETWORK_RETRY_BASE_SECONDS": {
+      "value": "30.0"
+    },
+    "TASK_NETWORK_RETRY_MAX_SECONDS": {
+      "value": "300.0"
+    },
+    "TASK_PLAN_MAX_DEPTH": {
+      "value": "3"
+    },
+    "TASK_PLAN_MAX_LEAVES": {
+      "value": "200"
+    },
+    "TASK_ROOT_MAX_COST": {
+      "value": "0.0"
+    },
+    "TASK_ROOT_MAX_SECONDS": {
+      "value": "0"
+    },
+    "TASK_ROOT_MAX_TOKENS": {
+      "value": "0"
+    },
+    "TASK_ROOT_RESERVE_COST": {
+      "value": "1.0"
+    },
+    "TASK_ROOT_RESERVE_TOKENS": {
+      "value": "30000"
+    },
+    "TASK_SCHEDULER_FAIRNESS_SECONDS": {
+      "value": "0"
+    },
+    "TASK_SCHEDULER_LEASE_SECONDS": {
+      "value": "120"
+    },
+    "TASK_SCHEDULER_MAX_CONCURRENCY": {
+      "value": "8"
+    },
+    "TASK_SCHEDULER_MAX_CONCURRENCY_PER_USER": {
+      "value": "0"
+    },
+    "TASK_TOOL_TIMEOUT_SECONDS": {
+      "value": "300.0"
+    },
+    "VOICE_AUTO_ANSWER_DISCOVERY_INTERVAL": {
+      "value": "30.0"
+    },
+    "VOICE_AUTO_ANSWER_ENABLED": {
+      "value": "true"
+    },
+    "VOICE_AUTO_ANSWER_POLL_INTERVAL": {
+      "value": "2.0"
+    },
+    "VOICE_CHANNELS": {
+      "value": "1"
+    },
+    "VOICE_ENABLED": {
+      "value": "true"
+    },
+    "VOICE_SAMPLE_RATE": {
+      "value": "48000"
+    },
+    "WEB_PUSH_DELAY_SECONDS": {
+      "value": "3.0"
+    },
+    "WEB_PUSH_VAPID_KEYS": {
+      "value": null
+    },
+    "WEB_PUSH_VAPID_SUBJECT": {
+      "value": "mailto:admin@localhost"
+    },
+    "ai.conversation-action-policy": {
+      "prompt": true,
+      "value": null
+    },
+    "ai.conversation-executor-system-prompt": {
+      "prompt": true,
+      "value": null
+    },
+    "ai.executor-system-prompt": {
+      "prompt": true,
+      "value": null
+    },
+    "ai.galaris-operating-prompt": {
+      "prompt": true,
+      "value": null
+    },
+    "ai.goal-tracking-system-prompt": {
+      "prompt": true,
+      "value": null
+    },
+    "ai.memory-extraction-system-prompt": {
+      "prompt": true,
+      "value": null
+    },
+    "ai.planner-system-prompt": {
+      "prompt": true,
+      "value": null
+    },
+    "ai.task-objective-system-prompt": {
+      "prompt": true,
+      "value": null
+    },
+    "ai.topic-classification-system-prompt": {
+      "prompt": true,
+      "value": null
+    },
+    "ai.topic-continuity-system-prompt": {
+      "prompt": true,
+      "value": null
+    },
+    "ai.topic-resolution-system-prompt": {
+      "prompt": true,
+      "value": null
+    },
+    "ai.voice-executor-system-prompt": {
+      "prompt": true,
+      "value": null
+    },
+    "audio.summary-meeting-final-system-prompt": {
+      "prompt": true,
+      "value": null
+    },
+    "audio.summary-meeting-reduce-system-prompt": {
+      "prompt": true,
+      "value": null
+    },
+    "audio.summary-meeting-segment-system-prompt": {
+      "prompt": true,
+      "value": null
+    },
+    "audio.summary-video-final-system-prompt": {
+      "prompt": true,
+      "value": null
+    },
+    "audio.summary-video-reduce-system-prompt": {
+      "prompt": true,
+      "value": null
+    },
+    "audio.summary-video-segment-system-prompt": {
+      "prompt": true,
+      "value": null
+    },
+    "galaris.agent_id": {
+      "value": null
+    },
+    "goal.runtime.settings": {
+      "value": "{\"globally_paused\":false,\"schedule_enabled\":false,\"schedule\":[]}"
+    },
+    "harness.claude-agent.enabled": {
+      "value": "true"
+    },
+    "harness.codex.enabled": {
+      "value": "true"
+    },
+    "harness.deepseek.enabled": {
+      "value": "true"
+    },
+    "harness.default.compose": {
+      "value": null
+    },
+    "harness.hermes.enabled": {
+      "value": "false"
+    },
+    "hermes.default.config": {
+      "value": null
+    },
+    "hermes.default.data-env": {
+      "value": null
+    },
+    "janus.aliases": {
+      "value": ""
+    },
+    "llm_profile_id": {
+      "value": null
+    },
+    "messenger.ai-contribution-gate": {
+      "value": "on"
+    },
+    "services.task_run_policies_merged": {
+      "value": null
+    }
+  },
+  "domains": {
+    "audio": [
+      "AUDIO_CONFIG_ACCESS",
+      "AUDIO_CONFIG_EDIT"
+    ],
+    "browser": [
+      "BROWSER_CONFIG_ACCESS",
+      "BROWSER_CONFIG_EDIT"
+    ],
+    "dream": [
+      "DREAM_CONFIG_ACCESS",
+      "DREAM_EDIT"
+    ],
+    "goals": [
+      "GOAL_CONFIG_ACCESS",
+      "GOAL_CONFIG_EDIT"
+    ],
+    "harnesses": [
+      "HARNESS_CONFIG_ACCESS",
+      "HARNESS_CONFIG_EDIT"
+    ],
+    "instructions": [
+      "INSTRUCTION_CONFIG_ACCESS",
+      "INSTRUCTION_CONFIG_EDIT"
+    ],
+    "janus": [
+      "JANUS_CONFIG_ACCESS",
+      "JANUS_CONFIG_EDIT"
+    ],
+    "language": [
+      "LANGUAGE_CONFIG_ACCESS",
+      "LANGUAGE_CONFIG_EDIT"
+    ],
+    "logs": [
+      "LOG_CONFIG_ACCESS",
+      "LOG_CONFIG_EDIT"
+    ],
+    "memory": [
+      "MEMORY_CONFIG_ACCESS",
+      "MEMORY_CONFIG_EDIT"
+    ],
+    "messaging": [
+      "MESSAGING_CONFIG_ACCESS",
+      "MESSAGING_CONFIG_EDIT"
+    ],
+    "process": [
+      "PROCESS_CONFIG_ACCESS",
+      "PROCESS_CONFIG_EDIT"
+    ],
+    "profiles": [
+      "LLM_PROFILE_ACCESS",
+      "LLM_PROFILE_EDIT"
+    ],
+    "search": [
+      "SEARCH_CONFIG_ACCESS",
+      "SEARCH_CONFIG_EDIT"
+    ],
+    "system": [
+      "PARAMS_ACCESS",
+      "PARAMS_EDIT"
+    ],
+    "tasks": [
+      "TASK_CONFIG_ACCESS",
+      "TASK_CONFIG_EDIT"
+    ],
+    "voice": [
+      "VOICE_CONFIG_ACCESS",
+      "VOICE_CONFIG_EDIT"
+    ]
+  },
+  "parameters": {
+    "AGENDA_CONTEXT_DAYS": {
+      "domain": "memory"
+    },
+    "AGENDA_CONTEXT_MAX_EVENTS": {
+      "domain": "memory"
+    },
+    "ALLOW_USER_REGISTRATION": {
+      "domain": "system"
+    },
+    "BROWSER_CONTENT_MAX_CHARS": {
+      "domain": "browser"
+    },
+    "BROWSER_EXECUTOR_TIMEOUT_SECONDS": {
+      "domain": "browser"
+    },
+    "BROWSER_HTML_MAX_BYTES": {
+      "domain": "browser"
+    },
+    "BROWSER_MAX_SESSIONS": {
+      "domain": "browser"
+    },
+    "BROWSER_SCREENSHOT_MAX_TILES": {
+      "domain": "browser"
+    },
+    "BROWSER_SCREENSHOT_MAX_TOTAL_BYTES": {
+      "domain": "browser"
+    },
+    "BROWSER_SCREENSHOT_TILE_HEIGHT": {
+      "domain": "browser"
+    },
+    "BROWSER_SESSION_TTL_SECONDS": {
+      "domain": "browser"
+    },
+    "BROWSER_VIEWPORT_HEIGHT": {
+      "domain": "browser"
+    },
+    "BROWSER_VIEWPORT_WIDTH": {
+      "domain": "browser"
+    },
+    "CONTACT_CAPTURE_ENABLED": {
+      "domain": "memory"
+    },
+    "DEFAULT_LANGUAGE": {
+      "domain": "language"
+    },
+    "DREAM_ATTACHMENT_DOCUMENT_ENABLED": {
+      "domain": "dream"
+    },
+    "DREAM_ATTACHMENT_IMAGE_ENABLED": {
+      "domain": "dream"
+    },
+    "DREAM_ATTACHMENT_TEXT_ENABLED": {
+      "domain": "dream"
+    },
+    "DREAM_ATTACHMENT_VIDEO_ENABLED": {
+      "domain": "dream"
+    },
+    "DREAM_CLAIM_TIMEOUT_SECONDS": {
+      "domain": "dream"
+    },
+    "DREAM_ENABLED": {
+      "domain": "dream"
+    },
+    "DREAM_EXPERIENCE_MAX_CHARS": {
+      "domain": "dream"
+    },
+    "DREAM_EXPERIENCE_MAX_ITEMS": {
+      "domain": "dream"
+    },
+    "DREAM_EXPERIENCE_MODE": {
+      "domain": "dream"
+    },
+    "DREAM_FILE_RESCAN_SCHEDULE": {
+      "domain": "dream"
+    },
+    "DREAM_LEASE_SECONDS": {
+      "domain": "dream"
+    },
+    "DREAM_MAX_ATTEMPTS": {
+      "domain": "dream"
+    },
+    "DREAM_POLL_SECONDS": {
+      "domain": "dream"
+    },
+    "DREAM_RESOURCE_SUMMARY_MIN_CHANGED_CHARS": {
+      "domain": "dream"
+    },
+    "DREAM_RESOURCE_SUMMARY_MIN_CHARS": {
+      "domain": "dream"
+    },
+    "DREAM_TOPIC_CREATION_MODE": {
+      "domain": "dream"
+    },
+    "GALARIS_INTERNAL_MESSENGER_MAX_BYTES": {
+      "domain": "messaging"
+    },
+    "HARNESS_MANAGER_GALARIS_API_URL": {
+      "domain": "harnesses"
+    },
+    "HARNESS_MANAGER_SECRET": {
+      "domain": "harnesses",
+      "secret": true
+    },
+    "HARNESS_MANAGER_URL": {
+      "domain": "harnesses"
+    },
+    "HTTP_RATE_LIMIT_PER_MINUTE": {
+      "domain": "system"
+    },
+    "INCIDENT_TRACE_RETENTION_DAYS": {
+      "domain": "logs"
+    },
+    "LLM_CALL_TIMEOUT_MINUTES": {
+      "domain": "tasks"
+    },
+    "LLM_TRACE_RETENTION_DAYS": {
+      "domain": "logs"
+    },
+    "LOCALIZATION": {
+      "domain": "language"
+    },
+    "LOGFIRE_TOKEN": {
+      "domain": "logs",
+      "secret": true
+    },
+    "MEMORY_AGING_AFTER_DAYS": {
+      "domain": "memory"
+    },
+    "MEMORY_AGING_MODE": {
+      "domain": "memory"
+    },
+    "MEMORY_AUTOMATION_MAX_ATTEMPTS": {
+      "domain": "memory"
+    },
+    "MEMORY_AUTOMATION_POLL_SECONDS": {
+      "domain": "memory"
+    },
+    "MEMORY_CAPTURE_ENABLED": {
+      "domain": "memory"
+    },
+    "MEMORY_CAPTURE_MIN_CHARS": {
+      "domain": "memory"
+    },
+    "MEMORY_CONTEXT_ENABLED": {
+      "domain": "memory"
+    },
+    "MEMORY_CONTEXT_MAX_CHARS": {
+      "domain": "memory"
+    },
+    "MEMORY_CONTEXT_MAX_ITEMS": {
+      "domain": "memory"
+    },
+    "MEMORY_CONTRADICTION_MODE": {
+      "domain": "memory"
+    },
+    "MEMORY_DUPLICATE_SIMILARITY_THRESHOLD": {
+      "domain": "memory"
+    },
+    "MEMORY_FORGET_AFTER_DAYS": {
+      "domain": "memory"
+    },
+    "MEMORY_LINK_RECONCILIATION_INTERVAL_HOURS": {
+      "domain": "dream"
+    },
+    "MEMORY_LINK_RECONCILIATION_TRIGGER_MODE": {
+      "domain": "dream"
+    },
+    "MEMORY_RECALL_AUTHORITY_WEIGHT": {
+      "domain": "memory"
+    },
+    "MEMORY_RECALL_CANDIDATE_LIMIT": {
+      "domain": "memory"
+    },
+    "MEMORY_RECALL_CENTRALITY_WEIGHT": {
+      "domain": "memory"
+    },
+    "MEMORY_RECALL_DIVERSITY_LAMBDA": {
+      "domain": "memory"
+    },
+    "MEMORY_RECALL_FRESHNESS_WEIGHT": {
+      "domain": "memory"
+    },
+    "MEMORY_RECALL_GRAPH_WEIGHT": {
+      "domain": "memory"
+    },
+    "MEMORY_RECALL_LEXICAL_WEIGHT": {
+      "domain": "memory"
+    },
+    "MEMORY_RECALL_SEMANTIC_QUERY_MAX_CHARS": {
+      "domain": "memory"
+    },
+    "MEMORY_RECALL_SEMANTIC_WEIGHT": {
+      "domain": "memory"
+    },
+    "MEMORY_RECALL_SUGGESTED_LINK_WEIGHT": {
+      "domain": "memory"
+    },
+    "MEMORY_RECALL_TOPIC_WEIGHT": {
+      "domain": "memory"
+    },
+    "MEMORY_RESOURCE_MAX_BYTES": {
+      "domain": "memory"
+    },
+    "MEMORY_TEMPORAL_LOOKAHEAD_HOURS": {
+      "domain": "memory"
+    },
+    "MESSENGER_CONTENT_MAX_MB": {
+      "domain": "messaging"
+    },
+    "MESSENGER_DRIVER": {
+      "domain": "messaging"
+    },
+    "MESSENGER_ENABLED_CHANNELS": {
+      "domain": "messaging"
+    },
+    "MESSENGER_MATRIX_HOMESERVER": {
+      "domain": "messaging"
+    },
+    "MESSENGER_MATRIX_SYNC_TIMEOUT_MS": {
+      "domain": "messaging"
+    },
+    "MESSENGER_MAX_INLINE_MB": {
+      "domain": "messaging"
+    },
+    "MESSENGER_NEXTCLOUD_TALK_BASE_URL": {
+      "domain": "messaging"
+    },
+    "MESSENGER_NEXTCLOUD_TALK_HPB_URL": {
+      "domain": "messaging"
+    },
+    "MESSENGER_NEXTCLOUD_TALK_INBOUND": {
+      "domain": "messaging"
+    },
+    "MESSENGER_NEXTCLOUD_TALK_LONGPOLL_TIMEOUT": {
+      "domain": "messaging"
+    },
+    "MESSENGER_NEXTCLOUD_TALK_ROOM_DISCOVERY_INTERVAL": {
+      "domain": "messaging"
+    },
+    "MESSENGER_ONE_BOT_PLATFORM": {
+      "domain": "messaging"
+    },
+    "MESSENGER_ONE_BOT_SECRET_KEY": {
+      "domain": "messaging",
+      "secret": true
+    },
+    "MESSENGER_SESSION_MAX_CHARS": {
+      "domain": "memory"
+    },
+    "MESSENGER_SESSION_MAX_MESSAGES": {
+      "domain": "memory"
+    },
+    "MESSENGER_TELEGRAM_POLL_TIMEOUT_S": {
+      "domain": "messaging"
+    },
+    "MESSENGER_TELEGRAM_UPDATE_MAX_AGE_SECONDS": {
+      "domain": "messaging"
+    },
+    "MESSENGER_VOICE_MAX_DURATION_MINUTES": {
+      "domain": "messaging"
+    },
+    "MESSENGER_WHATSAPP_APP_SECRET": {
+      "domain": "messaging",
+      "secret": true
+    },
+    "MESSENGER_WHATSAPP_GRAPH_URL": {
+      "domain": "messaging"
+    },
+    "MESSENGER_WHATSAPP_GRAPH_VERSION": {
+      "domain": "messaging"
+    },
+    "MESSENGER_WHATSAPP_HTTP_TIMEOUT_S": {
+      "domain": "messaging"
+    },
+    "MESSENGER_WHATSAPP_VERIFY_TOKEN": {
+      "domain": "messaging",
+      "secret": true
+    },
+    "MESSENGER_WHATSAPP_WEBHOOK_MAX_BYTES": {
+      "domain": "messaging"
+    },
+    "PLATFORM_SMTP_AUTHENTICATION": {
+      "domain": "system"
+    },
+    "PLATFORM_SMTP_FROM": {
+      "domain": "system"
+    },
+    "PLATFORM_SMTP_HOST": {
+      "domain": "system"
+    },
+    "PLATFORM_SMTP_PASSWORD": {
+      "domain": "system",
+      "secret": true
+    },
+    "PLATFORM_SMTP_PORT": {
+      "domain": "system"
+    },
+    "PLATFORM_SMTP_SECURITY": {
+      "domain": "system"
+    },
+    "PLATFORM_SMTP_USERNAME": {
+      "domain": "system"
+    },
+    "PROCESS_ENGINE_DEFAULT": {
+      "domain": "process"
+    },
+    "PROCESS_FILE_REF_TTL_SECONDS": {
+      "domain": "process"
+    },
+    "PROCESS_GALARIS_BASE_URL": {
+      "domain": "process"
+    },
+    "PROCESS_IDEMPOTENCY_WINDOW_SECONDS": {
+      "domain": "process"
+    },
+    "PROCESS_N8N_API_TOKEN": {
+      "domain": "process",
+      "secret": true
+    },
+    "PROCESS_N8N_BASE_URL": {
+      "domain": "process"
+    },
+    "PROCESS_N8N_CALLBACK_AUTH_HEADER": {
+      "domain": "process"
+    },
+    "PROCESS_N8N_WEBHOOK_AUTH_HEADER": {
+      "domain": "process"
+    },
+    "PROCESS_N8N_WEBHOOK_AUTH_TOKEN": {
+      "domain": "process",
+      "secret": true
+    },
+    "PROCESS_N8N_WEBHOOK_BASE_URL": {
+      "domain": "process"
+    },
+    "PROCESS_REFRESH_MAX_FAILURES": {
+      "domain": "process"
+    },
+    "PROCESS_REFRESH_STALENESS_SECONDS": {
+      "domain": "process"
+    },
+    "PROCESS_REFRESH_TIMEOUT_SECONDS": {
+      "domain": "process"
+    },
+    "PROCESS_RETENTION_EVENTS_DAYS": {
+      "domain": "process"
+    },
+    "PROCESS_RETENTION_OUTPUT_DAYS": {
+      "domain": "process"
+    },
+    "PROCESS_RETENTION_RAW_SNAPSHOT_DAYS": {
+      "domain": "process"
+    },
+    "PROCESS_RETENTION_RUN_DAYS": {
+      "domain": "process"
+    },
+    "PROCESS_SANITIZE_MAX_BYTES": {
+      "domain": "process"
+    },
+    "PROCESS_START_MAX_RETRIES": {
+      "domain": "process"
+    },
+    "PROCESS_START_RETRY_BACKOFF_SECONDS": {
+      "domain": "process"
+    },
+    "PROCESS_START_TIMEOUT_SECONDS": {
+      "domain": "process"
+    },
+    "PROCESS_WAIT_MAX_SECONDS": {
+      "domain": "process"
+    },
+    "PYDANTIC_AI_BINARY_INPUT_MAX_BYTES": {
+      "domain": "harnesses"
+    },
+    "SEARCH_DEFAULT_LANGUAGE": {
+      "domain": "search"
+    },
+    "SEARCH_TIMEOUT": {
+      "domain": "search"
+    },
+    "TASK_ACTION_MAX_ATTEMPTS": {
+      "domain": "tasks"
+    },
+    "TASK_ACTION_RETRY_BASE_SECONDS": {
+      "domain": "tasks"
+    },
+    "TASK_ACTION_TIMEOUT_SECONDS": {
+      "domain": "tasks"
+    },
+    "TASK_AGENT_MAX_REQUESTS": {
+      "domain": "tasks"
+    },
+    "TASK_AGENT_MAX_TOOL_CALLS": {
+      "domain": "tasks"
+    },
+    "TASK_ASK_AGENT_MAX_ROUNDS": {
+      "domain": "tasks"
+    },
+    "TASK_ASK_AGENT_TIMEOUT_SECONDS": {
+      "domain": "tasks"
+    },
+    "TASK_BUDGET_SHARE_GOAL": {
+      "domain": "tasks"
+    },
+    "TASK_NETWORK_MAX_ATTEMPTS": {
+      "domain": "tasks"
+    },
+    "TASK_NETWORK_RETRY_BASE_SECONDS": {
+      "domain": "tasks"
+    },
+    "TASK_NETWORK_RETRY_MAX_SECONDS": {
+      "domain": "tasks"
+    },
+    "TASK_PLAN_MAX_DEPTH": {
+      "domain": "tasks"
+    },
+    "TASK_PLAN_MAX_LEAVES": {
+      "domain": "tasks"
+    },
+    "TASK_ROOT_MAX_COST": {
+      "domain": "tasks"
+    },
+    "TASK_ROOT_MAX_SECONDS": {
+      "domain": "tasks"
+    },
+    "TASK_ROOT_MAX_TOKENS": {
+      "domain": "tasks"
+    },
+    "TASK_ROOT_RESERVE_COST": {
+      "domain": "tasks"
+    },
+    "TASK_ROOT_RESERVE_TOKENS": {
+      "domain": "tasks"
+    },
+    "TASK_SCHEDULER_FAIRNESS_SECONDS": {
+      "domain": "tasks"
+    },
+    "TASK_SCHEDULER_LEASE_SECONDS": {
+      "domain": "tasks"
+    },
+    "TASK_SCHEDULER_MAX_CONCURRENCY": {
+      "domain": "tasks"
+    },
+    "TASK_SCHEDULER_MAX_CONCURRENCY_PER_USER": {
+      "domain": "tasks"
+    },
+    "TASK_TOOL_TIMEOUT_SECONDS": {
+      "domain": "tasks"
+    },
+    "VOICE_AUTO_ANSWER_DISCOVERY_INTERVAL": {
+      "domain": "voice"
+    },
+    "VOICE_AUTO_ANSWER_ENABLED": {
+      "domain": "voice"
+    },
+    "VOICE_AUTO_ANSWER_POLL_INTERVAL": {
+      "domain": "voice"
+    },
+    "VOICE_CHANNELS": {
+      "domain": "voice"
+    },
+    "VOICE_ENABLED": {
+      "domain": "voice"
+    },
+    "VOICE_SAMPLE_RATE": {
+      "domain": "voice"
+    },
+    "WEB_PUSH_DELAY_SECONDS": {
+      "domain": "messaging"
+    },
+    "WEB_PUSH_VAPID_SUBJECT": {
+      "domain": "messaging"
+    },
+    "ai.conversation-action-policy": {
+      "display_default": true,
+      "domain": "instructions",
+      "prompt": true
+    },
+    "ai.conversation-executor-system-prompt": {
+      "display_default": true,
+      "domain": "instructions",
+      "prompt": true
+    },
+    "ai.executor-system-prompt": {
+      "display_default": true,
+      "domain": "instructions",
+      "prompt": true
+    },
+    "ai.galaris-operating-prompt": {
+      "display_default": true,
+      "domain": "instructions",
+      "prompt": true
+    },
+    "ai.goal-tracking-system-prompt": {
+      "display_default": true,
+      "domain": "goals",
+      "prompt": true
+    },
+    "ai.memory-extraction-system-prompt": {
+      "display_default": true,
+      "domain": "dream",
+      "prompt": true
+    },
+    "ai.planner-system-prompt": {
+      "display_default": true,
+      "domain": "tasks",
+      "prompt": true
+    },
+    "ai.task-objective-system-prompt": {
+      "display_default": true,
+      "domain": "tasks",
+      "prompt": true
+    },
+    "ai.topic-classification-system-prompt": {
+      "display_default": true,
+      "domain": "dream",
+      "prompt": true
+    },
+    "ai.topic-continuity-system-prompt": {
+      "display_default": true,
+      "domain": "dream",
+      "prompt": true
+    },
+    "ai.topic-resolution-system-prompt": {
+      "display_default": true,
+      "domain": "dream",
+      "prompt": true
+    },
+    "ai.voice-executor-system-prompt": {
+      "display_default": true,
+      "domain": "instructions",
+      "prompt": true
+    },
+    "audio.summary-meeting-final-system-prompt": {
+      "display_default": true,
+      "domain": "audio",
+      "prompt": true
+    },
+    "audio.summary-meeting-reduce-system-prompt": {
+      "display_default": true,
+      "domain": "audio",
+      "prompt": true
+    },
+    "audio.summary-meeting-segment-system-prompt": {
+      "display_default": true,
+      "domain": "audio",
+      "prompt": true
+    },
+    "audio.summary-video-final-system-prompt": {
+      "display_default": true,
+      "domain": "audio",
+      "prompt": true
+    },
+    "audio.summary-video-reduce-system-prompt": {
+      "display_default": true,
+      "domain": "audio",
+      "prompt": true
+    },
+    "audio.summary-video-segment-system-prompt": {
+      "display_default": true,
+      "domain": "audio",
+      "prompt": true
+    },
+    "goal.runtime.settings": {
+      "domain": "goals"
+    },
+    "harness.claude-agent.enabled": {
+      "domain": "harnesses"
+    },
+    "harness.codex.enabled": {
+      "domain": "harnesses"
+    },
+    "harness.deepseek.enabled": {
+      "domain": "harnesses"
+    },
+    "harness.default.compose": {
+      "domain": "harnesses"
+    },
+    "harness.hermes.enabled": {
+      "domain": "harnesses"
+    },
+    "hermes.default.config": {
+      "domain": "harnesses"
+    },
+    "hermes.default.data-env": {
+      "domain": "harnesses",
+      "secret": true
+    },
+    "janus.aliases": {
+      "domain": "janus"
+    },
+    "llm_profile_id": {
+      "domain": "profiles"
+    },
+    "messenger.ai-contribution-gate": {
+      "domain": "messaging"
+    }
+  },
+  "read_privileges": [
+    "PARAMS_ACCESS",
+    "PARAMS_EDIT",
+    "LANGUAGE_CONFIG_ACCESS",
+    "LANGUAGE_CONFIG_EDIT",
+    "MESSAGING_CONFIG_ACCESS",
+    "MESSAGING_CONFIG_EDIT",
+    "MEMORY_CONFIG_ACCESS",
+    "MEMORY_CONFIG_EDIT",
+    "VOICE_CONFIG_ACCESS",
+    "VOICE_CONFIG_EDIT",
+    "AUDIO_CONFIG_ACCESS",
+    "AUDIO_CONFIG_EDIT",
+    "PROCESS_CONFIG_ACCESS",
+    "PROCESS_CONFIG_EDIT",
+    "TASK_CONFIG_ACCESS",
+    "TASK_CONFIG_EDIT",
+    "SEARCH_CONFIG_ACCESS",
+    "SEARCH_CONFIG_EDIT",
+    "JANUS_CONFIG_ACCESS",
+    "JANUS_CONFIG_EDIT",
+    "INSTRUCTION_CONFIG_ACCESS",
+    "INSTRUCTION_CONFIG_EDIT",
+    "LOG_CONFIG_ACCESS",
+    "LOG_CONFIG_EDIT",
+    "BROWSER_CONFIG_ACCESS",
+    "BROWSER_CONFIG_EDIT",
+    "GOAL_CONFIG_ACCESS",
+    "GOAL_CONFIG_EDIT",
+    "HARNESS_CONFIG_ACCESS",
+    "HARNESS_CONFIG_EDIT",
+    "LLM_PROFILE_ACCESS",
+    "LLM_PROFILE_EDIT",
+    "DREAM_CONFIG_ACCESS",
+    "DREAM_EDIT"
+  ]
+}

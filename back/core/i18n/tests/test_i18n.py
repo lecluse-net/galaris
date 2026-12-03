@@ -1,7 +1,9 @@
 """Tests for the backend internationalization core."""
 
 import importlib
+import json
 import re
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from typing import Any, cast
@@ -182,3 +184,52 @@ def test_aggregate_catalog_loads_lab_without_importing_domain_package() -> None:
         "Suite introuvable"
     )
     assert messages["zh"]["user_api"]["errors"]["user_not_found"] == "未找到用户"
+
+
+def test_native_catalog_contains_the_same_complete_aggregation() -> None:
+    asset = Path(catalog.__file__).with_name("native_catalog.json").read_text(encoding="utf-8")
+    assert asset == catalog.render_native_catalog()
+    assert json.loads(asset) == catalog.get_messages()
+
+
+@pytest.mark.parametrize("french", [None, "default = {'missing_message': object()}"])
+def test_native_catalog_export_rejects_an_incomplete_module(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, french: str | None,
+) -> None:
+    directory = tmp_path / "app" / "sample" / "i18n"
+    directory.mkdir(parents=True)
+    (directory / "__init__.py").write_text("", encoding="utf-8")
+    (directory / "en.py").write_text("default = {'key': 'English'}", encoding="utf-8")
+    if french is not None:
+        (directory / "fr.py").write_text(french, encoding="utf-8")
+    monkeypatch.setattr(catalog, "_BACK_ROOT", tmp_path)
+
+    with pytest.raises((ValueError, TypeError), match=r"app\.sample\.i18n\.fr"):
+        catalog.render_native_catalog()
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_http_errors_match_the_native_catalog(
+    client, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The existing frontend-facing routes use messages also embedded in Rust."""
+    messages = json.loads(Path(catalog.__file__).with_name("native_catalog.json").read_bytes())
+    monkeypatch.setattr(runtime_settings, "DEFAULT_LANGUAGE", "fr")
+
+    anonymous = await client.get("/api/auth/me")
+    assert anonymous.status_code == 401
+    assert anonymous.json()["detail"] == messages["fr"]["authorize_api"]["errors"]["not_authenticated"]
+
+    credentials = {"email": "locale-admin@example.com", "password": "Synthetic-Locale-Password-43"}
+    created = await client.post("/api/auth/register", json={**credentials, "language": "zh"})
+    assert created.status_code == 201
+    login = await client.post("/api/auth/login-json", json=credentials)
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    profile = await client.get("/api/auth/me", headers=headers)
+    assert profile.status_code == 200
+    assert profile.json()["language"] == "zh"
+    missing = await client.get("/api/auth/users/2147483647", headers=headers)
+    assert missing.status_code == 404
+    assert missing.json()["detail"] == messages["zh"]["user_api"]["errors"]["user_not_found"]

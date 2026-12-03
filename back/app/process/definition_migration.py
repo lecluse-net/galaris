@@ -5,9 +5,13 @@ from app.share import ShareGrant
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
+from pydantic import BaseModel, ConfigDict
 
 from app.document import legacy_process_snapshot, retire_legacy_process_document
+from core import settings
+from core.database import run_postgres_command
 from core.dbadmin import SchemaTransitionSet
+from core.native_runtime import RuntimeFeature, runtime_binary
 
 from .bpmn import compile_bpmn
 from .models import ProcessDefinition, ProcessDefinitionRevision
@@ -16,6 +20,27 @@ from .document_format_migration import rename_bpmn
 
 def needs_transfer(delta: SchemaTransitionSet) -> bool:
     return delta.column_added("process_definitions", "bpmn_xml")
+
+
+class _TransferReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    transferred: bool
+
+
+async def transfer_native_definitions() -> bool:
+    """Use Rust only for a complete compatible cohort, with no writes on refusal."""
+    binary = runtime_binary(RuntimeFeature.PROCESS_LEGACY_DEFINITION_STORAGE)
+    if binary is None:
+        return False
+    response = await run_postgres_command(binary, "process-legacy-definition-storage", {"operation": "transfer"},
+                                          timeout=settings.DBADMIN_COMMAND_TIMEOUT_SECONDS)
+    return _TransferReceipt.model_validate_json(response).transferred
+
+
+async def transfer_with_compatibility(session: AsyncSession, delta: SchemaTransitionSet) -> None:
+    if not await transfer_native_definitions():
+        await transfer_definitions(session, delta)
 
 
 async def transfer_complete(session: AsyncSession, _delta: SchemaTransitionSet) -> bool:

@@ -11,7 +11,8 @@ from pydantic import JsonValue
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
-from core.database import get_db, get_db_session
+from core.database import get_db, get_db_session, postgres_process
+from core.native_runtime import RuntimeFeature, runtime_binary
 from core.util import complete_io
 from .models import StoredFile, StoredFileDerivative
 
@@ -60,6 +61,28 @@ async def publish_file_derivative(
     This rebuildable projection must neither commit caller changes nor inherit a
     session into concurrent work. Cancellation drains/rolls back the awaited worker.
     """
+    binary = runtime_binary(RuntimeFeature.STORAGE_DERIVATIVE_PUBLICATION)
+    if binary is not None:
+        encoded = await _encode_derivative(namespace, fingerprint, payload)
+        if len(encoded) > MAX_DERIVATIVE_BYTES:
+            return False
+        async with postgres_process(binary, "storage-publish-derivative", {
+            "file_id": str(file_id),
+            "namespace": namespace,
+            "fingerprint": fingerprint,
+            "source_sha256": source_sha256,
+            "payload_bytes": len(encoded),
+        }, inherit_stderr=True) as worker:
+            worker.writer.write(encoded)
+            await worker.writer.drain()
+            receipt = await worker.receive("published", timeout=None)
+            if await worker.process.wait() != 0:
+                raise RuntimeError("The native file derivative publication did not complete")
+        persisted = receipt.get("persisted")
+        if not isinstance(persisted, bool):
+            raise RuntimeError("The native file derivative publication returned an invalid receipt")
+        return persisted
+
     async def publish() -> bool:
         async with get_db_session():
             return await write_file_derivative(file_id, namespace, fingerprint, payload,
@@ -83,9 +106,7 @@ async def write_file_derivative(
 
     No provider call belongs inside this short transaction. The caller owns commit.
     """
-    if not namespace or len(namespace) > 80 or len(fingerprint) != 64:
-        raise ValueError("Invalid file derivative identity")
-    if await complete_io(lambda: len(json.dumps(payload, ensure_ascii=False, allow_nan=False).encode())) > MAX_DERIVATIVE_BYTES:
+    if len(await _encode_derivative(namespace, fingerprint, payload)) > MAX_DERIVATIVE_BYTES:
         return False
     db = get_db()
     source = await db.scalar(select(StoredFile).where(StoredFile.id == file_id).with_for_update()
@@ -99,3 +120,9 @@ async def write_file_derivative(
         set_={"fingerprint": fingerprint, "payload": payload},
     ))
     return True
+
+
+async def _encode_derivative(namespace: str, fingerprint: str, payload: dict[str, JsonValue]) -> bytes:
+    if not namespace or len(namespace) > 80 or len(fingerprint) != 64:
+        raise ValueError("Invalid file derivative identity")
+    return await complete_io(lambda: json.dumps(payload, ensure_ascii=False, allow_nan=False).encode())

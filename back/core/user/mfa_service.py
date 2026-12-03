@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
-import hashlib
-import hmac
 import secrets
-import struct
 import time
+from collections.abc import Sequence
+from typing import Annotated, TypedDict
 from urllib.parse import quote
 
+from pydantic import Field, TypeAdapter, ValidationError
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from core import settings
+from core.native_runtime import RuntimeFeature, run_core_rule
 from core.secrets import auth_secret_key
 from core.database import get_db
 from core.util.encryption import decrypt_value, encrypt_value
@@ -23,6 +25,15 @@ from .models import User
 _TOTP_PERIOD_SECONDS = 30
 _TOTP_DIGITS = 6
 _RECOVERY_CODE_COUNT = 10
+
+
+class _MfaMatch(TypedDict):
+    counter: int | None
+    recovery_index: int | None
+
+
+_MFA_MATCH = TypeAdapter(_MfaMatch)
+_HASHES = TypeAdapter[list[str]](list[Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]])
 
 
 class MfaNotConfiguredError(ValueError):
@@ -41,26 +52,51 @@ def _normalize_recovery_code(code: str) -> str:
     return "".join(character for character in code.upper() if character.isalnum())
 
 
-def _recovery_hash(code: str) -> str:
-    normalized = _normalize_recovery_code(code)
-    return hmac.new(
-        auth_secret_key().encode(),
-        normalized.encode(),
-        hashlib.sha256,
-    ).hexdigest()
+def _hash_recovery_codes(codes: Sequence[str]) -> list[str]:
+    result = run_core_rule("user-mfa", {
+        "operation": "hash_recovery",
+        "key": auth_secret_key(),
+        "codes": [_normalize_recovery_code(code) for code in codes],
+    }, feature=RuntimeFeature.MFA_AND_ROLE_ASSIGNMENTS)
+    try:
+        hashes = _HASHES.validate_json(result, strict=True)
+    except ValidationError:
+        raise RuntimeError("The native MFA engine returned invalid recovery hashes") from None
+    if len(hashes) != len(codes):
+        raise RuntimeError("The native MFA engine did not hash every recovery code")
+    return hashes
 
 
-def _totp(secret: str, counter: int) -> str:
-    padding = "=" * (-len(secret) % 8)
-    key = base64.b32decode(f"{secret}{padding}", casefold=True)
-    digest = hmac.new(
-        key,
-        struct.pack(">Q", counter),
-        hashlib.sha1,
-    ).digest()
-    offset = digest[-1] & 0x0F
-    binary = struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF
-    return str(binary % (10 ** _TOTP_DIGITS)).zfill(_TOTP_DIGITS)
+def _match_code(
+    secret: str, code: str, *, last_counter: int | None,
+    at_time: int | None = None, recovery_hashes: Sequence[str] = (),
+) -> _MfaMatch:
+    normalized = code.strip().replace(" ", "")
+    totp = None
+    if len(normalized) == _TOTP_DIGITS and normalized.isascii() and normalized.isdigit():
+        padding = "=" * (-len(secret) % 8)
+        totp = {
+            "key_hex": base64.b32decode(f"{secret}{padding}", casefold=True).hex(),
+            "code": normalized,
+            "current": (at_time if at_time is not None else int(time.time())) // _TOTP_PERIOD_SECONDS,
+            "last_counter": last_counter,
+        }
+    recovery = None
+    if recovery_hashes:
+        recovery = {
+            "key": auth_secret_key(),
+            "code": _normalize_recovery_code(code),
+            "hashes": list(recovery_hashes),
+        }
+    if totp is None and recovery is None:
+        return {"counter": None, "recovery_index": None}
+    result = run_core_rule("user-mfa", {
+        "operation": "verify", "totp": totp, "recovery": recovery,
+    }, feature=RuntimeFeature.MFA_AND_ROLE_ASSIGNMENTS)
+    try:
+        return _MFA_MATCH.validate_json(result, strict=True)
+    except ValidationError:
+        raise RuntimeError("The native MFA engine returned an invalid result") from None
 
 
 def verify_totp(
@@ -72,16 +108,7 @@ def verify_totp(
 ) -> int | None:
     """Return the accepted counter, rejecting stale and replayed TOTP values."""
 
-    normalized = code.strip().replace(" ", "")
-    if len(normalized) != _TOTP_DIGITS or not normalized.isdigit():
-        return None
-    counter = (at_time if at_time is not None else int(time.time())) // _TOTP_PERIOD_SECONDS
-    for candidate in range(counter - 1, counter + 2):
-        if last_counter is not None and candidate <= last_counter:
-            continue
-        if hmac.compare_digest(_totp(secret, candidate), normalized):
-            return candidate
-    return None
+    return _match_code(secret, code, last_counter=last_counter, at_time=at_time)["counter"]
 
 
 async def _locked_user(user_id: int) -> User:
@@ -141,37 +168,43 @@ async def confirm_setup(user_id: int, code: str) -> list[str]:
     if not user.totp_secret_encrypted:
         raise MfaNotConfiguredError("MFA setup has not been started")
     secret = decrypt_value(user.totp_secret_encrypted)
-    counter = verify_totp(secret, code, last_counter=user.totp_last_counter)
+    counter = await asyncio.to_thread(verify_totp, secret, code, last_counter=user.totp_last_counter)
     if counter is None:
         raise InvalidMfaCodeError("Invalid or already used authentication code")
     recovery_codes = _new_recovery_codes()
+    hashes = await asyncio.to_thread(_hash_recovery_codes, recovery_codes)
     user.totp_enabled = True
     user.totp_last_counter = counter
-    user.recovery_code_hashes = [_recovery_hash(item) for item in recovery_codes]
+    user.recovery_code_hashes = hashes
     await _commit_mfa_change(user_id)
     return recovery_codes
 
 
-def verify_user_code(user: User, code: str) -> bool:
+async def verify_user_code(user: User, code: str) -> bool:
     """Verify and consume a TOTP or recovery code on a locked User row."""
 
     if not user.totp_enabled or not user.totp_secret_encrypted:
         return False
     secret = decrypt_value(user.totp_secret_encrypted)
-    counter = verify_totp(secret, code, last_counter=user.totp_last_counter)
+    result = await asyncio.to_thread(
+        _match_code, secret, code, last_counter=user.totp_last_counter,
+        recovery_hashes=user.recovery_code_hashes,
+    )
+    counter = result["counter"]
     if counter is not None:
         user.totp_last_counter = counter
         return True
 
-    candidate_hash = _recovery_hash(code)
-    for index, stored_hash in enumerate(user.recovery_code_hashes):
-        if hmac.compare_digest(stored_hash, candidate_hash):
-            user.recovery_code_hashes = [
-                *user.recovery_code_hashes[:index],
-                *user.recovery_code_hashes[index + 1 :],
-            ]
-            return True
-    return False
+    index = result["recovery_index"]
+    if index is None:
+        return False
+    if not 0 <= index < len(user.recovery_code_hashes):
+        raise RuntimeError("The native MFA engine returned an invalid recovery index")
+    user.recovery_code_hashes = [
+        *user.recovery_code_hashes[:index],
+        *user.recovery_code_hashes[index + 1 :],
+    ]
+    return True
 
 
 async def disable(user_id: int, password: str, code: str) -> None:
@@ -180,7 +213,7 @@ async def disable(user_id: int, password: str, code: str) -> None:
     user = await _locked_user(user_id)
     if not await run_in_threadpool(verify_password, password, user.hashed_password):
         raise InvalidMfaCodeError("Invalid password or authentication code")
-    if not verify_user_code(user, code):
+    if not await verify_user_code(user, code):
         raise InvalidMfaCodeError("Invalid password or authentication code")
     user.totp_secret_encrypted = None
     user.totp_enabled = False
@@ -191,10 +224,10 @@ async def disable(user_id: int, password: str, code: str) -> None:
 
 async def regenerate_recovery_codes(user_id: int, code: str) -> list[str]:
     user = await _locked_user(user_id)
-    if not verify_user_code(user, code):
+    if not await verify_user_code(user, code):
         raise InvalidMfaCodeError("Invalid or already used authentication code")
     recovery_codes = _new_recovery_codes()
-    user.recovery_code_hashes = [_recovery_hash(item) for item in recovery_codes]
+    user.recovery_code_hashes = await asyncio.to_thread(_hash_recovery_codes, recovery_codes)
     await _commit_mfa_change(user_id)
     return recovery_codes
 

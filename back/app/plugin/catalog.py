@@ -4,7 +4,6 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
-import httpx
 from cryptography.exceptions import InvalidSignature
 from loguru import logger
 
@@ -44,7 +43,7 @@ def _bundles() -> Iterator[tuple[Bundle, bytes]]:
 def remote_snapshot() -> tuple[str, remote_catalog.CatalogueIndex] | None:
     try:
         return remote_catalog.snapshot()
-    except (OSError, ValueError, InvalidSignature, httpx.InvalidURL) as exc:
+    except (OSError, ValueError, InvalidSignature) as exc:
         logger.warning("Remote plugin catalogue unavailable ({})", type(exc).__name__)
         return None
 
@@ -86,10 +85,7 @@ def catalogue_archive(digest: str) -> bytes | None:
         base, index = remote
         for release in index.releases:
             if release.digest == digest:
-                try:
-                    content = remote_catalog.archive(base, release)
-                except httpx.HTTPError as exc:
-                    raise ValueError("Remote plugin archive is unavailable") from exc
+                content = remote_catalog.archive(base, release)
                 latest = remote_snapshot()
                 if (latest and latest[0] == base and latest[1].current(datetime.now(timezone.utc))
                         and digest not in latest[1].revoked and release in latest[1].releases):

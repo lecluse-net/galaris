@@ -83,12 +83,13 @@ from .models import (
 )
 from .service import (
     LEASE_SECONDS, VOICE_LEASE_PREFIX, ConversationLeaseLostError, admit_round_inference,
-    authorize_round_inference, control_round, linked_work_snapshot, mark_effect_if_fresh,
+    authorize_round_inference, authorize_round_inference_access, control_round, linked_work_snapshot, mark_effect_if_fresh,
     open_round_attempt, release_round_attempt, renew_round_lease,
 )
 from .contact_authorization import pause_for_contact_authorization as pause_for_contact_authorization
 from .deep import (
     ChatModeConflict, DeepActivityEvent, DeepRoomInfo, admit_deep_input, authorize_deep_runtime, authorize_embedded_deep_inference,
+    authorize_deep_inference_access,
     deep_events, deep_room_info, deep_session_agent,
     deep_running, register_deep_listener, register_deep_workspace_access, start_deep, stop_deep, verify_chat_input_mode,
     stop_deep_submission, terminal_deep_submission_ids,
@@ -96,6 +97,8 @@ from .deep import (
 
 __all__ = [
     "authorize_round_inference",
+    "authorize_round_inference_access",
+    "authorize_deep_inference_access",
     "admit_round_inference",
     "open_round_attempt",
     "release_round_attempt",

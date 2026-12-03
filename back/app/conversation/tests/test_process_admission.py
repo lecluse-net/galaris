@@ -17,7 +17,7 @@ from app.connection import Connection
 from app.conversation import ConversationTurn
 from app.conversation.mcp import process_start_conversation
 from app.conversation.models import ConversationProcessLink, ConversationRound, ConversationRoundMessage
-from app.llm import llm_service, structured_service
+from app.llm import llm_service, legacy_inference, structured_service
 from app.messenger import Message, Room
 from app.process.models import ProcessRun
 from app.process.native_definitions import create
@@ -55,6 +55,7 @@ def context(turn):
 
 
 def provider(monkeypatch, launches):
+    from app.llm import rust_structured_provider
     from pydantic_ai.messages import ModelResponse, ToolCallPart
     from pydantic_ai.models.function import FunctionModel
 
@@ -64,9 +65,12 @@ def provider(monkeypatch, launches):
         requests.append(messages)
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"launches": launches})])
 
+    # This fixture substitutes a legacy SDK model, not an admitted provider in the database.
+    monkeypatch.setattr(rust_structured_provider, "generic_output_available", lambda _request: False)
+    monkeypatch.setattr(rust_structured_provider, "scoped_output_binary", lambda: None)
     monkeypatch.setattr(llm_service, "get_profile_llm", AsyncMock(return_value=SimpleNamespace(id=987)))
-    monkeypatch.setattr(structured_service, "build_model_for_llm", AsyncMock(return_value=FunctionModel(respond)))
-    monkeypatch.setattr(structured_service, "estimate_cost_from_usage", lambda *_: 0.0)
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", AsyncMock(return_value=FunctionModel(respond)))
+    monkeypatch.setattr(legacy_inference, "estimate_cost_from_usage", lambda *_: 0.0)
     return requests
 
 
@@ -131,7 +135,7 @@ async def test_launch_permission_does_not_spend_the_controller_reasoning_budget(
     definition = await create(actor_agent_id=owner.id, title="Synthetic bounded admission", graph=graph())
     turn, _ = await conversation(db, owner, "Launch the synthetic workflow.")
     requests = provider(monkeypatch, [{"workflow_id": definition.code, "input": {}}])
-    build = structured_service.build_model_for_llm
+    build = legacy_inference.build_model_for_llm
 
     async def reasoning_provider(*args, **kwargs):
         # A reasoning-enabled provider can stream deliberation until the admission
@@ -140,7 +144,7 @@ async def test_launch_permission_does_not_spend_the_controller_reasoning_budget(
             await asyncio.Event().wait()
         return await build(*args, **kwargs)
 
-    monkeypatch.setattr(structured_service, "build_model_for_llm", reasoning_provider)
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", reasoning_provider)
     monkeypatch.setattr(process_admission, "_ADMISSION_TIMEOUT_SECONDS", 0.5)
     with reasoning_effort_scope(parent_effort):
         result = await process_start_conversation(context(turn), workflow_id=definition.code)
@@ -211,7 +215,7 @@ async def test_late_permission_and_unavailable_provider_never_start_work(inferen
             cancelled.set()
 
     monkeypatch.setattr(process_admission, "_ADMISSION_TIMEOUT_SECONDS", 0.000001 if deadline_phase == "preparation" else 0.5)
-    monkeypatch.setattr(structured_service, "build_model_for_llm", silent_provider)
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", silent_provider)
     with pytest.raises(RecoverableToolError, match="could not be verified") as failure:
         await asyncio.wait_for(process_start_conversation(context(turn), workflow_id=workflow_id), 2)
     assert isinstance(failure.value, ToolCallRejectedError)
@@ -219,7 +223,7 @@ async def test_late_permission_and_unavailable_provider_never_start_work(inferen
         assert cancelled.is_set()
     assert await db.scalar(select(func.count()).select_from(ProcessRun)) == 0
     assert await db.scalar(select(ConversationRound.process_launch_admission)) is None
-    monkeypatch.setattr(structured_service, "build_model_for_llm", AsyncMock(side_effect=RuntimeError("Synthetic outage")))
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", AsyncMock(side_effect=RuntimeError("Synthetic outage")))
     with pytest.raises(RecoverableToolError, match="could not be verified"):
         await process_start_conversation(context(turn), workflow_id=workflow_id)
     assert await db.scalar(select(func.count()).select_from(ProcessRun)) == 0

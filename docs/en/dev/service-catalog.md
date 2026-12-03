@@ -23,6 +23,9 @@ subset accepts explicit shapes and attributes without DTDs, scripts, styles, lin
 external references or HTML objects. The frontend displays an image, never injected SVG
 markup. Official presets cannot distribute stdio MCP commands or literal credentials.
 Personal import/export retains existing MCP configuration contracts.
+Rust decodes the index and YAML presets, bounds parser depth and event count,
+and applies the portability rules before `ServiceCreate` validation. The official
+catalogue and signed plugin presets share those rules.
 
 `GET /api/services/catalog` requires `SERVICE_ACCESS` or `SERVICE_EDIT`.
 `POST /api/services/catalog/refresh` requires `SERVICE_EDIT`. Reads do not access the network.

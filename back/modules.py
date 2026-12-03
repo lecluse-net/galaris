@@ -24,6 +24,7 @@ LLM_PROVIDER_MODULES = [
 ]
 
 AGENT_DRIVER_MODULES = [
+    "app.harness.rust_driver",
     "app.harnesses.agent_driver",
     "bridge.hermes.agent_driver",
 ]

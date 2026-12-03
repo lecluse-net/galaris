@@ -35,6 +35,16 @@ class TextCallCapture:
     calls_started: int = 0
     call_ids: list[UUID] = field(default_factory=list[UUID])
     embedded_origin: EmbeddedInferenceOrigin | None = None
+    rust_transport_llm_ids: tuple[int, ...] = ()
+    observer_failed: bool = False
+
+    async def publish_event(self, payload: dict[str, Any]) -> None:
+        try:
+            await self.publish(payload)
+        except Exception:
+            # Observers are not providers. Their errors must never start another billable call.
+            self.observer_failed = True
+            raise
 
 
 text_call_capture: ContextVar[TextCallCapture | None] = ContextVar(

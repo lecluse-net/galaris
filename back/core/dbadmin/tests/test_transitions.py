@@ -3,11 +3,8 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import ARRAY, Column, Enum, Integer, MetaData, String, Table
 
-from core.dbadmin._internal.enums import validate_enum_transitions
-from core.dbadmin._internal.target import staged_metadata
-from core.dbadmin.contracts import DbAdminFatalError, EnumTransition
-from core.dbadmin.registry import DbAdminEnumMapping, DbAdminRegistry
-from core.dbadmin.snapshot import LiveTable, SchemaSnapshot, compute_transitions, target_enum_values, validate_target_schema
+from core.dbadmin.tests.schema_fixtures import staged_metadata
+from core.dbadmin.tests.schema_snapshot import LiveTable, SchemaSnapshot, compute_transitions, target_enum_values, validate_target_schema
 
 
 def test_conflicting_enum_declarations_block_schema_generation():
@@ -25,12 +22,6 @@ def test_only_named_native_enums_require_postgresql_enum_transitions():
         Column("array", ARRAY(Enum("ready", name="array_state"))),
         Column("unnamed", Enum("anonymous")))
     assert target_enum_values(target) == {"state": ("ready",), "array_state": ("ready",)}
-
-
-@pytest.mark.parametrize("labels", [(), ("same", "same"), ("x" * 64,), ("é" * 32,), ("bad\x00label",)])
-def test_invalid_enum_targets_fail_before_ddl(labels):
-    with pytest.raises(DbAdminFatalError):
-        validate_enum_transitions((EnumTransition("state", ("old",), labels),), DbAdminRegistry())
 
 
 @pytest.mark.parametrize("schema", ["private", "vectors"])
@@ -109,24 +100,7 @@ def test_nullable_column_from_previous_run_stays_staged() -> None:
     assert [item.key for item in transitions.required_columns] == ["items.code"]
 
 
-def test_enum_removal_requires_total_mapping() -> None:
-    transition = EnumTransition("state", ("open", "closed"), ("open",))
-
-    with pytest.raises(DbAdminFatalError, match="closed"):
-        validate_enum_transitions((transition,), DbAdminRegistry())
-
-
-def test_enum_removal_accepts_developer_mapping() -> None:
-    transition = EnumTransition("state", ("open", "closed"), ("open",))
-    registry = DbAdminRegistry()
-    registry.register_enum_mapping(
-        DbAdminEnumMapping("state", {"closed": "open"})
-    )
-
-    validate_enum_transitions((transition,), registry)
-
-
-def test_enum_addition_needs_no_mapping() -> None:
+def test_schema_comparison_detects_enum_addition() -> None:
     target = MetaData()
     Table(
         "items",
@@ -141,5 +115,4 @@ def test_enum_addition_needs_no_mapping() -> None:
 
     transitions = compute_transitions(live, target)
 
-    validate_enum_transitions(transitions.enums, DbAdminRegistry())
     assert transitions.enums[0].target_values == ("open", "closed")

@@ -56,6 +56,13 @@ Agent runtime
    → resolution of any waiting task
 ```
 
+For a Tool activity in a native Process, the engine owns the intent and
+receipt. Rust admits the context Task with its lease and attempt in one
+commit. The worker rechecks Process ownership and stop state before calling
+the Service. On recovery an acquired receipt does not invoke the Tool again.
+Rust projects it into the Task, closes the attempt, and releases its lease
+in the same transaction.
+
 ## Agent Discovery
 
 The MCP server discards arguments that have no effect in the call context before
@@ -225,6 +232,19 @@ covers the corrected call. See
    configured window.
 4. The `queued` run and its `ProcessStartJob` are written before the remote call.
 5. The worker starts the engine with a `correlation_id` and callback token specific to the run.
+
+When consent is required, Services reserves its deferred execution in
+PostgreSQL. The immediate tool response does not close the approval.
+Before the effect, Rust locks and checks the permit, its approver, the
+connection's function policy, and the linked Task objective and user pause.
+If the stored parameters change after projection, the worker refreshes
+the configuration before doing anything. A changed signed configuration
+invalidates the approval, while a Service label edit does not.
+Workers claim approval prompts and wakeups under a lease. An expired
+worker cannot acknowledge delivery or change work taken over by another
+worker.
+Rust stores the encrypted receipt, distinguishes an unknown outcome
+from a confirmed failure, and prevents a second result from replacing the first.
 
 ## Progress and Completion
 

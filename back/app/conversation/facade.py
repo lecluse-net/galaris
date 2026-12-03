@@ -18,6 +18,21 @@ from app.services.contracts import McpPresentation, McpTable as McpTable, ToolCa
 from .contracts import ConversationRuntimeEvent, ConversationTurn
 
 
+async def require_conversation_task_visibility(turn: ConversationTurn, task_uri: str) -> None:
+    """Check the target of an already saved task_get receipt in its original round scope."""
+    from .mcp import require_task_read_visibility
+
+    await require_task_read_visibility(turn, task_uri)
+
+
+async def recover_conversation_task_creation(
+    turn: ConversationTurn, *, objective: str, label: str,
+) -> dict[str, str] | None:
+    from .mcp import recover_task_creation
+
+    return await recover_task_creation(turn, objective=objective, label=label)
+
+
 async def request_conversation_mcp_view(
     presentation: McpPresentation, *, agent_id: int, user_id: int, room_id: UUID,
     arguments: dict[str, JsonValue] | None = None,

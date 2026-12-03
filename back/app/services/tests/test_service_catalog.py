@@ -21,9 +21,17 @@ from app.services.service_icons import ServiceIcon
 def test_bundled_presets_are_self_contained_supported_and_secret_free():
     entries = catalog.bundled_catalog().entries
     assert {entry.definition.code for entry in entries} >= {"qonto", "nextcloud", "gitlab", "matrix", "n8n", "redmine", "telegram", "suno"}
+    filenames = yaml.safe_load((catalog.BUNDLED / "index.yaml").read_text(encoding="utf-8"))["services"]
+    previous_definitions = {
+        definition.code: definition for definition in (
+            ServiceCreate.model_validate(yaml.safe_load((catalog.BUNDLED / filename).read_text(encoding="utf-8")))
+            for filename in filenames
+        )
+    }
     for entry in entries:
         assert entry.compatible
         assert entry.definition.icon is not None
+        assert entry.definition == previous_definitions[entry.definition.code]
         ServiceIcon.model_validate(entry.definition.icon.model_dump())
         assert not any(parameter.type == "password" and parameter.default
             for parameter in entry.definition.connection_schema.params.values())
@@ -72,6 +80,7 @@ async def test_catalog_refresh_is_pinned_atomic_and_does_not_change_local_servic
     revision = "a" * 40
     requested = []
     fail = False
+    unsafe = False
 
     def respond(request):
         requested.append(str(request.url))
@@ -80,6 +89,10 @@ async def test_catalog_refresh_is_pinned_atomic_and_does_not_change_local_servic
         assert f"/{revision}/" in request.url.path
         if request.url.path.endswith("index.yaml"):
             return httpx.Response(200, text="format_version: 1\nservices: [gitlab.yaml]\n")
+        if unsafe:
+            document = yaml.safe_load(body)
+            document["listener_config"] = {"connection_key": "test-key", "token": "synthetic-literal"}
+            return httpx.Response(200, text=yaml.safe_dump(document))
         return httpx.Response(503 if fail else 200, text=body)
 
     client = httpx.AsyncClient
@@ -96,6 +109,11 @@ async def test_catalog_refresh_is_pinned_atomic_and_does_not_change_local_servic
     assert result.refresh_failed and result.revision == revision
     assert cache.read_bytes() == saved
     assert {entry.definition.code for entry in result.entries} >= {"gitlab", "nextcloud"}
+    fail = False
+    unsafe = True
+    rejected = await catalog.refresh_catalog()
+    assert rejected.refresh_failed and rejected.revision == revision
+    assert cache.read_bytes() == saved
 
 
 def test_cache_compatibility_is_rechecked_and_invalid_cache_falls_back(monkeypatch, tmp_path):

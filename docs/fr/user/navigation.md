@@ -279,6 +279,25 @@ Ces deux choix utilisent le backend Galaris. Le harnais sélectionné exécute l
 et reçoit les échanges directs en mode `@deep`. Chat en mode standard et la voix par
 tours utilisent Pydantic AI.
 Sur une fiche existante, attendez la fin des tâches ouvertes pour changer de harnais.
+Après reconstruction du backend de développement, **Harnais Rust** est
+disponible dans ce sélecteur. Réservez-le à un agent de test et à des tâches textuelles
+standard sans pièces jointes. Pour tester l’appel HTTP en Rust, choisissez un modèle
+DeepSeek ou OpenRouter dans le profil d’exécution standard de l’agent. Pour une tâche
+de texte sans outil, les fragments de la réponse apparaissent pendant la génération.
+Si le flux est coupé, la tâche signale un échec et conserve le texte déjà reçu.
+Si `task_get` est active sur sa connexion Tâches, demandez « Vérifie l’état de cette tâche
+avec task_get et indique le statut obtenu ». Le harnais peut lire la tâche en cours une
+fois, puis répondre. Une interruption après l’enregistrement de la lecture permet de
+reprendre avec le même résultat si l’accès est toujours actif. Si l’appel final a été
+admis et que son résultat manque, la tâche signale un échec. Une fonction réglée sur
+**Sur demande** rend un refus sans ouvrir de demande d’autorisation. Les autres
+fournisseurs utilisent Pydantic AI pour une réponse
+texte. Revenez à **Pydantic AI** une fois les tâches du harnais Rust terminées.
+
+Avec un modèle OpenRouter compatible Responses, une tâche standard peut enchaîner des
+lectures des Documents dont l’objectif donne l’URI `document://` exacte. Le harnais
+respecte les outils autorisés et vérifie de nouveau l’accès avant de réutiliser un
+résultat enregistré après une interruption.
 Pour créer ou remplacer le portrait, cliquez sur **Générer un avatar**, saisissez les
 consignes souhaitées dans la modale (apparence, style, cadrage), puis validez la génération.
 Un portrait humain réaliste peut être demandé. L’avatar actuel est conservé en cas d’échec ;

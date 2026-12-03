@@ -62,7 +62,6 @@ class Settings(BaseSettings):
     PLUGIN_CATALOG_DIRECTORY: Path = Path("/data/plugins/catalog")
     PLUGIN_CATALOG_REMOTE_URL: str = ""
     PLUGIN_CATALOG_REMOTE_PUBLIC_KEY: str = ""
-    PLUGIN_RUNTIME_BINDINGS: dict[str, dict[str, str]] = Field(default_factory=dict)
 
     LOG_LEVEL: Literal[
         "TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"

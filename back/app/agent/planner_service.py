@@ -17,10 +17,12 @@ materializing the plan.
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from html import escape
 from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pprint import pformat
 from loguru import logger
@@ -31,6 +33,7 @@ from core.params import Params, params_service, prompt_default
 from core.params import runtime_settings
 from core.util import as_dict, as_list
 from app.llm import LLM, LLMCallPurpose, model_usages
+from app.llm.facade import record_structured_inferences, rust_planning_available
 from app.llm.structured_service import run_structured
 from app.services import AgentToolCatalog
 from .contracts import (
@@ -39,6 +42,7 @@ from .contracts import (
     ExecutionResult,
     HarnessFailure,
     OBJECTIVE_IS_STANDALONE_DATA_KEY,
+    StaleAgentRunError,
     TaskPhase,
     TaskTransition,
     WorkingResource,
@@ -47,7 +51,7 @@ from .execution_errors import HarnessExecutionError
 from .conversation_context import conversation_context_block
 from .delivery_evidence import receipt_matches_artifact, receipt_source, references_exact_resource
 from .model_resolver import require_agent_profile_model_for_id
-from .task_port import task_port
+from .task_port import PlanMaterializationAnchor, PlanSubgroupActivation, task_port
 from .work_contracts import objective_blocker
 from .planner_contracts import (
     Plan as Plan,
@@ -57,7 +61,10 @@ from .planner_contracts import (
     FILE_PRODUCTION_TOOLS as _FILE_PRODUCTION_TOOLS,
     FILE_DELIVERY_TOOLS as _FILE_DELIVERY_TOOLS,
     MAX_MECHANICAL_BATCH_ITEMS,
+    PlannerSynthesis,
+    register_planner_output_contracts,
 )
+from .planner_state import ChildState, PlanAction, next_plan_action
 from . import planner_collection
 
 # Local aliases keep the mechanically moved code readable while pointing exclusively to
@@ -103,6 +110,7 @@ _CLARIFICATION_REMINDER_DELAYS = (4 * 60 * 60, 20 * 60 * 60)
 _BLOCKED_PREFIX = "BLOCKED:"
 _BLOCKED_RECOVERY_DATA_KEY = "blocked_recovery"
 _PLAN_SKIPPED_DATA_KEY = "plan_skipped"
+_DECOMPOSITION_GENERATION = "_planner_decomposition_generation"
 PLANNER_CLARIFICATION_INTERACTION = "planner_clarification"
 
 _COLLECTION_PLANNING_CONTRACT = f"""
@@ -339,7 +347,7 @@ async def advance(task: Task) -> None:
             await _start_plan(task)
         else:
             await _advance_plan(task)
-    except HarnessExecutionError:
+    except (HarnessExecutionError, StaleAgentRunError):
         # The scheduler owns bounded retry and terminal classification.
         raise
     except Exception as e:  # Never leave a task stuck in PLAN.
@@ -407,10 +415,10 @@ def _conversation_owns_result_delivery(task: Task) -> bool:
     return data.get("origin") == "conversation"
 
 
-def _task_language(task: Task) -> str:
+def _task_language(task: Task, *, parent_data: Mapping[str, Any] | None = None) -> str:
     from core.i18n import is_supported
 
-    data = task.data if isinstance(task.data, dict) else {}
+    data = parent_data if parent_data is not None else (task.data if isinstance(task.data, dict) else {})
     language = str(data.get("language") or "").strip().lower()
     return language if is_supported(language) else "en"
 
@@ -927,7 +935,7 @@ async def _start_plan(task: Task) -> None:
     """Build, materialize, and activate a plan, or pause for clarification."""
     task_id = task.id
     try:
-        plan, cost, _dump = await _build_plan(task)
+        plan, cost, _dump = await _build_plan(task, recover_live_result=True)
     except MissingGreenlet as exc:
         logger.exception("Planner: implicit database I/O during decomposition of task {}", task_id)
         raise HarnessExecutionError(HarnessFailure(
@@ -951,12 +959,12 @@ async def _start_plan(task: Task) -> None:
         )
         return
 
-    task.cost += cost
-
-    if plan.clarification_questions and await _request_clarification(
-        task, plan.clarification_questions
-    ):
-        return
+    if plan.clarification_questions:
+        # A clarification has its own existing pause/delivery transaction.
+        task.cost += cost
+        if await _request_clarification(task, plan.clarification_questions):
+            return
+        cost = 0.0
 
     from .execution_scope import parse_scope
     scope = parse_scope(task.data or {})
@@ -977,11 +985,7 @@ async def _start_plan(task: Task) -> None:
         plan_payload["brief"] = plan.brief.model_dump()
     if plan.tool_catalog_version:
         plan_payload["tool_catalog_version"] = plan.tool_catalog_version
-    task.plan = plan_payload
-    data = dict(task.data) if isinstance(task.data, dict) else {}
-    data[_RESULT_CONTRACT_DATA_KEY] = _derived_result_contract(task)
-    task.data = data
-    await task_service.save(task)
+    await task_service.install_initial_plan(task, plan_payload, _derived_result_contract(task), cost=cost)
 
     logger.info(
         "Planner: task {} decomposed into {} root step(s) ({} leaf step(s) total)",
@@ -994,9 +998,7 @@ async def _start_plan(task: Task) -> None:
     await _maybe_notify_planning_start(task, steps_data)
 
     children = await _ensure_children(task)
-    await _activate_step(task, 0, children)
-    _mark_plan_waiting(task)
-    await task_service.save(task)
+    await _activate_and_wait(task, 0, children)
 
 
 async def _advance_plan(task: Task) -> None:
@@ -1011,63 +1013,100 @@ async def _advance_plan(task: Task) -> None:
     total = len(steps)
 
     children = await task_service.get_children(task.id)
+    current = child_for_step(children, cursor) if cursor < total else None
+    state: ChildState | None = None
+    if current is not None:
+        blocked = current.status == TaskStatus.SUCCESS and _blocked_reason(current) is not None
+        running = current.status not in (TaskStatus.ERROR, TaskStatus.SUCCESS)
+        paused_for_plan = running and task_service.is_paused_for(current, task_service.PAUSE_PLAN)
+        state = {
+            "phase": current.status,
+            "retry_pending": current.status == TaskStatus.ERROR and not task_service.has_terminal_outcome(current),
+            "blocked": blocked,
+            "objective_blocked": blocked and objective_blocker(current.data) is not None,
+            "paused_for_plan": paused_for_plan,
+            "held_by_user": paused_for_plan and task_service.is_held_by_user(current),
+        }
+    action = await next_plan_action({
+        "cursor": cursor, "step_count": total, "collection": bool(plan.get("collection")),
+        "inventory_frozen": "inventory" in plan, "prior_failure": bool(plan.get("failure_task_id")),
+        "child": state,
+    })
+
     # A cursor beyond the final step is a durable ready-to-finalize checkpoint.
-    if cursor >= total:
-        if plan.get("collection") and planner_collection.append_item_wave(task):
+    if action in (PlanAction.EXPAND_COLLECTION, PlanAction.FINALIZE):
+        if action == PlanAction.EXPAND_COLLECTION and planner_collection.append_item_wave(task):
             await task_service.save(task)
             children = await _ensure_children(task)
-            await _activate_step(task, cursor, children)
-            _mark_plan_waiting(task)
-            await task_service.save(task)
+            await _activate_and_wait(task, cursor, children)
             return
         await _finalize(task, children, success=not bool(plan.get("failure_task_id")))
         return
-    current = child_for_step(children, cursor)
-
-    if current is None:
+    if action == PlanAction.MATERIALIZE:
         # Recover an inconsistent or legacy lazy plan by materializing missing children.
         children = await _ensure_children(task)
-        await _activate_step(task, cursor, children)
-        _mark_plan_waiting(task)
-        await task_service.save(task)
+        await _activate_and_wait(task, cursor, children)
         return
 
-    if current.status == TaskStatus.ERROR:
-        if not task_service.has_terminal_outcome(current):
-            # The scheduler still owns the retry decision for this failed attempt.
-            _mark_plan_waiting(task)
-            await task_service.save(task)
-            return
+    if current is None:
+        raise RuntimeError("The Planner action requires a materialized child.")
+    if action == PlanAction.FAIL_ERROR:
         # A failed step aborts the remaining plan.
         logger.info("Planner: step {} of {} is ERROR; closing dependent work", cursor, task.id)
         await _record_delivery_recovery(task, current, steps[cursor])
         await _continue_after_failure(task, children, current)
         return
 
-    if current.status == TaskStatus.SUCCESS and _blocked_reason(current) is not None:
+    if action in (PlanAction.RECOVER_BLOCKED, PlanAction.FAIL_BLOCKED):
         # Give the planner one bounded chance to insert a materially different action.
-        if (objective_blocker(current.data) is None and not plan.get("failure_task_id")
-                and not (plan.get("collection") and cursor == 0)
+        if (action == PlanAction.RECOVER_BLOCKED
                 and await _try_recover_blocked_plan(task, current, children, steps, cursor)):
             return
         logger.info("Planner: step {} of {} is BLOCKED; aborting", cursor, task.id)
         await _continue_after_failure(task, children, current)
         return
 
-    if current.status != TaskStatus.SUCCESS:
-        if (task_service.is_paused_for(current, task_service.PAUSE_PLAN)
-                and not task_service.is_held_by_user(current)):
+    if action in (PlanAction.REACTIVATE, PlanAction.WAIT):
+        if action == PlanAction.REACTIVATE:
             # Recover a retry or a crash between materialization and activation.
             # Descending into an already active group never restarts its active leaf.
-            await _activate_step(task, cursor, children)
-        # Ignore a spurious wake-up while the child is still running.
-        _mark_plan_waiting(task)
-        await task_service.save(task)
+            await _activate_and_wait(task, cursor, children)
+        else:
+            # Ignore a spurious wake-up while the child is still running.
+            _mark_plan_waiting(task)
+            await task_service.save(task)
+        return
+
+    if (action == PlanAction.ADVANCE and cursor > 0 and cursor + 1 == total
+            and plan.get("collection") and "inventory" in plan
+            and await planner_collection.advance_collection_wave(task, current, cursor)):
+        children = await _ensure_children(task)
+        await _activate_and_wait(task, cursor + 1, children)
+        return
+
+    if (action == PlanAction.ADVANCE and cursor + 1 < total and not plan.get("collection")
+            and not _has_messenger_origin(task)
+            and (successor := child_for_step(children, cursor + 1)) is not None
+            and not successor.plan
+            and await task_service.advance_plan_leaf(
+                task, successor, children, cursor + 1, _activation_context(task, cursor + 1, children),
+            )):
+        go_next(successor.id)
         return
 
     # Advance after a successful current step.
-    if plan.get("collection") and cursor == 0 and "inventory" not in plan:
-        await planner_collection.freeze_inventory(task, current)
+    if action == PlanAction.FREEZE_INVENTORY:
+        if await planner_collection.freeze_inventory(task, current, initial_wave=True):
+            # The verified inventory, cursor and first allocation are already
+            # durable. Creating held item Tasks can be resumed independently.
+            committed = task.plan or {}
+            cursor = int(committed.get("cursor", 0) or 0)
+            if cursor < len(as_list(committed.get("steps"))):
+                children = await _ensure_children(task)
+                await _activate_and_wait(task, cursor, children)
+            else:
+                await _finalize(task, children, success=not bool(committed.get("failure_task_id")))
+            return
         plan = dict(task.plan or {})
     cursor += 1
     plan["cursor"] = cursor
@@ -1079,9 +1118,7 @@ async def _advance_plan(task: Task) -> None:
         await task_service.save(task)
         # Support plans started before eager materialization was introduced.
         children = await _ensure_children(task)
-        await _activate_step(task, cursor, children)
-        _mark_plan_waiting(task)
-        await task_service.save(task)
+        await _activate_and_wait(task, cursor, children)
     else:
         await _finalize(task, children, success=not bool(plan.get("failure_task_id")))
 
@@ -1108,9 +1145,7 @@ async def _continue_after_failure(
     task.plan = plan
     await task_service.save(task)
     children = await _ensure_children(task)
-    await _activate_step(task, closing_indexes[0], children)
-    _mark_plan_waiting(task)
-    await task_service.save(task)
+    await _activate_and_wait(task, closing_indexes[0], children)
 
 
 async def _try_recover_blocked_plan(
@@ -1168,17 +1203,17 @@ async def _try_recover_blocked_plan(
         await task_service.save(task)
         return False
 
-    task.cost += cost
-    recovery_state.update(
-        {
-            "status": decision.outcome.lower(),
-            "rationale": decision.rationale[:2_000],
-        }
-    )
-    if decision.outcome == "FAIL":
+    charged_cost = task.cost + cost
+    recovery_state = {**recovery_state, "status": decision.outcome.lower(), "rationale": decision.rationale[:2_000]}
+
+    async def save_failed_decision() -> bool:
+        task.cost = charged_cost
         task.data = {**data, _BLOCKED_RECOVERY_DATA_KEY: recovery_state}
         await task_service.save(task)
         return False
+
+    if decision.outcome == "FAIL":
+        return await save_failed_decision()
 
     raw_blocked_step: object = steps[cursor] if cursor < len(steps) else {}
     blocked_step = (
@@ -1200,9 +1235,7 @@ async def _try_recover_blocked_plan(
                     "error": "Recovery repeated the blocked action unchanged.",
                 }
             )
-            task.data = {**data, _BLOCKED_RECOVERY_DATA_KEY: recovery_state}
-            await task_service.save(task)
-            return False
+            return await save_failed_decision()
 
     plan = dict(task.plan or {})
     existing_version = str(plan.get("tool_catalog_version") or "").strip()
@@ -1213,9 +1246,7 @@ async def _try_recover_blocked_plan(
                 "error": "The effective tool catalog changed during recovery planning.",
             }
         )
-        task.data = {**data, _BLOCKED_RECOVERY_DATA_KEY: recovery_state}
-        await task_service.save(task)
-        return False
+        return await save_failed_decision()
 
     inserted = [step.model_dump() for step in decision.steps]
     combined_steps = [*steps[: cursor + 1], *inserted, *steps[cursor + 1 :]]
@@ -1232,10 +1263,17 @@ async def _try_recover_blocked_plan(
         recovery_state.update(
             {"status": "failed", "error": f"Recovery exceeds plan bounds: {exc}"[:2_000]}
         )
-        task.data = {**data, _BLOCKED_RECOVERY_DATA_KEY: recovery_state}
-        await task_service.save(task)
-        return False
+        return await save_failed_decision()
 
+    if (cursor == 0 and len(inserted) == 1 and not plan.get("collection")
+            and await task_service.splice_blocked_plan_recovery(
+                task, blocked, children, inserted=inserted[0], rationale=decision.rationale[:2_000], cost=cost,
+            )):
+        materialized = await _ensure_children(task)
+        await _activate_and_wait(task, 1, materialized)
+        return True
+
+    task.cost = charged_cost
     offset = len(inserted)
     for child in children:
         child_step = _step_of(child)
@@ -1259,9 +1297,7 @@ async def _try_recover_blocked_plan(
     await task_service.save(task)
 
     materialized = await _ensure_children(task)
-    await _activate_step(task, cursor + 1, materialized)
-    _mark_plan_waiting(task)
-    await task_service.save(task)
+    await _activate_and_wait(task, cursor + 1, materialized)
     logger.info(
         "Planner: inserted {} recovery step(s) after BLOCKED step {} of task {}",
         len(inserted),
@@ -1472,10 +1508,9 @@ async def _finalize(
                           if closing_completed else aggregated)
     cost_plan = dict(task.plan or {})
     previously_accounted = float(cost_plan.get("accounted_child_cost", 0.0))
-    task.cost += max(0.0, total_child_cost - previously_accounted) + synth_cost
+    cost = task.cost + (max(0.0, total_child_cost - previously_accounted) + synth_cost)
     cost_plan["accounted_child_cost"] = total_child_cost
-    task.plan = cost_plan
-    task.feedback = final_text[:_FEEDBACK_MAX_CHARS] if final_text else None
+    feedback = final_text[:_FEEDBACK_MAX_CHARS] if final_text else None
     child_results = [
         result for child in children if (result := child.get_execution_result()) is not None
     ]
@@ -1494,7 +1529,7 @@ async def _finalize(
         )
     data = dict(task.data or {})
     data.pop("objective_blocker", None)
-    failed_id = (task.plan or {}).get("failure_task_id")
+    failed_id = cost_plan.get("failure_task_id")
     blocked_reason = next((objective_blocker(child.data) for child in children
                            if str(child.id) == failed_id and child.status == TaskStatus.SUCCESS), None)
     if not success and failure_code is None and blocked_reason and not any(
@@ -1503,20 +1538,25 @@ async def _finalize(
     ):
         data["objective_blocker"] = blocked_reason
         success = True
-    task.data = data or None
-    task.set_execution_result(
-        ExecutionResult(
-            prompt=task.objective or "",
-            result=final_text,
-            success=success,
-            cost=total_child_cost + synth_cost,
-            tools_used=tools_used,
-            metadata=result_metadata,
-        )
+    result = ExecutionResult(
+        prompt=task.objective or "",
+        result=final_text,
+        success=success,
+        cost=total_child_cost + synth_cost,
+        tools_used=tools_used,
+        metadata=result_metadata,
     )
-    transition(task, TaskEvent.PLAN_SUCCEEDED if success else TaskEvent.PLAN_FAILED)
-    task_service.clear_pauses(task)
-    await task_service.save(task)
+    if not (success and not failed_id and await task_service.finalize_plan_success(
+        task, children, result, cost=cost, child_cost=total_child_cost, feedback=feedback,
+    )):
+        task.cost = cost
+        task.plan = cost_plan
+        task.feedback = feedback
+        task.data = data or None
+        task.set_execution_result(result)
+        transition(task, TaskEvent.PLAN_SUCCEEDED if success else TaskEvent.PLAN_FAILED)
+        task_service.clear_pauses(task)
+        await task_service.save(task)
     logger.info(
         "Planner: task {} finalized ({}), child cost {:.4f} + synthesis {:.4f}",
         task.id,
@@ -1684,8 +1724,8 @@ async def _working_set_completion_error(task: Task) -> str | None:
     return None
 
 
-async def _create_child(parent: Task, step_index: int) -> Task:
-    """Materialize a suspended child without routing through the dispatcher again."""
+def _child_draft(parent: Task, step_index: int) -> TaskCreate:
+    """Describe a suspended child without routing it through the dispatcher again."""
     steps = as_list((parent.plan or {}).get("steps"))
     step = steps[step_index]
     depth = _plan_depth(parent)
@@ -1757,46 +1797,64 @@ async def _create_child(parent: Task, step_index: int) -> Task:
         elif isinstance(raw_message, Mapping):
             frozen_messages.append(dict(cast(Mapping[str, Any], raw_message)))
 
-    child = await task_service.create(
-        TaskCreate(
-            idempotency_key=(
-                (f"collection:{parent.id}:item:{step['collection_key']}"
-                 if "collection_key" in step else f"collection:{parent.id}:step:{step_index}")
-                if (parent.plan or {}).get("collection") else None
-            ),
-            label=step.get("label")
-            or _translate_for_task(parent, "planner.step").format(number=step_index + 1),
-            objective=step.get("objective"),
-            agent_id=parent.agent_id,
-            messenger_connection_id=parent.messenger_connection_id,
-            message_platform=parent.message_platform,
-            message_group_id=parent.message_group_id,
-            # Materialized but inactive at its DISPATCH or PLAN resume point.
-            status=TaskStatus.PLAN if child_plan else TaskStatus.DISPATCH,
-            paused=True,
-            parent_id=parent.id,
-            plan=child_plan,
-            effort="high" if step.get("effort") == "high" else "standard",
-            data=child_data,
-            messages=tuple(frozen_messages) or None,
-        )
+    return TaskCreate(
+        idempotency_key=(
+            (f"collection:{parent.id}:item:{step['collection_key']}"
+             if "collection_key" in step else f"collection:{parent.id}:step:{step_index}")
+            if (parent.plan or {}).get("collection") else None
+        ),
+        label=step.get("label")
+        or _translate_for_task(parent, "planner.step").format(number=step_index + 1),
+        objective=step.get("objective"),
+        agent_id=parent.agent_id,
+        messenger_connection_id=parent.messenger_connection_id,
+        message_platform=parent.message_platform,
+        message_group_id=parent.message_group_id,
+        # Materialized but inactive at its DISPATCH or PLAN resume point.
+        status=TaskStatus.PLAN if child_plan else TaskStatus.DISPATCH,
+        paused=True,
+        parent_id=parent.id,
+        plan=child_plan,
+        effort="high" if step.get("effort") == "high" else "standard",
+        data=child_data,
+        messages=tuple(frozen_messages) or None,
     )
 
-    return child
+
+def _missing_child_drafts(parent: Task, existing: Sequence[Task]) -> dict[int, TaskCreate]:
+    steps = as_list((parent.plan or {}).get("steps"))
+    return {idx: _child_draft(parent, idx) for idx in range(len(steps))
+            if child_for_step(existing, idx) is None}
 
 
-async def _ensure_children(parent: Task) -> list[Task]:
+async def _try_materialize_children(parent: Task, existing: Sequence[Task], drafts: Mapping[int, TaskCreate],
+                                    anchor: PlanMaterializationAnchor | None) -> Sequence[Task] | None:
+    # Historical rows can infer index 0 from non-canonical metadata. Keep
+    # their compatibility ordering out of the strict native transaction.
+    if not drafts or not all(type((child.data or {}).get("plan_step")) is int for child in existing):
+        return None
+    return await task_service.materialize_plan_children(parent, tuple(drafts.values()), anchor=anchor)
+
+
+async def _ensure_children(parent: Task, *, anchor: PlanMaterializationAnchor | None = None) -> list[Task]:
     """Idempotently materialize all missing nodes while keeping them suspended."""
     steps = as_list((parent.plan or {}).get("steps"))
     existing = list(await task_service.get_children(parent.id))
+    drafts = _missing_child_drafts(parent, existing)
+    materialized = await _try_materialize_children(parent, existing, drafts, anchor)
     children: list[Task] = []
     for step_index in range(len(steps)):
-        child = child_for_step(existing, step_index)
+        child = materialized[step_index] if materialized is not None else child_for_step(existing, step_index)
         if child is None:
-            child = await _create_child(parent, step_index)
+            child = await task_service.create(drafts[step_index])
         children.append(child)
         if child.plan and not child.plan.get("collection"):
-            await _ensure_children(child)
+            # Only the current immediate branch may name the surrounding
+            # attempt as its scheduling anchor. It does not get a new lease.
+            next_anchor = (PlanMaterializationAnchor(parent, step_index)
+                           if anchor is None and (parent.plan or {}).get("cursor", 0) == step_index
+                           else None)
+            await _ensure_children(child, anchor=next_anchor)
     return children
 
 
@@ -1841,9 +1899,8 @@ def _render_mission(parent: Task) -> str:
     return "<mission>\n" + "\n".join(lines) + "\n</mission>"
 
 
-def _plan_path(task: Task) -> list[int]:
+def _plan_path(data: Mapping[str, Any]) -> list[int]:
     """Return a task's zero-based path within the root tree."""
-    data = task.data if isinstance(task.data, dict) else {}
     path = data.get("plan_path")
     if isinstance(path, list):
         raw_path = cast(list[Any], path)
@@ -1857,9 +1914,8 @@ def _plan_path(task: Task) -> list[int]:
     return []
 
 
-def _root_plan_steps(parent: Task) -> list[dict[str, Any]]:
+def _root_plan_steps(parent: Task, data: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Return propagated root steps, falling back to the local plan."""
-    data = parent.data if isinstance(parent.data, dict) else {}
     raw = data.get("plan_root_steps")
     if isinstance(raw, list):
         raw_steps = cast(list[Any], raw)
@@ -1900,12 +1956,11 @@ def _render_plan_lines_with_current(
     return lines
 
 
-def _render_plan_position(parent: Task, step_index: int) -> str:
+def _render_plan_position(parent: Task, step_index: int, data: Mapping[str, Any], current_path: list[int]) -> str:
     """Render the root plan with the current step marked."""
-    steps = _root_plan_steps(parent)
+    steps = _root_plan_steps(parent, data)
     if not steps:
         return ""
-    current_path = [*_plan_path(parent), step_index]
     lines = _render_plan_lines_with_current(steps, current_path)
     if (parent.plan or {}).get("collection"):
         local_steps = as_list((parent.plan or {}).get("steps"))
@@ -1919,7 +1974,7 @@ def _render_plan_position(parent: Task, step_index: int) -> str:
     return "<plan>\n" + "\n".join(lines) + "\n</plan>"
 
 
-def _current_step_block(parent: Task, step_index: int) -> str:
+def _current_step_block(parent: Task, step_index: int, path: list[int]) -> str:
     """Render the explicit current-step block for nested leaves."""
     steps = as_list((parent.plan or {}).get("steps"))
     if step_index >= len(steps):
@@ -1928,7 +1983,6 @@ def _current_step_block(parent: Task, step_index: int) -> str:
     if not isinstance(step, dict):
         return ""
     step_data = cast(dict[str, Any], step)
-    path = [*_plan_path(parent), step_index]
     label = str(step_data.get("label") or f"Step {_format_plan_number(path)}").strip()
     objective = str(step_data.get("objective") or "").strip()
     lines = [f"Number: {_format_plan_number(path)}", f"Label: {label}"]
@@ -1939,10 +1993,11 @@ def _current_step_block(parent: Task, step_index: int) -> str:
     return "<current_step>\n" + "\n".join(lines) + "\n</current_step>"
 
 
-def _shared_results(parent: Task, children: Sequence[Task], step_index: int) -> str:
+def _shared_results(parent: Task, children: Sequence[Task], step_index: int,
+                    *, parent_data: Mapping[str, Any] | None = None) -> str:
     """Combine inherited and completed sibling results, keeping the newest tail."""
-    parent_data = parent.data if isinstance(parent.data, dict) else {}
-    inherited = str(parent_data.get("plan_results") or "").strip()
+    data = parent_data if parent_data is not None else (parent.data if isinstance(parent.data, dict) else {})
+    inherited = str(data.get("plan_results") or "").strip()
     parts = [inherited] if inherited else []
     for sibling in sorted(children, key=_step_of):
         if _step_of(sibling) >= step_index or sibling.status not in (TaskStatus.SUCCESS, TaskStatus.ERROR):
@@ -1994,12 +2049,94 @@ def task_plan_context(task: Task) -> str:
     return str(data.get("plan_context") or "").strip()
 
 
+async def _activate_and_wait(task: Task, step_index: int, children: Sequence[Task]) -> None:
+    if not await _activate_step(task, step_index, children, park_parent=True):
+        _mark_plan_waiting(task)
+        await task_service.save(task)
+
+
+def _activation_context(parent: Task, step_index: int, children: Sequence[Task],
+                        *, parent_data: Mapping[str, Any] | None = None) -> dict[str, object]:
+    data = parent_data if parent_data is not None else (parent.data if isinstance(parent.data, dict) else {})
+    mission = str(data.get("plan_mission") or "").strip() or _render_mission(parent)
+    root_steps = data.get("plan_root_steps")
+    if not isinstance(root_steps, list):
+        root_steps = as_list((parent.plan or {}).get("steps"))
+    plan_path = [*_plan_path(data), step_index]
+    results = _shared_results(parent, children, step_index, parent_data=data)
+    context = _compose_plan_context(
+        mission,
+        _render_plan_position(parent, step_index, data, plan_path),
+        _current_step_block(parent, step_index, plan_path),
+        results,
+    )
+    return {
+        "language": _task_language(parent, parent_data=data),
+        "plan_mission": mission or None,
+        "plan_root_steps": root_steps or None,
+        "plan_path": plan_path or None,
+        "plan_results": results or None,
+        "plan_context": context or None,
+    }
+
+
+def _merge_activation_context(child: Task, context: Mapping[str, object]) -> dict[str, Any]:
+    data = dict(child.data) if isinstance(child.data, dict) else {}
+    for key, value in context.items():
+        if value is not None:
+            data[key] = value
+        else:
+            data.pop(key, None)
+    return data
+
+
+def _initial_ordinary_group(task: Task) -> bool:
+    return (task.status == TaskStatus.PLAN and bool(task.plan) and "collection" not in (task.plan or {})
+            and (task.plan or {}).get("cursor", 0) == 0)
+
+
+async def _try_bootstrap_group(parent: Task, group: Task, step: int,
+                               group_context: Mapping[str, object], group_data: Mapping[str, Any]) -> Task | None:
+    children = await task_service.get_children(group.id)
+    # A previous attempt can stop after installing the group but before its
+    # leaf commit. Re-enter the exact batch while the group is still untouched.
+    materialized = await _try_materialize_children(
+        group, children, _missing_child_drafts(group, children), PlanMaterializationAnchor(parent, step),
+    )
+    if materialized is not None:
+        children = list(materialized)
+    first = child_for_step(children, 0)
+    if first is None or not first.paused or task_service.is_held_by_user(first):
+        return None
+    context = _activation_context(group, 0, children, parent_data=group_data)
+    subgroup: PlanSubgroupActivation | None = None
+    leaf = first
+    if _initial_ordinary_group(first):
+        # This command admits exactly one additional existing group. Deeper,
+        # previously advanced and collection branches retain their old path.
+        descendants = await task_service.get_children(first.id)
+        first_leaf = child_for_step(descendants, 0)
+        if first_leaf is None:
+            return None
+        leaf = first_leaf
+        subgroup = PlanSubgroupActivation(first, context)
+        context = _activation_context(first, 0, descendants, parent_data=_merge_activation_context(first, context))
+    if (leaf.plan or leaf.status not in (TaskStatus.PLAN, TaskStatus.DISPATCH)
+            or not leaf.paused or task_service.is_held_by_user(leaf)):
+        return None
+    if await task_service.activate_initial_plan_group(parent, group, leaf, step, group_context, context, subgroup=subgroup):
+        return leaf
+    return None
+
+
 async def _activate_step(
     parent: Task,
     step_index: int,
     children: Optional[Sequence[Task]] = None,
-) -> Task:
-    """Activate a materialized leaf, descending through groups when necessary."""
+    *,
+    park_parent: bool = False,
+) -> bool:
+    """Activate a materialized step. Return whether the parent's wait was also committed."""
     materialized = list(children) if children is not None else await _ensure_children(parent)
     child = child_for_step(materialized, step_index)
     if child is None:
@@ -2007,39 +2144,21 @@ async def _activate_step(
     if (child.status in (TaskStatus.SUCCESS, TaskStatus.ERROR, TaskStatus.EXEC)
             or task_service.is_held_by_user(child)
             or (child.status == TaskStatus.DISPATCH and not child.paused)):
-        return child
+        return False
 
-    data = dict(child.data) if isinstance(child.data, dict) else {}
-    data["language"] = _task_language(parent)
-    parent_data = parent.data if isinstance(parent.data, dict) else {}
-    # Propagate the root mission unchanged through internal nodes.
-    mission = str(parent_data.get("plan_mission") or "").strip() or _render_mission(parent)
-    root_steps = parent_data.get("plan_root_steps")
-    if not isinstance(root_steps, list):
-        root_steps = as_list((parent.plan or {}).get("steps"))
-    plan_path = [*_plan_path(parent), step_index]
-    results = _shared_results(parent, materialized, step_index)
-    context = _compose_plan_context(
-        mission,
-        _render_plan_position(parent, step_index),
-        _current_step_block(parent, step_index),
-        results,
-    )
-    data_items: list[tuple[str, object]] = [
-        ("plan_mission", mission),
-        ("plan_root_steps", root_steps),
-        ("plan_path", plan_path),
-        ("plan_results", results),
-        ("plan_context", context),
-    ]
-    for key, value in data_items:
-        if value:
-            data[key] = value
-        else:
-            data.pop(key, None)
-    child.data = data
-
+    data_items = _activation_context(parent, step_index, materialized)
     await _maybe_notify_step(parent, step_index)
+    if not child.plan and park_parent and await task_service.activate_plan_leaf(parent, child, step_index, data_items):
+        go_next(child.id)
+        return True
+
+    child_data = _merge_activation_context(child, data_items)
+    if park_parent and _initial_ordinary_group(child):
+        if (leaf := await _try_bootstrap_group(parent, child, step_index, data_items, child_data)) is not None:
+            go_next(leaf.id)
+            return True
+
+    child.data = child_data
 
     if child.plan:
         if child.plan.get("collection") and not child.plan.get("steps"):
@@ -2055,9 +2174,9 @@ async def _activate_step(
             task_service.release(child, task_service.PAUSE_PLAN)
             await task_service.save(child)
             go_next(child.id)
-            return child
+            return False
         await _activate_step(child, nested_cursor, nested)
-        return child
+        return False
 
     # Release a leaf's plan suspension so the scheduler can execute it.
     transition(child, TaskEvent.ACTIVATE_PLAN_STEP)
@@ -2065,7 +2184,7 @@ async def _activate_step(
     task_service.release(child, task_service.PAUSE_PLAN)
     await task_service.save(child)
     go_next(child.id)
-    return child
+    return False
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -2127,11 +2246,23 @@ async def generate_evaluation_plan(
     return plan, cost
 
 
+@asynccontextmanager
+async def _planning_inference(llm: LLM) -> AsyncGenerator[bool]:
+    if not rust_planning_available(llm):
+        yield False
+        return
+    register_planner_output_contracts()
+    await release_db_transaction()
+    with record_structured_inferences():
+        yield True
+
+
 async def _build_plan(
     task: Task,
     *,
     llm_override: LLM | None = None,
     system_prompt_override: str | None = None,
+    recover_live_result: bool = False,
 ) -> tuple[Plan, float, str]:
     """Call the planning LLM and return the plan, cost, and message dump.
 
@@ -2169,20 +2300,24 @@ async def _build_plan(
 
         observe_planner_prompt(characters=len(catalog_block) + len(search_block))
     llm = llm_override or await require_agent_profile_model_for_id(task.agent_id, model_usages.PLANNER)
-    result = await run_structured(
-        llm=llm,
-        output_type=Plan,
-        prompt=human_prompt,
-        system_prompt=system_prompt,
-        task_id=task.id,
-        agent_id=task.agent_id,
-        temperature=0.0,
-        request_limit=4,
-        output_retries=2,
-        purpose=LLMCallPurpose.AGENT_PLANNING,
-        model_field=model_usages.PLANNER,
-        reasoning_effort_override=getattr(task, "reasoning_effort_override", None),
-    )
+    generation = (task.data or {}).get(_DECOMPOSITION_GENERATION)
+    operation = f"decomposition:{generation}" if isinstance(generation, str) else "decomposition"
+    async with _planning_inference(llm) as native:
+        result = await run_structured(
+            llm=llm,
+            output_type=Plan,
+            prompt=human_prompt,
+            system_prompt=system_prompt,
+            task_id=task.id,
+            agent_id=task.agent_id,
+            temperature=0.0,
+            request_limit=4,
+            output_retries=2,
+            purpose=LLMCallPurpose.AGENT_PLANNING,
+            model_field=model_usages.PLANNER,
+            reasoning_effort_override=getattr(task, "reasoning_effort_override", None),
+            task_planning_operation=operation if native and recover_live_result else None,
+        )
     if catalog is not None:
         selected_names = _plan_tool_names(result.output)
         from app.services.metrics import observe_planner_selection
@@ -2192,13 +2327,22 @@ async def _build_plan(
             selected_from_enrichment=len(selected_names & enriched_tool_names),
             unknown_tools=len(selected_names - catalog.names),
         )
-        _validate_plan_tool_names(result.output, catalog)
-        result.output.tool_catalog_version = catalog.version
-    if result.output.steps:
-        _validate_plan_depth(result.output.steps, _plan_depth(task) + 1)
-    _validate_plan_result_contract(task, result.output)
-    if scope is not None and result.output.steps:
-        validate_plan_scope(scope, result.output.steps)
+    try:
+        if catalog is not None:
+            _validate_plan_tool_names(result.output, catalog)
+            result.output.tool_catalog_version = catalog.version
+        if result.output.steps:
+            _validate_plan_depth(result.output.steps, _plan_depth(task) + 1)
+        _validate_plan_result_contract(task, result.output)
+        if scope is not None and result.output.steps:
+            validate_plan_scope(scope, result.output.steps)
+    except ValueError:
+        if native and recover_live_result:
+            # A business-rejected candidate differs from an interrupted apply.
+            # Persist the new generation with the normal failure/clarification,
+            # so the next authorized retry can propose a different plan.
+            task.data = {**(task.data or {}), _DECOMPOSITION_GENERATION: str(uuid4())}
+        raise
     return result.output, result.cost, pformat(result.messages)
 
 
@@ -2236,20 +2380,22 @@ async def _build_blocked_recovery(
         prompt = "\n".join(block for block in (prompt, catalog_block, search_block) if block)
 
     llm = await require_agent_profile_model_for_id(task.agent_id, model_usages.PLANNER)
-    result = await run_structured(
-        llm=llm,
-        output_type=BlockedPlanRecovery,
-        prompt=prompt,
-        system_prompt=_BLOCKED_RECOVERY_SYSTEM_PROMPT,
-        task_id=task.id,
-        agent_id=task.agent_id,
-        temperature=0.0,
-        request_limit=2,
-        output_retries=1,
-        purpose=LLMCallPurpose.AGENT_PLANNING_RECOVERY,
-        model_field=model_usages.PLANNER,
-        reasoning_effort_override=getattr(task, "reasoning_effort_override", None),
-    )
+    async with _planning_inference(llm) as native:
+        result = await run_structured(
+            llm=llm,
+            output_type=BlockedPlanRecovery,
+            prompt=prompt,
+            system_prompt=_BLOCKED_RECOVERY_SYSTEM_PROMPT,
+            task_id=task.id,
+            agent_id=task.agent_id,
+            temperature=0.0,
+            request_limit=2,
+            output_retries=1,
+            purpose=LLMCallPurpose.AGENT_PLANNING_RECOVERY,
+            model_field=model_usages.PLANNER,
+            reasoning_effort_override=getattr(task, "reasoning_effort_override", None),
+            task_planning_operation=f"recovery:{blocked.id}:{cursor}" if native else None,
+        )
     if catalog is not None:
         recovery_plan = Plan(steps=result.output.steps)
         selected_names = _plan_tool_names(recovery_plan)
@@ -2299,23 +2445,27 @@ async def _synthesize(task: Task, steps_block: str) -> tuple[str, float]:
     # Profile resolution autoflushes the advanced plan cursor. Release that row
     # lock before waiting for the provider so the independent scheduler heartbeat
     # can renew the lease. The committed cursor also makes interruption resumable.
-    from core.database import release_db_transaction
-
-    await release_db_transaction()
-    result = await run_structured(
-        llm=llm,
-        output_type=str,
-        prompt=prompt,
-        system_prompt=_SYNTHESIS_SYSTEM_PROMPT,
-        task_id=task.id,
-        agent_id=task.agent_id,
-        temperature=0.2,
-        request_limit=2,
-        purpose=LLMCallPurpose.AGENT_SYNTHESIS,
-        model_field=model_usages.PLANNER,
-        reasoning_effort_override=getattr(task, "reasoning_effort_override", None),
-    )
-    return str(result.output), result.cost
+    async with _planning_inference(llm) as native:
+        if not native:
+            await release_db_transaction()
+        output_type: type[str | PlannerSynthesis] = PlannerSynthesis if native else str
+        result = await run_structured(
+            llm=llm,
+            output_type=output_type,
+            output_mode="text" if native else "tool",
+            prompt=prompt,
+            system_prompt=_SYNTHESIS_SYSTEM_PROMPT,
+            task_id=task.id,
+            agent_id=task.agent_id,
+            temperature=0.2,
+            request_limit=2,
+            purpose=LLMCallPurpose.AGENT_SYNTHESIS,
+            model_field=model_usages.PLANNER,
+            reasoning_effort_override=getattr(task, "reasoning_effort_override", None),
+            task_planning_operation="synthesis" if native else None,
+        )
+    answer = result.output
+    return answer.root if isinstance(answer, PlannerSynthesis) else answer, result.cost
 
 
 def _make_plan_prompt(

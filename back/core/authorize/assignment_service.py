@@ -1,13 +1,20 @@
 """Transactional role assignment operations."""
 
+import asyncio
 from collections.abc import Sequence
 
+from pydantic import TypeAdapter
 from sqlalchemy import select
 
 from core.database import get_db
 from core.i18n import tr
+from core.native_runtime import RuntimeFeature, run_core_rule
 
 from .models import Assignment, Role
+
+
+_INITIAL_ASSIGNMENTS = TypeAdapter(list[tuple[int, bool]] | None)
+_DEFAULT_ASSIGNMENTS = TypeAdapter(list[bool] | None)
 
 
 async def assigned_roles_by_user(user_ids: Sequence[int]) -> dict[int, list[Role]]:
@@ -29,14 +36,21 @@ async def assign_initial_roles(
     user_id: int, role_ids: Sequence[int], default_role_id: int | None,
 ) -> None:
     db = get_db()
-    roles = set(await db.scalars(
+    roles = list(await db.scalars(
         select(Role.id).where(Role.id.in_(role_ids)).with_for_update(read=True, key_share=True)
     ))
-    if roles != set(role_ids):
+    result = await asyncio.to_thread(run_core_rule, "authorize-assignments", {
+        "operation": "initial", "requested": list(role_ids), "available": roles, "default_role": default_role_id,
+    }, feature=RuntimeFeature.MFA_AND_ROLE_ASSIGNMENTS)
+    plan = _INITIAL_ASSIGNMENTS.validate_json(result, strict=True)
+    if plan is None:
         raise LookupError(await tr("authorize_api.errors.role_not_found"))
+    planned_roles = {role_id for role_id, _ in plan}
+    if planned_roles != set(role_ids) or len(planned_roles) != len(plan):
+        raise RuntimeError("The native authorization engine returned an invalid initial assignment plan")
     db.add_all([
-        Assignment(user_id=user_id, role_id=role_id, is_default=role_id == default_role_id)
-        for role_id in dict.fromkeys(role_ids)
+        Assignment(user_id=user_id, role_id=role_id, is_default=is_default)
+        for role_id, is_default in plan
     ])
 
 
@@ -52,7 +66,13 @@ async def set_default_assignment(target: Assignment) -> None:
         select(Assignment).where(Assignment.user_id == user_id).with_for_update()
         .execution_options(populate_existing=True)
     ))
-    if target not in assignments:
+    result = await asyncio.to_thread(run_core_rule, "authorize-assignments", {
+        "operation": "default", "assignments": [assignment.id for assignment in assignments], "target": target.id,
+    }, feature=RuntimeFeature.MFA_AND_ROLE_ASSIGNMENTS)
+    plan = _DEFAULT_ASSIGNMENTS.validate_json(result, strict=True)
+    if plan is None:
         raise LookupError(await tr("authorize_api.errors.assignment_not_found"))
-    for assignment in assignments:
-        assignment.is_default = assignment.id == target.id
+    if len(plan) != len(assignments):
+        raise RuntimeError("The native authorization engine returned an incomplete assignment plan")
+    for assignment, is_default in zip(assignments, plan, strict=True):
+        assignment.is_default = is_default

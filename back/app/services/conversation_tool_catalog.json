@@ -1,0 +1,23 @@
+{
+  "agent": ["agent_list", "agent_get", "team_list", "team_members", "agent_team_list"],
+  "browser": ["search_web"],
+  "calendar": ["calendar_list", "calendar_events"],
+  "chat": [
+    "chat_screenshot", "chat_repository_show", "chat_choice_resolve",
+    "voice_call_start", "voice_call_stop", "voice_call_list",
+    "messenger_room_send_message", "messenger_send_message_to_user", "messenger_list_rooms",
+    "messenger_room_history", "messenger_search_users", "messenger_send_audio_message",
+    "messenger_room_send_file", "messenger_send_file_to_user"
+  ],
+  "contact": ["contact_list", "contact_get"],
+  "document": ["document_show", "document_sharing", "document_share"],
+  "file_sharing": ["file_schemes", "file_list", "file_info", "file_search", "file_read", "dataset_query"],
+  "galaris": ["documentation_catalog", "documentation_search"],
+  "memory": ["memory_remember", "memory_forget", "memory_summarize", "memory_upcoming"],
+  "multimedia": ["image_read", "audio_read", "audio_transcribe"],
+  "process": ["process_start_conversation", "process_prepare", "process_pending", "process_respond"],
+  "service": ["services_list", "service_connection_list"],
+  "skills": ["skills_list", "skill_read"],
+  "task": ["task_list", "task_pause", "task_resume", "task_run", "task_get", "task_cancel"],
+  "topic": ["topic_list", "topic_items_list"]
+}

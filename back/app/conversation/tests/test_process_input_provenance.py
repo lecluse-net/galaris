@@ -122,14 +122,14 @@ async def test_even_a_large_audit_does_not_change_the_input_assessment_prompt(db
     owner, _, _, turn, run, _, _ = await setup(db, native, monkeypatch, [Variable(name="birth", type="date", nullable=False)])
     from pydantic_ai.models.function import FunctionModel
     from pydantic_ai.messages import ModelResponse, ToolCallPart, SystemPromptPart, UserPromptPart
-    from app.llm import structured_service
+    from app.llm import legacy_inference
     from unittest.mock import AsyncMock
     inference(monkeypatch, [])
     prompts = []
     def respond(messages, info):
         prompts.append([part.content for message in messages for part in message.parts if isinstance(part, (SystemPromptPart, UserPromptPart))])
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, assessment())])
-    monkeypatch.setattr(structured_service, "build_model_for_llm", AsyncMock(return_value=FunctionModel(respond)))
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", AsyncMock(return_value=FunctionModel(respond)))
     contract = {"declarations": [{"name": "birth", "type": "date", "nullable": False}], "values": {}, "missing": ["birth"]}
     await _assess(turn, contract, None, {}, [])
     run.input_provenance = {"synthetic_audit_marker": "audit-only-never-model-context" * 10_000}

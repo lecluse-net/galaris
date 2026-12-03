@@ -13,8 +13,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
 
-from loguru import logger
-
 # Languages supported by both backend and frontend.
 SUPPORTED_LANGUAGES: tuple[str, ...] = ("en", "fr", "zh")
 
@@ -77,18 +75,68 @@ def _deep_merge(target: dict[str, Any], source: dict[str, Any]) -> None:
             target[key] = value
 
 
-@lru_cache(maxsize=1)
-def get_messages() -> dict[str, dict[str, Any]]:
-    """Return the memoized merged catalog as ``{language: messages}``."""
+def _validate_messages(section: object, location: str) -> None:
+    if not isinstance(section, dict):
+        raise TypeError(f"{location} must be a message dictionary")
+    for key, value in cast(dict[object, object], section).items():
+        if not isinstance(key, str):
+            raise TypeError(f"{location} contains a non-string key")
+        if isinstance(value, dict):
+            _validate_messages(cast(object, value), f"{location}.{key}")
+        elif not isinstance(value, str) or not value.strip():
+            raise TypeError(f"{location}.{key} must be a non-empty message string")
+
+
+def _collect_messages(*, strict: bool = False) -> dict[str, dict[str, Any]]:
     messages: dict[str, dict[str, Any]] = {lang: {} for lang in SUPPORTED_LANGUAGES}
-    for dotted in _discover_packages():
+    packages = _discover_packages()
+    if strict and not packages:
+        raise ValueError(f"No module catalogs discovered under {_BACK_ROOT}")
+    for dotted in packages:
         for lang in SUPPORTED_LANGUAGES:
             if not _BACK_ROOT.joinpath(*dotted.split("."), f"{lang}.py").is_file():
+                if strict and lang in {"en", "fr"}:
+                    raise ValueError(f"Missing required catalog {dotted}.{lang}")
                 continue
             try:
                 section = _load_language_file(dotted, lang)
             except Exception as exc:  # One broken catalog must not disable the i18n engine.
+                if strict:
+                    raise ValueError(f"Could not load catalog {dotted}.{lang}") from exc
+                from loguru import logger
+
                 logger.warning(f"i18n: failed to load catalog {dotted}.{lang}: {exc}")
                 continue
+            if strict:
+                _validate_messages(section, f"{dotted}.{lang}")
             _deep_merge(messages[lang], section)
     return messages
+
+
+@lru_cache(maxsize=1)
+def get_messages() -> dict[str, dict[str, Any]]:
+    """Return the memoized merged catalog as ``{language: messages}``."""
+    return _collect_messages()
+
+
+def render_native_catalog() -> str:
+    """Compile the same complete module catalog without importing backend modules."""
+    import json
+
+    return json.dumps(_collect_messages(strict=True), ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
+
+if __name__ == "__main__":
+    import argparse
+    import sys
+
+    parser = argparse.ArgumentParser(description="Compile backend i18n catalogs for Rust")
+    parser.add_argument("--check", action="store_true", help="reject a stale generated native catalog")
+    args = parser.parse_args()
+    rendered = render_native_catalog()
+    if args.check:
+        asset = Path(__file__).with_name("native_catalog.json")
+        if not asset.is_file() or asset.read_text(encoding="utf-8") != rendered:
+            parser.exit(1, "The native i18n catalog does not match the module sources.\n")
+    else:
+        sys.stdout.write(rendered)

@@ -3,7 +3,8 @@
 from uuid import UUID
 from collections.abc import Sequence
 from typing import Any
-from sqlalchemy import Select, func, or_, select
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import Select, String, cast, func, or_, select
 
 from app.agent import get_agent_record
 from core.i18n import render_prompt, t
@@ -12,6 +13,7 @@ from core.database import get_db
 from .access import agent_task_filter as agent_task_filter
 from .agent_adapter import authorize_internal_task_inference as authorize_internal_task_inference
 from .agent_adapter import authorize_task_inference as authorize_task_inference
+from .agent_adapter import authorize_task_attachment_delivery as authorize_task_attachment_delivery
 from .agent_adapter import authorize_task_tool_dispatch as authorize_task_tool_dispatch
 from .mcp import inspect_agent_task as inspect_agent_task, mcp_run_task as _run_task, stop_task as _stop_task
 from .work_projection import (
@@ -32,6 +34,61 @@ from .file_links import (
 
 stop_agent_task = _stop_task
 delegate_agent_task = _run_task
+
+
+async def can_reuse_task_get(
+    agent_id: int, selector: str, *, saved_id: str, saved_uri: str,
+) -> bool:
+    """Reauthorize the original Task selected by task_get without reading its content."""
+    from .models import Task
+
+    try:
+        identity = UUID(saved_id)
+    except ValueError:
+        return False
+    prefix = "galaris://task/"
+    if saved_uri != f"{prefix}{identity}":
+        return False
+    raw = selector.strip().removeprefix(prefix).strip()
+    try:
+        task_uuid = UUID(raw)
+    except ValueError:
+        if len(raw) < 8:
+            return False
+        # Match task_get's visible, unique-prefix resolution. A prefix that
+        # now names a different or multiple Tasks cannot release the receipt.
+        selected = cast(Task.id, String).ilike(f"{raw}%")
+    else:
+        if task_uuid != identity:
+            return False
+        selected = Task.id == task_uuid
+    visible = await agent_task_filter(agent_id)
+    identifiers = await get_db().scalars(select(Task.id).where(
+        selected, visible, Task.deleted_at.is_(None),
+    ).limit(2))
+    return identifiers.all() == [identity]
+
+
+class CommittedProcessWaits(BaseModel):
+    """Publication and scheduler hints from a committed native retirement."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    updated: list[UUID]
+    wake: list[UUID]
+
+
+async def notify_committed_process_waits(receipt: CommittedProcessWaits) -> None:
+    """Publish Task-owned changes, then give eligible continuations priority."""
+    from . import runner, task_service
+
+    try:
+        for task_id in receipt.updated:
+            if (task := await task_service.get_by_id(task_id)) is not None:
+                await task_service.publish_updated(task)
+    finally:
+        for task_id in receipt.wake:
+            runner.go_next(task_id, fast=True)
 
 
 async def task_admission_roots(task_ids: set[UUID]) -> dict[UUID, tuple[UUID, int | None]]:

@@ -1,0 +1,16 @@
+services:
+  provider:
+    image: ${NATIVE_CHAT_RUNNER_IMAGE:?local e2e/Dockerfile image required}
+    network_mode: service:frontend
+    init: true
+    command: [node, /tests/native-chat/goal-dictation-provider.mjs]
+    volumes:
+      - .:/tests/native-chat:ro
+    depends_on:
+      frontend:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:19091/fixture/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 15

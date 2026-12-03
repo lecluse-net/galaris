@@ -1,9 +1,12 @@
 """Progressive lockout and TOTP MFA integration tests."""
 
+import time
+
 import pytest
 from httpx import AsyncClient
 
 from core import settings
+from tests.mfa_reference import totp
 
 
 async def _bootstrap(client: AsyncClient, email: str) -> str:
@@ -31,6 +34,11 @@ async def test_progressive_login_lockout_is_persistent(
     monkeypatch.setattr(type(settings), "AUTH_LOGIN_LOCKOUT_THRESHOLD", 2)
     monkeypatch.setattr(type(settings), "AUTH_LOGIN_LOCKOUT_BASE_SECONDS", 60)
 
+    unknown = await client.post(
+        "/api/auth/login-json",
+        json={"email": "unknown-account@example.com", "password": "incorrect-password"},
+    )
+    assert unknown.status_code == 401
     for _ in range(2):
         rejected = await client.post(
             "/api/auth/login-json",
@@ -40,6 +48,7 @@ async def test_progressive_login_lockout_is_persistent(
             },
         )
         assert rejected.status_code == 401
+        assert rejected.json() == unknown.json()
 
     locked = await client.post(
         "/api/auth/login-json",
@@ -66,10 +75,7 @@ async def test_totp_setup_requires_second_factor_and_consumes_recovery_code(
     secret = setup.json()["secret"]
     assert secret not in setup.json()["provisioning_uri"].split("secret=", 1)[0]
 
-    from core.user.mfa_service import _totp
-    import time
-
-    code = _totp(secret, int(time.time()) // 30)
+    code = totp(secret, int(time.time()) // 30)
     confirmed = await client.post(
         "/api/auth/mfa/confirm",
         headers=headers,
@@ -88,6 +94,13 @@ async def test_totp_setup_requires_second_factor_and_consumes_recovery_code(
     )
     assert missing.status_code == 401
     assert missing.json()["detail"]["code"] == "mfa_required"
+
+    reused_totp = await client.post(
+        "/api/auth/login-json",
+        json={"email": "mfa-user@example.com", "password": password, "otp_code": code},
+    )
+    assert reused_totp.status_code == 401
+    assert reused_totp.json()["detail"]["code"] == "invalid_mfa_code"
 
     recovered = await client.post(
         "/api/auth/login-json",
@@ -109,3 +122,27 @@ async def test_totp_setup_requires_second_factor_and_consumes_recovery_code(
     )
     assert replayed.status_code == 401
     assert replayed.json()["detail"]["code"] == "invalid_mfa_code"
+
+    headers = {"Authorization": f"Bearer {recovered.json()['access_token']}"}
+    regenerated = await client.post(
+        "/api/auth/mfa/recovery-codes",
+        headers=headers,
+        json={"code": recovery_codes[1].lower().replace("-", " ")},
+    )
+    assert regenerated.status_code == 200
+    new_codes = regenerated.json()["recovery_codes"]
+    retired = await client.post(
+        "/api/auth/mfa/disable",
+        headers=headers,
+        json={"password": password, "code": recovery_codes[2]},
+    )
+    assert retired.status_code == 400
+    disabled = await client.post(
+        "/api/auth/mfa/disable",
+        headers=headers,
+        json={"password": password, "code": new_codes[0]},
+    )
+    assert disabled.status_code == 204
+    status = await client.get("/api/auth/mfa/status", headers=headers)
+    assert status.status_code == 200
+    assert status.json()["enabled"] is False

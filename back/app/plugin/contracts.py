@@ -1,11 +1,9 @@
 """Versioned declarative plugin bundle and inventory contracts."""
 
-from collections.abc import Mapping
-from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 Version = Annotated[str, StringConstraints(pattern=r"^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$")]
 PluginCode = Annotated[str, StringConstraints(
@@ -14,7 +12,7 @@ PluginCode = Annotated[str, StringConstraints(
 Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 Compatibility = Literal[
     "supported", "host_version", "untrusted_publisher", "unsupported_service",
-    "native_publisher_required", "missing_dependency", "runtime_unconfigured", "revoked",
+    "native_publisher_required", "legacy_executable", "revoked", "unsupported_runtime",
 ]
 Operation = Literal["installed", "activated", "deactivated", "removed", "activation_error", "revoked"]
 
@@ -44,46 +42,69 @@ class PresetContribution(ManifestModel):
         return f"services/{self.code}.yaml"
 
 
+class WasmDocumentSettings(ManifestModel):
+    media_type: str = Field(pattern=r"^application/(?:vnd\.|x-)[a-z0-9][a-z0-9.+-]{0,100}$")
+    source_extension: str = Field(pattern=r"^\.[a-z0-9][a-z0-9-]{0,30}$")
+    max_input_bytes: int = Field(ge=1, le=1024 * 1024)
+    max_text_bytes: int = Field(ge=1, le=1024 * 1024)
+
+
 class DocumentContribution(ManifestModel):
     family: Literal["document_format"]
     code: PluginCode
     label: LocalizedText
-    contract_version: Literal[1]
+    contract_version: Literal[1, 2]
     version: int = Field(ge=1, le=99999)
     sha256: Digest
     frontend_sha256: Digest
+    wasm: WasmDocumentSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    initial_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @property
     def path(self) -> str:
-        return f"backend/{self.code}.py"
+        extension = "wasm" if self.wasm is not None else "json" if self.contract_version == 2 else "py"
+        return f"backend/{self.code}.{extension}"
 
     @property
     def frontend_path(self) -> str:
         return f"frontend/{self.code}.mjs"
+
+    @property
+    def initial_path(self) -> str:
+        return f"backend/{self.code}.bin"
 
 
 class ProviderContribution(ManifestModel):
     family: Literal["llm_provider"]
     code: PluginCode
     label: LocalizedText
-    contract_version: Literal[1]
+    contract_version: Literal[1, 2]
     sha256: Digest
 
     @property
     def path(self) -> str:
-        return f"backend/{self.code}.py"
+        extension = "json" if self.contract_version == 2 else "py"
+        return f"backend/{self.code}.{extension}"
+
+
+class WasmPreviewSettings(ManifestModel):
+    source_extension: str = Field(pattern=r"^\.[a-z0-9][a-z0-9-]{0,30}$")
+    max_input_bytes: int = Field(ge=1, le=1024 * 1024)
+    max_output_bytes: int = Field(ge=1, le=1024 * 1024)
 
 
 class ConverterContribution(ManifestModel):
     family: Literal["preview_converter"]
     code: PluginCode
     label: LocalizedText
-    contract_version: Literal[1]
+    contract_version: Literal[1, 2]
     sha256: Digest
+    wasm: WasmPreviewSettings | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @property
     def path(self) -> str:
-        return f"backend/{self.code}.py"
+        extension = "wasm" if self.contract_version == 2 else "py"
+        return f"backend/{self.code}.{extension}"
 
 
 class TemplateContribution(ManifestModel):
@@ -102,12 +123,13 @@ class FileShareProtocolContribution(ManifestModel):
     family: Literal["file_share_protocol"]
     code: PluginCode
     label: LocalizedText
-    contract_version: Literal[1]
+    contract_version: Literal[1, 2]
     sha256: Digest
 
     @property
     def path(self) -> str:
-        return f"backend/{self.code}.py"
+        extension = "json" if self.contract_version == 2 else "py"
+        return f"backend/{self.code}.{extension}"
 
 
 Contribution = Annotated[
@@ -122,13 +144,10 @@ class RuntimeRequirement(ManifestModel):
     image: str = Field(max_length=255, pattern=r"^[a-z0-9][a-z0-9.:/_-]*@sha256:[a-f0-9]{64}$")
 
 
-@dataclass(frozen=True, slots=True)
-class PluginRuntimeContext:
-    endpoints: Mapping[str, str]
-
-
 class Manifest(ManifestModel):
-    format_version: Literal[1, 2]
+    """HTTP and registry view of a signed manifest admitted by the Rust runtime."""
+
+    format_version: Literal[1, 2, 3]
     code: PluginCode
     label: LocalizedText
     description: LocalizedText
@@ -148,22 +167,9 @@ class Manifest(ManifestModel):
         return any(isinstance(item, (DocumentContribution, ProviderContribution, ConverterContribution, FileShareProtocolContribution))
                    for item in self.contributions)
 
-    @model_validator(mode="after")
-    def validate_release(self) -> Self:
-        if version_parts(self.minimum_galaris_version) >= version_parts(self.maximum_galaris_version_exclusive):
-            raise ValueError("Invalid host version range")
-        if len({item.code for item in self.contributions}) != len(self.contributions):
-            raise ValueError("Duplicate contribution code")
-        if self.format_version != 2 and any(not isinstance(item, PresetContribution) for item in self.contributions):
-            raise ValueError("This contribution requires manifest version 2")
-        if (self.python_requirements or self.runtime_requirements) and not self.executable:
-            raise ValueError("Runtime dependencies require an executable contribution")
-        if len({item.code for item in self.runtime_requirements}) != len(self.runtime_requirements):
-            raise ValueError("Duplicate runtime dependency code")
-        for item in self.contributions:
-            if not isinstance(item, PresetContribution) and item.code != self.code and not item.code.startswith(f"{self.code}."):
-                raise ValueError("Contribution does not belong to the plugin namespace")
-        return self
+    @property
+    def legacy_executable(self) -> bool:
+        return self.format_version == 2 and self.executable
 
 
 class Preview(BaseModel):

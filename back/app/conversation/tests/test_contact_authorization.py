@@ -264,7 +264,14 @@ async def test_received_contact_waits_in_activity_and_manager_decides_once(conta
     await db.refresh(round_)
     if allow:
         assert round_.status == "FROZEN"
-        claimed = await claim_next_round("synthetic-worker")
+        from app.conversation import native_scheduler
+
+        def forbid_python(*_args):
+            pytest.fail("The authorized bridge contact used a host callback to claim its round.")
+
+        with monkeypatch.context() as native_only:
+            native_only.setattr(native_scheduler, "_fact", forbid_python)
+            claimed = await claim_next_round("synthetic-worker")
         assert claimed.id == round_.id
         # Consent authorizes an external contact, never impersonation of the manager.
         assert claimed.requester_user_id is None

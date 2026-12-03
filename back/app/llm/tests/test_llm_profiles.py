@@ -84,25 +84,31 @@ async def test_public_profile_codes_are_ascii_unique_and_survive_rename(db: Asyn
     assert empty.code == "profil"
 
 
-async def test_existing_profile_code_backfill_preserves_allocations_and_is_idempotent(db: AsyncSession) -> None:
+async def test_existing_profile_code_backfill_preserves_allocations_and_is_idempotent(dbadmin_db: AsyncSession) -> None:
     from sqlalchemy import select, text
-    from app.llm import dbadmin
-    from core.dbadmin import SchemaTransitionSet
+    from core.dbadmin import DbAdminActionStatus, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
+    from core.dbadmin.actions import run_actions
     from core.dbadmin.contracts import RequiredColumnTransition
 
+    db = dbadmin_db
     first = await profile_service.create_profile("Héritage")
     second = await profile_service.create_profile("Heritage")
+    third = await profile_service.create_profile(" Æther\u00a0CŒUR_ß ")
+    fallback = await profile_service.create_profile("✨")
     await db.execute(text("ALTER TABLE llm_profiles ALTER COLUMN code DROP NOT NULL"))
-    await db.execute(text("UPDATE llm_profiles SET code = NULL WHERE id = :id"), {"id": first.id})
+    await db.execute(text("UPDATE llm_profiles SET code = NULL WHERE id = ANY(:ids)"),
+        {"ids": [first.id, third.id, fallback.id]})
+    await db.commit()
+    registry = DbAdminRegistry()
+    registry.register_native_actions("app.llm.profiles")
     transitions = SchemaTransitionSet(required_columns=(RequiredColumnTransition("llm_profiles", "code"),))
-    assert dbadmin._needs_profile_codes(transitions)
-    assert not dbadmin._needs_profile_codes(SchemaTransitionSet())
-    assert not await dbadmin._profile_codes_complete(db, transitions)
-    await dbadmin._backfill_profile_codes(db, transitions)
-    assert await dbadmin._profile_codes_complete(db, transitions)
+    results, issues = await run_actions(registry, DbAdminPhase.AFTER_EXPAND, transitions)
+    assert not issues and [result.status for result in results] == [DbAdminActionStatus.APPLIED]
     codes = dict((await db.execute(select(LlmProfile.id, LlmProfile.code))).all())
     assert codes[first.id] == "heritage" and codes[second.id] == "heritage-2"
-    await dbadmin._backfill_profile_codes(db, transitions)
+    assert codes[third.id] == "aether-coeur_ss" and codes[fallback.id] == "profil"
+    results, issues = await run_actions(registry, DbAdminPhase.AFTER_EXPAND, transitions)
+    assert not issues and [result.status for result in results] == [DbAdminActionStatus.ALREADY_SATISFIED]
     assert dict((await db.execute(select(LlmProfile.id, LlmProfile.code))).all()) == codes
 
 

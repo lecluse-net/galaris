@@ -10,15 +10,14 @@ import socket
 import ssl
 import time
 from dataclasses import dataclass, field
-from typing import Any, Literal, Mapping, cast
+from typing import Any, Literal, Mapping
 from urllib.parse import urlparse
 
 import httpx2 as httpx
 from loguru import logger
-from mcp.types import Tool
-from pydantic_ai.mcp import MCPToolset
-
-from app.services.mcp import build_mcp_server
+from app.services.admin_network import PinnedMcpDiagnosticClient
+from app.services.mcp_client import build_mcp_client, list_mcp_tools_bounded, prepare_mcp_connection
+from app.services.native_mcp_http import prepare_native_pinned_discovery
 from app.services.schemas import (
     McpConfig,
     Service,
@@ -126,11 +125,11 @@ async def _probe_tcp(address: str, port: int) -> None:
     await _close_writer(writer)
 
 
-async def _probe_tls(host: str, port: int) -> None:
+async def _probe_tls(host: str, port: int, *, address: str | None = None) -> None:
     context = ssl.create_default_context()
     _reader, writer = await asyncio.wait_for(
         asyncio.open_connection(
-            host,
+            address if address is not None else host,
             port,
             ssl=context,
             server_hostname=host,
@@ -143,6 +142,7 @@ async def _probe_tls(host: str, port: int) -> None:
 async def probe_mcp_endpoint(
     config: McpConfig,
     connection_params: Mapping[str, Any],
+    *, pinned_address: str | None = None,
 ) -> EndpointProbe:
     """Probe an MCP endpoint without sending credentials or MCP payloads."""
 
@@ -196,7 +196,7 @@ async def probe_mcp_endpoint(
     diagnostics: list[DiagnosticFact] = []
     dns_started = time.monotonic()
     try:
-        addresses = await _resolve_addresses(host, port)
+        addresses = (pinned_address,) if pinned_address is not None else await _resolve_addresses(host, port)
     except Exception as exc:
         kind = classify_mcp_exception(exc)
         diagnostics.append(
@@ -298,7 +298,10 @@ async def probe_mcp_endpoint(
 
     tls_started = time.monotonic()
     try:
-        await _probe_tls(host, port)
+        if pinned_address is None:
+            await _probe_tls(host, port)
+        else:
+            await _probe_tls(host, port, address=pinned_address)
     except Exception as exc:
         kind = classify_mcp_exception(exc)
         diagnostics.append(
@@ -416,10 +419,6 @@ async def _message(key: str, **values: Any) -> str:
     return render_prompt(await tr(f"services.{key}"), **values)
 
 
-async def _error(key: str, **values: Any) -> str:
-    return render_prompt(await tr(f"services.errors.{key}"), **values)
-
-
 async def _render_diagnostics(
     facts: list[DiagnosticFact],
 ) -> list[ServiceMcpTestDiagnostic]:
@@ -465,26 +464,18 @@ async def _diagnose_mcp_connection(
             for name, value in data.params.items()
             if value is not None
         }
-        if mcp_auth is not None:
-            server = build_mcp_server(preview_tool, connection_params, prefix_tools=False, http_client=http_client, mcp_auth=mcp_auth)
-        elif http_client is None:
-            server = build_mcp_server(preview_tool, connection_params, prefix_tools=False)
-        else:
-            server = build_mcp_server(preview_tool, connection_params, prefix_tools=False, http_client=http_client)
-        if server is None:
-            diagnostic_facts.append(
-                DiagnosticFact(
-                    stage="configuration",
-                    status="error",
-                    message_key="mcp_test_server_creation_failed",
-                )
-            )
-            return ServiceMcpTestResponse(
-                success=False,
-                message=await _error("server_creation_failed"),
-                failure_kind="configuration",
-                diagnostics=await _render_diagnostics(diagnostic_facts),
-            )
+        assert preview_tool.mcp is not None
+        native = None
+        pin = None
+        if isinstance(http_client, PinnedMcpDiagnosticClient):
+            options = prepare_mcp_connection(preview_tool, connection_params, mcp_auth=mcp_auth)
+            pin = http_client.address_pin
+            if not pin.matches(options.url):
+                raise ValueError("The diagnostic URL differs from its admitted MCP endpoint.")
+            if preview_tool.mcp.type == "http" and preview_tool.mcp.auth.type != "oauth":
+                native = prepare_native_pinned_discovery(options, http_client)
+        client = (build_mcp_client(preview_tool, connection_params, http_client=http_client, mcp_auth=mcp_auth)
+                  if native is None else None)
     except ValueError as exc:
         diagnostic_facts.append(
             DiagnosticFact(
@@ -513,7 +504,10 @@ async def _diagnose_mcp_connection(
             },
         )
     )
-    probe = await probe_mcp_endpoint(preview_tool.mcp, connection_params)
+    if pin is None:
+        probe = await probe_mcp_endpoint(preview_tool.mcp, connection_params)
+    else:
+        probe = await probe_mcp_endpoint(preview_tool.mcp, connection_params, pinned_address=pin.address)
     diagnostic_facts.extend(probe.diagnostics)
     auth_configured = preview_tool.mcp.auth.type != "none"
     if probe.failure_kind is not None:
@@ -543,14 +537,15 @@ async def _diagnose_mcp_connection(
         )
 
     mcp_started = time.monotonic()
-    truncated = False
-    tools: list[Any]
     try:
-        async with server:
-            if not isinstance(server, MCPToolset):
-                tools = await server.list_tools()
-            else:
-                tools, truncated = await list_mcp_tools_bounded(cast(MCPToolset[Any], server))
+        native_result = await native.tools() if native is not None else None
+        if native_result is not None:
+            tools, truncated = native_result
+        else:
+            if client is None:
+                client = build_mcp_client(preview_tool, connection_params, http_client=http_client, mcp_auth=mcp_auth)
+            async with client:
+                tools, truncated = await list_mcp_tools_bounded(client)
     except Exception as exc:
         failure_kind = classify_mcp_exception(exc)
         logger.error(
@@ -668,28 +663,6 @@ def function_detail(tool: Any) -> ServiceMcpTestFunction:
         **({} if oversized else payload),
         truncated=oversized or len(str(tool.description or "")) > 8192,
     )
-
-
-async def list_mcp_tools_bounded(server: MCPToolset[Any]) -> tuple[list[Tool], bool]:
-    """Read tools/list pages from an open MCP session within the diagnostic budget."""
-    tools: list[Tool] = []
-    cursor = None
-    seen: set[str] = set()
-    size = 0
-    for _ in range(10):
-        page = await server.client.list_tools_mcp(cursor=cursor)
-        for tool in page.tools:
-            size += len(tool.model_dump_json().encode())
-            if len(tools) >= 500 or size > 1024 * 1024:
-                return tools, True
-            tools.append(tool)
-        if not page.next_cursor:
-            return tools, False
-        if page.next_cursor in seen:
-            break
-        seen.add(page.next_cursor)
-        cursor = page.next_cursor
-    return tools, True
 
 
 async def diagnose_mcp_connection(

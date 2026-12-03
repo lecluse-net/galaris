@@ -51,14 +51,19 @@ async def _agent_id(db: AsyncSession) -> int:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("effect_started", [True, False])
 async def test_expired_direct_voice_round_is_retired_without_claiming_text_work(db, monkeypatch, effect_started):
+    import app.agent as agent_facade
     from app.conversation import VOICE_LEASE_PREFIX
     from app.conversation.service import claim_next_round
 
     agent_id = await _agent_id(db)
     session = await _start_test_session(db, monkeypatch, agent_id=agent_id, room_id="synthetic-lease-room")
-    turn = await conversation_service.start_turn(
-        session_id=session.id, transcript="Synthetic first objective", run_id=uuid4(),
-    )
+    # Seed this historical row before native admission, without overlooking a
+    # second attempt at the same ordinal when modeling the retired harness.
+    with monkeypatch.context() as legacy_route:
+        legacy_route.setattr(agent_facade, "conversation_driver_for_agent", AsyncMock(return_value="internal"))
+        turn = await conversation_service.start_turn(
+            session_id=session.id, transcript="Synthetic first objective", run_id=uuid4(),
+        )
     assert turn.driver_code == "internal" and turn.lease_token is None
     # Recreate the persisted shape of a direct Claude voice round predating standard routing.
     turn.driver_code = "claude_embedded"

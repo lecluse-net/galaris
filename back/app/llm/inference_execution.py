@@ -5,22 +5,27 @@ from __future__ import annotations
 import asyncio
 import anyio
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import aclosing, suppress, nullcontext
+from contextlib import aclosing, asynccontextmanager, suppress, nullcontext
 from contextvars import Context
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
+from hashlib import sha256
+import json
 from typing import TypeVar
-from typing import TYPE_CHECKING
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from loguru import logger
 
-from app.agent.contracts import AIResult
+from app.agent.contracts import AIMessage, AIResult
 from core.database import get_db_session
 from core.user import get_current_token_label, get_current_user_id
-from . import inference_store, inference_notifications as notifications
+from . import call_admission, call_lifecycle, inference_lifecycle, inference_reader, inference_store, inference_notifications as notifications
 from . import provider_scheduler
 from .call_capture import inference_owner
+from .inference_journal import attempt_journal
+from .inference_transcript import decode_transcript
+from .inference_transport import committed
+from .subscription_policy import LLMExecutionAuthority
 from .contracts import (
     InferenceAction,
     InferenceCommand,
@@ -29,21 +34,23 @@ from .contracts import (
     TextInferenceRequest,
     InferenceRequest,
     StructuredInferenceRequest,
+    StructuredInferenceResult,
     ProtocolInferenceRequest,
     DecisionInferenceRequest,
     InferenceProfileSelection,
 )
 from .correlation import current_llm_correlation_ref, deep_inference_scope, llm_correlation_scope
 from .decision_contracts import DecisionResult
-
-if TYPE_CHECKING:
-    from .structured_service import StructuredInferenceResult
+from .purposes import LLMCallPurpose
 
 T = TypeVar("T")
 _worker: asyncio.Task[None] | None = None
 _executions: dict[UUID, asyncio.Task[None]] = {}
 _admissions: dict[UUID, tuple[provider_scheduler.Ticket, datetime | None]] = {}
 HEARTBEAT_SECONDS = inference_store.LEASE_SECONDS / 6
+_TASK_PLANNING_PURPOSES = frozenset({
+    LLMCallPurpose.AGENT_PLANNING, LLMCallPurpose.AGENT_PLANNING_RECOVERY, LLMCallPurpose.AGENT_SYNTHESIS,
+})
 
 
 async def transaction(action: Callable[[], Awaitable[T]]) -> T:
@@ -61,35 +68,67 @@ async def transaction(action: Callable[[], Awaitable[T]]) -> T:
 
 
 async def read(inference_id: UUID) -> InferenceRead:
-    return await transaction(lambda: inference_store.read(inference_id))
+    return await inference_reader.snapshot(inference_id)
+
+
+async def _planning_identity(
+    request: InferenceRequest, authority: LLMExecutionAuthority | None, operation: str,
+) -> tuple[UUID, bool]:
+    if (not isinstance(request, StructuredInferenceRequest) or request.purpose not in _TASK_PLANNING_PURPOSES
+            or request.task_id is None or request.agent_id is None):
+        raise ValueError("Only a live Task planning request can reuse a planning inference.")
+    # Bind the actual prompt and current model, profile fallback, validated
+    # output contract and trusted requester, not the ephemeral Task lease.
+    # The identifier is a digest, so this adds no copy of private prompt data.
+    fingerprint = sha256(json.dumps({
+        "operation": operation,
+        "request": request.model_dump(mode="json"),
+        "authority": asdict(authority) if authority is not None else None,
+    }, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+    key = uuid5(request.task_id, f"galaris:task-planning:v1:{fingerprint}")
+    while True:
+        try:
+            existing = await read(key)
+        except LookupError:
+            return key, False
+        if existing.request != request:
+            raise ValueError("The durable planning inference belongs to a different request.")
+        if existing.status not in {"failed", "stopped", "interrupted"}:
+            return key, True
+        # A committed failure remains immutable. A subsequent scheduler entry
+        # may retry, and can itself recover a committed result without rebilling.
+        key = uuid5(key, "galaris:task-planning:retry")
 
 
 async def submit(
     request: InferenceRequest, *, inference_id: UUID | None = None, prepared: bool = False,
     profile_selection: InferenceProfileSelection | None = None,
+    planning_resume: tuple[str, Callable[[UUID], None]] | None = None,
 ) -> UUID:
     # Resolve before admission; subsequent attempts use the frozen explicit effort.
     from .llm_service import get_agent_fallback_model, get_llm, get_profile_fallback_model
-    from .profile_fallback import ProfileFallbackRoute
+    from .profile_route import ProfileFallbackRoute
     from .structured_service import resolve_reasoning_effort
     from .subscription_policy import (
         current_execution_authority,
         allows_automatic_subscription_fallback,
         enforce_subscription_access,
-        LLMExecutionAuthority,
         SubscriptionAccessError,
     )
 
-    async def admit() -> UUID:
-        if not prepared:
-            from .budget import check_context_budget
-            from .models import LLMCall
+    async def check_budget() -> None:
+        from .budget import check_context_budget
+        from .models import LLMCall
 
-            await check_context_budget(LLMCall(
-                task_id=request.task_id, conversation_round_id=request.conversation_round_id,
-                process_run_id=request.process_run_id,
-                deep_session_id=request.deep_session_id if isinstance(request, ProtocolInferenceRequest) else None,
-            ), get_current_user_id())
+        await check_context_budget(LLMCall(
+            task_id=request.task_id, conversation_round_id=request.conversation_round_id,
+            process_run_id=request.process_run_id,
+            deep_session_id=request.deep_session_id if isinstance(request, ProtocolInferenceRequest) else None,
+        ), get_current_user_id())
+
+    async def resolve_parameters() -> tuple[InferenceRequest, LLMExecutionAuthority | None]:
+        if not prepared and planning_resume is None:
+            await check_budget()
         if isinstance(request, StructuredInferenceRequest):
             from .output_registry import resolve
 
@@ -138,6 +177,58 @@ async def submit(
                 resolved.profile_fallback = ProfileFallbackRoute(profile_id=profile_id)
                 resolved.profile_fallback_llm_id = secondary.id
                 resolved.profile_fallback_reasoning_effort = effort
+        if isinstance(resolved, TextInferenceRequest):
+            from .rust_text import openai_text_truncation, text_wire_available
+
+            resolved.rust_text_wire = text_wire_available(resolved.parameters)
+            # Keep the SDK spelling and don't opt an older worker into the
+            # generic text renderer, which would drop this Responses option.
+            resolved.rust_text_truncation = openai_text_truncation(resolved, llm) is not None
+        if isinstance(resolved, StructuredInferenceRequest):
+            # Select the physical transport for each admitted model, including fallback.
+            resolved.rust_transport_llm_ids = ()
+            resolved.rust_dispatch = False
+            resolved.rust_planner = False
+            resolved.rust_structured_wire = False
+            resolved.rust_responses_truncation = False
+            from .rust_structured import PLANNER_PURPOSES, dispatch_available, planner_available
+            from .rust_structured_provider import (
+                anthropic_chat_stop_sequences, generic_output_available, groq_serial_output,
+                openai_serial_output, responses_truncation, structured_wire_available,
+            )
+
+            if (
+                resolved.purpose == LLMCallPurpose.AGENT_DISPATCH
+                and (resolved.task_id is not None or resolved.conversation_round_id is not None)
+            ) or (resolved.purpose in PLANNER_PURPOSES and resolved.task_id is not None):
+                from .rust_chat import rust_protocol_transport_available
+
+                candidates = (llm, fallback[1]) if fallback is not None else (llm,)
+                admitted_models = {resolved.llm_id, resolved.profile_fallback_llm_id}
+                resolved.rust_transport_llm_ids = tuple(
+                    model.id for model in candidates
+                    if model.id in admitted_models and rust_protocol_transport_available(model)
+                )
+                resolved.rust_dispatch = dispatch_available(resolved)
+                resolved.rust_planner = planner_available(resolved)
+                resolved.rust_structured_wire = structured_wire_available(resolved, candidates)
+            resolved.rust_generic_output = not resolved.rust_structured_wire and generic_output_available(resolved)
+            # Keep the original SDK spelling and don't opt older workers into
+            # generic output if they cannot project the stop option to Chat.
+            resolved.rust_anthropic_chat_stop = anthropic_chat_stop_sequences(resolved, llm) is not None
+            resolved.rust_groq_serial_output = groq_serial_output(
+                resolved, llm, secondary=fallback[1] if fallback is not None else None,
+            )
+            if openai_serial_output(resolved, llm):
+                # The generic renderer already has serial-tool semantics. Natively
+                # transport the same frozen request without inventing a new flag.
+                resolved.rust_generic_output = True
+                resolved.rust_transport_llm_ids = (llm.id,)
+            if responses_truncation(resolved, llm) is not None:
+                # Persist separately. An older worker can retain the legacy
+                # parameter spelling, rather than silently dropping the option.
+                resolved.rust_responses_truncation = True
+                resolved.rust_transport_llm_ids = (llm.id,)
         authority = current_execution_authority()
         requester = (
             requester
@@ -176,11 +267,28 @@ async def submit(
             resolved.reasoning_effort = await resolve_reasoning_effort(
                 request.model_field, request.agent_id
             )
-        return await inference_store.create(
-            resolved, inference_id=inference_id, authority=authority, prepared=prepared,
+        return resolved, authority
+
+    async def admit() -> UUID:
+        async with get_db_session():
+            resolved, authority = await resolve_parameters()
+        key = inference_id
+        if planning_resume is not None:
+            if key is not None or prepared:
+                raise ValueError("A resumed planning inference owns its own identity and admission.")
+            operation, remember_identity = planning_resume
+            key, existing = await _planning_identity(resolved, authority, operation)
+            remember_identity(key)
+            if existing:
+                return key
+            # Re-reading an already completed plan must not require new funds.
+            async with get_db_session():
+                await check_budget()
+        return await inference_lifecycle.create(
+            resolved, inference_id=key, authority=authority, prepared=prepared,
         )
 
-    key = await transaction(admit)
+    key = await committed(admit)
     if not prepared:
         await start()
     return key
@@ -195,75 +303,104 @@ async def run_decision(request: DecisionInferenceRequest) -> StructuredInference
 
 
 async def run_structured(
-    request: StructuredInferenceRequest, output_type: type[T]
+    request: StructuredInferenceRequest, output_type: type[T], *, task_planning_operation: str | None = None,
 ) -> StructuredInferenceResult[T]:
     from pydantic import TypeAdapter
 
     adapter = TypeAdapter(output_type)
-    return await _run(request, lambda result: adapter.validate_python(result.structured_output))
+    return await _run(
+        request, lambda result: adapter.validate_python(result.structured_output),
+        task_planning_operation=task_planning_operation,
+    )
 
 
 async def _run(
-    request: InferenceRequest, decode: Callable[[AIResult], T]
+    request: InferenceRequest, decode: Callable[[AIResult], T], *, task_planning_operation: str | None = None,
 ) -> StructuredInferenceResult[T]:
     """Compatibility adapter for the Lab pilot's existing synchronous contract."""
-    from pydantic_ai.messages import ModelMessagesTypeAdapter
-    from .accounting_scope import record_persisted_call_cost
-    from .structured_service import StructuredInferenceResult
+    from core.util import as_dict
+    from .budget import BudgetUnavailable
 
-    key = uuid4()
+    async with completed_inference(request, task_planning_operation=task_planning_operation) as (key, result):
+        if not result.success:
+            budget_error = result.metadata.get("inference_budget")
+            if isinstance(budget_error, dict):
+                raise BudgetUnavailable([], detail=as_dict(budget_error))
+            raise RuntimeError(str(result.metadata.get("error", "Inference did not complete.")))
+        snapshot = await read(key)
+        for field in ("wire_messages", "sdk_messages"):
+            if field in result.metadata:
+                transcript = decode_transcript(result.metadata[field])
+                break
+        else:
+            transcript = await inference_reader.transcript(key, snapshot.attempts[-1].id)
+        return StructuredInferenceResult(output=decode(result), cost=snapshot.cost, messages=transcript)
+
+
+@asynccontextmanager
+async def completed_inference(
+    request: InferenceRequest, *, on_message: Callable[[AIMessage], None] | None = None,
+    task_planning_operation: str | None = None,
+) -> AsyncGenerator[tuple[UUID, AIResult]]:
+    """Wait for the admitted operation and acknowledge cancellation before returning."""
+    from .accounting_scope import record_persisted_call_cost
+
+    key = None if task_planning_operation is not None else uuid4()
+
+    def remember(identity: UUID) -> None:
+        nonlocal key
+        key = identity
+
     try:
-        await submit(request, inference_id=key)
+        key = await submit(
+            request, inference_id=key,
+            planning_resume=(task_planning_operation, remember) if task_planning_operation is not None else None,
+        )
         while True:
             with notifications.subscribe("changes", key) as changed:
                 snapshot = await read(key)
                 if snapshot.status == "paused":
                     await notifications.wait(changed)
                     continue
+            paused = False
             async with aclosing(events(key, attempt_id=snapshot.attempts[-1].id)) as stream:
                 async for event in stream:
-                    if event.result is not None:
-                        if not event.result.success:
-                            if (
-                                event.result.metadata.get("inference_status") == "paused"
-                                and (await read(key)).status != "stopped"
-                            ):
-                                break
-                            from .budget import BudgetUnavailable
-                            from core.util import as_dict
-                            budget_error = event.result.metadata.get("inference_budget")
-                            if isinstance(budget_error, dict):
-                                raise BudgetUnavailable([], detail=as_dict(budget_error))
-                            raise RuntimeError(
-                                str(event.result.metadata.get("error", "Inference did not complete."))
-                            )
-                        transcript, _ = await transaction(
-                            lambda: inference_store.execution_details(key)
-                        )
-                        return StructuredInferenceResult(
-                            output=decode(event.result),
-                            cost=(await read(key)).cost,
-                            messages=list(ModelMessagesTypeAdapter.validate_python(transcript)),
-                        )
+                    if on_message is not None and event.message is not None:
+                        on_message(event.message)
+                    if event.result is None:
+                        continue
+                    if (not event.result.success and event.result.metadata.get("inference_status") == "paused"
+                            and (await read(key)).status != "stopped"):
+                        paused = True
+                        break
+                    yield key, event.result
+                    return
+            if not paused:
+                raise RuntimeError("The inference journal has no terminal result.")
     except asyncio.CancelledError:
-        with anyio.CancelScope(shield=True):
-            with suppress(LookupError, ValueError):
-                await command(key, "stop", uuid4())
-                async for _ in events(key):
-                    pass
+        if key is not None:
+            with anyio.CancelScope(shield=True):
+                with suppress(LookupError, ValueError):
+                    await command(key, "stop", uuid4())
+                    async for _ in events(key):
+                        pass
         raise
     finally:
-        with anyio.CancelScope(shield=True):
-            with suppress(LookupError):
-                _, costs = await transaction(lambda: inference_store.execution_details(key))
-                for call_id, cost in costs.items():
-                    record_persisted_call_cost(call_id, cost)
+        if key is not None:
+            with anyio.CancelScope(shield=True):
+                with suppress(LookupError):
+                    # Preserve the attribution even if the caller was cancelled
+                    # while the original operation was still being admitted.
+                    admitted_key = key
+                    costs = await transaction(lambda: inference_store.execution_costs(admitted_key))
+                    for call_id, cost in costs.items():
+                        record_persisted_call_cost(call_id, cost)
 
 
 async def command(
     inference_id: UUID, action: InferenceAction, command_id: UUID, *, expected_revision: int | None = None,
 ) -> InferenceCommand:
-    result = await transaction(lambda: inference_store.command(inference_id, action, command_id, expected_revision=expected_revision))
+    result = await inference_lifecycle.command(inference_id, action, command_id, expected_revision=expected_revision)
     if action in {"start", "resume", "replay"}:
         await start()
     return result
@@ -272,15 +409,11 @@ async def command(
 async def events(
     inference_id: UUID, *, attempt_id: UUID | None = None, after_sequence: int = 0
 ) -> AsyncGenerator[InferenceRunEvent]:
-    snapshot = await read(inference_id)
-    attempt_id = attempt_id or snapshot.attempts[-1].id
     cursor = after_sequence
     with notifications.subscribe("messages", inference_id) as changed:
         while True:
             changed.clear()
-            status, batch = await transaction(
-                lambda cursor=cursor: inference_store.read_event_batch(inference_id, attempt_id, cursor)
-            )
+            attempt_id, status, batch = await inference_reader.messages(inference_id, attempt_id, cursor)
             for event in batch:
                 cursor = event.sequence
                 yield event
@@ -302,23 +435,24 @@ async def execute(inference_id: UUID, permit: provider_scheduler.Permit | None =
 
 
 async def _execute_admitted(inference_id: UUID) -> None:
-    owner = await transaction(lambda: inference_store.claim(inference_id))
-    if owner is None:
+    claimed = await inference_lifecycle.claim(inference_id)
+    if claimed is None:
         return
+    owner, authority = claimed
     snapshot = await read(inference_id)
-    authority = await transaction(lambda: inference_store.execution_authority(owner))
     partial = AIResult(prompt=snapshot.request.prompt, system_prompt=snapshot.request.system_prompt)
 
     async def invoke() -> AIResult:
         from .inference_facade import run_inference
+        from .inference_compatibility import worker_execution_request
         from .structured_service import reasoning_effort_scope
         from .reasoning import normalize_reasoning_effort
         from .subscription_policy import llm_execution_scope
-        from .profile_fallback import fallback_route_scope
+        from .profile_route import fallback_route_scope
 
         token = inference_owner.set(owner)
         try:
-            async with get_db_session():
+            async with get_db_session(), attempt_journal(owner):
                 with (
                     fallback_route_scope(snapshot.request.profile_fallback),
                     reasoning_effort_scope(
@@ -353,7 +487,7 @@ async def _execute_admitted(inference_id: UUID) -> None:
                         from .decision_service import execute_decision
 
                         return await execute_decision(snapshot.request, on_event=receive)
-                    return await run_inference(snapshot.request, on_event=receive)
+                    return await run_inference(await worker_execution_request(snapshot, owner.attempt_id), on_event=receive)
         finally:
             inference_owner.reset(token)
 
@@ -367,7 +501,7 @@ async def _execute_admitted(inference_id: UUID) -> None:
                 # Register/clear before checking durable state: a command may
                 # commit during that check, before we start waiting.
                 control.clear()
-                status = await transaction(lambda: inference_store.heartbeat(owner))
+                status = await inference_lifecycle.heartbeat(owner)
                 if status in {"pausing", "stopping", "expired"}:
                     if status == "expired":
                         partial.metadata.update(error="Inference deadline exceeded.", deadline_exceeded=True)
@@ -406,9 +540,7 @@ async def _execute_admitted(inference_id: UUID) -> None:
             await task
         if not lost:
             with suppress(inference_store.LostInferenceLease):
-                await transaction(
-                    lambda: inference_store.finish(owner, result, interrupted=interrupted)
-                )
+                await inference_lifecycle.finish(owner, result, interrupted=interrupted)
 
 
 async def _loop() -> None:
@@ -419,7 +551,7 @@ async def _loop() -> None:
             while True:
                 work.clear()
                 if loop.time() >= recover_at:
-                    recovered = await transaction(inference_store.recover_expired)
+                    recovered = await inference_lifecycle.recover_expired()
                     # A restart can leave more than one recovery page. Drain it
                     # without adding a reconciliation delay between every page.
                     recover_at = loop.time() + (
@@ -437,7 +569,7 @@ async def _loop() -> None:
                         del _executions[key]
                 # Drain bounded pages without waiting for the reconciliation
                 # timer; exclude roots whose claim has not committed yet.
-                queued = await transaction(lambda: inference_store.queued_admissions(tuple(_admissions)))
+                queued = await inference_lifecycle.queued_admissions(tuple(_admissions))
                 for key, (ticket, _) in list(_admissions.items()):
                     if key not in queued:
                         provider_scheduler.get_scheduler().cancel(ticket)
@@ -451,9 +583,7 @@ async def _loop() -> None:
                             held.release()
                             _execution_done(done)
                         task.add_done_callback(admitted_done)
-                pending = await transaction(lambda: inference_store.pending_admissions(
-                    exclude=(*_executions, *_admissions),
-                ))
+                pending = await inference_reader.pending((*_executions, *_admissions))
                 for admission in pending:
                     key = admission.id
                     if admission.provider_id is not None:
@@ -498,16 +628,32 @@ def _execution_done(task: asyncio.Task[None]) -> None:
 async def start() -> None:
     global _worker
     if _worker is None or _worker.done():
+        call_admission.start()
+        call_lifecycle.start()
+        inference_lifecycle.start()
+        inference_reader.start()
         _worker = asyncio.create_task(_loop(), name="llm-inference-worker", context=Context())
 
 
 async def stop() -> None:
     global _worker
     worker, _worker = _worker, None
-    if worker is not None:
-        worker.cancel()
-        with suppress(asyncio.CancelledError):
-            await worker
+    try:
+        if worker is not None:
+            worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker
+    finally:
+        try:
+            await inference_lifecycle.stop()
+        finally:
+            try:
+                await inference_reader.stop()
+            finally:
+                try:
+                    await call_admission.stop()
+                finally:
+                    await call_lifecycle.stop()
 
 
 def is_running() -> bool:

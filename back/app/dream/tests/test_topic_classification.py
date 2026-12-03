@@ -19,6 +19,7 @@ from app.conversation.models import (
 )
 from app.conversation.service import admit_message, claim_next_round
 from app.dream.contracts import DreamClaim
+from app.dream.dbadmin import register_dbadmin
 from app.dream.mechanisms.sequential_topic_classification import (
     message_topic_classification_mechanism,
     propagate_classified_subject,
@@ -46,7 +47,10 @@ from app.task.models import Task, TaskStatus
 from app.topic import Topic, TopicClassification
 from app.services.models import Service
 from core.database import get_db
+from core.dbadmin import DbAdminRegistry
+from core.dbadmin.actions import run_reconcilers
 from core.params.runtime_settings import runtime_settings
+from core.user import UserModel
 
 
 class _FakeMessenger:
@@ -187,7 +191,7 @@ async def test_expired_topic_approval_no_longer_blocks_message_classification(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer_mode", ["number", "interpreted", "legacy"])
 async def test_message_topic_approval_preserves_language_and_resolves_without_inference(
-    db: AsyncSession,
+    dbadmin_db: AsyncSession,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     answer_mode: str,
@@ -197,6 +201,7 @@ async def test_message_topic_approval_preserves_language_and_resolves_without_in
     from app.dream.mechanisms import sequential_topic_classification as mechanism
     from app.messenger import list_pending_choices, resolve_pending_choice
 
+    db = dbadmin_db
     reset_storage_registry()
     register_storage(NativeFileStorage(tmp_path, max_bytes=1_000_000))
     monkeypatch.setattr(runtime_settings, "DEFAULT_LANGUAGE", "en")
@@ -207,16 +212,18 @@ async def test_message_topic_approval_preserves_language_and_resolves_without_in
         tool = Service(
             code=f"approval-{suffix}", label="Approval", description="", connection_schema={}
         )
-        db.add_all([title, tool])
+        manager = UserModel(email=f"topic-approval-{suffix}@example.test", hashed_password="synthetic")
+        db.add_all([title, tool, manager])
         await db.flush()
         agent = Agent(
-            title_id=title.id, first_name="Alice", last_name="Approval", code=f"approval-{suffix}"
+            user_id=manager.id, title_id=title.id, first_name="Alice",
+            last_name="Approval", code=f"approval-{suffix}",
         )
         db.add(agent)
         await db.flush()
         connection = Connection(service_id=tool.id, agent_id=agent.id, active=True)
         db.add(connection)
-        await db.flush()
+        await db.commit()
         observation = ObservedMessengerMessage(
             id=f"source-{suffix}",
             platform="internal",
@@ -288,8 +295,8 @@ async def test_message_topic_approval_preserves_language_and_resolves_without_in
             room_id=str(source.messenger_room_id),
         )
         if answer_mode == "legacy":
-            from app.dream.dbadmin import _reconcile_topic_approval_recipients
-
+            registry = DbAdminRegistry()
+            register_dbadmin(registry)
             legacy = await db.scalar(
                 select(Interaction).where(Interaction.kind == TOPIC_APPROVAL_INTERACTION)
             )
@@ -297,12 +304,11 @@ async def test_message_topic_approval_preserves_language_and_resolves_without_in
             legacy.user_id = str(source.messenger_user_id)
             await db.commit()
             assert not await list_pending_choices(**scope, user_id="user:1")
-            await _reconcile_topic_approval_recipients(db)
-            await db.flush()
+            assert await run_reconcilers(registry) == ()
             await db.refresh(legacy)
             assert legacy.user_id == "user:1"
             assert legacy.status == "PENDING" and legacy.resolution is None
-            await _reconcile_topic_approval_recipients(db)
+            assert await run_reconcilers(registry) == ()
             await db.refresh(legacy)
             assert legacy.user_id == "user:1"
         assert not await list_pending_choices(**scope, user_id="other-user")

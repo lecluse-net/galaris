@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.models import Agent, Title
 from app.connection.models import Connection
 from app.conversation.models import ConversationRoundMessage
-from app.dream.dbadmin import _reconcile_topic_assignments, register_dbadmin
+from app.dream.dbadmin import register_dbadmin
 from app.dream.mechanisms.sequential_topic_classification import (
     message_topic_classification_mechanism,
 )
@@ -38,10 +38,11 @@ from app.task.schemas import TaskCreate
 from app.topic import Topic, TopicClassification
 from app.services.models import Service
 from core.dbadmin import DbAdminRegistry
+from core.dbadmin.actions import run_reconcilers
 from core.user.models import User as GalarisUser
 
 
-async def _connection(db: AsyncSession) -> Connection:
+async def _connection(db: AsyncSession, *, owner_id: int | None = None) -> Connection:
     suffix = uuid4().hex[:10]
     title = Title(label=f"Title {suffix}", gender="X")
     db.add(title)
@@ -50,6 +51,7 @@ async def _connection(db: AsyncSession) -> Connection:
         title_id=title.id,
         first_name="Bridge",
         last_name="Test",
+        user_id=owner_id,
         code=f"bridge-{suffix}",
         agent_driver="internal",
     )
@@ -400,12 +402,17 @@ async def test_message_topic_classifier_replays_only_a_lost_successful_assignmen
 
 @pytest.mark.asyncio
 async def test_dream_dbadmin_restores_checkpointed_message_topic_idempotently(
-    db: AsyncSession,
+    dbadmin_db: AsyncSession,
 ) -> None:
-    connection = await _connection(db)
+    db = dbadmin_db
+    owner = GalarisUser(email="messenger-topic-repair@example.test", hashed_password="synthetic")
+    db.add(owner)
+    await db.flush()
+    connection = await _connection(db, owner_id=owner.id)
     topic = Topic(title="DbAdmin recovered classification")
     db.add(topic)
-    await db.flush()
+    # Journal persistence owns a separate transaction in this fixture.
+    await db.commit()
     observed = Message(
         id="dbadmin-lost-topic",
         platform="nextcloud_talk",
@@ -446,18 +453,27 @@ async def test_dream_dbadmin_restores_checkpointed_message_topic_idempotently(
     )
     await db.commit()
 
-    await _reconcile_topic_assignments(db)
-    await db.commit()
-    await _reconcile_topic_assignments(db)
-    await db.commit()
+    registry = DbAdminRegistry()
+    register_dbadmin(registry)
+    topic_id, connection_id = topic.id, connection.id
+    assert await run_reconcilers(registry) == ()
+    db.expire_all()
 
     recovered = await journal.stored_message(
-        connection_id=connection.id,
+        connection_id=connection_id,
         remote_message_id=observed.id,
         direction="inbound",
     )
     assert recovered is not None
-    assert recovered.topic_id == topic.id
+    assert recovered.topic_id == topic_id
+    restored_at = recovered.updated_at
+    assert await run_reconcilers(registry) == ()
+    db.expire_all()
+    reopened = await journal.stored_message(
+        connection_id=connection_id, remote_message_id=observed.id, direction="inbound",
+    )
+    assert reopened is not None
+    assert (reopened.topic_id, reopened.updated_at) == (topic_id, restored_at)
 
 
 def test_dream_registers_topic_assignment_reconciler() -> None:

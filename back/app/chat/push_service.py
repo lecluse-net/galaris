@@ -109,6 +109,15 @@ async def upsert_push_subscription(
     )
     if subscription_id is None:
         raise RuntimeError("The Web Push subscription could not be persisted.")
+    await get_db().execute(
+        update(ChatPushDelivery)
+        .where(
+            ChatPushDelivery.subscription_id == subscription_id,
+            ChatPushDelivery.user_id != user_id,
+            ChatPushDelivery.status.in_(("pending", "sending")),
+        )
+        .values(status="cancelled", locked_at=None)
+    )
     await get_db().commit()
     return PushSubscriptionRead(id=subscription_id, enabled=True)
 
@@ -206,8 +215,16 @@ def _http_status(error: WebPushException) -> int | None:
 
 
 async def _cancel_delivery(delivery: ChatPushDelivery) -> None:
-    delivery.status = "cancelled"
-    delivery.locked_at = None
+    await get_db().execute(
+        update(ChatPushDelivery)
+        .where(
+            ChatPushDelivery.id == delivery.id,
+            ChatPushDelivery.status == "sending",
+            ChatPushDelivery.attempts == delivery.attempts,
+            ChatPushDelivery.locked_at.is_not_distinct_from(delivery.locked_at),
+        )
+        .values(status="cancelled", locked_at=None)
+    )
     await get_db().commit()
 
 
@@ -222,16 +239,19 @@ async def _process_delivery(delivery_id: UUID) -> None:
             .join(Message, Message.id == ChatPushDelivery.message_id)
             .join(Room, Room.id == ChatPushDelivery.room_id)
             .where(ChatPushDelivery.id == delivery_id)
+            .execution_options(populate_existing=True)
         )
     ).one_or_none()
     if row is None:
         return
     delivery, subscription, message, room = row
-    from .events import can_access_live_room
-    if not await can_access_live_room(delivery.user_id, str(room.id)):
+    if delivery.status != "sending":
+        return
+    if subscription.user_id != delivery.user_id or not subscription.enabled or not message.counts_as_unread:
         await _cancel_delivery(delivery)
         return
-    if not subscription.enabled or not message.counts_as_unread:
+    from .events import can_access_live_room
+    if not await can_access_live_room(delivery.user_id, str(room.id)):
         await _cancel_delivery(delivery)
         return
     membership_rows = (
@@ -301,17 +321,57 @@ async def _process_delivery(delivery_id: UUID) -> None:
     if websocket.is_room_displayed_by_user(delivery.user_id, f"ChatRoom:{room.id}"):
         await _cancel_delivery(delivery)
         return
+    # A browser can rebind the same endpoint while the payload is assembled.
+    # Check committed ownership and this exact claim immediately before sending.
+    attempts, claimed_at = delivery.attempts, delivery.locked_at
+    active = await get_db().scalar(
+        select(ChatPushDelivery.id)
+        .join(ChatPushSubscription, ChatPushSubscription.id == ChatPushDelivery.subscription_id)
+        .where(
+            ChatPushDelivery.id == delivery_id,
+            ChatPushDelivery.status == "sending",
+            ChatPushDelivery.attempts == attempts,
+            ChatPushDelivery.locked_at.is_not_distinct_from(claimed_at),
+            ChatPushSubscription.enabled.is_(True),
+            ChatPushSubscription.user_id == ChatPushDelivery.user_id,
+        )
+    )
+    if active is None:
+        await _cancel_delivery(delivery)
+        return
+    send_error: Exception | None = None
     try:
         await asyncio.to_thread(_send_web_push, subscription, payload)
-    except WebPushException as exc:
-        status = _http_status(exc)
+    except Exception as exc:
+        send_error = exc
+
+    # Do not keep a database lock over transport I/O. If the endpoint changed
+    # meanwhile, a response must not overwrite cancellation or update the new
+    # owner's subscription. Match the subscription-before-delivery lock order.
+    current_subscription = await get_db().get(
+        ChatPushSubscription, subscription.id, populate_existing=True, with_for_update=True,
+    )
+    current_delivery = await get_db().get(
+        ChatPushDelivery, delivery_id, populate_existing=True, with_for_update=True,
+    )
+    if (
+        current_subscription is None or current_delivery is None
+        or current_subscription.user_id != current_delivery.user_id or not current_subscription.enabled
+        or current_delivery.status != "sending" or current_delivery.attempts != attempts
+        or current_delivery.locked_at != claimed_at
+    ):
+        await get_db().commit()
+        return
+    subscription, delivery = current_subscription, current_delivery
+    if isinstance(send_error, WebPushException):
+        status = _http_status(send_error)
         subscription.failure_count += 1
         subscription.last_failure_at = now
         delivery.locked_at = None
         delivery.last_error = (
             f"Web Push failed with HTTP {status}"
             if status is not None
-            else f"Web Push failed: {type(exc).__name__}"
+            else f"Web Push failed: {type(send_error).__name__}"
         )[:_MAX_ERROR_LENGTH]
         if status in {404, 410}:
             subscription.enabled = False
@@ -327,11 +387,11 @@ async def _process_delivery(delivery_id: UUID) -> None:
             )
         await get_db().commit()
         return
-    except Exception as exc:
+    if send_error is not None:
         subscription.failure_count += 1
         subscription.last_failure_at = now
         delivery.locked_at = None
-        delivery.last_error = f"Web Push failed: {type(exc).__name__}"[:_MAX_ERROR_LENGTH]
+        delivery.last_error = f"Web Push failed: {type(send_error).__name__}"[:_MAX_ERROR_LENGTH]
         if delivery.attempts >= _MAX_ATTEMPTS:
             delivery.status = "failed"
         else:

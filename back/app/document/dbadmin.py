@@ -1,10 +1,31 @@
 """Canonical documentary transfers; historical action identities remain resumable."""
 import asyncio
+import json
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
-from core.dbadmin import DbAdminAction, DbAdminPhase, DbAdminReconciler, DbAdminRegistry, SchemaTransitionSet
+from core import settings
+from core.database import run_postgres_command
+from core.dbadmin import DbAdminAction, DbAdminFatalError, DbAdminPhase, DbAdminReconciler, DbAdminRegistry, SchemaTransitionSet
+from core.native_runtime import RuntimeFeature, runtime_binary
 from .independence import register_independence, transfer_complete, needs_independence
-from .document_backup import needs_document_backup, backup_documents, document_backup_complete
 from . import document_thumbnail_cache
+
+_INHERITANCE = "app.document.sharing_inheritance"
+_EFFECTIVE_ACCESS = "app.document.effective_access"
+_HISTORICAL_SPLIT_GROUP = "app.document.historical_split"
+_HISTORICAL_SPLIT = "app.memory.document_split"
+_THUMBNAILS_GROUP = "app.document.thumbnails"
+_THUMBNAILS = "app.memory.document_thumbnail_pointer"
+_CURRENT_SUMMARIES = "app.document.current_summaries"
+
+
+def _summary_format_policy() -> dict[str, str]:
+    # Native data workers inherit only the deployment policy needed for this
+    # contribution. The signed registry remains the source of active formats.
+    return {"APP_ENV": settings.APP_ENV,
+            "PLUGIN_TRUSTED_PUBLISHERS": json.dumps(settings.PLUGIN_TRUSTED_PUBLISHERS),
+            "PLUGIN_EXECUTABLE_PUBLISHERS": json.dumps(settings.PLUGIN_EXECUTABLE_PUBLISHERS)}
 
 
 def needs_thumbnails(delta: SchemaTransitionSet) -> bool:
@@ -19,42 +40,69 @@ async def thumbnails_clean(_session: AsyncSession,_delta: SchemaTransitionSet) -
     return await asyncio.to_thread(lambda: next(document_thumbnail_cache.legacy_files(),None) is None)
 
 
-async def reconcile_sharing(_session: AsyncSession) -> None:
-    from .sharing_inheritance import reconcile_sharing as reconcile
-    await reconcile()
+def register_thumbnail_migration(registry: DbAdminRegistry) -> None:
+    keys = registry.native_action_keys(_THUMBNAILS_GROUP)
+    if keys:
+        if keys != frozenset({_THUMBNAILS}):
+            raise DbAdminFatalError("Compiled Document thumbnail migration has an unexpected catalogue group")
+        registry.register_native_actions(_THUMBNAILS_GROUP)
+        return
+    registry.register_action(DbAdminAction(key=_THUMBNAILS, phase=DbAdminPhase.AFTER_EXPAND,
+        checksum="single-document-thumbnail-without-revision-sidecars-v1", predicate=needs_thumbnails,
+        handler=clean_thumbnails, postcondition=thumbnails_clean))
 
 
-async def reconcile_goal_paths(session: AsyncSession) -> None:
-    from .goal_document_adapter import reconcile_goal_document_paths, register_goal_document_adapter
-    register_goal_document_adapter()
-    await reconcile_goal_document_paths(session)
+class _Reconciled(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["reconciled"]
 
 
-async def retire_goal_filing(session: AsyncSession) -> None:
-    """Retire automatic filing without removing anyone's personal folders."""
-    from sqlalchemy import text
-    await session.execute(text("""UPDATE document_automation_jobs SET status='success',
-        locked_at=NULL, last_error=NULL WHERE kind='goal_folder_reconcile'
-        AND status IN ('pending','running')"""))
-    await session.execute(text("""UPDATE documents SET metadata=metadata-'document_path'
-        WHERE metadata->>'goal_document_kind' IN ('description','tracking')
-        AND metadata ? 'document_path'"""))
+class _InheritanceReconciled(_Reconciled):
+    changed: int = Field(ge=0)
 
 
-def needs_filing_retirement(delta: SchemaTransitionSet) -> bool:
-    return "document_tags.goal_id" in delta.removed_columns
+async def _run_legacy_document_command(
+    feature: RuntimeFeature, command: str, receipt: type[_Reconciled],
+) -> bool:
+    binary = runtime_binary(feature)
+    if binary is None:
+        return False
+    result = await run_postgres_command(binary, command, {}, timeout=settings.DBADMIN_COMMAND_TIMEOUT_SECONDS)
+    try:
+        receipt.model_validate_json(result, strict=True)
+    except ValidationError:
+        raise RuntimeError(f"The native {command} reconciler returned an invalid receipt") from None
+    return True
 
 
-async def retire_filing(session: AsyncSession, _delta: SchemaTransitionSet) -> None:
-    await retire_goal_filing(session)
+async def _reconcile_sharing_at_startup(_session: AsyncSession) -> None:
+    if not await _run_legacy_document_command(
+        RuntimeFeature.DOCUMENT_SHARING_INHERITANCE, "document-reconcile-sharing-inheritance", _InheritanceReconciled,
+    ):
+        from .sharing_inheritance import reconcile_sharing
+        await reconcile_sharing()
 
 
-async def filing_retired(session: AsyncSession, _delta: SchemaTransitionSet) -> bool:
-    from sqlalchemy import text
-    return not await session.scalar(text("""SELECT EXISTS(SELECT 1 FROM document_automation_jobs
-        WHERE kind='goal_folder_reconcile' AND status IN ('pending','running'))
-        OR EXISTS(SELECT 1 FROM documents WHERE metadata->>'goal_document_kind'
-        IN ('description','tracking') AND metadata ? 'document_path')"""))
+async def _reconcile_effective_access_at_startup(session: AsyncSession) -> None:
+    if not await _run_legacy_document_command(
+        RuntimeFeature.DOCUMENT_EFFECTIVE_ACCESS, "document-reconcile-effective-access", _Reconciled,
+    ):
+        from .effective_sharing import project_document_access
+        await project_document_access(session)
+
+
+def register_sharing_reconcilers(registry: DbAdminRegistry) -> None:
+    if runtime_binary(RuntimeFeature.DOCUMENT_SHARING_CATALOGUE) is not None:
+        registry.register_native_reconcilers("app.document.sharing")
+        return
+    # Protocol 87 takes these as individual commands. Older hot-reloaded
+    # images keep the contextual Python transactions. Do not retry a failing
+    # compiled action through either of these compatibility routes.
+    registry.register_reconciler(DbAdminReconciler(key=_INHERITANCE, handler=_reconcile_sharing_at_startup))
+    registry.register_reconciler(DbAdminReconciler(
+        key=_EFFECTIVE_ACCESS, handler=_reconcile_effective_access_at_startup, depends_on=(_INHERITANCE,),
+    ))
 
 
 async def verify_historical_transfer(session: AsyncSession, delta: SchemaTransitionSet) -> None:
@@ -62,43 +110,49 @@ async def verify_historical_transfer(session: AsyncSession, delta: SchemaTransit
         raise RuntimeError("The canonical Document transfer must complete before retiring the historical split action")
 
 
+def register_historical_transfer(registry: DbAdminRegistry) -> None:
+    keys = registry.native_action_keys(_HISTORICAL_SPLIT_GROUP)
+    if keys:
+        if keys != frozenset({_HISTORICAL_SPLIT}):
+            raise DbAdminFatalError("Compiled historical Document transfer verifier has an unexpected catalogue group")
+        registry.register_native_actions(_HISTORICAL_SPLIT_GROUP)
+        return
+    registry.register_action(DbAdminAction(key=_HISTORICAL_SPLIT, phase=DbAdminPhase.AFTER_EXPAND,
+        checksum="autonomous-documents-preserve-historical-split-obligations-v1",
+        compatible_checksums=frozenset({"documents-from-verified-immutable-archive-v1","separate-documents-preserve-resource-identities-and-history"}),
+        predicate=needs_independence, handler=verify_historical_transfer, postcondition=transfer_complete))
+
+
 def register_dbadmin(registry: DbAdminRegistry) -> None:
-    # The standalone DbAdmin process seeds agents without starting the HTTP app.
-    from app.agent import register_agent_access_projection
-    from .sharing_inheritance import refresh_agent_document_access
-    from .effective_sharing import project_document_access
-    register_agent_access_projection("document", refresh_agent_document_access)
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.document.effective_access", handler=project_document_access,
-        depends_on=("app.document.sharing_inheritance",),
-    ))
-    from .format_migration import register as register_format_migration
-    register_format_migration(registry)
+    # The remaining Python Memory projection reads Goal tracking content.
+    # DbAdmin's native title reconciliation itself does not use this adapter.
+    from .goal_document_adapter import register_goal_document_adapter
+    register_goal_document_adapter()
+    registry.register_native_reconcilers("app.document.goal_tracking")
+    register_sharing_reconcilers(registry)
+    registry.register_native_actions("app.document.formats")
     from .unification import register as register_typed_documents
     register_typed_documents(registry)
     from .summary_retirement import register
-    from .resource_summaries import reconcile
     register(registry)
-    async def summaries(_session: AsyncSession) -> None:
-        await reconcile()
-    registry.register_reconciler(DbAdminReconciler(key="app.document.current_summaries", handler=summaries))
-    from .privilege_migration import register_privilege_migration
+    compiled_summaries = registry.native_reconciler_keys(_CURRENT_SUMMARIES)
+    if not compiled_summaries:
+        # A development checkout can still be mounted on an earlier runtime.
+        from .resource_summaries import reconcile
+
+        async def summaries(_session: AsyncSession) -> None:
+            await reconcile()
+
+        registry.register_reconciler(DbAdminReconciler(key=_CURRENT_SUMMARIES, handler=summaries))
+    elif compiled_summaries == {_CURRENT_SUMMARIES}:
+        registry.register_native_reconcilers(_CURRENT_SUMMARIES, protected_environment=_summary_format_policy)
+    else:
+        raise DbAdminFatalError("Compiled current Document summaries catalogue does not match this backend version")
     from .tool_migration import register_tool_migration
-    register_privilege_migration(registry)
+    registry.register_native_actions("app.document.role_capabilities")
     register_tool_migration(registry)
     register_independence(registry)
-    registry.register_action(DbAdminAction(key="app.memory.document_split_backup",phase=DbAdminPhase.BEFORE_EXPAND,
-        checksum="immutable-memory-items-revisions-grants-before-documents-v1",predicate=needs_document_backup,
-        handler=backup_documents,postcondition=document_backup_complete))
-    registry.register_action(DbAdminAction(key="app.memory.document_split",phase=DbAdminPhase.AFTER_EXPAND,
-        checksum="autonomous-documents-preserve-historical-split-obligations-v1",
-        compatible_checksums=frozenset({"documents-from-verified-immutable-archive-v1","separate-documents-preserve-resource-identities-and-history"}),
-        predicate=needs_independence,handler=verify_historical_transfer,postcondition=transfer_complete))
-    registry.register_action(DbAdminAction(key="app.memory.document_thumbnail_pointer",phase=DbAdminPhase.AFTER_EXPAND,
-        checksum="single-document-thumbnail-without-revision-sidecars-v1",predicate=needs_thumbnails,
-        handler=clean_thumbnails,postcondition=thumbnails_clean))
-    registry.register_reconciler(DbAdminReconciler(key="app.document.sharing_inheritance",handler=reconcile_sharing))
-    registry.register_reconciler(DbAdminReconciler(key="app.memory.goal_document_paths",handler=reconcile_goal_paths))
-    registry.register_action(DbAdminAction(key="app.document.retire_goal_filing",
-        phase=DbAdminPhase.AFTER_EXPAND, checksum="manual-classification-without-goal-folder-metadata-v1",
-        predicate=needs_filing_retirement, handler=retire_filing, postcondition=filing_retired))
+    registry.register_native_actions("app.document.historical_split_archive")
+    register_historical_transfer(registry)
+    register_thumbnail_migration(registry)
+    registry.register_native_actions("app.document.goal_filing")

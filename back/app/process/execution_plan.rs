@@ -1,0 +1,561 @@
+//! Executable subset of the existing compiled BPMN graph. An admitted
+//! token crosses only real nodes and flows. Unsupported graphs never run.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+const MAX_EXACT_INTEGER: u64 = (1 << 53) - 1;
+const MAX_DATA_BYTES: usize = 2_000_000;
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    #[serde(rename = "int")]
+    Integer,
+    Bool,
+    String,
+}
+
+impl Kind {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Integer => "int",
+            Self::Bool => "bool",
+            Self::String => "string",
+        }
+    }
+
+    fn accepts(self, value: &Value) -> bool {
+        match self {
+            Self::Integer => value
+                .as_i64()
+                .is_some_and(|number| number.unsigned_abs() <= MAX_EXACT_INTEGER),
+            Self::Bool => value.is_boolean(),
+            Self::String => value.as_str().is_some_and(|text| !text.contains('\0')),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Variable {
+    name: String,
+    #[serde(rename = "type")]
+    kind: Kind,
+    nullable: bool,
+    #[serde(default)]
+    default: Option<Value>,
+    #[serde(rename = "label")]
+    _label: Option<String>,
+    #[serde(rename = "description")]
+    _description: Option<String>,
+}
+
+impl Variable {
+    fn accepts(&self, value: &Value) -> bool {
+        value.as_object().is_some_and(|fields| {
+            fields.len() == 2
+                && fields.get("type").and_then(Value::as_str) == Some(self.kind.code())
+                && fields.get("value").is_some_and(|raw| {
+                    if raw.is_null() {
+                        self.nullable
+                    } else {
+                        self.kind.accepts(raw)
+                    }
+                })
+        })
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum NodeKind {
+    Start,
+    If,
+    Python,
+    End,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Node {
+    id: String,
+    kind: NodeKind,
+    config: Map<String, Value>,
+    #[serde(default)]
+    inputs: Vec<String>,
+    #[serde(default)]
+    outputs: Vec<String>,
+    #[serde(rename = "title")]
+    title: String,
+    #[serde(rename = "x")]
+    _x: f64,
+    #[serde(rename = "y")]
+    _y: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Flow {
+    id: String,
+    source: String,
+    target: String,
+    condition: Option<String>,
+    loop_return: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Actor {
+    id: String,
+    kind: String,
+    user_id: Option<i32>,
+    #[serde(rename = "agent_id")]
+    _agent_id: Option<i32>,
+    #[serde(rename = "name")]
+    _name: String,
+    #[serde(rename = "color")]
+    _color: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Graph {
+    schema_version: String,
+    token_semantics: String,
+    execution_agent_id: Option<i64>,
+    #[serde(default)]
+    variables: Vec<Variable>,
+    #[serde(default)]
+    actors: Vec<Actor>,
+    nodes: Vec<Node>,
+    flows: Vec<Flow>,
+}
+
+pub(crate) struct Plan {
+    variables: BTreeMap<String, Variable>,
+    nodes: BTreeMap<String, Node>,
+    exits: BTreeMap<String, Vec<Flow>>,
+    human_assignees: BTreeMap<String, i32>,
+    pub(crate) start: String,
+    pub(crate) uses_python: bool,
+}
+
+pub(crate) enum Transition<'a> {
+    Follow {
+        target: &'a str,
+        flow: &'a str,
+        decision: Option<bool>,
+    },
+    Python,
+    HumanDecision,
+    Finish {
+        values: Map<String, Value>,
+        names: &'a [String],
+    },
+}
+
+pub(crate) struct HumanDecision<'a> {
+    pub(crate) assigned_user_id: i32,
+    pub(crate) title: &'a str,
+    pub(crate) prompt: &'a str,
+    pub(crate) inputs: Map<String, Value>,
+}
+
+impl Plan {
+    pub(crate) fn compile(xml: &str) -> Option<(Self, Value)> {
+        let compiled = crate::bpmn_linear_compiler::compile_for_execution(xml)?;
+        let graph = serde_json::to_value(compiled).ok()?;
+        Some((Self::from_frozen(&graph)?, graph))
+    }
+
+    pub(crate) fn from_frozen(graph: &Value) -> Option<Self> {
+        let graph: Graph = serde_json::from_value(graph.clone()).ok()?;
+        if graph.schema_version != "galaris.bpmn/v2"
+            || graph.token_semantics != "galaris"
+            || graph.execution_agent_id.is_some()
+            || !(2..=128).contains(&graph.nodes.len())
+            || graph.variables.len() > 200
+        {
+            return None;
+        }
+        let mut variables = BTreeMap::new();
+        for variable in graph.variables {
+            if variable
+                .default
+                .as_ref()
+                .is_some_and(|value| !variable.accepts(value))
+                || variables.insert(variable.name.clone(), variable).is_some()
+            {
+                return None;
+            }
+        }
+        let mut actors = BTreeMap::new();
+        for actor in graph.actors {
+            if actors.insert(actor.id.clone(), actor).is_some() {
+                return None;
+            }
+        }
+        let mut human_assignees = BTreeMap::new();
+        let mut start = None;
+        let mut uses_python = false;
+        let mut nodes = BTreeMap::new();
+        for node in graph.nodes {
+            let binary = node.kind == NodeKind::If
+                && node.config.get("mode").and_then(Value::as_str) == Some("human");
+            if !matches!(node.kind, NodeKind::Start | NodeKind::Python)
+                && !binary
+                && !node.inputs.is_empty()
+                || !matches!(node.kind, NodeKind::End | NodeKind::Python)
+                    && !node.outputs.is_empty()
+                || node
+                    .inputs
+                    .iter()
+                    .chain(&node.outputs)
+                    .any(|name| !variables.contains_key(name))
+            {
+                return None;
+            }
+            if binary {
+                // This profile resolves only a fixed, declared recipient. It
+                // never treats the authenticated caller as another actor.
+                if node.config.keys().any(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "mode" | "actor" | "prompt" | "human_prompt_variable"
+                    )
+                }) {
+                    return None;
+                }
+                let actor = actors.get(node.config.get("actor")?.as_str()?)?;
+                let assigned = actor
+                    .user_id
+                    .filter(|id| *id > 0 && actor.kind == "human" && actor._agent_id.is_none())?;
+                if let Some(value) = node.config.get("human_prompt_variable") {
+                    let name = value.as_str()?;
+                    if !node.inputs.iter().any(|input| input == name)
+                        || variables.get(name)?.kind != Kind::String
+                    {
+                        return None;
+                    }
+                } else {
+                    let prompt = node.config.get("prompt")?.as_str()?;
+                    if prompt.trim().is_empty()
+                        || prompt.contains('\0')
+                        || prompt.chars().count() > 100_000
+                    {
+                        return None;
+                    }
+                }
+                human_assignees.insert(node.id.clone(), assigned);
+            } else if node.kind == NodeKind::Python {
+                if uses_python
+                    || !crate::bpmn_linear_compiler::direct_python_config(
+                        node.config.keys().map(String::as_str),
+                        |key| node.config.get(key),
+                    )
+                {
+                    return None;
+                }
+                uses_python = true;
+            } else if !node.config.is_empty() {
+                return None;
+            }
+            if node.kind == NodeKind::Start && start.replace(node.id.clone()).is_some() {
+                return None;
+            }
+            if nodes.insert(node.id.clone(), node).is_some() {
+                return None;
+            }
+        }
+        if !actors.is_empty() && human_assignees.is_empty() {
+            return None;
+        }
+        let start = start?;
+        let mut exits = BTreeMap::<String, Vec<Flow>>::new();
+        let mut ingresses = BTreeMap::<String, usize>::new();
+        let mut flow_ids = BTreeSet::new();
+        for flow in graph.flows {
+            if flow.loop_return
+                || !nodes.contains_key(&flow.target)
+                || !nodes.contains_key(&flow.source)
+                || !flow_ids.insert(flow.id.clone())
+            {
+                return None;
+            }
+            *ingresses.entry(flow.target.clone()).or_default() += 1;
+            exits.entry(flow.source.clone()).or_default().push(flow);
+        }
+        for (key, node) in &nodes {
+            let outgoing = exits.get(key).map_or(&[] as &[Flow], Vec::as_slice);
+            let incoming = ingresses.get(key).copied().unwrap_or_default();
+            match (node.kind, incoming, outgoing) {
+                (NodeKind::Start, 0, [flow]) if flow.condition.is_none() => (),
+                (NodeKind::Python, 1, [flow]) if flow.condition.is_none() => (),
+                (NodeKind::End, 1, []) => (),
+                (NodeKind::If, 1, [first, second]) => {
+                    let expression = match (first.condition.as_deref(), second.condition.as_deref())
+                    {
+                        (Some(expression), None) | (None, Some(expression)) => expression,
+                        _ => return None,
+                    };
+                    if human_assignees.contains_key(key) {
+                        // The boolean is a durable activity result, not a
+                        // variable in the workflow's application data.
+                        if expression != "decision" {
+                            return None;
+                        }
+                        continue;
+                    }
+                    // This historical gateway sees the typed Data envelope,
+                    // unlike a formal BPMN conditional edge. A bare variable
+                    // would always be truthy, even when its value is false.
+                    let name = expression.strip_prefix("data.")?.strip_suffix(".value")?;
+                    let mut identifier = name.bytes();
+                    if !identifier
+                        .next()
+                        .is_some_and(|byte| byte.is_ascii_alphabetic())
+                        || !identifier.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                    {
+                        return None;
+                    }
+                    let variable = variables.get(name)?;
+                    if variable.kind != Kind::Bool
+                        || variable.nullable
+                        || !nodes[&start].inputs.iter().any(|input| input == name)
+                            && variable.default.is_none()
+                    {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        let mut reached = BTreeSet::new();
+        let mut visit = VecDeque::from([start.as_str()]);
+        while let Some(node) = visit.pop_front() {
+            // The profile is a closed deterministic tree. A loop or second
+            // ingress would otherwise let a stale worker revisit a receipt.
+            if !reached.insert(node) {
+                return None;
+            }
+            visit.extend(
+                exits
+                    .get(node)
+                    .into_iter()
+                    .flatten()
+                    .map(|flow| flow.target.as_str()),
+            );
+        }
+        if reached.len() != nodes.len() {
+            return None;
+        }
+        Some(Self {
+            variables,
+            nodes,
+            exits,
+            human_assignees,
+            start,
+            uses_python,
+        })
+    }
+
+    pub(crate) fn input(
+        &self,
+        supplied: &Map<String, Value>,
+    ) -> Result<Map<String, Value>, &'static str> {
+        let selected = &self.nodes[&self.start].inputs;
+        if supplied.keys().any(|name| !selected.contains(name)) {
+            return Err("Process input contains an undeclared variable");
+        }
+        let mut data = Map::new();
+        for (name, variable) in &self.variables {
+            if let Some(value) = supplied.get(name).or(variable.default.as_ref()) {
+                if !variable.accepts(value) {
+                    return Err("Process input has an invalid typed value");
+                }
+                data.insert(name.clone(), value.clone());
+            } else if selected.contains(name) {
+                return Err("Process input is missing a selected variable");
+            }
+        }
+        if serde_json::to_vec(&data).is_ok_and(|bytes| bytes.len() <= MAX_DATA_BYTES) {
+            Ok(data)
+        } else {
+            Err("Process input exceeds the value limit")
+        }
+    }
+
+    pub(crate) fn selected_inputs(&self) -> impl Iterator<Item = &String> {
+        self.nodes[&self.start].inputs.iter()
+    }
+
+    pub(crate) fn human_assignees(&self) -> impl Iterator<Item = i32> + '_ {
+        self.human_assignees.values().copied()
+    }
+
+    pub(crate) fn human_assignee(&self, node: &str) -> Option<i32> {
+        self.human_assignees.get(node).copied()
+    }
+
+    pub(crate) fn human_decision<'a>(
+        &'a self,
+        key: &str,
+        data: &'a Value,
+    ) -> Option<HumanDecision<'a>> {
+        let assigned_user_id = self.human_assignee(key)?;
+        let node = self.nodes.get(key)?;
+        let mut inputs = Map::new();
+        for name in &node.inputs {
+            if let Some(value) = data.get(name) {
+                if !self.variables.get(name)?.accepts(value) {
+                    return None;
+                }
+                inputs.insert(name.clone(), value.clone());
+            }
+        }
+        let prompt = match node.config.get("human_prompt_variable") {
+            Some(name) => data.get(name.as_str()?)?.get("value")?.as_str()?,
+            None => node.config.get("prompt")?.as_str()?,
+        };
+        if prompt.trim().is_empty() || prompt.contains('\0') || prompt.chars().count() > 100_000 {
+            return None;
+        }
+        let title = if node.title.is_empty() {
+            node.id.as_str()
+        } else {
+            node.title.as_str()
+        };
+        Some(HumanDecision {
+            assigned_user_id,
+            title,
+            prompt,
+            inputs,
+        })
+    }
+
+    pub(crate) fn human_continuation(&self, node: &str, decision: bool) -> Option<Transition<'_>> {
+        self.human_assignee(node)?;
+        let flow = self
+            .exits
+            .get(node)?
+            .iter()
+            .find(|flow| flow.condition.is_some() == decision)?;
+        Some(Transition::Follow {
+            target: &flow.target,
+            flow: &flow.id,
+            decision: Some(decision),
+        })
+    }
+
+    pub(crate) fn transition(&self, node: &str, data: &Value) -> Option<Transition<'_>> {
+        let node = self.nodes.get(node)?;
+        match node.kind {
+            NodeKind::Start => {
+                let flow = self.exits.get(&node.id)?.first()?;
+                Some(Transition::Follow {
+                    target: &flow.target,
+                    flow: &flow.id,
+                    decision: None,
+                })
+            }
+            NodeKind::If => {
+                if self.human_assignee(&node.id).is_some() {
+                    return Some(Transition::HumanDecision);
+                }
+                let flows = self.exits.get(&node.id)?;
+                let conditional = flows.iter().find(|flow| flow.condition.is_some())?;
+                let variable = conditional
+                    .condition
+                    .as_deref()?
+                    .strip_prefix("data.")?
+                    .strip_suffix(".value")?;
+                let decision = data[variable]["value"].as_bool()?;
+                let selected = if decision {
+                    conditional
+                } else {
+                    flows.iter().find(|flow| flow.condition.is_none())?
+                };
+                Some(Transition::Follow {
+                    target: &selected.target,
+                    flow: &selected.id,
+                    decision: Some(decision),
+                })
+            }
+            NodeKind::Python => Some(Transition::Python),
+            NodeKind::End => {
+                let data = data.as_object()?;
+                let mut values = Map::new();
+                for field in &node.outputs {
+                    if let Some(value) = data.get(field) {
+                        if !self.variables.get(field)?.accepts(value) {
+                            return None;
+                        }
+                        values.insert(field.clone(), value.clone());
+                    }
+                }
+                Some(Transition::Finish {
+                    values,
+                    names: &node.outputs,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn python_inputs(&self, node: &str, data: &Value) -> Option<Map<String, Value>> {
+        let node = self.nodes.get(node)?;
+        if node.kind != NodeKind::Python {
+            return None;
+        }
+        let mut selected = Map::new();
+        for name in &node.inputs {
+            if let Some(value) = data.get(name) {
+                if !self.variables.get(name)?.accepts(value) {
+                    return None;
+                }
+                selected.insert(name.clone(), value.clone());
+            }
+        }
+        Some(selected)
+    }
+
+    pub(crate) fn python_capability_alias(&self, node: &str) -> Option<&str> {
+        let node = self.nodes.get(node)?;
+        crate::bpmn_linear_compiler::direct_read_capability(node.config.get("capabilities"))?
+            .map(|(alias, _, _)| alias)
+    }
+
+    pub(crate) fn python_output<'a>(
+        &'a self,
+        node: &str,
+        receipt: &Value,
+    ) -> Option<(Map<String, Value>, &'a str, &'a str)> {
+        let node = self.nodes.get(node)?;
+        if node.kind != NodeKind::Python {
+            return None;
+        }
+        let output = match receipt.get("output") {
+            None => Map::new(),
+            Some(output) => output.as_object()?.clone(),
+        };
+        if output.iter().any(|(name, value)| {
+            !node.outputs.contains(name)
+                || self
+                    .variables
+                    .get(name)
+                    .is_none_or(|declaration| !declaration.accepts(value))
+        }) {
+            return None;
+        }
+        let flow = self.exits.get(&node.id)?.first()?;
+        Some((output, &flow.target, &flow.id))
+    }
+}
+
+/// Record the decision alongside the canonical node completion event,
+/// without embedding the unselected outputs.
+pub(crate) fn branch_receipt(flow: &str, decision: bool) -> Value {
+    json!({"flow":flow, "decision":decision})
+}

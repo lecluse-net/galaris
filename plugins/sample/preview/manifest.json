@@ -1,16 +1,17 @@
 {
-  "format_version": 2,
+  "format_version": 3,
   "code": "sample.preview",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "label": { "fr": "Sample Conversion", "en": "Sample Preview Converter" },
   "description": {
-    "fr": "Convertit une note UTF-8 de démonstration en aperçu texte temporaire.",
-    "en": "Converts a sample UTF-8 note to a temporary text preview."
+    "fr": "Convertit les lettres ASCII d’une note UTF-8 en majuscules dans un aperçu temporaire.",
+    "en": "Uppercases ASCII letters in a UTF-8 note for a temporary preview."
   },
   "minimum_galaris_version": "0.1.0",
   "maximum_galaris_version_exclusive": "1.0.0",
   "contributions": [{
-    "family": "preview_converter", "code": "sample.preview", "contract_version": 1,
-    "label": { "fr": "Aperçu de note", "en": "Note preview" }
+    "family": "preview_converter", "code": "sample.preview", "contract_version": 2,
+    "label": { "fr": "Aperçu de note", "en": "Note preview" },
+    "wasm": { "source_extension": ".sample-note", "max_input_bytes": 16384, "max_output_bytes": 16384 }
   }]
 }

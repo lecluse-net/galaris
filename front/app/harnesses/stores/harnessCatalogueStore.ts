@@ -13,7 +13,7 @@ export const useHarnessCatalogueStore = withSessionScope(defineStore('harness-ca
     entries: [] as HarnessCatalogEntry[], configurations: [] as HarnessExecutionConfiguration[],
     pipelineOptions: [] as PipelineOption[],
   }),
-  getters: { enabledEntries: state => state.entries.filter(entry => entry.enabled) },
+  getters: { enabledEntries: state => state.entries.filter(entry => entry.enabled && entry.selectable !== false) },
   actions: {
     loadEntries(force = false): Promise<void> {
       return loadStoreCatalogue(this, 'entries', async current => {

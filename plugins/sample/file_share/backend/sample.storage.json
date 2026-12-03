@@ -1,0 +1,4 @@
+{
+  "protocol": "http_files",
+  "files": ["note.txt", "docs/note.txt"]
+}

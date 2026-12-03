@@ -50,6 +50,43 @@ async def test_immutable_preparation_reuse_and_source_deletion_purge(committed_d
 
 
 @pytest.mark.asyncio
+async def test_preparing_changed_source_reports_a_conflict_and_reopens_current_bytes(db, tmp_path, monkeypatch):
+    from app.file_share import resource_service
+    from app.file_share.resource_uri import ResourceRevisionConflict
+    from .local_file_transport import TemporaryFileTransport
+
+    transport = TemporaryFileTransport(tmp_path / "console")
+    file = transport.resolve_path("synthetic.txt")
+    file.write_text("Old content.")
+    uri = "console://synthetic.txt"
+    owner, _, _ = await _scope(db)
+    ctx = ResourceContext(owner.id, "internal")
+
+    async def console(_ctx):
+        return transport
+
+    original = document_facade.materialize_resource
+    changed = False
+
+    async def materialize(*args, **kwargs):
+        nonlocal changed
+        result = await original(*args, **kwargs)
+        if not changed:
+            file.write_text("Current verified content.")
+            changed = True
+        return result
+
+    monkeypatch.setattr(resource_service, "_console_transport", console)
+    monkeypatch.setattr(document_facade, "materialize_resource", materialize)
+    with pytest.raises(ResourceRevisionConflict, match="Read the current resource"):
+        async with prepared_resource(ctx, uri):
+            pytest.fail("A changed source must not publish the stale preparation")
+    async with prepared_resource(ctx, uri) as (document, _):
+        assert "Current verified content." in document.text()
+        assert "Old content." not in document.text()
+
+
+@pytest.mark.asyncio
 async def test_deleting_a_source_stops_conversion_and_discards_late_extraction(committed_database, monkeypatch):
     async with get_db_session() as db:
         owner, _, _ = await _scope(db)

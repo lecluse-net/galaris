@@ -24,6 +24,9 @@ Le sous-ensemble SVG accepte des formes et attributs explicites, sans DTD, scrip
 liens, références externes ou objets HTML. Le frontend affiche un élément image, jamais du
 SVG injecté dans le DOM. Le catalogue officiel n'accepte pas de commande MCP stdio ni
 d'identifiant littéral. L'import/export personnel conserve les contrats MCP existants.
+Rust lit l’index et les fiches YAML, borne la profondeur et le nombre d’événements,
+et applique les règles de portabilité avant la validation `ServiceCreate`. Le catalogue
+officiel et les fiches signées des plugins partagent ces règles.
 
 `GET /api/services/catalog` exige `SERVICE_ACCESS` ou `SERVICE_EDIT`.
 `POST /api/services/catalog/refresh` exige `SERVICE_EDIT`. La lecture n'accède pas au réseau.

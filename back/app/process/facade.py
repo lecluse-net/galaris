@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
+from pydantic import JsonValue
 from sqlalchemy import Select, select
 
 from app.agent import AgentManagementScope
@@ -25,6 +26,32 @@ from .wait_events import ProcessSignal as ProcessSignal, signal_run as signal_ru
 from .input_preparation import (input_run as input_run, sync_input_run as sync_input_run,
     start_input_run as start_input_run, validate_input_run_replay as validate_input_run_replay,
     current_input_definition, waiting_for_inputs)
+
+
+async def task_launch_receipt(
+    agent_id: int, task_id: UUID, operation: UUID, workflow_id: str, *,
+    wait_for_completion: bool, observed_run: UUID | None = None,
+) -> ProcessStartResponse | None:
+    """Read an admitted launch without issuing an effect or completing a missing wait."""
+    definition = await process_service.get_for_agent(agent_id, workflow_id)
+    if definition is None:
+        return None
+    # A recorded result can identify a process deduplicated against an earlier
+    # Task. Without that trusted result require the exact admission operation.
+    identity = ProcessRun.id == observed_run if observed_run is not None else (
+        (ProcessRun.task_id == task_id) & (ProcessRun.launch_snapshot["task_tool_operation"].astext == str(operation))
+    )
+    statement = ProcessRun.histo_filter(select(ProcessRun).where(
+        identity, ProcessRun.process_id == definition.id, ProcessRun.launcher_agent_id == agent_id,
+        ProcessRun.launch_snapshot["workflow_id"].astext == workflow_id,
+    )).limit(2)
+    runs = list(await get_db().scalars(statement))
+    if len(runs) != 1 or (wait_for_completion and runs[0].await_task_id is None):
+        return None
+    run = runs[0]
+    if run.engine_code == "galaris":
+        await native_runs.require_run(run.id, agent_id)
+    return await process_service._start_response(run, definition, deduplicated=observed_run is not None)
 
 
 async def active_work_for_agent(agent_id: int, *, reader: AgentManagementScope | None = None) -> tuple[dict[str, object], ...]:
@@ -117,6 +144,46 @@ async def human_activity_pending(identity: UUID, *, question_id: UUID | None = N
 
 async def current_definition(code: str, actor: int | AgentManagementScope) -> dict[str, Any]:
     return await native_definitions.read(code, actor)
+
+
+async def process_editor_can_update(code: str, agent_id: int) -> bool:
+    """The displayed draft's identity is not a grant to edit its saved Process."""
+    try:
+        record, _ = await native_definitions.get(code, agent_id, write=True, content=False)
+    except (LookupError, PermissionError):
+        return False
+    return not record.archived
+
+
+async def process_editor_history_before_update(code: str, agent_id: int, *, revision: int, head: int,
+                                               limit: int, offset: int) -> dict[str, Any]:
+    return await native_definitions.editor_history_before_update(code, agent_id, revision=revision, head=head,
+                                                                limit=limit, offset=offset)
+
+
+async def process_editor_update_is_current(
+    code: str, agent_id: int, receipt: dict[str, JsonValue], *, closed_head: dict[str, JsonValue] | None = None,
+) -> bool:
+    """Verify a closed current save or an immutable revision of a proven head."""
+    try:
+        current = await native_definitions.read(code, agent_id, include_imports=True)
+        if current.get("can_write") is not True:
+            return False
+        if closed_head is None:
+            return current == receipt
+        if current != closed_head:
+            return False
+        head_revision, head_lock_version, historical_lock = (
+            closed_head.get("revision"), closed_head.get("lock_version"), receipt.get("lock_version"),
+        )
+        if (type(head_revision) is not int or type(head_lock_version) is not int
+                or type(historical_lock) is not int or not 1 <= historical_lock < head_lock_version):
+            return False
+        return await native_definitions.editor_revision_matches(
+            code, agent_id, receipt, head_revision=head_revision, head_lock_version=head_lock_version,
+        )
+    except (LookupError, PermissionError, ValueError):
+        return False
 
 
 async def simulate_current(code: str, actor: int | AgentManagementScope, inputs: dict[str, Any],

@@ -12,13 +12,17 @@ from app.process import process_service as service
 from app.process.engine import ProcessEngineError
 from app.process.models import ProcessDefinition, ProcessRun, ProcessRunEvent, ProcessStartJob
 from app.process.schemas import EngineError, EngineRunSnapshot, ProcessCallbackEvent
-from app.task import collab, task_service
+from app.task import collab
 from app.task.models import Task, TaskStatus
 from app.services.models import Service
 
 
 @pytest_asyncio.fixture
 async def waiting_run(db, monkeypatch):
+    return await create_waiting_run(db, monkeypatch)
+
+
+async def create_waiting_run(db, monkeypatch, *, owner=None):
     from app.task import runner
 
     monkeypatch.setattr(runner, "go_next", lambda *args, **kwargs: None)
@@ -26,7 +30,8 @@ async def waiting_run(db, monkeypatch):
     tool = Service(code=f"recovery-{uuid4().hex}", label="Recovery", connection_schema={})
     db.add_all([title, tool])
     await db.flush()
-    agent = Agent(title_id=title.id, code=f"recovery-{uuid4().hex}", first_name="Recovery", last_name="Test")
+    agent = Agent(title_id=title.id, code=f"recovery-{uuid4().hex}", first_name="Recovery", last_name="Test",
+                  **({"user": owner} if owner is not None else {}))
     db.add(agent)
     await db.flush()
     definition = ProcessDefinition(agent_id=agent.id, service_id=tool.id, engine_process_id="recovery", label="Recovery")

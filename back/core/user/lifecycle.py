@@ -9,6 +9,7 @@ UserAccessObserver = Callable[[int | None], Awaitable[None]]
 _observers: dict[str, UserAccessObserver] = {}
 _projections: dict[str, Callable[[int, bool], Awaitable[None]]] = {}
 _admin_settings: dict[str, Callable[[int, dict[str, object]], Awaitable[None]]] = {}
+_avatar_observer: Callable[[int], Awaitable[None]] | None = None
 
 
 def register_admin_user_settings(name: str, writer: Callable[[int, dict[str, object]], Awaitable[None]]) -> None:
@@ -49,3 +50,16 @@ async def notify_user_access_changed(user_id: int | None = None) -> None:
             await observer(user_id)
         except Exception:
             logger.exception("User access observer {} failed for user {}", name, user_id)
+
+
+def register_user_avatar_observer(observer: Callable[[int], Awaitable[None]]) -> None:
+    global _avatar_observer
+    _avatar_observer = observer
+
+async def notify_user_avatar_changed(user_id: int) -> None:
+    if _avatar_observer is None:
+        return
+    try:
+        await _avatar_observer(user_id)
+    except Exception:
+        logger.exception("Could not notify views of a committed avatar change")

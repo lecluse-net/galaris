@@ -18,7 +18,8 @@ from app.llm.accounting_scope import llm_call_accounting
     ({"cost": .2}, {"input_rate": 999, "output_rate": 999}, "exact", .2),
     ({"prompt_tokens": 100, "completion_tokens": 20}, {"input_rate": float("nan"), "output_rate": 4}, "unknown", None),
 ])
-async def test_persisted_cost_provenance_distinguishes_missing_and_free(db, monkeypatch, usage, rates, quality, total):
+async def test_persisted_cost_provenance_distinguishes_missing_and_free(inference_db, monkeypatch, usage, rates, quality, total):
+    db = inference_db
     monkeypatch.setattr(llm_call_service.websocket, "emit", AsyncMock())
     row = LLMCall(status="running")
     db.add(row)
@@ -67,8 +68,9 @@ async def test_run_accounting_has_no_display_pagination_limit_and_guards_all_cal
 
 
 @pytest.mark.asyncio
-async def test_late_charge_enriches_unknown_cost_without_reopening_or_rebilling(db, monkeypatch):
+async def test_late_charge_enriches_unknown_cost_without_reopening_or_rebilling(inference_db, monkeypatch):
     from sqlalchemy import select
+    db = inference_db
     monkeypatch.setattr(llm_call_service.websocket, "emit", AsyncMock())
     row = LLMCall(status="running", prompt="Synthetic private prompt")
     db.add(row)

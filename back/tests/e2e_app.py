@@ -236,7 +236,7 @@ async def lifespan(_app: FastAPI):
         patches.enter_context(patch("app.agent.facade.resolve_execution_model", task_model))
         patches.enter_context(patch("app.harness.executor.stream", task_stream))
         patches.enter_context(patch("app.harness.runtime.build_model_for_llm", harness_model))
-        patches.enter_context(patch("app.llm.structured_service.build_model_for_llm", harness_model))
+        patches.enter_context(patch("app.llm.legacy_inference.build_model_for_llm", harness_model))
         patches.enter_context(patch("app.llm.protocol_inference.OpenAIChatModel", e2e_conversation_control.EmbeddedFixtureChatModel))
         patches.enter_context(patch("app.llm.pydantic_ai_utils.InternalLLMChatModel",
                                     e2e_conversation_control.EmbeddedFixtureInternalChatModel))
@@ -585,8 +585,8 @@ async def seed(mode: str = "normal", mfa: bool = False, llm_configured: bool = T
 
 @app.get("/api/__test/otp")
 async def otp():
-    from core.user.mfa_service import _totp
-    return {"code": _totp("JBSWY3DPEHPK3PXP", int(time.time()) // 30)}
+    from tests.mfa_reference import totp
+    return {"code": totp("JBSWY3DPEHPK3PXP", int(time.time()) // 30)}
 
 
 @app.post("/api/__test/notifications/{round_id}")

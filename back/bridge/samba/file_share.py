@@ -15,6 +15,7 @@ from urllib.parse import unquote, urlsplit
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.file_share import (
+    builtin_file_indexing_modes,
     FileEntry, FileListing, FileMutation, FileShareBridge, FileShareParamInfo,
     ResourceRevisionConflict, ResourceValidationError,
 )
@@ -531,7 +532,7 @@ def build_file_transport(base_url: str, params: dict[str, str]) -> SambaFileClie
 
 SAMBA_FILE_SHARE_BRIDGE = FileShareBridge(
     service="samba", label="Samba / SMB 2–3",
-    indexing_modes=("excluded", "known_uris", "recursive"),
+    indexing_modes=builtin_file_indexing_modes("samba"),
     params=(FileShareParamInfo(key="login", label="Login (DOMAIN\\user or user)"),
             FileShareParamInfo(key="password", label="Password", type="password"),
             FileShareParamInfo(key="encrypt", label="Require SMB 3 encryption (true/false)", required=False)),

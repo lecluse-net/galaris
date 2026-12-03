@@ -12,9 +12,9 @@ from sqlalchemy import Column, Index, Integer, MetaData, String, Table, text
 
 from core.database import engine
 from core.dbadmin._internal.atlas import apply_target
-from core.dbadmin._internal.target import load_target_metadata, render_target_sql, staged_metadata
+from core.dbadmin.tests.schema_fixtures import load_target_metadata, render_target_sql, staged_metadata
 from core.dbadmin.scope import DbAdminDdlFilters
-from core.dbadmin.snapshot import compute_transitions, inspect_public_schema
+from core.dbadmin.tests.schema_snapshot import compute_transitions, inspect_public_schema
 
 
 @pytest.mark.asyncio

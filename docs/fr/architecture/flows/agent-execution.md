@@ -32,12 +32,172 @@ Une livraison devenue possible réveille le worker après le commit. Une
 vérification en base au démarrage puis toutes les trente secondes récupère les
 changements dont le signal a été perdu.
 
+Pour Task, Rust ordonne la file normale et associe chaque réservation à
+une tentative dans la même transaction PostgreSQL. Il réserve les places
+par agent et compte, vérifie les budgets de lignée ou de Goal et renouvelle
+seulement les baux encore actifs. Les travaux planifiés restent en
+arrière-plan, même lorsqu’un canal de livraison est configuré. L’hôte
+fournit les limites du harnais et le contrôle de budget d’inférence
+automatique. Rust clôt la tentative et libère son bail dans un même
+commit. Après expiration, il préserve les succès déjà enregistrés et
+programme une relance bornée seulement si l’action peut être rejouée.
+La file n’admet pas une nouvelle tentative tant que le bail précédent
+n’a pas été clôturé.
+Un appel interactif expiré ou un effet incertain sans reprise vérifiée ne
+sont pas rejoués. L’hôte fournit les erreurs typées et les textes localisés,
+puis notifie les dépendances après commit.
+
+L’admission interactive applique les mêmes verrous et budgets dans Rust.
+Pour le contexte d’un outil de Process, le passage à `EXEC`, le bail et la
+tentative partagent le commit. La suspension conserve les pauses utilisateur.
+La clôture publie le résultat de Task et clôt la tentative dans une seule
+transaction, sans rouvrir un résultat terminal.
+
+La pause et la reprise manuelles d’un arbre sont transactionnelles dans
+Rust. La pause s’ajoute aux raisons d’attente de chaque tâche et ne remplace
+pas son checkpoint. La reprise retire la pause utilisateur et ne libère
+l’attente d’un plan que si son enfant courant est terminé. Une ancienne
+tentative reste signalée à l’arrêt même après une reprise rapide. Le signal
+local vise uniquement son bail, après le commit.
+
+Rust exécute aussi la relance manuelle depuis l’API ou Chat. Un bail encore
+présent bloque la relance. Un plan rouvre ses branches inachevées sans
+modifier ses réussites ordinaires. Le parent et l’enfant d’une livraison
+à reprendre sont modifiés ensemble, avec leur reçu existant. Rust évalue
+directement les checkpoints du harnais interne, de Claude embarqué, de Hermes,
+du runtime géré et du harnais Rust. Pour ce dernier, Rust authentifie les
+journaux scellés de Task et vérifie leur rattachement à la tâche. Pour
+Deep, il vérifie la session et la soumission et ne renvoie que le verdict
+et l’état. Une réconciliation permet d’observer l’opération d’origine
+sans l’autoriser à repartir. L’hôte traite encore les politiques des
+drivers tiers.
+
+Pour le harnais Rust de Task, Chat et Deep, la boucle compare le lot
+d’appels du fournisseur aux reçus enregistrés avant de proposer le premier
+dispatch. Un tour clos doit correspondre exactement. Seul le dernier tour
+enregistré peut compléter un lot partiellement réglé. Rust déduit aussi du
+journal si une inférence non soumise peut changer de bail. Les domaines
+vérifient encore les droits courants et persistent les reçus.
+
+Pour les outils montés d’une Task, Rust décide de vérifier un reçu, de
+réconcilier un dispatch, d’attendre un accord ou d’invoquer l’outil.
+Services fournit les faits committés via SQLx. Un dispatch déjà réclamé
+ne repart pas, même avec un ancien accord. L’invocation garde les contrôles
+d’accès et le claim atomique de son domaine propriétaire.
+
+Chat et Deep partagent ce moteur de décision. Un reçu de lecture est
+revérifié avant rejeu. Une écriture commencée dont le reçu a été perdu
+ne repart pas. SQLx lit l’accord dans le contexte exact du tour ou de la
+soumission. Rust refuse les outils du tour inventé détecté par le filtre
+de réponse et acquitte l’arrêt pour accord.
+
+Les conversations texte du harnais Rust montent leur catalogue MCP sans
+construire un outil Pydantic AI. Lorsque le catalogue contient le lancement
+d’un Process, Rust ajoute aux requêtes fournisseur une preuve limitée aux
+reçus de lancement acceptés pendant ce tour. Ni l’historique, ni un dossier
+en attente d’entrées, ni un accord refusé ne prouvent un lancement. Process
+garde l’admission métier et la création du run. La reprise relit le reçu
+sauvegardé, elle ne relance pas le Process.
+
+Dans la boucle d’outils du Chat texte, un profil de secours compatible peut
+prendre le relais avant l’ouverture du flux du fournisseur principal. Rust
+conserve la route de secours jusqu’à la fin du tour. La reprise relit le
+checkpoint et le flux réellement utilisé. Elle conserve les messages, les
+appels et les reçus validés, sans envoyer le raisonnement privé du principal au
+secours. Les deux appels restent comptés dans le même budget. Un flux déjà
+ouvert ne bascule pas sur un autre fournisseur.
+
+Pour le Chat texte ordinaire sans pièce jointe d’un agent configuré Rust,
+un endpoint Chat Completions compatible peut rester sur le transport HTTP
+de la passerelle existante. Rust décode le flux et pilote la boucle d’outils.
+Le checkpoint fixe le transport par fournisseur, et la reprise relit le
+journal sans réémettre l’appel. Ce chemin ne modifie ni la portée du compte
+fournisseur ni les autorisations des outils. La voix, Deep, les tours forcés
+et les intégrations écran ou éditeur ne sont pas basculés par cette règle.
+
+« Répondre sans outils » réutilise cette route de secours. Rust n’admet
+qu’une réponse logique sans catalogue et au plus deux appels physiques, dans
+la limite du tour. Après interruption, il relit le flux terminé ou démarre
+le secours déjà enregistré si aucun appel correspondant n’a encore été soumis
+et que le nouveau bail le permet. Il ne soumet pas de nouveau un appel interrompu.
+
+En développement, le harnais Rust peut utiliser directement OpenAI API
+avec une clé API pour Chat texte, Task et Deep. En mode Responses sans
+stockage distant, il redonne au même fournisseur l’état chiffré et les
+reçus homologues, dans l’ordre. Une référence à un état non stocké est
+ignorée. En basculant vers un secours, il conserve les messages, les appels
+et les reçus, mais ne transmet pas l’état de raisonnement du principal.
+Le profil ChatGPT par abonnement n’est pas concerné par cette route.
+
+Les paramètres des requêtes OpenAI API et ChatGPT, ainsi que le rendu natif
+texte et structuré, lisent le catalogue de capacités OpenAI embarqué dans
+Rust. Une variante ChatGPT `:fast` conserve les capacités de son modèle de
+base et les restrictions de son endpoint. Les anciens binaires et les
+adaptateurs qui utilisent encore le SDK conservent leur chemin de compatibilité.
+
+Rust fournit aussi les capacités de rendu de DeepSeek et OpenRouter. Pour
+DeepSeek direct, le profil distingue le raisonnement permanent de celui qui
+peut être désactivé et conserve le champ `reasoning_content` dans les tours
+avec outils. Sur OpenRouter, les alias et suffixes n’effacent pas les
+contraintes du modèle amont, mais le nom du champ de raisonnement en Chat
+reste celui de la passerelle. Les ponts n’importent plus Pydantic AI.
+
+Le catalogue Rust porte aussi les paramètres propres à Anthropic, Gemini,
+Groq, xAI, Cerebras et Cohere, ainsi que les profils natifs Responses de
+Groq, xAI et Fireworks. Les passerelles sans particularité de rendu
+réutilisent le profil neutre. La façade des ponts ne transmet plus de type
+SDK. Les anciens exécutables et les sérialiseurs SDK utilisent un
+adaptateur de compatibilité centralisé.
+
+La façade d’inférence et les chemins natifs du texte, des sorties structurées
+et des outils d’enregistrement se chargent sans importer Pydantic AI. Ils
+utilisent les mêmes types de résultat, indépendants du SDK. L’adaptateur de
+compatibilité n’est chargé que pour les exécutions qui utilisent encore le SDK
+ou pour relire un historique enregistré dans son format.
+
+Pour le harnais Rust, le filtre de réponse s’applique aux fragments avant
+leur publication et au texte remis à Messenger. Il retire le contexte
+répété par le modèle, préserve les citations en blocs de code et n’utilise
+pas un faux tour comme autorité pour appeler un outil. Le journal brut du
+fournisseur reste distinct de la réponse visible et du prochain tour.
+
+Pour les tours Conversation et les soumissions Deep, SQLx fige le modèle et
+réserve les outils sous le bail courant. Une reprise conserve les limites
+et débits déjà enregistrés. Deux réservations concurrentes ne peuvent pas
+consommer la même dernière place. Pour Deep, la transaction exige encore
+un verdict des façades Python sur les accès au salon, au runtime et au
+checkout avant d’enregistrer l’admission ou le débit.
+
+SQLx réclame aussi les tours et soumissions, renouvelle le bail courant et
+applique les transitions de récupération. Il clôt la tentative Chat et
+ouvre son successeur dans le même commit si la reprise est sûre. Une
+réponse déjà acceptée par Messenger est rattachée sans nouvel envoi. Un
+effet incertain reste bloqué. Rust authentifie les checkpoints sous
+verrou pour Chat et pour les harnais Deep Rust et Claude embarqué. Chat
+ne reprend une réconciliation que si elle concerne un accord en attente.
+Les façades Python fournissent encore les verdicts de contact et ceux
+des pilotes tiers, puis diffusent les changements après commit.
+
 La sauvegarde d'un tour texte chiffre un instantané initial puis jusqu'à 31
 modifications successives. Chaque modification authentifie son prédécesseur. Le
 lecteur reconstruit le même historique après redémarrage et accepte les anciens
-instantanés. Pour une Task, PostgreSQL réutilise les préfixes du journal lorsque
-la révision correspond et conserve le checkpoint complet dans la tentative. Une
-modification concurrente déclenche une écriture complète sous le bail courant.
+instantanés. Pour une Task, Rust vérifie le bail, l’objectif et l’identité
+connue du run, puis committe le checkpoint courant et son archive complète
+dans la même transaction. Le writer Rust chiffre le journal privé du
+harnais Task après ces vérifications. Le rejeu authentifie ce journal
+dans Rust avant de restituer les reçus à l’adaptateur. PostgreSQL
+réutilise les préfixes du journal
+lorsque la révision correspond. Une modification concurrente déclenche une
+écriture complète sous le bail courant. Les résultats intermédiaires et
+les reçus de livraison passent par la même transaction. Un deuxième
+démarrage de l’envoi est refusé si son reçu existe déjà.
+
+L’admission normale du run Task associe son identité à la tentative dans
+la même transaction Rust. Elle conserve les mises à jour concurrentes du
+contexte et refuse un objectif modifié pendant la préparation. Les
+transactions d’écriture déjà ouvertes restent dans l’hôte. Rust borne
+les événements sémantiques et vérifie le bail et l’identité avant de
+mettre à jour le journal ou l’activité qui réarme le watchdog.
 
 Pour une Task, les deux harnais embarqués enregistrent le checkpoint avant la
 première inférence et conservent le résultat final réussi avant de le remettre au
@@ -225,6 +385,58 @@ autorisée du snapshot. Les événements de création et de fin restent complets
 conserve ses commits avant diffusion ; ses lecteurs texte et protocole ont des réveils
 distincts. Voir [0207](../../../../project/decisions/0207-bounded-stream-supervision.md).
 
+Pour une tentative autonome, Rust journalise chaque lot sous le bail courant et
+attribue les curseurs de l’appel et de l’inférence dans la même transaction.
+L’acquittement du commit déclenche le réveil des lecteurs existants. Un lot dont
+le commit n’a pas été acquitté n’est pas renvoyé automatiquement.
+
+Le lecteur Rust prend l’état et la page du journal dans le même instantané
+PostgreSQL. Le flux de messages, le transport Chat/Responses et sa relecture
+partagent ce lecteur. Un abonné qui attend le prochain événement ne réserve
+pas de connexion.
+
+Rust prend et renouvelle le bail du worker. Les commandes d’inférence, la
+clôture et la récupération verrouillent la tentative courante avant de
+modifier son résultat ou ses reçus. Une tentative reprise ne peut plus être
+modifiée avec le bail précédent.
+
+Rust enregistre la requête validée avec sa première tentative et relit leur
+état dans un même instantané. L’entretien des réservations fournisseur ne libère
+pas la place d’un appel encore en cours, même si sa réservation a expiré.
+
+Pour un fournisseur standard, Rust réserve la place, vérifie le bail de
+l’inférence, détermine le compte à partir des provenances persistées et
+applique ses limites de dépense. L’appel, la réservation et la première
+entrée du journal sont committés dans la même transaction. L’attente d’une
+place ne retient pas la transaction. Pour une Task, Rust reverrouille la
+tentative, vérifie le run admis et les attentes du checkpoint, puis réserve la
+requête dans le quota du run embarqué. Dans cette même transaction, une
+connexion d’abonnement personnel doit être confirmée et attribuable à son
+propriétaire. Une ascendance Mail archivée ne peut pas conférer cet accès et
+continue d’interdire l’usage de l’abonnement pour du travail issu du courrier.
+Pour Chat, Voix et Deep, Rust vérifie le modèle et la tentative admise,
+puis verrouille et revalide cette tentative après le contrôle d’accès.
+Un arrêt ou un changement du checkpoint pendant ce contrôle empêche la
+réservation. Le quota du run et la trace initiale partagent le commit.
+Rust authentifie le dernier checkpoint relu sous verrou et refuse
+l’appel s’il attend une autorisation ou s’il est invalide. À la reprise, le
+lecteur Rust vérifie aussi la chaîne des deltas sans réécrire les anciennes
+données. Quand un worker écrit un checkpoint, Rust vérifie le bail et le
+driver sous verrou, chiffre le contenu au même format et n’acquitte l’écriture
+qu’après le commit. Un delta ne prolonge que son parent exact, sinon un
+instantané complet le remplace. L’hôte conserve le précontrôle de routage,
+la vérification des contacts, les droits Deep et la projection du checkpoint.
+
+Rust enregistre le reçu fournisseur et la progression des appels physiques.
+En clôture ordinaire, la trace et la libération de la place sont committées
+ensemble. Une réponse tardive ne rouvre pas un appel terminé et ne remplace
+pas un coût déjà attesté par le fournisseur.
+
+Lors d’un échec fournisseur, Rust écrit la trace finale, libère la place et
+enregistre l’incident associé dans la même transaction. Si le journal
+d’incidents échoue, son point de sauvegarde préserve la clôture et le
+diagnostic de cette erreur est signalé.
+
 La lecture d’une tentative restitue les messages puis un résultat terminal unique. Une
 reconnexion reprend au curseur ; une commande `resume` crée une nouvelle tentative de la
 requête figée. Le service ne rejoue aucun outil. Les adaptateurs synchrones et HTTP demandent
@@ -352,8 +564,11 @@ checkpoints. Voir [0087](../../../../project/decisions/0087-task-activity-snapsh
 Le checkpoint visuel `TaskAttempt.data.live_activity` est limité à 40 messages de 4 000 caractères,
 sans prompts. Les arguments et retours structurés d’outils disposent chacun d’un aperçu de
 4 000 octets maximum, avec masquage des clés de secrets et indication de troncature. Le flux
-Tâche autorisé conserve les mêmes détails, y compris à la reconnexion. Une écriture JSONB indépendante préserve les reçus
-et checkpoints d’effets. Le harnais personnalisé peut sélectionner les appels LLM corrélés avec
+Tâche autorisé conserve les mêmes détails, y compris à la reconnexion. Rust assemble
+les fragments et relit le dernier instantané committé au redémarrage. Sous verrou,
+il rejette les séquences dépassées, les baux perdus et les mises à jour après le
+résultat terminal. Une écriture JSONB indépendante préserve les reçus et
+checkpoints d’effets. Le harnais personnalisé peut sélectionner les appels LLM corrélés avec
 `streams_ai_messages=false` ; les harnais intégrés conservent leurs messages natifs. Le frontend
 signale la limite de 500 appels chargés et n’additionne pas les deux sources.
 
@@ -533,6 +748,175 @@ en pause, elle les nomme, explique qu'une terminaison forcée les marquera en er
 confirmation explicite avant d'exécuter cette commande puis de reprendre la sauvegarde. Les tâches
 actives ne sont jamais terminées automatiquement ; elles restent signalées comme bloqueurs jusqu'à
 leur fin.
+
+## Modules Rust du backend
+
+Les parcours natifs qualifiés sélectionnent la boucle Rust avant de charger le
+harnais historique. Le proxy MCP revalide les droits et la connexion dans les
+deux modes. À partir du protocole 85, la relecture durable des transcriptions
+LLM restitue le JSON de la tentative exacte, sans reconstruire les objets du
+SDK ni solliciter le fournisseur. Les archives conservent leurs données
+opaques. Une lecture d’historique ne rend pas un effet rejouable.
+
+Le workspace Cargo est à la racine de `back/`. Chaque module regroupe ses sources
+Rust et Python dans le même répertoire pendant le portage.
+
+| Module | Responsabilité déjà portée |
+|---|---|
+| `core` | Encadrement des trames JSON échangées avec le backend Python. |
+| `app/agent` | Validation du Dispatcher texte, génération et validation du plan, décision de reprise après blocage, synthèse et choix de la prochaine transition du Planner. |
+| `app/conversation` | Préparation et validation des objectifs de Task issus du Chat. |
+| `app/harness` | Boucles de Tasks et de Chat, appels d’outils de lecture, reconstruction d’un tour depuis le journal et réponse directe à « Répondre maintenant ». |
+| `app/llm` | Transport HTTP, décodage SSE de Responses et Chat Completions en direct et à la reprise, reconstruction des arguments d’outils et validation et correction bornées des sorties du modèle. |
+| `back/main.rs` | Assemblage des modules dans l’exécutable `galaris-runtime`, à côté de `back/main.py`. |
+
+Les services Python propriétaires admettent toujours les appels LLM et MCP, gèrent les
+droits, la persistance et les baux, puis publient les événements du run. Les images du
+backend embarquent le même exécutable. Les parcours du Harnais Rust décrits ci-dessous sont activables en
+développement. `make tests-rust` compile et teste le workspace avec l’outil de
+compilation épinglé par le Dockerfile.
+
+Le Dispatcher et le Planner utilisent cette boucle pour les modèles OpenRouter et
+DeepSeek compatibles. Avec le protocole 5, Rust construit les requêtes Responses
+et Chat Completions, assemble leurs flux et conserve l’historique des corrections.
+Une inférence durable peut porter plusieurs corrections, chacune rattachée au même
+run et à la même tentative de Task. Le remplacement d’un fournisseur utilise le
+profil de secours admis et conserve l’identifiant du résultat d’outil à transmettre.
+Rust valide les limites du plan, les unités
+de travail et les inventaires, puis choisit la prochaine transition à partir de
+l’état enregistré. Le service Tâches applique la transition et conserve ses
+baux et ses écritures. Les façades Python continuent d’appliquer les droits
+et les obligations de livraison.
+
+Le Harnais Rust peut enchaîner plusieurs lectures MCP pour une Task standard
+avec OpenRouter Responses ou DeepSeek Chat Completions. Le modèle reçoit les outils autorisés et les URI
+exactes des Documents cités dans l’objectif. Rust assemble les arguments reçus
+en SSE, valide chaque lot entier avant le premier appel MCP et pilote les plafonds
+du run. La passerelle lie chaque requête à la tentative de Task. Lors d’une reprise,
+le harnais relit les flux fournisseurs journalisés et vérifie les droits courants
+avant de renvoyer un reçu de lecture. Un flux incomplet ou un reçu manquant arrête
+la reprise à cet endroit.
+
+Le protocole 6 partage la construction des requêtes, le décodage du flux et la
+réinjection des reçus entre les Tasks et le Chat. Sur DeepSeek, la consultation
+et la comparaison de Tasks depuis le Chat vérifient les mêmes cibles et les
+mêmes droits à la reprise que sur OpenRouter. Pour une réponse textuelle
+« Répondre maintenant » avec un modèle compatible et sans modèle de secours
+configuré, le Harnais Rust transmet les messages de contexte et les événements de
+raisonnement et de texte. Après un redémarrage, il relit l’inférence exacte
+si elle a abouti. Un nouveau message interrompt le flux et bloque la
+livraison de la réponse devenue obsolète.
+
+Le protocole 7 porte le tour de Chat textuel ordinaire avec un catalogue MCP
+entièrement natif. Rust construit les requêtes OpenRouter Responses et DeepSeek
+Chat Completions, transmet le raisonnement et le texte en direct, valide chaque
+lot d’appels, puis réinjecte les reçus avec leurs identifiants. La passerelle MCP
+continue d’appliquer les droits, l’accord humain et le contrôle de fraîcheur du
+tour avant une action. Le checkpoint chiffré lie les inférences et les reçus à
+leurs arguments exacts. La reprise relit les flux journalisés. Elle vérifie les
+droits de lecture et compare le résultat courant avant de réutiliser un reçu de
+lecture. Elle réutilise le reçu d’une écriture confirmée sans rejouer l’écriture
+et s’arrête si son résultat est incertain. Les catalogues MCP externes qui
+exposent des outils incompatibles avec la lecture seule du protocole 15,
+le multimodal, l’éditeur, le bureau, le lancement de
+processus conversationnel et les profils avec secours utilisent encore le SDK.
+
+Le protocole 8 porte aussi les Tasks texte standard avec écritures MCP. Pour une
+Task directe dotée d'un périmètre d'exécution, le catalogue présente les effets
+natifs décrits par les Services et leurs outils de lecture. Pour une étape à
+outils désignés, il reprend les fonctions autorisées de cette étape. Rust déroule
+les inférences, diffuse le raisonnement et le texte, valide chaque lot et arrête
+le tour sur l'identifiant exact d'un outil en attente d'accord. Le scheduler
+libère le bail puis reprend avec la même identité d'exécution.
+
+Le checkpoint chiffré retient les arguments, identifiants fournisseur et reçus.
+Le port Task vérifie le bail et la portée avant dispatch. Une reprise réutilise la
+réponse du fournisseur enregistrée et consulte le journal de dispatch avant toute
+nouvelle écriture. Un reçu manquant de création de Document ou de Dataset peut
+être retrouvé par l'identité de l'opération et les droits en vigueur. Le harnais
+bloque la répétition d'une écriture lancée dont l'issue reste inconnue.
+Les écritures MCP externes, les actions à autorisation préparée, Console
+et le lancement de Process gardent leurs parcours dédiés.
+
+Le protocole 10 partage la boucle native avec Deep. En développement, le
+Harnais Rust traite les soumissions textuelles OpenRouter Responses et DeepSeek
+Chat Completions avec les outils MCP conversationnels natifs. Il conserve
+l'historique canonique du salon et présente les pièces jointes par leurs URI.
+Les autorisations restent liées à la soumission et suspendent la file dans son
+ordre. Une reprise après perte du worker relit les reçus confirmés sous un
+nouveau bail. Une écriture commencée dont l'issue demeure inconnue empêche la reprise.
+
+Rust décide aussi de la reprise des inférences dans les boucles d'outils du Chat,
+de Deep et des Tasks. Il relit un appel terminé. Il peut reprendre le dernier
+emplacement enregistré qui n'a jamais été soumis au fournisseur et ne porte
+aucun reçu d'outil. Le nouveau bail reprend l'identifiant de l'inférence.
+Une opération existante dont le flux complet est indisponible bloque la reprise.
+
+Le protocole 13 gère les skills du Chat, de Deep et des Tasks textuelles dans
+leur boucle Rust commune. Rust ajoute les guides immédiats aux instructions.
+Pour les guides différés, il annonce les descriptions et les identifiants
+exacts à transmettre à `load_capability`. Après un chargement réussi, l’appel
+LLM suivant reçoit le guide et peut utiliser `read_skill_file` pour lister les
+fichiers ou lire une section. Le budget d’outils compte ces appels de lecture.
+Les services Skill valident les droits et lisent les fichiers. La reprise
+vérifie l’identité des packages et le contenu déjà lu avant de les réutiliser.
+L’ajout de guides laisse le catalogue MCP soumis au périmètre du run.
+
+Le protocole 15 exécute les lectures MCP externes HTTP et SSE dans la boucle
+Rust du Chat, de Deep et des Tasks textuelles standard. Le Chat utilise ce
+parcours lorsque ses outils externes déclarent tous une lecture seule. Deep
+monte les lectures de son catalogue conversationnel. Une Task reçoit les
+lectures externes expressément sélectionnées dans son périmètre.
+Rust conserve le nom et l’identifiant de l’appel et contrôle la provenance du
+reçu. Le proxy Services vérifie les droits, la configuration de la connexion,
+le schéma courant et le bail avant l’envoi. Un accord requis suspend le run.
+La reprise relit un reçu uniquement sous les droits courants et avec le même
+contenu. Le proxy garde les credentials et les métadonnées d’autorisation
+hors du contexte transmis au modèle.
+
+À partir du protocole 17, les requêtes HTTP de l’appel MCP autorisé et les
+octets de réponse passent par le transport Rust du backend. Le transport
+préserve les en-têtes de session et diffuse les fragments SSE à mesure qu’ils
+arrivent. La fermeture de la réponse ou du client arrête le processus et sa
+connexion. Le SDK MCP gère la session, interprète les messages JSON-RPC et
+applique sa politique de redirection. Rust borne les réponses et le transport
+refuse les requêtes hors de l’origine admise.
+
+À partir du protocole 21, le catalogue externe Streamable HTTP en
+développement est découvert par Rust. Le client négocie `server/discover`
+ou ouvre une session historique avec `initialize`, suit les curseurs de
+`tools/list` et ferme la session de découverte lorsqu’elle a un identifiant.
+Il lit les réponses JSON et SSE avec le décodeur partagé avec les LLM. Les
+Services vérifient les droits et filtrent le catalogue avant de le transmettre
+à l’agent. La découverte via les anciens endpoints SSE, OAuth et les
+configurations réseau personnalisées reste prise en charge par le SDK.
+
+L’inventaire MCP d’agent et les tests de connexion des Services n’ont plus
+besoin du harnais Pydantic AI. L’inventaire utilise Rust pour les catalogues
+Streamable HTTP compatibles en développement. La découverte d’administration
+et le catalogue conversationnel continuent d’emprunter le client HTTP
+épinglé de l’appelant et de borner les pages, le nombre d’outils et la taille
+totale. OAuth et SSE continuent d’utiliser le client MCP indépendant du harnais.
+
+À partir du protocole 22, Rust envoie aussi `tools/call` pour les lectures
+autorisées sur le protocole MCP moderne en Streamable HTTP. Les Services
+revérifient la connexion, les droits et le bail avant l’envoi. Rust transmet
+les notifications de progression du même appel et corrèle le résultat JSON
+ou SSE. Les Services valident le résultat et journalisent le reçu. Le choix
+du SDK pour les anciennes sessions se fait avant tout envoi de `tools/call`.
+
+À partir du protocole 27, les profils fournisseurs actifs du manifeste signé
+3 utilisent le client HTTP Rust pour Chat Completions, y compris hors
+développement. La passerelle décode les flux Chat bruts avec le codec Rust
+et conserve les reçus durables d’inférence et de consommation. Le Harnais
+Rust peut sélectionner ces mêmes profils pour sa boucle d’outils Chat.
+
+Sur ces parcours Responses, le protocole 4 utilise le même décodeur SSE pour le
+transport HTTP et pour les fragments enregistrés. Rust complète les arguments à
+partir du résultat final du fournisseur lorsque celui-ci confirme le préfixe déjà
+reçu. Le worker natif produit les messages et contrôle la présence d’un résultat
+terminal avant que le journal d’inférence puisse confirmer le succès. La
+passerelle Python conserve la comptabilité et l’écriture transactionnelle.
 
 ## Séquence nominale
 
@@ -984,7 +1368,7 @@ effectifs et profil du runtime. La liste des Services intégrés est fixée par 
 Service personnalisé, le catalogue et l'appel exigent une activation par fonction. Un
 connecteur MCP externe dont la liste est vide n'est pas résolu.
 
-Le SDK embarqué utilise le proxy Galaris pour les outils MCP externes. Leur exécution passe par
+Les harnais embarqués utilisent le proxy Galaris pour les outils MCP externes. Leur exécution passe par
 le journal d’effets et le contrôle du bail avant l’envoi. Le proxy garde les métadonnées
 d’autorisation et de reprise dans Galaris. Les noms des fonctions natives leur sont réservés.
 
@@ -1342,6 +1726,11 @@ et garde les soumissions suivantes dans l’ordre. Après la décision, Deep res
 chiffré sous un nouveau bail. Si le worker est interrompu après avoir enregistré l’attente,
 Deep récupère celle-ci depuis le checkpoint. Un arrêt pendant l’attente annule l’autorisation
 et débloque la file.
+
+Pour le Harnais Rust, la perte du worker remet en file une soumission dont le
+checkpoint confirme que ses effets sont réglés. La soumission conserve son rang
+et son identité. Le journal fournisseur permet de reprendre aussi lorsque le
+texte final était déjà généré mais encore absent de Messenger.
 
 Pour un ancien tour Chat ordinaire avec un checkpoint ou un effet, l’expiration du bail
 clôt le tour en conservant ses traces. Le tour suivant travaille sur ses propres messages.

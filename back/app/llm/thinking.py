@@ -1,11 +1,18 @@
-"""Project SDK reasoning without changing its native history or opaque metadata."""
+"""Project reasoning text without changing native history or opaque metadata."""
 
-from typing import cast
+from collections.abc import Mapping
+from typing import Protocol, cast
 
-from pydantic_ai.messages import ThinkingPart
+
+class _ReasoningFrame(Protocol):
+    @property
+    def content(self) -> str: ...
+
+    @property
+    def provider_details(self) -> Mapping[str, object] | None: ...
 
 
-def thinking_content(part: ThinkingPart) -> str:
+def thinking_content(part: _ReasoningFrame) -> str:
     """Prefer available raw reasoning; a summary must not hide a generating loop."""
     raw = (part.provider_details or {}).get("raw_content")
     if isinstance(raw, list):

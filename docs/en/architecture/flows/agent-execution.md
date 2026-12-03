@@ -31,11 +31,157 @@ round, task and process notifications.
 The worker wakes after a commit makes a delivery eligible. It checks the
 database on startup and every thirty seconds to recover missed signals.
 
+For Tasks, Rust orders the queue and binds each lease to a durable attempt
+in the same PostgreSQL transaction. It reserves space by agent and owner,
+checks lineage or Goal budgets, and renews only live leases. Scheduled
+work remains in the background even when it has a delivery channel. The
+host supplies Harness capacity and the automatic inference budget check.
+Rust closes the attempt and releases its lease in one commit. After expiry
+it preserves recorded successes and schedules bounded backoff only when the
+action can be replayed. The queue does not admit a new attempt while the
+previous lease is still pending settlement. Expired inline calls or ambiguous effects without
+verified recovery are not replayed. The host supplies typed errors and
+localized messages, and notifies dependents after commit.
+
+Inline admission uses the same Rust locks and budgets. For a Process Tool
+context, the transition to `EXEC`, the lease and the attempt commit together.
+Suspension retains user holds. Settlement records the Task result and closes
+the attempt in one transaction without reopening an existing terminal result.
+
+Rust applies manual tree pause and resume in one transaction. A user pause
+adds to existing wait reasons without replacing the checkpoint. Resume
+removes the user hold and clears a plan wait only when its current child is
+terminal. A quick resume does not withdraw the old attempt's stop request.
+The local signal targets that exact lease after commit.
+
+Rust also executes manual retries from the API or Chat. An outstanding lease
+blocks a retry. A plan reopens unfinished branches without changing ordinary
+successes. A delivery-only retry changes parent and child together and keeps
+the existing receipt. Rust directly assesses checkpoints from the internal
+Harness, embedded Claude, Hermes, the managed runtime, and the Rust Harness.
+For the Rust Harness, Rust authenticates sealed Task journals and checks
+their Task binding. For Deep, it checks the session and submission and
+returns only the verdict and status. Reconciliation permits observing the
+original operation without authorizing another send. The host still handles
+third-party policies.
+
+For the Rust Harness in Task, Chat and Deep, the loop checks the provider's
+whole tool batch against saved receipts before requesting the first
+dispatch. A closed turn must match exactly. Only the recorded tail can
+finish a partially settled batch. Rust also uses the journal to decide
+whether an unsubmitted inference may move to a new lease. The domains
+still check live permissions and persist the receipts.
+
+For mounted Task tools, Rust decides whether to verify a receipt,
+reconcile a dispatch, await approval, or invoke the tool. Services reads
+the committed facts via SQLx. An earlier dispatch claim takes precedence
+over an old approval and prevents redispatch. The owning domain still
+checks permissions and claims the operation atomically before an effect.
+
+Chat and Deep share this settlement engine. A saved read is checked again
+before replay. A started write whose receipt was lost is never dispatched
+again. SQLx reads approvals in the exact round or submission context.
+Rust refuses tool calls from invented turns detected by the reply filter
+and acknowledges suspension while waiting for approval.
+
+Text conversations in the Rust Harness mount their MCP catalog without
+constructing a Pydantic AI toolset. When the catalog offers Process launch,
+Rust adds evidence to provider requests using only accepted launch receipts
+from the current turn. History, a dossier waiting for input, and a denied
+approval do not prove a launch. Process still admits and creates the run.
+Recovery reads the saved receipt without launching the Process again.
+
+In the text Chat tool loop, a compatible fallback profile can take over
+before the primary provider's stream opens. Rust keeps the fallback route
+for the rest of the round. Recovery reads the checkpoint and the stream
+that was actually selected. It retains messages, calls and settled receipts
+without sending the primary provider's private reasoning to the fallback.
+Both calls count against the same budget. An already opened stream never
+switches to another provider.
+
+For ordinary text Chat without attachments, a Rust-configured agent can
+keep a compatible Chat Completions endpoint on the existing gateway's HTTP
+transport. Rust decodes the stream and drives the tool loop. The checkpoint
+binds the transport for each provider, and recovery reads the journal without
+resubmitting the call. Provider accounts and tool permissions keep their
+existing scope. This rule does not switch Voice, Deep, forced turns, or
+screen and editor integrations.
+
+“Reply without tools” uses the same fallback route. Rust admits one logical
+reply without a tool catalog and at most two physical calls, within the
+round's allowance. After interruption it replays a completed stream or starts
+the previously enrolled fallback if no matching call has been submitted and
+the new lease permits it. It does not resubmit an interrupted provider call.
+
+In development, the Rust Harness can use OpenAI API directly with an API
+key for text Chat, Task and Deep. In stateless Responses mode it passes the
+encrypted state and matching receipts back to the same provider in order.
+A reference to reasoning that was not stored is skipped. When switching
+providers it retains messages, calls and receipts without forwarding the
+primary provider's reasoning state. This route does not apply to ChatGPT
+subscriptions.
+
+OpenAI API and ChatGPT request controls, native text and native structured
+requests read the OpenAI wire capabilities packaged in Rust. A ChatGPT
+`:fast` variant retains the capabilities of its base model and the
+restrictions of its endpoint. Older binaries and adapters that still use
+the SDK keep their compatibility path.
+
+Rust also provides the DeepSeek and OpenRouter wire capabilities. Direct
+DeepSeek distinguishes permanent from disableable reasoning and retains
+`reasoning_content` in tool turns. OpenRouter aliases and suffixes preserve
+upstream model restrictions while using the gateway's reasoning field in
+Chat Completions. Neither bridge imports Pydantic AI.
+
+The Rust catalogue also owns endpoint controls for Anthropic, Gemini, Groq,
+xAI, Cerebras and Cohere, and native Responses profiles for Groq, xAI and
+Fireworks. Gateways without wire overrides use the neutral profile. The
+bridge facade no longer passes any SDK type. Older executables and SDK
+serializers use one compatibility adapter.
+
+The inference facade and native paths for text, structured outputs and
+recording tools load without importing Pydantic AI. They share result types
+that are independent of the SDK. The compatibility adapter loads only for
+executions that still use the SDK or to read history stored in its format.
+
+In the Rust Harness, reply filtering runs before publishing fragments and
+before delivery to Messenger. It removes echoed context, preserves quoted
+code blocks, and does not treat an invented turn as authority for a tool
+call. The original provider journal remains separate from the visible
+reply and the next turn.
+
+For Conversation rounds and Deep submissions, SQLx freezes the model and
+reserves tools under the current lease. Recovery preserves stored limits
+and usage. Concurrent reservations cannot consume the same last slot.
+For Deep, the transaction still requires an access verdict from the Python
+facades for the room, runtime and checkout before committing admission or
+usage.
+
+SQLx also claims rounds and submissions, renews live leases, and applies
+recovery transitions. It closes the Chat attempt and opens its successor
+in the same commit when recovery is safe. An accepted Messenger response
+is attached without a second send. An uncertain effect remains blocked.
+Rust authenticates checkpoints under the scheduler lock for Chat and the
+Rust and embedded Claude Deep harnesses. Chat only resumes reconciliation
+for an authorization wait. The Python facades still provide contact and
+third-party driver verdicts and publish committed changes.
+
 Text rounds encrypt an initial snapshot followed by up to 31 incremental records.
 Each record authenticates its predecessor. A fresh process reconstructs the history
-and can also read older single snapshots. For Tasks, PostgreSQL reuses journal
-prefixes when the revision matches and archives the complete checkpoint with the
-attempt. A concurrent change triggers a full write under the current lease.
+and can also read older single snapshots. For Tasks, Rust verifies the lease,
+objective, and known run identity before committing the current checkpoint
+and its full attempt archive together. After these checks, the native
+writer encrypts the Task harness's private journal. Rust authenticates
+it on recovery before returning receipts to the adapter. PostgreSQL reuses journal prefixes
+when the revision matches. A concurrent change triggers a full write under
+the current lease. Partial results and delivery receipts share this write
+path. A second delivery start is rejected if its receipt already exists.
+
+Ordinary Task run admission binds the attempt and run identity in one Rust
+transaction. It preserves concurrent context updates and rejects an
+objective changed during preparation. Existing host write transactions
+remain in the host. Rust bounds semantic events and checks the lease and
+run identity before updating the timeline or watchdog activity.
 
 For a Task, both embedded harnesses write a checkpoint before the first inference
 and persist a successful final result before handing it to the scheduler. If the
@@ -212,6 +358,54 @@ terminal events remain complete. Journal events are still committed before deliv
 text and protocol readers use distinct wakeups. See
 [0207](../../../../project/decisions/0207-bounded-stream-supervision.md).
 
+For an autonomous attempt, Rust checks the current lease and assigns the call
+and inference cursors in the same journal transaction. The commit
+acknowledgement wakes existing readers. A batch whose commit was not
+acknowledged is not resent automatically.
+
+The Rust cursor reads the status and journal page from one PostgreSQL snapshot.
+Message streams, Chat/Responses transport, and retained provider replay share
+this reader. A subscriber waiting for the next event does not reserve a connection.
+
+Rust claims and renews the worker lease. Inference commands, completion, and
+recovery lock the current attempt before changing its result or receipts.
+The previous lease cannot modify an inference after it has resumed.
+
+Rust stores the validated request with its first attempt and reads their state
+from one snapshot. Provider permit maintenance does not reclaim an expired
+permit while its physical call is still running.
+
+For a standard provider, Rust reserves capacity, checks the inference lease,
+resolves the budget owner from stored provenance, and enforces spending limits.
+It commits the call, the permit, and the initial request journal entry in one
+transaction. Capacity waiters hold no transaction. For a Task, Rust locks the
+attempt again, checks the admitted run and checkpoint waits, and counts the
+request against the embedded run's quota. In the same transaction, a personal
+subscription must be acknowledged and attributable to its owner. Archived
+Mail ancestry cannot grant access and still prevents subscription use for
+work originating from mail. For Chat, Voice, and Deep, Rust checks the
+admitted model and attempt, then locks and revalidates the attempt after the
+access check. A stop or checkpoint change during the check prevents the
+reservation. The run quota and initial trace share the same commit.
+Rust authenticates the latest checkpoint read under lock and refuses the
+call if it awaits authorization or is invalid. The Rust recovery reader
+also verifies the delta chain without rewriting existing records. For a
+worker checkpoint, Rust checks the lease and driver under lock, seals the
+record in the existing format, and acknowledges only after commit. A delta
+extends only its exact parent. If that parent changed, Rust writes a full
+snapshot. The host retains routing preflight, contact policy, Deep access,
+and checkpoint projection.
+
+Rust persists the provider receipt and physical-call progress. Ordinary
+finalization commits the trace and releases the permit together. A late
+response does not reopen a terminal call or replace a cost already attested
+by the provider.
+
+On provider failure, Rust writes the terminal trace, releases the permit,
+and records the related incident in the same transaction. An incident
+journal error rolls back to its savepoint without losing the call
+finalization, and the journal failure is reported.
+
 Reading an attempt returns messages followed by exactly one terminal result. Reconnection
 continues from a cursor; `resume` creates a new attempt of the frozen request. The service
 never replays tools. Synchronous and HTTP adapters request stop when cancelled; closing a
@@ -334,8 +528,11 @@ available to guards and checkpoints. See [0087](../../../../project/decisions/00
 The visual `TaskAttempt.data.live_activity` checkpoint is limited to 40 messages of 4,000 characters,
 without prompts. Service arguments and structured results each retain a preview of at most
 4,000 bytes, with secret keys redacted and explicit truncation markers. The authorized Task
-stream preserves the same details, including after reconnection. An independent JSONB write preserves effect receipts
-and checkpoints. Custom Harnesses can select correlated LLM calls with `streams_ai_messages=false`;
+stream preserves the same details, including after reconnection. Rust assembles the
+fragments and reloads the last committed snapshot on restart. Under lock it rejects
+older sequences, lost leases, and updates after the terminal snapshot. An
+independent JSONB write preserves effect receipts and checkpoints.
+Custom Harnesses can select correlated LLM calls with `streams_ai_messages=false`;
 built-in Harnesses retain their native messages. The frontend indicates the 500 loaded call limit
 and never combines the two sources.
 
@@ -506,6 +703,158 @@ The Agent record checks nonterminal root Tasks before this change. When they are
 them, explains that forced termination will mark them as failed, and requests explicit confirmation
 before executing that command and then resuming the save. Active Tasks are never terminated
 automatically; they remain flagged as blockers until completion.
+
+## Rust backend modules
+
+Qualified native paths select the Rust loop before loading the legacy harness.
+The MCP proxy revalidates permissions and the connection in both modes. Starting
+with protocol 85, durable LLM transcript reads return JSON from the exact
+attempt without reconstructing SDK objects or contacting the provider. Archives
+retain opaque data. Reading a transcript does not authorize replaying an effect.
+
+The Cargo workspace is rooted at `back/`. Each module keeps its Rust and Python
+sources in the same directory during the migration.
+
+| Module | Responsibility already implemented in Rust |
+|---|---|
+| `core` | Bounded JSON frames exchanged with the Python backend. |
+| `app/agent` | Text Dispatcher validation and Planner generation, validation, blocked-step recovery, synthesis, and next-transition decisions. |
+| `app/conversation` | Preparation and validation of Task objectives requested in Chat. |
+| `app/harness` | Task and Chat loops, read tool calls, turn reconstruction from the journal, and direct answers for “Respond now”. |
+| `app/llm` | HTTP transport, live and replayed Responses and Chat Completions SSE decoding, tool argument reconstruction, and bounded model-output validation and correction. |
+| `back/main.rs` | Module composition in the `galaris-runtime` executable, alongside `back/main.py`. |
+
+The owning Python services continue to admit LLM and MCP calls, enforce permissions,
+manage persistence and leases, and publish run events. Backend images ship the same
+executable. The Rust Harness paths described below can be enabled in development. `make tests-rust`
+builds and tests the workspace with the toolchain pinned in the Dockerfile.
+
+The Dispatcher and Planner use this loop for compatible OpenRouter and DeepSeek
+models. With protocol 5, Rust builds Responses and Chat Completions requests,
+assembles their streams and retains correction history. Each correction stays
+attached to the same durable inference, run and Task attempt. An admitted
+fallback provider receives the correction with its original tool call identity.
+Rust checks plan bounds, work units and inventories, then selects the next
+transition from stored state. The Task service applies the transition and
+owns the lease and writes. The Python facades continue to enforce permissions
+and delivery obligations.
+
+The Rust Harness can run multiple MCP reads for a standard Task using OpenRouter
+Responses or DeepSeek Chat Completions. The model receives the authorized tools and exact Document URIs cited
+in the objective. Rust assembles the streamed arguments, validates the full batch
+before its first MCP call, and enforces the run limits. The gateway binds each
+request to the Task attempt. On recovery, the harness reopens recorded provider
+streams and checks current permissions before replaying a read receipt. An
+incomplete stream or a missing receipt stops recovery at that point.
+
+Protocol 6 shares request construction, stream decoding and receipt submission
+between Tasks and Chat. Task lookup and comparison from Chat on DeepSeek verify
+the same targets and recovery permissions as on OpenRouter. For a text-only
+“Respond now” turn with a compatible model and no configured fallback model,
+the Rust Harness forwards conversation history and streams reasoning and text
+events. After a restart it replays the exact completed inference. A newer
+message interrupts the stream and prevents delivery of the superseded answer.
+
+Protocol 7 runs ordinary text Chat turns with an entirely native MCP catalogue.
+Rust builds OpenRouter Responses and DeepSeek Chat Completions requests, streams
+reasoning and text, validates each batch of tool calls, and submits receipts with
+their original call IDs. The MCP gateway still enforces permissions, human
+approval and turn freshness before dispatching an action. The encrypted
+checkpoint binds inferences and receipts to their exact arguments. Recovery
+replays journaled streams and checks current read permissions and content before
+reusing a read receipt. It reuses confirmed write receipts without issuing the
+write again and stops on uncertain write outcomes. External MCP catalogs with
+tools outside the read-only profile of protocol 15,
+multimodal, editor and desktop turns, conversational process
+launches and profiles with a configured fallback still use the SDK.
+
+Protocol 8 also runs standard text Tasks with native MCP writes. A direct Task
+with an execution scope receives native effects described by its Services and
+their accompanying reads. A step with designated tools receives the authorized
+functions for that step. Rust drives provider turns, streams reasoning and text,
+validates each batch and stops at the exact call awaiting approval. The scheduler
+releases the lease and later resumes the same run identity.
+
+The encrypted checkpoint retains arguments, provider call IDs and receipts. The
+Task port checks its lease and scope before dispatch. Recovery replays journaled
+provider responses and checks the dispatch journal before attempting a write.
+A missing Document or Dataset creation receipt can be recovered using the exact
+operation identity and current access rights. Uncertain dispatched effects stop
+recovery without a second dispatch. External MCP writes, prepared authorization,
+Console and Process launches retain their dedicated paths.
+
+Protocol 10 shares the native tool loop with Deep. In development the Rust
+Harness handles text submissions on OpenRouter Responses and DeepSeek Chat
+Completions with native conversational MCP tools. It keeps the canonical room
+history and presents attachments by URI. Approvals remain bound to the exact
+submission and suspend the ordered queue. Worker recovery replays confirmed
+receipts under a fresh lease. An uncertain dispatched write prevents recovery.
+
+Rust also selects how to recover inference slots in Chat, Deep and Task tool
+loops. It replays a completed provider call. The last saved slot can start under
+a fresh lease with its original inference identity when no provider inference
+was registered and the slot has no tool receipts. An existing operation without
+a complete recorded stream blocks recovery.
+
+Protocol 13 manages skills in the shared Rust loop for text Chat, Deep and
+Tasks. Rust adds eager guides to the system instructions and advertises the
+exact IDs and descriptions of deferred guides for `load_capability`. After a
+successful load, the next model request receives the guide and can use
+`read_skill_file` to list files or read a section. These reads count against
+the tool allowance. The Skill services check authorization and read files.
+Recovery verifies package identity and the saved content before reuse.
+Mounting a guide preserves the run's MCP scope.
+
+Protocol 15 runs external MCP reads over HTTP or SSE through the Rust loop
+for Chat, Deep and standard text Tasks. Chat uses this path when all of its
+external tools declare read-only behavior. Deep mounts reads from its
+conversation catalog. A Task receives the external reads explicitly selected
+in its scope. Rust preserves the call name and ID and checks the receipt's
+catalog source. The Services proxy checks permissions, connection settings,
+current schema and lease before dispatch. Required human approval pauses
+the run. Recovery rechecks permissions and content before returning a saved
+read. Connection credentials and authorization metadata stay with Services.
+
+Starting with protocol 17, the backend's Rust transport sends HTTP requests
+and streams response bytes for the authorized MCP invocation. It preserves
+session headers and forwards SSE chunks as they arrive. Closing the response
+or client stops the process and its connection. The MCP SDK manages sessions,
+interprets JSON-RPC messages, and applies its redirect policy. Rust bounds
+responses, and the transport rejects requests outside the admitted origin.
+
+Starting with protocol 21, Rust discovers the external Streamable HTTP tool
+catalog in development. It negotiates with `server/discover` or opens a legacy
+session with `initialize`, follows `tools/list` cursors, and closes the
+discovery session when it has an identifier. It reads JSON replies and uses
+the same SSE decoder as the LLM clients. Services checks permissions and
+filters the catalog before exposing it to the agent. The SDK still handles
+discovery for legacy SSE endpoints, OAuth, and custom network environments.
+
+Agent MCP inventory and service connection tests no longer need the
+Pydantic AI harness. Inventory uses Rust for compatible Streamable HTTP
+catalogs in development. Administrative discovery and the conversation
+catalog still borrow the caller's pinned HTTP client and bound the number
+of pages, tools, and total bytes. OAuth and SSE still use the
+harness-independent MCP client.
+
+Starting with protocol 22, Rust also sends `tools/call` for authorized reads
+on modern MCP Streamable HTTP servers. Services rechecks the connection,
+permissions, and lease before dispatch. Rust relays matching progress
+notifications and correlates the JSON or SSE reply. Services validates the
+result and records the receipt. The SDK path for legacy sessions is chosen
+before sending `tools/call`.
+
+Starting with protocol 27, active signed version 3 provider profiles use the
+Rust HTTP client for Chat Completions even outside development. The gateway
+decodes raw Chat SSE with the Rust codec and preserves durable inference and
+accounting receipts. The Rust Harness can select the same profiles for its
+Chat tool loop.
+
+On these Responses paths, protocol 4 shares the SSE decoder between HTTP
+transport and recorded fragments. Rust fills missing tool arguments from the
+provider's final value when it confirms the streamed prefix. The native worker
+produces messages and requires a terminal result before the inference journal
+can confirm success. The Python gateway still owns accounting and transaction writes.
 
 ## Nominal Sequence
 
@@ -940,7 +1289,7 @@ the runtime profile. Built-in Services get their allowlists from code. Custom Se
 an opt-in for each tool at discovery and invocation. An external MCP connector with an empty
 allowlist is skipped.
 
-The embedded SDK uses the Galaris proxy for external MCP tools. The effect journal and the
+The embedded harnesses use the Galaris proxy for external MCP tools. The effect journal and the
 active run lease govern each dispatch. Authorization and continuation metadata stay inside
 Galaris. The proxy reserves native function names for their original tools.
 

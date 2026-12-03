@@ -18,6 +18,7 @@ from app.agent import (
     current_message_data,
     get_plan_progress,
 )
+from app.llm.facade import EmbeddedRoundInference
 from app.task import STARTUP_TIMING_DATA_KEY, TaskAdmissionTiming, Task, TaskCreate, TaskStatus, amendment_basis
 from app.task.facade import agent_task_filter, delegate_agent_task, inspect_agent_task, stop_agent_task
 from app.services import (
@@ -28,7 +29,7 @@ from app.services import (
 from app.services.contracts import ToolArgumentsRejectedError
 from core.database import get_db
 
-from .contracts import ConversationTurn
+from .contracts import ConversationTaskNotVisibleError, ConversationTurn
 from .document_display import can_display_conversation_document, display_conversation_document
 from .repository_display import can_show_repository, show_repository
 from .inspection_service import inspect_round
@@ -338,8 +339,15 @@ async def _visible_task(ctx: McpToolContext, raw_id: str, *, manage: bool = True
         query = query.with_for_update().execution_options(populate_existing=True)
     task = await get_db().scalar(Task.histo_filter(query))
     if task is None:
-        raise ValueError("Task not found for this agent.")
+        raise ConversationTaskNotVisibleError("Task not found for this agent.")
     return task
+
+
+async def require_task_read_visibility(turn: ConversationTurn, task_uri: str) -> None:
+    await _visible_task(McpToolContext(
+        agent_id=turn.agent_id, runtime="internal", conversation_only=True,
+        resources={"conversation_turn": turn},
+    ), task_uri, manage=False)
 
 
 async def _existing_admitted_task(
@@ -371,6 +379,22 @@ async def _existing_admitted_task(
             )
         )
     )
+
+
+def _task_creation_label(label: str, objective: str) -> str:
+    return " ".join(label.split())[:400] or objective[:120]
+
+
+async def recover_task_creation(turn: ConversationTurn, *, objective: str, label: str) -> dict[str, str] | None:
+    """Recover the exact native task_run creation from the round's durable link."""
+    clean_objective = objective.strip()
+    action_key = _action_key("submit", _task_creation_label(label, clean_objective), clean_objective, "standard")
+    task = await _existing_admitted_task(turn, action_key)
+    if task is None:
+        return None
+    task_uri = _task_resource_uri(task.id)
+    await require_task_read_visibility(turn, task_uri)
+    return {"resource_uri": task_uri, "label": task.label}
 
 
 async def _creation_result(
@@ -412,6 +436,7 @@ async def _create_conversation_task(
     forced_effort: Literal["standard", "high"] | None = None,
     auto_approve: bool = False,
     replace_target: tuple[UUID, int] | None = None,
+    rust_origin: EmbeddedRoundInference | None = None,
 ) -> dict[str, Any]:
     """Create an idempotent root Task that the scheduler may safely keep queued."""
 
@@ -425,9 +450,10 @@ async def _create_conversation_task(
         )
 
     preparation_started_at = datetime.now(timezone.utc)
+    objective_options = {"rust_origin": rust_origin} if rust_origin is not None else {}
     fields = await run_preparation(
         turn, lambda: generate_task_fields(
-            turn, label_hint=clean_label, objective_hint=clean_objective,
+            turn, label_hint=clean_label, objective_hint=clean_objective, **objective_options,
         ),
     )
     preparation_finished_at = datetime.now(timezone.utc)
@@ -636,7 +662,7 @@ async def task_submit(
     clean_objective = objective.strip()
     if not clean_objective:
         raise ValueError("objective is required")
-    clean_label = " ".join(label.split())[:400] or clean_objective[:120]
+    clean_label = _task_creation_label(label, clean_objective)
     forced_route, forced_effort = _dispatch_forces(mode)
     normalized_effort: Literal["standard", "high"] = forced_effort or "standard"
     await _validate_dispatch_mode(turn, mode)
@@ -794,6 +820,7 @@ async def task_submit(
         if mode == "auto"
         else _action_key("submit", clean_label, clean_objective, mode, "auto")
     )
+    rust_origin = ctx.resource("rust_task_objective_origin")
     return await _create_conversation_task(
         turn,
         clean_label=clean_label,
@@ -803,6 +830,7 @@ async def task_submit(
         requested_disposition=disposition,
         forced_route=forced_route,
         forced_effort=forced_effort,
+        rust_origin=rust_origin if isinstance(rust_origin, EmbeddedRoundInference) else None,
     )
 
 
@@ -1010,7 +1038,7 @@ async def _mutate_task(ctx: McpToolContext, task_id: str, command: Literal["paus
     from app.task import task_service
 
     if command == "pause":
-        changed = await task_service.pause_tree(task.id)
+        changed = await task_service.pause_tree(task.id, observed=task)
     else:
         changed = await task_service.cancel(task.id, task.revision)
     if changed is None:
@@ -1047,8 +1075,20 @@ async def task_resume(ctx: McpToolContext, *, task_id: str) -> dict[str, Any]:
     from app.task.runner import go_next
 
     await _fresh(ctx)
-    task = await _visible_task(ctx, task_id, lock=True)
-    changed, action = await task_service.resume_or_retry(task)
+    if task_service.native_tree_controls_supported():
+        task = await _visible_task(ctx, task_id)
+        changed, action = await task_service.continue_visible_tree(task)
+    else:
+        changed, action = None, "terminal"
+    if action == "terminal":
+        # Older development runtimes still need the contextual retry path.
+        # Reauthorize and reload the row before choosing it.
+        task = await _visible_task(ctx, task_id, lock=True)
+        changed, action = await task_service.resume_or_retry(task)
+        if action == "unchanged":
+            # A contextual no-op still acquired a row lock. Do not retain it
+            # through another tool call that may use the independent Rust lane.
+            await get_db().commit()
     if changed is None:
         raise ValueError("Task not found.")
     if action != "unchanged":

@@ -14,6 +14,7 @@ from scripts.project_context import (
     backend_modules,
     dependency_metrics,
     frontend_modules,
+    privileges,
     render_markdown,
     settings_map,
 )
@@ -138,6 +139,20 @@ def test_module_capabilities_ignore_empty_local_directories(tmp_path: Path) -> N
     modules, pages = frontend_modules(tmp_path)
     assert modules[0]["capabilities"] == ["components", "i18n.ts", "pages", "services", "stores"]
     assert pages[0]["route_hint"] == "/example"
+
+
+def test_project_map_records_privilege_ownership_from_bundled_catalogue(tmp_path: Path) -> None:
+    _write(tmp_path / "back/modules.py", 'MODULES = ["app.example", "app.other"]\n')
+    _write(tmp_path / "back/app/example/privileges.py", 'RETIRED_ACCESS = "privilege.RETIRED_ACCESS"\n')
+    source = "back/core/authorize/privileges.catalog"
+    _write(tmp_path / source, "# Stable declaration\napp.example SAMPLE_ACCESS\n")
+    assert privileges(tmp_path) == [{
+        "module": "app.example", "constant": "SAMPLE_ACCESS", "value": "privilege.SAMPLE_ACCESS",
+        "file": source, "line": 2,
+    }]
+    assert {module["name"]: module["capabilities"] for module in backend_modules(tmp_path)} == {
+        "app.example": ["privileges.catalog"], "app.other": [],
+    }
 
 
 def test_dependency_metrics_reports_cycles_and_degrees() -> None:

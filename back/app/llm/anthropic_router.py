@@ -23,7 +23,6 @@ import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
-from pydantic_ai.exceptions import ModelHTTPError
 
 from core.authorize import Privileges, independent_auth
 from core.authorize.logic import check_privilege
@@ -50,6 +49,7 @@ from .anthropic_service import (
     translate_to_openai,
 )
 from .provider_facade import ProviderAuthenticationError, ProviderUnavailableError
+from .provider_errors import ProviderHTTPError
 from .budget import BudgetUnavailable
 from .embedded_runtime import (
     EMBEDDED_TOKEN_PREFIXES, EmbeddedInferenceOrigin, EmbeddedRequestLimitExceeded, EmbeddedRoundInference,
@@ -467,7 +467,7 @@ async def _anthropic_messages_body(
         raise HTTPException(504, detail=await tr("anthropic_api.errors.provider_timed_out")) from exc
     except (ProviderUnavailableError, httpx.TransportError) as exc:
         raise HTTPException(503, detail=await tr("anthropic_api.errors.provider_unavailable")) from exc
-    except ModelHTTPError as exc:
+    except ProviderHTTPError as exc:
         raise HTTPException(exc.status_code, detail=await tr("anthropic_api.errors.provider_rejected_request")) from exc
     except PermissionError as exc:
         if origin is None:

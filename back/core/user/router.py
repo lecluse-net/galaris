@@ -42,6 +42,7 @@ from . import invitation_service
 from . import platform_mail
 from .models import User as UserModel
 from . import refresh_session_service
+from . import browser_session_transport
 from . import token_service
 from . import mfa_service
 from .dependencies import require_active_web_session, require_web_session
@@ -340,7 +341,7 @@ async def logout(request: Request, response: Response) -> dict[str, str]:
     _assert_same_origin(request)
     refresh_token = request.cookies.get(settings.AUTH_REFRESH_COOKIE_NAME)
     if refresh_token:
-        await refresh_session_service.revoke_refresh_token(refresh_token)
+        await browser_session_transport.revoke(get_db(), refresh_token)
     _clear_refresh_cookie(response)
     deauthenticate()
     return {"message": await tr("user_api.logged_out")}
@@ -365,7 +366,8 @@ async def refresh_session(
         )
 
     try:
-        rotation = await refresh_session_service.rotate_refresh_token(
+        rotation = await browser_session_transport.rotate(
+            db,
             refresh_token,
             request.headers.get("user-agent"),
         )

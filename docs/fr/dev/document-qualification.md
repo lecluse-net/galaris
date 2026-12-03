@@ -38,8 +38,9 @@ Le nombre de pages source ne prouve pas que le modèle a correctement lu chaque 
 ### Parcours RAG avec un agent et un modèle réels
 
 En développement, `make qualify-document-rag` utilise le modèle de conversation configuré,
-les vrais outils MCP de lecture et un provider de fichiers temporaire isolé. Le corpus est
-entièrement synthétique : deux PDF de 20 pages, dont une dernière page scannée, questions
+la boucle d'outils Rust, les vrais outils MCP de lecture et un provider de fichiers
+temporaire isolé. Le résultat structuré est validé dans la même boucle, sans Pydantic AI.
+Le corpus est entièrement synthétique : deux PDF de 20 pages, dont une dernière page scannée, questions
 sur la fin d'un fichier, plusieurs fichiers et une information absente. Aucun Agent, Task,
 Document ou souvenir n'est créé ; seules les traces techniques des appels réels sont enregistrées.
 
@@ -49,11 +50,12 @@ make qualify-document-rag ARGS='--embedding-code my-embedding-model --cases tail
 ```
 
 Le code d'embedding optionnel sélectionne une ressource déjà configurée pour cette mesure,
-sans modifier le profil partagé. Chaque cas est borné à six requêtes modèle, huit appels
-d'outils, 1 600 tokens de sortie par requête et 180 secondes ; chaque cas ne peut apparaître
-qu'une fois. Le rapport sous `artifacts/document-rag-qualification/` contient les reçus MCP,
-les réponses, les tokens et les durées. Le contrôle compare les valeurs et unités au référentiel
-indépendant et vérifie les citations de pages/positions contre les passages réellement
+sans modifier le profil partagé. Chaque cas est borné à six requêtes modèle, corrections
+comprises, huit appels d'outils, 1 600 tokens de sortie par requête et 180 secondes ;
+chaque cas ne peut apparaître qu'une fois. Le rapport sous `artifacts/document-rag-qualification/`
+contient les reçus MCP, les réponses, les tokens du journal des appels et les durées.
+Le contrôle compare les valeurs et unités au référentiel indépendant et vérifie les
+citations de pages/positions contre les passages réellement
 retournés, y compris une sous-plage contenant la valeur citée. Des octets base64 ne prouvent
 pas une lecture complète. Le transport isolé ne
 qualifie ni le scheduler, ni les ACL d'un connecteur réel, ni un runtime externe ; leurs

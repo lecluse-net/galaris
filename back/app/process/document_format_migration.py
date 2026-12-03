@@ -7,10 +7,7 @@ from typing import cast
 from xml.parsers.expat import ParserCreate
 from xml.sax.saxutils import escape
 
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from core.dbadmin import DbAdminAction, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
+from core.dbadmin import DbAdminRegistry
 
 _WORKFLOW = "https://galaris.ai/bpmn/v1}workflow"
 _OPENING_TAG = re.compile(rb'''<(?:[^>"']|"[^"]*"|'[^']*')*>''')
@@ -87,55 +84,5 @@ def rename_bpmn(source: str) -> str:
     return raw.decode("utf-8")
 
 
-def rename_snapshot(value: dict[str, object]) -> dict[str, object]:
-    snapshot = deepcopy(value)
-    raw = snapshot.get("definition")
-    if isinstance(raw, dict):
-        definition = cast(dict[str, object], raw)
-        if "graph" in definition:
-            definition["graph"] = rename_graph(definition["graph"])
-        if isinstance(definition.get("xml"), str):
-            definition["xml"] = rename_bpmn(cast(str, definition["xml"]))
-    return snapshot
-
-
-async def _migrate(session: AsyncSession, *, write: bool) -> bool:
-    # All identifiers are closed migration-owned table/column names.
-    for table, column in (("process_definitions", "bpmn_xml"),
-                          ("process_definition_revisions", "bpmn_xml"), ("process_runs", "launch_snapshot")):
-        cursor = ""
-        while True:
-            # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
-            rows = (await session.execute(text(f"""SELECT id,{column} FROM {table}
-                WHERE id::text>:cursor AND {column}::text LIKE '%document_type%'
-                ORDER BY id::text LIMIT 100"""), {"cursor": cursor})).mappings().all()
-            if not rows:
-                break
-            for row in rows:
-                original = row[column]
-                migrated = rename_snapshot(cast(dict[str, object], original)) if column == "launch_snapshot" else rename_bpmn(str(original))
-                if migrated != original:
-                    if not write:
-                        return False
-                    expression = "CAST(:value AS jsonb)" if column == "launch_snapshot" else ":value"
-                    # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
-                    await session.execute(text(f"UPDATE {table} SET {column}={expression} WHERE id=:id"),
-                        {"id": row["id"], "value": json.dumps(migrated) if column == "launch_snapshot" else migrated})
-            cursor = str(rows[-1]["id"])
-    return True
-
-
-async def transfer(session: AsyncSession, _delta: SchemaTransitionSet) -> None:
-    await _migrate(session, write=True)
-
-
-async def complete(session: AsyncSession, _delta: SchemaTransitionSet) -> bool:
-    return await _migrate(session, write=False)
-
-
 def register(registry: DbAdminRegistry) -> None:
-    registry.register_action(DbAdminAction(key="app.process.document_format_constraints", phase=DbAdminPhase.AFTER_DATASET,
-        checksum="rename-only-document-format-constraints-v1",
-        predicate=lambda delta: "documents.document_type" in delta.removed_columns or delta.table_added("documents"),
-        handler=transfer, postcondition=complete,
-        requires_schema=frozenset({"process_definitions.bpmn_xml", "process_definition_revisions.bpmn_xml", "process_runs.launch_snapshot"})))
+    registry.register_native_actions("app.process.formats")

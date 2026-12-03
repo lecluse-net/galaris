@@ -11,17 +11,16 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from copy import deepcopy
 from functools import partial
-from typing import Any, AsyncGenerator, Literal, cast
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Literal, cast
 from uuid import UUID, uuid4
 from datetime import datetime, timezone
 
-from pydantic_ai import ModelRetry, ApprovalRequired, DeferredToolResults, ToolDenied
-from pydantic_ai.messages import ModelMessage
-from app.agent import HarnessCheckpointError, HarnessExecutionError
+from app.agent import HarnessCheckpointError, HarnessExecutionError, assess_checkpoint
 from app.services.facade import AuthorizationClosed, AuthorizationRequired, authorization_status
 from pydantic_core import to_jsonable_python
 from app.services.contracts import ToolExecutionContext, tool_execution
 from .checkpoint_policy import AMENDMENT_RESUME_KEY, RECORDED_TOOL_STATUSES
+from .native_checkpoint_policy import repair_internal_history
 from .recovery_metrics import observe_recovery
 from .task_tool_scope import CONSOLE_RECOVERY_TOOLS, console_replay_key, task_tool_scope
 from .tool_results import (
@@ -40,6 +39,10 @@ from app.agent.contracts import (
     WAITING_FOR_CONSOLE_RECEIPT,
 )
 
+if TYPE_CHECKING:
+    from pydantic_ai import DeferredToolResults
+    from pydantic_ai.messages import ModelMessage
+
 _CHECKPOINT_VERSION = 5
 _COMPATIBLE_CHECKPOINT_VERSIONS = frozenset({1, 2, 3, 4, _CHECKPOINT_VERSION})
 _PRE_EXECUTION_PERMISSION_DENIED = "pre_execution_permission_denied"
@@ -51,6 +54,8 @@ def _tool_error_result(
     scope_rejection: Literal["clarify", "deny"] | None = None,
     permission_rejected: bool = False,
 ) -> dict[str, Any]:
+    from pydantic_ai import ModelRetry
+
     result: dict[str, Any] = {
         "schema": TOOL_ERROR_SCHEMA,
         "status": "error",
@@ -122,6 +127,8 @@ def _returned_tool_error(
     failure = reported_tool_failure(result)
     if failure is None:
         return result
+    from pydantic_ai import ModelRetry
+
     detail = failure.get("error") or failure.get("message") or "The tool explicitly reported failure without a diagnostic."
     message = detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False, default=str)
     owned = _tool_error_result(ModelRetry(message[:2_000]), outcome, scope_rejection=scope_rejection,
@@ -177,6 +184,73 @@ def _response_ref(message: Any) -> str:
 
 def _is_interruption(content: object) -> bool:
     return isinstance(content, dict) and cast(dict[str, object], content).get("status") in ("interrupted", "not_dispatched")
+
+
+def _stored_message(message: object) -> tuple[str, list[dict[str, object]]] | None:
+    """Read only the stable journal envelope, leaving all other fields opaque."""
+    if not isinstance(message, dict):
+        return None
+    stored = cast(dict[str, object], message)
+    kind, parts = stored.get("kind"), stored.get("parts")
+    if not isinstance(kind, str) or kind not in {"request", "response"} or not isinstance(parts, list):
+        return None
+    if not all(isinstance(part, dict) for part in cast(list[object], parts)):
+        return None
+    return kind, cast(list[dict[str, object]], parts)
+
+
+def _stored_tool_key(part: dict[str, object]) -> tuple[str, str] | None:
+    name, call_id = part.get("tool_name"), part.get("tool_call_id")
+    return (name, call_id) if isinstance(name, str) and isinstance(call_id, str) else None
+
+
+def _history_may_record_rejection(history: list[Any], keys: set[tuple[str, str] | None]) -> bool:
+    for raw in history:
+        message = _stored_message(raw)
+        if message is None:
+            return True  # Leave unknown shapes to the original decoder.
+        kind, parts = message
+        if kind != "request":
+            continue
+        for part in parts:
+            if (isinstance(part.get("content"), list) and _stored_tool_key(part) in keys
+                    and (part.get("part_kind") == "retry-prompt"
+                         or (part.get("part_kind") == "tool-return" and part.get("outcome") == "retried"))):
+                return True
+    return False
+
+
+def _history_needs_tool_closure(history: list[Any]) -> bool:
+    """Identify the no-op case without deserializing or rewriting stored messages."""
+    pending: set[tuple[str, str]] = set()
+    for raw in history:
+        message = _stored_message(raw)
+        if message is None:
+            return True
+        kind, parts = message
+        if kind == "response":
+            if pending:
+                return True
+            for part in parts:
+                if part.get("part_kind") == "tool-call":
+                    key = _stored_tool_key(part)
+                    if key is None:
+                        return True
+                    pending.add(key)
+        else:
+            for part in parts:
+                if part.get("part_kind") not in ("tool-return", "retry-prompt"):
+                    continue
+                if _is_interruption(part.get("content")):
+                    return True
+                key = _stored_tool_key(part)
+                if key is not None:
+                    pending.discard(key)
+                elif part.get("part_kind") == "tool-return":
+                    return True
+            if pending:
+                return True
+    return bool(pending)
 
 
 def _effect_response_index(effect: dict[str, Any], history: list[Any]) -> int | None:
@@ -279,7 +353,8 @@ class HarnessRunCheckpoint:
             return
         data = dict(checkpoint.data)
         self.waiting_for_children = data.get("waiting_for_children") is True
-        if int(data.get("version") or 0) not in _COMPATIBLE_CHECKPOINT_VERSIONS:
+        version = data.get("version")
+        if type(version) is not int or version not in _COMPATIBLE_CHECKPOINT_VERSIONS:
             self._compatible = False
             return
         raw_effects_value = data.get("effects")
@@ -398,7 +473,7 @@ class HarnessRunCheckpoint:
                 "The internal checkpoint format is not supported; the objective was "
                 "not replayed automatically."
             )
-        self._repair_recorded_failures()
+        self.repair_recorded_rejections()
         self._repair_conservative_effect_policies()
         unresolved = [
             effect
@@ -428,15 +503,28 @@ class HarnessRunCheckpoint:
                 effect["status"] = "interrupted"
             self._repaired = True
 
-    def _repair_recorded_failures(self) -> None:
-        """Recover acknowledgements persisted in older histories but not in the journal."""
+    def repair_recorded_rejections(self) -> None:
+        """Recover local pre-dispatch rejections before looking up remote receipts."""
 
+        if not self._compatible:
+            return
+        unresolved = [effect for effect in self.effects if effect.get("status") in {"started", "outcome_unknown"}]
+        if not unresolved or not _history_may_record_rejection(
+            self.history, {_stored_tool_key(effect) for effect in unresolved},
+        ):
+            return
+        native = self._repair_history("rejections", self.effects)
+        if native is not None:
+            for entry in native["rejections"]:
+                effect = self.effects[entry["effect_index"]]
+                self._record_rejection(effect, entry["error"])
+            return
         from pydantic_ai import messages
 
+        # A candidate is not proof: confirm the original typed rejection and
+        # the exact response identity before changing its durable effect state.
         history = self.restored_messages()
-        for effect in self.effects:
-            if effect.get("status") not in {"started", "outcome_unknown"}:
-                continue
+        for effect in unresolved:
             index = _effect_response_index(effect, history)
             if index is None or index + 1 >= len(history):
                 continue
@@ -450,24 +538,38 @@ class HarnessRunCheckpoint:
                 and isinstance(part.content, list)), None)
             if failure is None:
                 continue
-            effect["status"] = "failed"
-            effect["outcome"] = "rejected"
-            effect["error"] = failure.model_response_str()
-            self._replay[str(effect.get("signature") or "")].append(effect)
+            self._record_rejection(effect, failure.model_response_str())
+
+    def _record_rejection(self, effect: dict[str, Any], error: str) -> None:
+        effect.update(status="failed", outcome="rejected", error=error)
+        self._replay[str(effect.get("signature") or "")].append(effect)
+        self._repaired = True
+
+    def _repair_history(
+        self, mode: str, effects: list[dict[str, Any]],
+        replacement: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        try:
+            response = repair_internal_history(mode, self.history, effects, replacement=replacement)
+        except HarnessCheckpointError as exc:
+            raise UnsafeCheckpointError(str(exc)) from exc
+        if response is not None and "history" in response:
+            self.history = response["history"]
             self._repaired = True
+        return response
 
     def _repair_conservative_effect_policies(self) -> None:
         """Upgrade legacy defaults only when the current native contract is replay-safe."""
 
+        candidates = [effect for effect in self.effects
+            if effect.get("policy_version") != _CHECKPOINT_VERSION
+            and effect.get("status") in {"started", "outcome_unknown"}
+            and str(effect.get("effect_policy") or "non_idempotent") == "non_idempotent"]
+        if not candidates:
+            return
         from app.services.mcp_loader import execution_policy_for_tool
 
-        for effect in self.effects:
-            if effect.get("policy_version") == _CHECKPOINT_VERSION:
-                continue
-            if effect.get("status") not in {"started", "outcome_unknown"}:
-                continue
-            if str(effect.get("effect_policy") or "non_idempotent") != "non_idempotent":
-                continue
+        for effect in candidates:
             tool_name = str(effect.get("tool_name") or "")
             effect_policy, concurrency_policy = execution_policy_for_tool(tool_name)
             if effect_policy == "non_idempotent":
@@ -496,6 +598,7 @@ class HarnessRunCheckpoint:
         """Repair safe interrupted reads and durably classify ambiguous effects."""
 
         try:
+            self.repair_recorded_rejections()
             if self.recover_effect is not None and self._compatible:
                 for effect in self.effects:
                     if (
@@ -535,23 +638,22 @@ class HarnessRunCheckpoint:
                 await self._save()
 
     def _append_recovered_result(self, effect: dict[str, Any]) -> None:
-        from pydantic_ai import messages
-
         call_id = str(effect.get("tool_call_id") or effect["id"])
         self._replace_tool_return(
-            messages.ToolReturnPart(
-                tool_name=str(effect["tool_name"]),
-                tool_call_id=call_id,
-                content=effect["result"],
-            ),
+            {"tool_name": str(effect["tool_name"]), "tool_call_id": call_id, "content": effect["result"]},
             effect,
         )
 
-    def _replace_tool_return(self, replacement: Any, effect: dict[str, Any]) -> None:
+    def _replace_tool_return(self, fields: dict[str, Any], effect: dict[str, Any]) -> None:
         """Keep one response beside its call, even after cancellation placeholders."""
+        if not self.history:
+            return
+        if self._repair_history("replace", [effect], {"part_kind": "tool-return", **fields}) is not None:
+            return
         from dataclasses import replace
         from pydantic_ai import messages
 
+        replacement = messages.ToolReturnPart(**fields)
         restored = self.restored_messages()
         index = _effect_response_index(effect, restored)
         if index is None:
@@ -575,6 +677,10 @@ class HarnessRunCheckpoint:
         Effect reconciliation must run first: unknown mutations block resume, and
         recorded results must never be replaced with invented acknowledgements.
         """
+        if not _history_needs_tool_closure(self.history):
+            return
+        if self._repair_history("close", self.effects) is not None:
+            return
         from dataclasses import replace
         from pydantic_ai import messages
 
@@ -627,37 +733,31 @@ class HarnessRunCheckpoint:
                 if effect is not None and effect.get("status") in {"completed", "error_reported"}:
                     self._append_recovered_result(effect)
                 elif effect is not None and effect.get("status") == "failed":
-                    self._replace_tool_return(messages.ToolReturnPart(
-                        tool_name=part.tool_name, tool_call_id=part.tool_call_id,
-                        content=str(effect["error"]), outcome="retried",
-                    ), effect)
+                    self._replace_tool_return({
+                        "tool_name": part.tool_name, "tool_call_id": part.tool_call_id,
+                        "content": str(effect["error"]), "outcome": "retried",
+                    }, effect)
                 else:
-                    self._replace_tool_return(messages.ToolReturnPart(
-                        tool_name=part.tool_name, tool_call_id=part.tool_call_id,
-                        content={"status": "interrupted", "retryable": True,
+                    self._replace_tool_return({
+                        "tool_name": part.tool_name, "tool_call_id": part.tool_call_id,
+                        "content": {"status": "interrupted", "retryable": True,
                             "instruction": "No result was recorded. Call this tool again if still needed."},
-                    ), {"response_ref": _response_ref(response)})
+                    }, {"response_ref": _response_ref(response)})
                 self._repaired = True
 
     def _close_retryable_effects(self, effects: list[dict[str, Any]]) -> None:
         if not self.history:
             return
-        from pydantic_ai import messages as model_messages
-
-        returns = [
-            model_messages.ToolReturnPart(
-                tool_name=str(effect.get("tool_name") or "?"),
-                tool_call_id=str(effect.get("tool_call_id") or effect.get("id") or ""),
-                content={
+        for effect in effects:
+            self._replace_tool_return({
+                "tool_name": str(effect.get("tool_name") or "?"),
+                "tool_call_id": str(effect.get("tool_call_id") or effect.get("id") or ""),
+                "content": {
                     "status": "interrupted",
                     "retryable": True,
                     "instruction": "Call this read/idempotent tool again if its result is needed.",
                 },
-            )
-            for effect in effects
-        ]
-        for effect, result in zip(effects, returns, strict=True):
-            self._replace_tool_return(result, effect)
+            }, effect)
 
     def take_replay(self, name: str, arguments: dict[str, Any]) -> tuple[bool, Any]:
         if name in CONSOLE_RECOVERY_TOOLS:
@@ -675,6 +775,8 @@ class HarnessRunCheckpoint:
             "replayed", run_id=self.runtime_run_id, operation_id=str(effect.get("id") or "")
         )
         if effect.get("status") == "failed":
+            from pydantic_ai import ModelRetry
+
             raise ModelRetry(str(effect["error"]))
         return True, effect.get("result")
 
@@ -811,7 +913,7 @@ class HarnessRunCheckpoint:
             await self._save(status="waiting_for_authorization")
 
     async def deferred_results(self) -> DeferredToolResults | None:
-        from pydantic_ai import messages
+        from pydantic_ai import DeferredToolResults, ToolDenied, messages
 
         results = DeferredToolResults()
         history = self.restored_messages()
@@ -1054,10 +1156,119 @@ class HarnessRunCheckpoint:
 def checkpoint_is_safe(checkpoint: AgentRunCheckpoint) -> bool:
     if checkpoint.driver_code != "internal":
         return True
+    version = checkpoint.data.get("version")
     return (
-        checkpoint.data.get("version") in _COMPATIBLE_CHECKPOINT_VERSIONS
+        type(version) is int
+        and version in _COMPATIBLE_CHECKPOINT_VERSIONS
         and checkpoint.data.get("resume_safe") is True
     )
+
+
+@dataclass(frozen=True)
+class SavedChatReply:
+    prompt: str
+    text: str
+    model: str
+    provider_response_id: str
+    item_id: str
+
+
+def historical_chat_reply(checkpoint: AgentRunCheckpoint | None, run: UUID) -> SavedChatReply | None:
+    """Observe an old, detached text completion without restoring SDK objects."""
+    if (checkpoint is None or checkpoint.driver_code != "internal" or checkpoint.runtime_run_id != str(run)
+            or checkpoint.status != "interrupted" or checkpoint.result is not None):
+        return None
+    data = checkpoint.data
+    if (set(data) != {"version", "execution_strategy", "resume_safe", "resume_reconcilable", "message_history",
+                     "effects", "waiting_for_children"} or type(data["version"]) is not int or data["version"] != 5
+            or data["execution_strategy"] != "direct" or data["resume_safe"] is not True
+            or data["resume_reconcilable"] is not False or data["waiting_for_children"] is not False or data["effects"] != []):
+        return None
+    history = data["message_history"]
+    if not isinstance(history, list) or len(history) != 2 or not all(isinstance(item, dict) for item in history):
+        return None
+    request, response = cast(list[dict[str, object]], history)
+    if request.get("kind") != "request" or response.get("kind") != "response":
+        return None
+
+    def one_part(message: dict[str, object], kind: str) -> dict[str, object]:
+        parts = message.get("parts")
+        if isinstance(parts, list) and len(parts) == 1 and isinstance(parts[0], dict) and parts[0].get("part_kind") == kind:
+            return cast(dict[str, object], parts[0])
+        return {}
+
+    user, text = one_part(request, "user-prompt"), one_part(response, "text")
+    if not user or not text:
+        return None
+    sdk_run = request.get("run_id")
+    if (request.get("state", "complete") != "complete" or response.get("state") != "complete"
+            or response.get("finish_reason") != "stop" or not isinstance(sdk_run, str) or not sdk_run
+            or response.get("run_id") != sdk_run or response.get("failed_attempts") not in (None, [])
+            or response.get("workspace_ref") is not None):
+        raise HarnessCheckpointError("The saved Chat reply is not a complete response from one SDK run.")
+    prompt, answer, model = user.get("content"), text.get("content"), response.get("model_name")
+    provider_response_id, item_id = response.get("provider_response_id"), text.get("id")
+    if (not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 24_000
+            or not isinstance(answer, str) or not answer.strip() or len(answer) > 64_000
+            or not isinstance(model, str) or not 1 <= len(model) <= 300
+            or not isinstance(provider_response_id, str) or not 1 <= len(provider_response_id) <= 256
+            or not isinstance(item_id, str) or not 1 <= len(item_id) <= 256 or text.get("citations") not in (None, [])):
+        raise HarnessCheckpointError("The saved Chat reply has an unsupported text or provider identity.")
+    return SavedChatReply(prompt, answer, model, provider_response_id, item_id)
+
+
+def historical_task_read_checkpoint(checkpoint: AgentRunCheckpoint | None) -> bool:
+    """Identify a candidate only; the Rust reader binds history and both exchanges."""
+    effect = _historical_read_effect(checkpoint)
+    return effect is not None and effect.get("tool_name") == "task_get"
+
+
+def historical_document_read_checkpoint(checkpoint: AgentRunCheckpoint | None, *, page: bool = False) -> bool:
+    """Keep other providers and legacy file_read variants on their existing route."""
+    effect = _historical_read_effect(checkpoint)
+    if effect is None or effect.get("tool_name") != "file_read":
+        return False
+    raw = effect.get("arguments")
+    if not isinstance(raw, dict):
+        return False
+    arguments = cast(dict[str, object], raw)
+    uri, revision = arguments.get("uri"), arguments.get("revision", 1)
+    options = {"offset", "max_chars"}
+    if (not isinstance(uri, str) or set(arguments) - ({"uri", "revision"} | (options if page else set()))
+            or page != bool(options & arguments.keys())
+            or type(revision) is not int or not 1 <= revision <= 2_147_483_647):
+        return False
+    if page:
+        offset, limit = arguments.get("offset", 0), arguments.get("max_chars", 20_000)
+        if type(offset) is not int or not 0 <= offset <= 2_147_483_647 or type(limit) is not int or not 1 <= limit <= 20_000:
+            return False
+    try:
+        return uri == f"document://{UUID(uri.removeprefix('document://'))}"
+    except ValueError:
+        return False
+
+
+def _historical_read_effect(checkpoint: AgentRunCheckpoint | None) -> dict[str, object] | None:
+    if checkpoint is None or checkpoint.driver_code != "internal" or checkpoint.data.get("version") != 5:
+        return None
+    effects: object = checkpoint.data.get("effects")
+    if not isinstance(effects, list) or len(effects) != 1:
+        return None
+    effect = cast(list[object], effects)[0]
+    return cast(dict[str, object], effect) if isinstance(effect, dict) else None
+
+
+def completed_internal_result(request: AgentRunRequest) -> ExecutionResult | None:
+    """Deliver a settled historical Task result without loading the old model runtime."""
+    checkpoint = request.resume_checkpoint
+    if (request.task_data.get("conversation_only") or request.task_id is None or request.attempt_id is None
+            or request.save_checkpoint is None or checkpoint is None or checkpoint.driver_code != "internal"
+            or checkpoint.status != "completed" or checkpoint.result is None or not checkpoint.result.success):
+        return None
+    if (request.driver_code != "internal" or checkpoint.runtime_run_id != str(request.run_id)
+            or assess_checkpoint(checkpoint).state != "safe"):
+        raise HarnessCheckpointError("The internal Task checkpoint does not permit recovery.")
+    return checkpoint.result.model_copy(deep=True)
 
 
 class _ToolCallScheduler:
@@ -1131,7 +1342,7 @@ def wrap_toolsets(
     *,
     max_parallel: int = 1,
 ) -> list[Any]:
-    from pydantic_ai import RunContext
+    from pydantic_ai import ApprovalRequired, RunContext
     from pydantic_ai.mcp import MCPToolset
     from pydantic_ai.toolsets import ToolsetTool, WrapperToolset
     from .mcp_toolset import ExecutionEvidenceClient

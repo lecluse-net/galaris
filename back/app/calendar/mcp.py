@@ -64,6 +64,7 @@ async def calendar_list(ctx: McpToolContext, service_code: str | None = None, ac
 
     name="calendar_events",
     conversation_policy="short",
+    effect_policy="read",
     description=(
         "List bounded calendar occurrences, including the informational Memory agenda by default. "
         "Pass calendar_ids to restrict the search to specific calendars within your scope. "

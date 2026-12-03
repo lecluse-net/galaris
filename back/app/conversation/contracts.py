@@ -71,6 +71,10 @@ class ConversationLeaseLostError(RuntimeError):
     """The caller no longer owns the active conversation attempt."""
 
 
+class ConversationTaskNotVisibleError(ValueError):
+    """The Task is unavailable in the current conversation agent's scope."""
+
+
 class BackgroundTaskAdmission(Protocol):
     """Create one durable Task from a deterministic conversation directive."""
 
@@ -152,6 +156,20 @@ ConversationProgressResetter = Callable[[], Awaitable[None]]
 
 
 @dataclass(frozen=True)
+class LegacyChatReplySource:
+    """Prior claim window of one unbound SDK call, locked to the same round."""
+
+    attempt_id: UUID
+    requester_user_id: int
+    room_id: UUID
+    connection_id: int
+    agent_id: int
+    started_at: datetime
+    finished_at: datetime
+    checkpoint_fingerprint: str
+
+
+@dataclass(frozen=True)
 class ConversationTurn:
     """Frozen, bounded input sent to the fast conversation controller."""
 
@@ -191,9 +209,13 @@ class ConversationTurn:
     # Server-rendered annotations for the newest input, kept separate from the full source.
     display_context: str = ""
     editor_tool_surface: EditorToolSurface | None = None
+    document_editor_id: UUID | None = None
+    process_editor_code: str | None = None
+    process_editor_revision: int | None = None
     desktop_screen_session: UUID | None = None
     driver_code: str = "internal"
     admit_inference: Callable[[ResolvedModel], Awaitable[ScopedInferenceAdmission]] | None = None
+    legacy_chat_reply_source: Callable[[], Awaitable[LegacyChatReplySource]] | None = None
 
     @property
     def sender_is_ai(self) -> bool:
@@ -218,6 +240,7 @@ class ConversationOutcome:
     metadata: Mapping[str, object] = field(default_factory=dict[str, object])
     execution_result: AIResult | None = None
     mcp_presentations: tuple[McpPresentation, ...] = ()
+    legacy_chat_reply_source: LegacyChatReplySource | None = None
 
 
 class ConversationExecutionError(RuntimeError):

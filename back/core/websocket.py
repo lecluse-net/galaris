@@ -10,12 +10,13 @@ from fastapi import FastAPI
 import jwt
 from jwt import PyJWTError as JWTError
 from loguru import logger
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from .authorize import Privileges, request_privilege_cache, role_id_ctx
 from .authorize.logic import check_privilege
 from .database import get_db_session
 from .database.database import get_db
+from .user import register_user_avatar_observer
 from .user.auth_service import (
     AuthenticationError,
     authenticate_from_jwt_token,
@@ -42,6 +43,7 @@ _EVENT_PRIVILEGES: dict[str, tuple[str, ...]] = {
     ),
     "process_run": (Privileges.PROCESS_READ, Privileges.PROCESS_ADMIN),
     "task": (Privileges.TASK_ACCESS, Privileges.TASK_EDIT),
+    "user_avatar": ("user",),
     "voice_conversation": (Privileges.VOICE_HISTORY_ACCESS, Privileges.VOICE_HISTORY_CONTROL),
 }
 
@@ -105,8 +107,22 @@ _room_display_requests: dict[str, object] = {}
 # Missing entries retain compatibility with clients loaded before subscriptions
 # were supported. Updated clients declare even an empty list in their handshake.
 _event_subscriptions: dict[str, frozenset[str]] = {}
-_event_authorizations: dict[str, EventAuthorization] = {}
-_candidate_filters: dict[str, Callable[[Mapping[str, Any], set[int]], Awaitable[set[int]]]] = {}
+async def _allow_avatar_invalidation(user: User, action: str, data: Mapping[str, Any]) -> bool | AuthorizedEvent:
+    # This wakeup is anonymous. A separately authorized HTTP read resolves the photo.
+    if action == "self" and type(data.get("user_id")) is int and data["user_id"] == user.id:
+        return AuthorizedEvent({})
+    return action == "changed" and not data
+
+
+async def _avatar_owner_candidates(data: Mapping[str, Any], candidates: set[int]) -> set[int]:
+    user_id = data.get("user_id")
+    return {user_id} & candidates if type(user_id) is int else set()
+
+
+_event_authorizations: dict[str, EventAuthorization] = {"user_avatar": _allow_avatar_invalidation}
+_candidate_filters: dict[str, Callable[[Mapping[str, Any], set[int]], Awaitable[set[int]]]] = {
+    "user_avatar.self": _avatar_owner_candidates,
+}
 _session_monitor: asyncio.Task[None] | None = None
 _event_relay: Callable[[str, str, dict[str, Any], BaseRoom | None], Awaitable[None]] | None = None
 
@@ -287,6 +303,14 @@ async def emit(
     if _event_relay is not None:
         await _event_relay(subject, action, data, room)
         return
+    if subject == "memory" and action == "invalidate" and not data and room is None:
+        # Memory calls this wakeup after the source commit. Relay only the
+        # anonymous signal to the native transport, with no object or audience.
+        try:
+            async with get_db_session() as notification_db:
+                await notification_db.execute(text("SELECT pg_notify('galaris_memory_invalidation', '')"))
+        except Exception:
+            logger.exception("Could not relay committed Memory invalidation to native sockets")
     if _sio:
         required_privileges = _EVENT_PRIVILEGES.get(subject)
         if required_privileges is None:
@@ -408,6 +432,14 @@ async def emit(
             )
 
 
+async def _emit_user_avatar_change(user_id: int) -> None:
+    await emit("user_avatar", "changed", {})
+    await emit("user_avatar", "self", {"user_id": user_id})
+
+
+register_user_avatar_observer(_emit_user_avatar_change)
+
+
 def stop() -> None:
     """
     Stop the WebSocket server.
@@ -438,7 +470,9 @@ def _parse_event_subscriptions(raw: object) -> frozenset[str] | None:
 
 def _event_is_requested(sid: str, event_name: str) -> bool:
     subscriptions = _event_subscriptions.get(sid)
-    return event_name not in _candidate_filters if subscriptions is None else event_name in subscriptions
+    if subscriptions is None:
+        return not event_name.startswith("user_avatar.") and event_name not in _candidate_filters
+    return event_name in subscriptions
 
 
 def has_event_interest(subject: str, action: str, *, room: BaseRoom | None = None) -> bool:

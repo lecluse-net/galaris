@@ -5,6 +5,7 @@
 
 from dataclasses import replace
 import asyncio
+import json
 from datetime import timedelta
 from io import BytesIO
 from types import SimpleNamespace
@@ -18,21 +19,23 @@ from sqlalchemy import func, select, update
 from app.conversation.mcp import process_prepare, process_start_conversation
 from app.conversation.models import ConversationProcessLink, ConversationRound
 from app.conversation.process_inputs import pending_process_preparations
+from app.conversation.tests.process_fixtures import workflow as workflow
 from app.conversation.tests.test_process_admission import conversation, context
 from app.file_share import ResourceContext, resource_create
-from app.llm import llm_service, structured_service
+from app.llm import legacy_inference, llm_service
 from app.process import process_service
-from app.process.bpmn import Flow, Node, Workflow
+from app.process.bpmn import Workflow
 from app.process.models import ProcessRun, ProcessStartJob, ProcessNodeRun
-from app.process.native_definitions import create
 from app.process.tests.test_native_bpmn import native as native, committed_native as committed_native, finish_run
 from app.process.values import Variable, ValueContractError
 from app.services import RecoverableToolError
 from core.user import UserModel
 from core.database import get_db_session
+from tests.conftest import responses_sse as responses_sse
 
 
 def inference(monkeypatch, assessments, launches=()):
+    from app.llm import rust_structured_provider
     from pydantic_ai.messages import ModelResponse, ToolCallPart
     from pydantic_ai.models.function import FunctionModel
 
@@ -44,9 +47,12 @@ def inference(monkeypatch, assessments, launches=()):
         requests.append({"collecting": collecting, "messages": str(messages)})
         payload = next(assessments) if collecting else {"launches": next(launches)}
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, payload)])
+    # The FunctionModel path remains covered while native inference uses provider HTTP.
+    monkeypatch.setattr(rust_structured_provider, "generic_output_available", lambda _request: False)
+    monkeypatch.setattr(rust_structured_provider, "scoped_output_binary", lambda: None)
     monkeypatch.setattr(llm_service, "get_profile_llm", AsyncMock(return_value=SimpleNamespace(id=987)))
-    monkeypatch.setattr(structured_service, "build_model_for_llm", AsyncMock(return_value=FunctionModel(respond)))
-    monkeypatch.setattr(structured_service, "estimate_cost_from_usage", lambda *_: 0.0)
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", AsyncMock(return_value=FunctionModel(respond)))
+    monkeypatch.setattr(legacy_inference, "estimate_cost_from_usage", lambda *_: 0.0)
     return requests
 
 
@@ -72,14 +78,6 @@ async def human(db, label="one"):
     db.add(user)
     await db.flush()
     return user
-
-
-async def workflow(owner, variables):
-    names = [item.name for item in variables]
-    return await create(actor_agent_id=owner.id, title="Synthetic complete dossier", graph=Workflow(
-        schema_version="galaris.bpmn/v2", variables=variables,
-        nodes=[Node(id="start", kind="start", inputs=names), Node(id="end", kind="end", outputs=names)],
-        flows=[Flow(id="done", source="start", target="end")]))
 
 
 def assessment(values=None, *, action="collect", question="Provide the missing information.", consent=True, evidence=None, single=False):
@@ -275,7 +273,7 @@ async def test_late_assessment_and_provider_failure_never_save_values_or_launch(
         await process_start_conversation(context(stale), workflow_id=definition.code)
     assert len(requests) == 1
     assert (await db.get(ConversationRound, turn.round_id)).process_preparations is None
-    monkeypatch.setattr(structured_service, "build_model_for_llm", AsyncMock(side_effect=RuntimeError("Synthetic outage")))
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", AsyncMock(side_effect=RuntimeError("Synthetic outage")))
     with pytest.raises(RecoverableToolError, match="could not be assessed"):
         await process_prepare(context(turn), workflow_id=definition.code)
     cancelled = asyncio.Event()
@@ -284,7 +282,7 @@ async def test_late_assessment_and_provider_failure_never_save_values_or_launch(
             await asyncio.Event().wait()
         finally:
             cancelled.set()
-    monkeypatch.setattr(structured_service, "build_model_for_llm", silent_provider)
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", silent_provider)
     monkeypatch.setattr(process_inputs, "_PREPARATION_TIMEOUT_SECONDS", 0.5)
     with pytest.raises(RecoverableToolError, match="timed out"):
         await asyncio.wait_for(process_prepare(context(turn), workflow_id=definition.code), 2)
@@ -294,7 +292,10 @@ async def test_late_assessment_and_provider_failure_never_save_values_or_launch(
 
 
 @pytest.mark.asyncio
-async def test_concurrent_recovery_of_ready_dossier_creates_one_run_and_one_link(inference_db, committed_native, monkeypatch):
+@pytest.mark.parametrize("native_output", [False, True])
+async def test_concurrent_recovery_of_ready_dossier_creates_one_run_and_one_link(
+    inference_db, committed_native, monkeypatch, responses_sse, native_output,
+):
     from app.conversation.process_admission import admit_process_launch
 
     db = inference_db
@@ -302,8 +303,22 @@ async def test_concurrent_recovery_of_ready_dossier_creates_one_run_and_one_link
     user = await human(db)
     definition = await workflow(owner, [Variable(name="name", type="string", nullable=True)])
     workflow_id = definition.code
-    requests = inference(monkeypatch, [assessment({"name": "Synthetic"}, question="")],
-        [[{"workflow_id": workflow_id, "input": {"name": "Synthetic"}}]])
+    values = {"name": "Synthetic"}
+    proposal = [{"workflow_id": workflow_id, "input": values}]
+    assessed = assessment(values, question="")
+    if native_output:
+        from tests.test_text_inference import configure_provider
+
+        model, requests, mode = await configure_provider(db, monkeypatch, responses_sse)
+        mode.update(structured=True, concurrent=True, outputs=[json.dumps(assessed), json.dumps({"launches": proposal})])
+        monkeypatch.setattr(llm_service, "get_profile_llm", AsyncMock(return_value=model))
+
+        def unexpected(*_args, **_kwargs):
+            pytest.fail("Native Process preparation must not construct a Pydantic AI model")
+
+        monkeypatch.setattr(legacy_inference, "build_model_for_llm", unexpected)
+    else:
+        requests = inference(monkeypatch, [assessed], [proposal])
     turn, _ = await human_turn(db, owner, "Launch the dossier for Synthetic.", user)
     ready = await process_prepare(context(turn), workflow_id=workflow_id)
     assert ready["status"] == "ready"
@@ -315,6 +330,18 @@ async def test_concurrent_recovery_of_ready_dossier_creates_one_run_and_one_link
     assert first["run_id"] == second["run_id"] and len(requests) == 2
     assert await db.scalar(select(func.count()).select_from(ProcessRun)) == 1
     assert await db.scalar(select(func.count()).select_from(ConversationProcessLink)) == 1
+    if native_output:
+        from app.llm.facade import read_inference
+        from app.llm.models import LLMInference
+
+        keys = (await db.scalars(select(LLMInference.id))).all()
+        snapshots = [await read_inference(key) for key in keys]
+        assert {operation.request.output.contract for operation in snapshots} == {
+            "galaris.conversation.process-inputs/v1", "galaris.conversation.process-launch-plan/v1",
+        }
+        assert all(operation.status == "completed" and operation.request.rust_generic_output
+                   and operation.request.conversation_round_id == turn.round_id
+                   for operation in snapshots)
 
 
 @pytest.mark.asyncio

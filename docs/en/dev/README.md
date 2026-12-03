@@ -91,10 +91,10 @@ make tests
 ```
 
 The backend and frontend use hot reload in `dev` mode. Do not restart the entire
-stack after a simple Vue or Python change. After changing a SQLAlchemy model,
-privilege, or reference data, run `make sync-db`: the command calls
-`core.dbadmin` to converge the `public` schema and datasets without restarting. Use
-the logs of the relevant service.
+stack after a simple Vue or Python change. After changing a privilege or reference data,
+`make sync-db` applies the contributions without restarting. A change to the embedded SQL
+catalog requires a new backend image. Use `make update` in development to rebuild it and
+converge the database.
 
 Main stack:
 
@@ -109,6 +109,9 @@ Main stack:
 LangGraph and Alembic are not part of the architecture.
 
 ### Runtime Health and Supervision
+
+`galaris-runtime serve` runs DbAdmin before starting Uvicorn and forwards shutdown
+signals. A DbAdmin failure blocks startup and the container preserves its exit status.
 
 The lifespan registers root loops with `core.runtime`. The supervisor starts them,
 stops them in reverse order, and restarts a completed root with bounded backoff. This layer
@@ -1053,16 +1056,18 @@ The interface flow is available in the [operator guide](../user/lab-ai.md).
 
 ## 5. Database and Synchronization
 
-SQLAlchemy models are the declarative target for the entire `public` schema.
+The SQL catalog in `back/core/dbadmin/schema/`, embedded in Rust, is the declarative target
+for the entire `public` schema. SQLAlchemy mappings must remain compatible as long as Python
+domains still use them.
 `core.dbadmin` calculates transitions and then uses Atlas internally; do not add Alembic,
 call Atlas directly, or write manual DDL during application startup.
 The complete cycle, conditional actions, and transformation patterns are described in
 the dedicated [`core.dbadmin`](dbadmin.md) documentation.
 
-After a model change:
+After changing the catalog in the development environment:
 
 ```bash
-make sync-db
+APP_ENV=dev make update
 git diff -- back/core/authorize/definitions.py front/core/authorize/definitions.ts
 ```
 
@@ -1073,17 +1078,13 @@ declared by the developer.
 ### Unversioned Conditional Actions
 
 DbAdmin does not replay a sequence of numbered migrations. On each synchronization, it compares
-the current database with the SQLAlchemy target of the current branch and produces a
+the current database with the Rust catalog of the current branch and produces a
 `SchemaTransitionSet`. An idempotent `DbAdminAction` uses its predicate to decide whether the
 current delta concerns it. The phases before/after Atlas, backup tables outside `public`, retry,
 and tests are described in the [dedicated `core.dbadmin` documentation](dbadmin.md).
 
-> **Current security limitation:** an action error with `required=True` produces a fatal verdict,
-> but does not immediately stop the orchestrator. The first Atlas application may therefore
-> still remove an old table or column after its `BEFORE_EXPAND` backup fails.
-> Until the orchestrator blocks Atlas in this case, do not use this pattern as the sole
-> protection for a destructive contraction. Such an evolution must retain the old object
-> in the declarative target or be delivered in several non-destructive stages.
+A failed required action before expansion blocks Atlas. The expansion pass retains source
+tables and columns until their transformations have been verified.
 
 All permanent data comes from a registered `DbAdminDataSource` in the
 `<module>.dbadmin` file. Its factory produces one or more `DbAdminDataset`s, each with a stable key,
@@ -1128,16 +1129,18 @@ models.py       persistence
 schemas.py      API inputs/outputs
 service.py      business logic and transactions
 router.py       HTTP and authorization dependencies
-privileges.py   RBAC constants
 tests/          domain tests
 ```
 
 Routers remain thin. They validate, authorize, call a service, and serialize the
 response. Visible HTTP errors must pass through the i18n catalog when intended for the user.
 
-Declare privileges with stable codes. `make sync-db` regenerates and synchronizes backend/frontend
-definitions. Do not rename an existing code as a simple translation:
-codes are persisted identifiers; labels are translatable.
+Declare each code and its owning module in the
+[privilege catalogue](../../../back/core/authorize/privileges.catalog). In development,
+`APP_ENV=dev make privileges-prepare` regenerates backend/frontend accessors without touching
+the database. Rebuild the Rust binary before running `make sync-db` after changing the
+catalogue, or use `make update`. A privilege code is a stored identifier and should not
+change to correct a translation.
 
 Functional domains and settings are delegated separately; see the
 [privilege guide](../admin/privileges.md). `core.params.access` owns an exhaustive per-key
@@ -1706,6 +1709,71 @@ Runner and branch protection activation on the GitLab remote is described in
 
 Do not run pytest in the development backend: the former behavior could create
 tasks and modify real data.
+
+#### Targeted qualification on a snapshot
+
+`make qualify-backend` freezes sources, including uncommitted changes and new
+non-ignored files. It excludes `.env`, stack data, and local Compose overrides.
+Images are reused by source digest and variant. Two sessions requesting the same
+variant of the same snapshot do not start concurrent builds.
+
+For parallel qualification, group ready changes into one snapshot. The
+coordinator prepares the `builder` image once. Each lane uses the reported
+digest to run only its own tests on an isolated PostgreSQL instance. With
+`REUSE_IMAGE=1`, a missing or unattested image stops the command without
+starting a build.
+
+```sh
+make qualify-backend MODE=prepare
+make qualify-backend MODE=pytest SNAPSHOT="$digest" REUSE_IMAGE=1 \
+  ARGS='--without-pydantic-ai core/dbadmin/tests/test_upgrade_preflight.py'
+```
+
+If a batch also needs Cargo tests, prepare `native-runtime` from the same
+snapshot after the `builder`. This prepares the image without running tests.
+Both preparation modes use the same context metadata so Docker can reuse the
+Rust compilation.
+
+```sh
+make qualify-backend MODE=prepare-native SNAPSHOT="$digest"
+```
+
+To qualify the standalone HTTP server package, run
+`make qualify-backend MODE=prepare-native-http SNAPSHOT="$digest"`.
+The report verifies the Rust entry point, revision, UID, and absence of Python
+in the image without network access, and records the binary checksum.
+This check does not start the server or PostgreSQL.
+
+To iterate on Python compatible with the prepared image, provide an explicit
+space-separated list of relative paths without spaces or patterns in the path
+names. Only regular, non-ignored `.py` files under `back/` are accepted. Each
+listed file is copied into the working snapshot, never mounted from the checkout.
+
+```sh
+make qualify-backend MODE=pytest SNAPSHOT="$digest" REUSE_IMAGE=1 \
+  PYTHON_OVERLAY='back/core/native_runtime.py back/core/tests/test_native_runtime.py' \
+  ARGS='--without-pydantic-ai core/tests/test_native_runtime.py'
+```
+
+The report distinguishes the prepared image digest from the `host-python.sha256`
+manifest of the substituted files. All other files, dependencies and the Rust
+binary still come from the snapshot. This mode qualifies only that combination,
+not an image rebuilt from the entire checkout.
+
+```sh
+make qualify-backend MODE=pytest ARGS='app/harness/tests/test_claude_runtime.py'
+make qualify-backend MODE=rust SNAPSHOT="$digest" ARGS='--bin galaris-claude-launch'
+make qualify-backend MODE=claude SNAPSHOT="$digest" ARGS=task
+```
+
+Use the report's `Source SHA256` value for `SNAPSHOT`. Omit `SNAPSHOT` to capture
+the current sources. Pytest mounts the snapshot read-only and never mounts the live
+checkout. Claude qualification uses the probe from the same snapshot and the
+matching production image, locally. Reusable archives and reports live under
+`artifacts/backend-qualification/`. This target does not replace `make validate`
+or suites that use optional test services.
+If Docker's automatic address pools are exhausted, `QUALIFICATION_SUBNET` selects
+an unused IPv4 CIDR for the disposable internal network in `pytest` mode.
 
 Expected tests for an agentic change:
 

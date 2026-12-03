@@ -1,6 +1,5 @@
 """NVIDIA NIM provider bridge registration."""
 
-from pydantic_ai.profiles import ModelProfile
 from app.llm.provider_catalog import ProviderProfile
 from app.llm.provider_facade import (
     CHAT_PARAMETERS, RESPONSES_PARAMETERS, RequestParameterPolicy, register_request_parameter_policy,
@@ -13,10 +12,6 @@ def _request_parameters(model: str) -> RequestParameterPolicy:
         chat=CHAT_PARAMETERS - {"user"}, responses=RESPONSES_PARAMETERS - {"metadata", "user", "store"},
         efforts=("none", "low", "medium", "high", "xhigh", "max"),
     )
-
-def _responses_model_profile(model_name: str) -> ModelProfile:
-    return ModelProfile(supports_inline_system_prompts=True)
-
 
 PROFILE = ProviderProfile(
     code="nvidia",
@@ -37,7 +32,6 @@ register_request_parameter_policy(PROFILE.code, _request_parameters)
 register_responses_policy(
     PROFILE.code,
     ProviderResponsesPolicy(
-        model_profile=_responses_model_profile,
         send_reasoning_ids=False,
     ),
 )

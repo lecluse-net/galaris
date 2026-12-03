@@ -22,11 +22,12 @@ from app.document.tests.revision_helpers import revision_clock as revision_clock
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_structured_output")
 async def test_resource_summary_can_correct_invalid_structured_output(db, agents, memory_storage, monkeypatch, revision_clock):
     from pydantic_ai.messages import ModelResponse, ToolCallPart
     from pydantic_ai.models.function import FunctionModel
     from pydantic_ai.usage import RequestUsage
-    from app.llm import structured_service
+    from app.llm import legacy_inference, structured_service
     from app.dream.mechanisms.resource_summaries import document_summary_mechanism
 
     item = await create("document", agents[0], "Synthetic source. " * 100)
@@ -41,7 +42,7 @@ async def test_resource_summary_can_correct_invalid_structured_output(db, agents
 
     model = FunctionModel(respond)
     monkeypatch.setattr(model, "count_tokens", AsyncMock(return_value=RequestUsage(input_tokens=100)))
-    monkeypatch.setattr(structured_service, "build_model_for_llm", AsyncMock(return_value=model))
+    monkeypatch.setattr(legacy_inference, "build_model_for_llm", AsyncMock(return_value=model))
     monkeypatch.setattr(structured_service, "resolve_reasoning_effort", AsyncMock(return_value=None))
     monkeypatch.setattr("app.dream.mechanisms.resource_summaries.llm_service.get_profile_llm_for_agent_id",
         AsyncMock(return_value=SimpleNamespace(cost_per_input_token=0, cost_per_output_token=0)))

@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 from app.llm import proxy_service
 from app.llm.anthropic_schemas import MessageRequest
 from app.llm.anthropic_service import translate_to_openai
+from app.llm.models import LLMCall
 from app.llm.provider_facade import ProviderConnection
 from bridge.openai import codex_oauth
 from bridge.openai.codex import CodexBridge
@@ -560,7 +561,7 @@ async def test_proxy_bridges_managed_runtime_nonstream_call_to_codex_stream(
 
     async def create_call(**kwargs):
         captured["recorded_stream"] = kwargs["stream"]
-        return SimpleNamespace(id=uuid4())
+        return LLMCall(id=uuid4())
 
     async def finalize_call(*args, **kwargs) -> None:
         captured["final_status"] = kwargs["status"]

@@ -1,0 +1,23 @@
+[package]
+name = "galaris-skill"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+base64 = "0.22"
+galaris-database = { path = "../../core/database" }
+galaris-dbadmin = { path = "../../core/dbadmin" }
+galaris-runtime-protocol.workspace = true
+granit-parser = { version = "2.2", default-features = false }
+hex = "0.4"
+regex = "1"
+rustix = { version = "1.1", features = ["fs"] }
+serde.workspace = true
+serde_json.workspace = true
+serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
+sha2 = "0.10"
+tokio.workspace = true

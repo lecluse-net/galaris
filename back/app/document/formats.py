@@ -11,6 +11,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from core.util import complete_io
+
 DocumentFormat = str
 StorageKind = Literal["text", "file"]
 FormatCapability = Literal["editor", "preview", "embed", "thumbnail", "pdf", "native_export", "import"]
@@ -86,6 +88,11 @@ class DocumentFormatDefinition:
         if self.storage_kind == "file":
             return self.extract_binary(content) if self.extract_binary is not None else ""
         return self.extract(content.decode("utf-8"))
+
+    async def extract_content_async(self, content: bytes) -> str:
+        if self.storage_kind == "file" and self.extract_binary is not None:
+            return await complete_io(self.extract_binary, content)
+        return self.extract_content(content)
 
     def capabilities(self) -> dict[FormatCapability, CapabilitySupport]:
         return {capability: "native" if capability in self.surfaces else

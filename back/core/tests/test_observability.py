@@ -43,13 +43,15 @@ def test_environment_label_preserves_framework_instrumentation(
 
 
 @pytest.mark.parametrize("environment", ["dev", "prod", "pp", "test", "demo", "custom"])
-def test_telemetry_preserves_label_without_special_test_mode(monkeypatch, environment):
+@pytest.mark.parametrize("has_legacy_sdk", [True, False])
+def test_telemetry_preserves_label_without_special_test_mode(monkeypatch, environment, has_legacy_sdk):
     configure = Mock()
     monkeypatch.setattr(settings, "APP_ENV", environment)
     monkeypatch.setattr(observability, "_configured", False)
     monkeypatch.setattr(runtime_settings, "LOGFIRE_TOKEN", "")
     monkeypatch.setenv("LOGFIRE_TOKEN", "obsolete-env-token-must-not-enable-export")
     monkeypatch.setattr(observability.logfire, "configure", configure)
+    monkeypatch.setattr(observability, "find_spec", lambda name: object() if has_legacy_sdk else None)
     instruments = [Mock() for _ in range(4)]
     for name, instrument in zip(
         ("instrument_httpx", "instrument_sqlalchemy", "instrument_pydantic_ai", "instrument_system_metrics"),
@@ -59,7 +61,7 @@ def test_telemetry_preserves_label_without_special_test_mode(monkeypatch, enviro
     observability.configure_observability()
     assert configure.call_args.kwargs["environment"] == environment
     assert configure.call_args.kwargs["send_to_logfire"] is False
-    assert all(instrument.call_count == 1 for instrument in instruments)
+    assert [instrument.call_count for instrument in instruments] == [1, 1, int(has_legacy_sdk), 1]
 
 
 def test_token_changes_switch_export_without_reinstrumenting(monkeypatch):

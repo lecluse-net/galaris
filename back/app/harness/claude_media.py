@@ -4,13 +4,11 @@ from base64 import b64encode
 from collections.abc import Sequence
 from typing import Any
 
-from pydantic_ai import BinaryContent
-
 from app.agent.contracts import TaskMessage
 from app.file_share import ResourceContext
 from app.llm import LLM
 
-from .media import message_native_parts, prepare_native_inputs
+from .media import message_media_parts, prepare_native_inputs
 
 
 TRANSIENT_MEDIA_PREFIX = "\n\n[Galaris media for this attempt]\n"
@@ -32,13 +30,13 @@ async def claude_media_blocks(
     blocks: list[dict[str, Any]] = []
     for label, messages in (("Historical message", history), ("Current message", current)):
         for message in messages:
-            parts = message_native_parts(message, inputs)
+            parts = message_media_parts(message, inputs)
             if parts:
                 blocks.append({"type": "text", "text": f"{TRANSIENT_MEDIA_PREFIX}{label} attachments:\n"})
             for part in parts:
                 if isinstance(part, str):
                     blocks.append({"type": "text", "text": f"{TRANSIENT_MEDIA_PREFIX}{part}\n"})
-                elif isinstance(part, BinaryContent) and _accepts_native(part.media_type):
+                elif _accepts_native(part.media_type):
                     blocks.append({
                         "type": "document" if part.media_type == "application/pdf" else "image",
                         "source": {"type": "base64", "media_type": part.media_type, "data": b64encode(part.data).decode("ascii")},

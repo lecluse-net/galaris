@@ -30,3 +30,13 @@ Le projet n’utilise pas Alembic et ne conserve pas de scripts de migration man
 
 `core/dbadmin/`, `back/entrypoint.sh`, `back/modules.py` et les cibles `make update` /
 `make sync-db`.
+
+## Évolution Rust
+
+Le catalogue déclaratif livré est désormais `back/core/dbadmin/schema/public.sql`,
+embarqué dans `galaris-runtime`. Les mappings SQLAlchemy existants consomment ce
+schéma et ne génèrent plus la cible donnée à Atlas. Rust exécute les phases de
+mise à niveau, les jeux de données permanents et les réconciliations inscrites
+dans l’inventaire de livraison. `make sync-db` et le démarrage du backend exigent
+un inventaire entièrement compilé et ne basculent pas vers le pilote Python.
+L’oracle historique reste disponible pour la qualification différentielle.

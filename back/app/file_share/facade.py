@@ -1,4 +1,8 @@
-"""Public read-only resource preview port for authorized domain surfaces."""
+"""Public read-only resource ports for authorized domain surfaces."""
+
+from uuid import UUID
+
+from pydantic import JsonValue
 
 from .browser import browser_context as browser_context, browser_content as browser_content, browser_thumbnail as browser_thumbnail
 from .operation_memos import (conversion_key as conversion_key, converted_resource as converted_resource,
@@ -20,3 +24,15 @@ async def can_inspect_source(ctx: ResourceContext, uri: str) -> bool:
             return False
     from .resource_service import resource_info
     return "read" in (await resource_info(ctx, uri)).capabilities
+
+
+async def authorize_native_document_read_receipt(
+    agent_id: int, document_id: UUID, revision: int, content_sha256: str,
+    *, document_page: dict[str, JsonValue] | None = None,
+) -> bool:
+    """Revalidate the native resource behind a saved File Share read."""
+    from app.document.facade import authorize_text_revision_receipt
+
+    return await authorize_text_revision_receipt(
+        agent_id, document_id, revision, content_sha256, document_page=document_page,
+    )

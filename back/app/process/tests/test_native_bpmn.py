@@ -1619,6 +1619,9 @@ async def test_typed_human_branches_converge_once_after_all_predecessors(db, nat
         joins = list(await db.scalars(select(ProcessNodeAttempt).join(ProcessNodeRun).where(
             ProcessNodeRun.run_id == launched.run_id, ProcessNodeRun.node_key == "converge")))
         assert len(joins) == (1 if index == 2 else 0)
+        if index == 0:
+            registry.register(NativeProcessEngine())
+            db.expire_all()
     assert joins[0].input == {"accepted": {"type": "bool", "value": False},
         **{name: {"type": "int", "value": index} for index, name in enumerate(("a", "b", "c"))}}
     await complete_human_work(joins[0].id, scope, {})
@@ -3378,6 +3381,57 @@ async def test_tool_activity_uses_live_mcp_rights_and_finishes_its_context(infer
     task = await task_service.get_by_id(attempt.task_id)
     assert not task.ai and task.status in {TaskStatus.SUCCESS, TaskStatus.ERROR}
     assert task.lease_token is None and not task.paused
+
+
+@pytest.mark.asyncio
+async def test_workflow_admission_rechecks_stop_before_dispatch(inference_db, committed_native, monkeypatch):
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from app.services import facade as services
+    from app.task import native_scheduler
+    from core.database import get_db_session
+
+    assert native_scheduler.inline_supported()
+    db = inference_db
+    owner, _ = committed_native
+    value = Workflow(nodes=[Node(id="start", kind="start"), Node(id="audit", kind="tool_call",
+        config={"tool": "file_info", "input": {"uri": "galaris://processes/"}}), Node(id="end", kind="end")],
+        flows=[Flow(id="a", source="start", target="audit"), Flow(id="b", source="audit", target="end")])
+    definition = await create(actor_agent_id=owner.id, title="Synthetic stop before effect", graph=value)
+    launched = await process_service.start_process(agent_id=owner.id, workflow_id=definition.code, input_data={})
+    await process_service.process_start_jobs(engine_code="galaris")
+    dispatch = AsyncMock(return_value={"status": "completed", "output": {}})
+    monkeypatch.setattr(services, "execute_workflow_tool", dispatch)
+    original = task_service.workflow_operation
+    accepted = []
+
+    @asynccontextmanager
+    async def stop_after_admission(task_id):
+        async with original(task_id) as held:
+            if held:
+                # Another worker stops Process after Task admission commits but
+                # before its native engine is allowed to dispatch the Tool.
+                async with get_db_session() as writer:
+                    run = await writer.get(ProcessRun, launched.run_id, with_for_update=True)
+                    run.engine_metadata = {**run.engine_metadata,
+                        "native": {**run.engine_metadata["native"], "cancel_requested": True}}
+                accepted.append(task_id)
+            yield held
+
+    monkeypatch.setattr(task_service, "workflow_operation", stop_after_admission)
+    for _ in range(10):
+        await tick_run(db, launched.run_id)
+        if accepted:
+            break
+    [task_id] = accepted
+    dispatch.assert_not_awaited()
+    task = await task_service.get_by_id(task_id)
+    assert task.lease_token is None and (task.status == TaskStatus.ERROR or task.paused)
+    attempt = await db.scalar(select(ProcessNodeAttempt).join(ProcessNodeRun).where(
+        ProcessNodeRun.run_id == launched.run_id, ProcessNodeAttempt.task_id == task_id,
+    ))
+    assert attempt.status not in {"started", "returned", "completed"}
 
 
 @pytest.mark.asyncio

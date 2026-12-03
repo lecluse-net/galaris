@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any, cast
 from uuid import UUID
@@ -19,6 +19,11 @@ from app.agent.contracts import (
     ConsoleReceiptRequired,
     ExecutionEffort,
     ExecutionResult,
+    LEGACY_DISPATCH_RELEASE_TRACE_KEY,
+    LEGACY_NATIVE_TASK_ADMISSIONS,
+    LEGACY_PLAN_RELEASE_TRACE_KEY,
+    LEGACY_TASK_ATTACHMENT_TRACE_KEY,
+    LEGACY_TEXT_TASK_ADMISSION,
     ReasoningEffort,
     StaleAgentRunError,
     TaskMessage,
@@ -29,9 +34,11 @@ from app.agent.contracts import (
     WorkingSet,
     WAITING_FOR_CONSOLE_RECEIPT,
 )
-from app.agent.task_port import TaskAmendmentUnavailableError, register_task_port
-from app.agent import EffectDescriptorV1, ScopePreflightV1
-from sqlalchemy import Text, cast as sql_cast, func, or_, select, update as sql_update
+from app.agent.task_port import (InitialCollectionWave, PlanMaterializationAnchor, PlanSubgroupActivation,
+                                 TaskAmendmentUnavailableError, TaskExecutionAdmission,
+                                 register_task_port)
+from app.agent import EffectDescriptorV1, SCOPE_KEY, ScopePreflightV1, objective_blocker
+from sqlalchemy import Text, cast as sql_cast, func, inspect, or_, select, text, update as sql_update
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm.attributes import get_history, set_committed_value
 from sqlalchemy.orm import defer
@@ -44,6 +51,108 @@ from .workflow import TaskEvent, transition
 
 _AGENT_EVENT_TEXT_LIMIT = 4_000
 _AGENT_EVENT_TOOL_LIMIT = 100
+
+
+def _task_create(draft: AgentTaskDraft) -> TaskCreate:
+    return TaskCreate(
+        label=draft.label, objective=draft.objective, status=TaskStatus(draft.status.value), paused=draft.paused,
+        ai=draft.ai, effort=draft.effort, agent_id=draft.agent_id, goal_id=draft.goal_id,
+        requester_agent_id=draft.requester_agent_id, messenger_connection_id=draft.messenger_connection_id,
+        message_platform=draft.message_platform, message_group_id=draft.message_group_id,
+        data=dict(draft.data) if draft.data is not None else None,
+        messages=[TaskMessage.model_validate(item) for item in draft.messages] if draft.messages is not None else None,
+        parent_id=draft.parent_id, source_task_id=draft.source_task_id,
+        plan=dict(draft.plan) if draft.plan is not None else None,
+    )
+
+
+def _plan_step_snapshot(task: Task, index: int) -> Mapping[str, object] | None:
+    raw_steps = (task.plan or {}).get("steps")
+    if not isinstance(raw_steps, list):
+        return None
+    steps = cast(list[object], raw_steps)
+    if not 0 <= index < len(steps):
+        return None
+    step = steps[index]
+    return cast(Mapping[str, object], step) if isinstance(step, dict) else None
+
+
+async def _current_collection_root(task: Task, root: UUID, step: int) -> bool:
+    from core.database import get_db
+
+    db = get_db()
+    if db.in_nested_transaction() or db.new or db.dirty or db.deleted:
+        return False
+    with db.no_autoflush:
+        tree_root = await db.get(Task, root)
+    if (tree_root is None or tree_root.parent_id is not None or tree_root.agent_id != task.agent_id
+            or tree_root.status != TaskStatus.PLAN or not tree_root.paused or tree_root.cancel_requested
+            or not task_service.is_paused_for(tree_root, task_service.PAUSE_PLAN)
+            or task_service.is_held_by_user(tree_root) or (tree_root.plan or {}).get("cursor", 0) != step):
+        return False
+    root_step = _plan_step_snapshot(tree_root, step)
+    return root_step is not None and root_step.get("collection") == (task.plan or {}).get("collection")
+
+
+async def _commit_collection_wave(
+    task: Task, lease: UUID, request: dict[str, object],
+    send: Callable[[dict[str, object]], Awaitable[str]],
+) -> bool:
+    from app.agent import HarnessExecutionError
+    from app.agent.contracts import HarnessFailure
+    from core.database import get_db
+
+    db = get_db()
+    if db.in_nested_transaction() or db.new or db.dirty or db.deleted:
+        return False
+    with db.no_autoflush:
+        writable = await db.scalar(text("SELECT pg_current_xact_id_if_assigned() IS NOT NULL"))
+    if writable is not False:
+        return False
+    await db.commit()
+    try:
+        result = await send(request)
+    except (OSError, RuntimeError) as exc:
+        raise HarnessExecutionError(HarnessFailure(
+            code="unavailable", retry="safe", effects="none", message=str(exc)[:4000],
+        )) from exc
+    if result == "stale":
+        raise StaleAgentRunError("The PLAN attempt no longer owns this verified collection wave.")
+    await task_service.publish_updated(task)
+    if task.lease_token != lease or task.status != TaskStatus.PLAN or task.paused or task.cancel_requested:
+        raise StaleAgentRunError("The collection's PLAN lease changed after its wave committed.")
+    return True
+
+
+def _declares_first_child(step: Mapping[str, object], child: Mapping[str, object]) -> bool:
+    raw_steps = step.get("steps")
+    if not isinstance(raw_steps, list):
+        return False
+    steps = cast(list[object], raw_steps)
+    return bool(steps) and steps[0] == child
+
+
+def _ordinary_leaf_step(raw_step: object) -> bool:
+    if not isinstance(raw_step, dict):
+        return False
+    step = cast(dict[str, object], raw_step)
+    return step.get("steps") in (None, []) and step.get("collection") is None
+
+
+def _settled_plan_leaf(parent: Task, child: AgentTask) -> tuple[int, Task] | None:
+    if (not isinstance(child, Task) or child.parent_id != parent.id or child.agent_id != parent.agent_id
+            or child.status != TaskStatus.SUCCESS or child.lease_token is not None
+            or child.cancel_requested or child.plan not in (None, {})):
+        return None
+    data = child.data or {}
+    step: object = data.get("plan_step")
+    terminal = child.get_execution_result()
+    if (type(step) is not int or terminal is None or not terminal.success
+            or data.get("plan_skipped") is True or data.get("plan_blocked_recovered") is True
+            or objective_blocker(data)
+            or ((child.feedback or "").strip() or terminal.result.strip()).upper().startswith("BLOCKED:")):
+        return None
+    return step, child
 
 
 def _bounded_agent_event(event: AgentRunEventV1) -> dict[str, object]:
@@ -187,6 +296,613 @@ class SqlAlchemyAgentTaskAdapter:
     async def save(self, task: Any) -> Any:
         return await task_service.save(task)
 
+    async def save_execution_route(self, task: AgentTask) -> AgentTask:
+        """Commit a scheduler-owned direct-route witness with the phase transition."""
+        decision = task.get_dispatch_result()
+        if (
+            not isinstance(task, Task)
+            or task.lease_token is None
+            or task.parent_id is not None
+            or task.source_task_id is not None
+            or task.requester_user_id is None
+            or (task.forced_route == "EXEC" and task.forced_effort == "standard")
+            or decision is None or not decision.success or decision.driver_code != "internal"
+            or decision.decision.route != "EXEC" or decision.decision.effort != "standard"
+            or decision.decision.organization != "direct"
+        ):
+            return await self.save(task)
+        from core.database import get_db
+
+        db = get_db()
+        lease = task.lease_token
+        # Dispatcher has already saved the result and cost. Lock Task before
+        # TaskAttempt, and leave the in-memory DISPATCH phase for the same commit.
+        with db.no_autoflush:
+            current = await db.scalar(select(Task.id).where(
+                Task.id == task.id, Task.lease_token == lease, Task.revision == task.revision,
+                Task.status == TaskStatus.CREATE, Task.deleted_at.is_(None),
+                Task.paused.is_(False), Task.cancel_requested.is_(False),
+                Task.lease_expires_at > func.clock_timestamp(),
+            ).with_for_update(key_share=True))
+            if current is None:
+                raise StaleAgentRunError("The Dispatcher no longer owns this Task route.")
+            # Keep the canonical JSON projection in step with dispatch_execution.rs.
+            receipt = await db.scalar(text("""
+                UPDATE public.task_attempts a
+                   SET data = coalesce(a.data, '{}'::jsonb) || jsonb_build_object('native_direct_dispatch',
+                       encode(sha256(convert_to(jsonb_build_array(
+                         t.id, t.agent_id, t.requester_user_id, t.objective, t.dispatch_result)::text,
+                         'UTF8')), 'hex'))
+                  FROM public.tasks t
+                 WHERE t.id = :task AND t.lease_token = :lease
+                   AND a.task_id = t.id AND a.lease_token = t.lease_token
+                   AND a.phase = 'CREATE' AND a.status = 'CLAIMED' AND a.finished_at IS NULL
+                   AND t.lease_expires_at > clock_timestamp()
+                   AND t.dispatch_result->'success' = 'true'::jsonb
+                   AND t.dispatch_result->>'driver_code' = 'internal'
+                   AND t.dispatch_result#>>'{decision,route}' = 'EXEC'
+                   AND t.dispatch_result#>>'{decision,effort}' = 'standard'
+                   AND t.dispatch_result#>>'{decision,organization}' = 'direct'
+                 RETURNING a.id
+            """), {"task": task.id, "lease": lease})
+        if receipt is None:
+            raise StaleAgentRunError("The Dispatcher attempt no longer owns this receipt.")
+        return await self.save(task)
+
+    async def install_initial_plan(
+        self, task: AgentTask, plan: Mapping[str, object], result_contract: Mapping[str, object], *, cost: float,
+    ) -> None:
+        """Store only the initial skeleton, its contract, and its accounting."""
+        from . import native_plan
+
+        if isinstance(task, Task) and (lease := task.lease_token) is not None and native_plan.supported():
+            from app.agent import HarnessExecutionError
+            from app.agent.contracts import HarnessFailure
+            from core.database import get_db
+
+            db = get_db()
+            with db.no_autoflush:
+                # Keep a caller-owned write or savepoint contextual. A SQLx
+                # connection cannot share that transaction or its row locks.
+                writable = await db.scalar(text("SELECT pg_current_xact_id_if_assigned() IS NOT NULL"))
+            if writable is False and not (db.in_nested_transaction() or db.new or db.dirty or db.deleted):
+                task_id, revision, objective, base_cost = task.id, task.revision, task.objective, task.cost
+                await db.commit()
+                try:
+                    state = await native_plan.install(task_id, lease, revision, objective, base_cost,
+                                                      cost, plan, result_contract)
+                    if state == "stale":
+                        raise StaleAgentRunError("The Task no longer admits this plan from the current attempt.")
+                    await task_service.publish_updated(task)
+                except StaleAgentRunError:
+                    raise
+                except (OSError, RuntimeError) as exc:
+                    # The transaction may have committed before its ACK was
+                    # lost. Resume from the stored plan instead of marking it
+                    # failed or issuing another planning inference.
+                    raise HarnessExecutionError(HarnessFailure(
+                        code="unavailable", retry="safe", effects="none", message=str(exc)[:4000],
+                    )) from exc
+                if task.lease_token != lease or task.status != TaskStatus.PLAN or task.paused or task.cancel_requested:
+                    raise StaleAgentRunError("The Task planning lease changed after plan installation.")
+                return
+
+            # Contextual callers still need the same phase and attempt fence.
+            with db.no_autoflush:
+                active_task = await db.scalar(select(Task.id).where(
+                    Task.id == task.id, Task.lease_token == lease, Task.revision == task.revision,
+                    Task.objective.is_not_distinct_from(task.objective), Task.status == TaskStatus.PLAN,
+                    Task.deleted_at.is_(None), Task.paused.is_(False), Task.cancel_requested.is_(False),
+                    Task.lease_expires_at > func.clock_timestamp(),
+                    or_(Task.plan.is_(None), func.jsonb_typeof(Task.plan) == "null"),
+                ).with_for_update(key_share=True))
+                active_attempt = await db.scalar(select(TaskAttempt.id).where(
+                    TaskAttempt.task_id == task.id, TaskAttempt.lease_token == lease,
+                    TaskAttempt.phase == TaskStatus.PLAN.value, TaskAttempt.status == "CLAIMED",
+                    TaskAttempt.finished_at.is_(None),
+                ).with_for_update(key_share=True)) if active_task is not None else None
+            if active_attempt is None:
+                raise StaleAgentRunError("The Task no longer admits an initial plan from this attempt.")
+
+        task.plan = dict(plan)
+        data = dict(task.data) if isinstance(task.data, dict) else {}
+        task.data = {**data, "result_contract": dict(result_contract)}
+        task.cost += cost
+        await self.save(task)
+
+    async def activate_plan_leaf(
+        self, parent: AgentTask, child: AgentTask, step: int, context: Mapping[str, object],
+    ) -> bool:
+        """Return whether Task committed both direct-leaf activation and the parent's wait."""
+        from . import native_plan
+
+        if (not isinstance(parent, Task) or not isinstance(child, Task)
+                or (lease := parent.lease_token) is None or not native_plan.activation_supported()
+                or (parent.plan or {}).get("cursor", 0) != step
+                or (child.data or {}).get("plan_step") != step
+                or not child.paused or not task_service.is_paused_for(child, task_service.PAUSE_PLAN)):
+            # Unleased group descent and historical contextual rows retain the
+            # existing parent/child orchestration paths.
+            return False
+        raw_pauses = (child.data or {}).get("pause_reasons")
+        if not isinstance(raw_pauses, list) or not all(isinstance(reason, str) for reason in cast(list[object], raw_pauses)):
+            return False
+
+        from app.agent import HarnessExecutionError
+        from app.agent.contracts import HarnessFailure
+        from core.database import get_db
+
+        db = get_db()
+        if db.in_nested_transaction() or db.new or db.dirty or db.deleted:
+            return False
+        with db.no_autoflush:
+            writable = await db.scalar(text("SELECT pg_current_xact_id_if_assigned() IS NOT NULL"))
+        if writable is not False:
+            return False
+        parent_id, parent_revision, child_id, child_revision = parent.id, parent.revision, child.id, child.revision
+        await db.commit()
+        try:
+            result = await native_plan.activate_leaf(parent_id, parent_revision, lease, child_id, child_revision,
+                                                     step, context)
+        except (OSError, RuntimeError) as exc:
+            raise HarnessExecutionError(HarnessFailure(
+                code="unavailable", retry="safe", effects="none", message=str(exc)[:4000],
+            )) from exc
+        if result == "stale":
+            raise StaleAgentRunError("The PLAN attempt no longer owns this leaf activation.")
+        # Both rows are committed. Refresh them from the database, since a
+        # fast child may already have completed and released the parent.
+        await task_service.publish_updated(parent)
+        await task_service.publish_updated(child)
+        return True
+
+    async def advance_plan_leaf(
+        self, parent: AgentTask, child: AgentTask, children: Sequence[AgentTask],
+        step: int, context: Mapping[str, object],
+    ) -> bool:
+        """Park an ordinary PLAN root and release its exact adjacent leaf."""
+        from . import native_plan
+
+        if (not isinstance(parent, Task) or not isinstance(child, Task)
+                or not native_plan.advance_plan_leaf_supported()
+                or (lease := parent.lease_token) is None or parent.parent_id is not None
+                or parent.status != TaskStatus.PLAN or parent.paused or parent.cancel_requested
+                or task_service.pause_reasons(parent)
+                or child.parent_id != parent.id or child.agent_id != parent.agent_id
+                or child.status not in (TaskStatus.PLAN, TaskStatus.DISPATCH)
+                or child.plan not in (None, {}) or child.lease_token is not None or child.cancel_requested
+                or not child.paused or task_service.is_held_by_user(child)
+                or not task_service.is_paused_for(child, task_service.PAUSE_PLAN)):
+            return False
+        raw_pauses = (child.data or {}).get("pause_reasons")
+        if not isinstance(raw_pauses, list) or not all(isinstance(reason, str) for reason in cast(list[object], raw_pauses)):
+            return False
+        plan = parent.plan or {}
+        raw_steps: object = plan.get("steps")
+        if (not isinstance(raw_steps, list) or not 1 <= step < len(children) <= 250
+                or len(cast(list[object], raw_steps)) != len(children) or plan.get("cursor") != step - 1
+                or plan.get("collection") is not None or plan.get("failure_task_id") is not None
+                or not all(_ordinary_leaf_step(item) for item in cast(list[object], raw_steps))):
+            return False
+        prior: list[tuple[int, Task]] = []
+        seen: set[int] = set()
+        for sibling in children:
+            slot: object = (sibling.data or {}).get("plan_step")
+            if type(slot) is not int or slot in seen or not 0 <= slot < len(children):
+                return False
+            seen.add(slot)
+            if slot == step and sibling.id != child.id:
+                return False
+            if slot < step:
+                settled = _settled_plan_leaf(parent, sibling)
+                if settled is None:
+                    return False
+                prior.append(settled)
+
+        from app.agent import HarnessExecutionError
+        from app.agent.contracts import HarnessFailure
+        from core.database import get_db
+
+        db = get_db()
+        if db.in_nested_transaction() or db.new or db.dirty or db.deleted:
+            return False
+        request = native_plan.advance_plan_leaf_request(parent, child, lease, prior, step, context)
+        if request is None:
+            return False
+        with db.no_autoflush:
+            writable = await db.scalar(text("SELECT pg_current_xact_id_if_assigned() IS NOT NULL"))
+        if writable is not False:
+            return False
+        await db.commit()
+        try:
+            result = await native_plan.advance_plan_leaf(request)
+        except (OSError, RuntimeError) as exc:
+            raise HarnessExecutionError(HarnessFailure(
+                code="unavailable", retry="safe", effects="none", message=str(exc)[:4000],
+            )) from exc
+        if result == "stale":
+            raise StaleAgentRunError("The PLAN successor no longer matches the claimed parent and completed steps.")
+        await task_service.publish_updated(parent)
+        await task_service.publish_updated(child)
+        return True
+
+    async def splice_blocked_plan_recovery(
+        self, parent: AgentTask, blocked: AgentTask, children: Sequence[AgentTask],
+        *, inserted: Mapping[str, object], rationale: str, cost: float,
+    ) -> bool:
+        """Store one validated recovery fragment without a partly shifted plan."""
+        from . import native_plan
+
+        if (not isinstance(parent, Task) or not isinstance(blocked, Task)
+                or not native_plan.blocked_plan_recovery_supported()
+                or (lease := parent.lease_token) is None or parent.parent_id is not None
+                or parent.status != TaskStatus.PLAN or parent.paused or parent.cancel_requested
+                or task_service.pause_reasons(parent)
+                or blocked.parent_id != parent.id or blocked.agent_id != parent.agent_id
+                or blocked.status != TaskStatus.SUCCESS or blocked.lease_token is not None or blocked.cancel_requested
+                or blocked.plan not in (None, {}) or (blocked.data or {}).get("plan_step") != 0
+                or objective_blocker(blocked.data) or not _ordinary_leaf_step(dict(inserted))):
+            return False
+        outcome = blocked.get_execution_result()
+        if (outcome is None or not outcome.success
+                or not ((blocked.feedback or "").strip() or outcome.result.strip()).upper().startswith("BLOCKED:")):
+            return False
+        plan = parent.plan or {}
+        raw_steps: object = plan.get("steps")
+        if (not isinstance(raw_steps, list) or not 1 <= len(children) < 250
+                or len(cast(list[object], raw_steps)) != len(children) or plan.get("cursor") != 0
+                or plan.get("collection") is not None or plan.get("failure_task_id") is not None
+                or not all(_ordinary_leaf_step(item) for item in cast(list[object], raw_steps))):
+            return False
+        raw_recovery: object = (parent.data or {}).get("blocked_recovery")
+        if not isinstance(raw_recovery, dict):
+            return False
+        recovery = cast(dict[str, object], raw_recovery)
+        if recovery.get("status") != "planning" or recovery.get("blocked_task_id") != str(blocked.id):
+            return False
+        suffix: list[tuple[int, Task]] = []
+        seen: set[int] = set()
+        for child in children:
+            slot: object = (child.data or {}).get("plan_step")
+            if (not isinstance(child, Task) or type(slot) is not int or slot in seen
+                    or not 0 <= slot < len(children) or child.parent_id != parent.id
+                    or child.agent_id != parent.agent_id):
+                return False
+            seen.add(slot)
+            if slot == 0:
+                if child.id != blocked.id:
+                    return False
+                continue
+            if (child.status not in (TaskStatus.PLAN, TaskStatus.DISPATCH)
+                    or child.plan not in (None, {}) or child.lease_token is not None or child.cancel_requested
+                    or not child.paused or not task_service.is_paused_for(child, task_service.PAUSE_PLAN)):
+                return False
+            suffix.append((slot, child))
+
+        from app.agent import HarnessExecutionError
+        from app.agent.contracts import HarnessFailure
+        from core.database import get_db
+
+        db = get_db()
+        if db.in_nested_transaction() or db.new or db.dirty or db.deleted:
+            return False
+        request = native_plan.blocked_plan_recovery_request(
+            parent, blocked, lease, suffix, inserted=inserted, rationale=rationale, cost=cost)
+        if request is None:
+            return False
+        with db.no_autoflush:
+            writable = await db.scalar(text("SELECT pg_current_xact_id_if_assigned() IS NOT NULL"))
+        if writable is not False:
+            return False
+        await db.commit()
+        try:
+            applied = await native_plan.splice_blocked_plan_recovery(request)
+        except (OSError, RuntimeError) as exc:
+            raise HarnessExecutionError(HarnessFailure(
+                code="unavailable", retry="safe", effects="none", message=str(exc)[:4000],
+            )) from exc
+        if applied == "stale":
+            raise StaleAgentRunError("The PLAN recovery no longer matches the claimed parent and suspended suffix.")
+        await task_service.publish_updated(parent)
+        await task_service.publish_updated(blocked)
+        for _, child in suffix:
+            await task_service.publish_updated(child)
+        if parent.lease_token != lease or parent.status != TaskStatus.PLAN or parent.paused or parent.cancel_requested:
+            raise StaleAgentRunError("The PLAN lease changed before recovery materialization.")
+        return True
+
+    async def activate_initial_plan_group(
+        self, parent: AgentTask, group: AgentTask, leaf: AgentTask, step: int,
+        group_context: Mapping[str, object], leaf_context: Mapping[str, object],
+        *, subgroup: PlanSubgroupActivation | None = None,
+    ) -> bool:
+        """Use the leased parent's exact initial branch without claiming its children."""
+        from . import native_plan
+
+        if (not isinstance(parent, Task) or not isinstance(group, Task) or not isinstance(leaf, Task)
+                or not native_plan.group_bootstrap_supported(recursive=subgroup is not None)
+                or (lease := parent.lease_token) is None
+                or group.lease_token is not None or leaf.lease_token is not None
+                or group.parent_id != parent.id
+                or parent.agent_id != group.agent_id or group.agent_id != leaf.agent_id
+                or (parent.plan or {}).get("cursor", 0) != step
+                or (group.plan or {}).get("cursor", 0) != 0 or "collection" in (group.plan or {})
+                or (group.data or {}).get("plan_step") != step or (leaf.data or {}).get("plan_step") != 0
+                or group.status != TaskStatus.PLAN or leaf.plan):
+            return False
+        staged_subgroup = None
+        tasks: list[Task] = [group]
+        root_step, first_step = _plan_step_snapshot(parent, step), _plan_step_snapshot(group, 0)
+        if root_step is None or first_step is None or not _declares_first_child(root_step, first_step):
+            return False
+        expected_leaf_step = first_step
+        if subgroup is not None:
+            inner = subgroup.task
+            if (root_step.get("collection") is not None or first_step.get("collection") is not None
+                    or not isinstance(inner, Task) or inner.lease_token is not None or inner.parent_id != group.id
+                    or inner.agent_id != parent.agent_id or (inner.data or {}).get("plan_step") != 0
+                    or inner.status != TaskStatus.PLAN or not inner.plan or "collection" in inner.plan
+                    or inner.plan.get("cursor", 0) != 0):
+                return False
+            inner_step = _plan_step_snapshot(inner, 0)
+            if inner_step is None or not _declares_first_child(first_step, inner_step):
+                return False
+            expected_leaf_step = inner_step
+            tasks.append(inner)
+            staged_subgroup = native_plan.PreparedSubgroup(inner, inner_step, subgroup.context)
+        if (leaf.parent_id != tasks[-1].id or expected_leaf_step.get("steps") not in (None, [])
+                or expected_leaf_step.get("collection") is not None):
+            return False
+        tasks.append(leaf)
+        for task in tasks:
+            raw_pauses = (task.data or {}).get("pause_reasons")
+            if (not isinstance(raw_pauses, list) or not task.paused
+                    or not all(isinstance(reason, str) for reason in cast(list[object], raw_pauses))
+                    or task_service.PAUSE_PLAN not in raw_pauses or task_service.PAUSE_USER in raw_pauses):
+                return False
+        request = native_plan.group_bootstrap_request(parent, lease, group, leaf, step, root_step,
+                                                      first_step, group_context, leaf_context, subgroup=staged_subgroup)
+        if request is None:
+            return False
+
+        from app.agent import HarnessExecutionError
+        from app.agent.contracts import HarnessFailure
+        from core.database import get_db
+
+        db = get_db()
+        if db.in_nested_transaction() or db.new or db.dirty or db.deleted:
+            return False
+        with db.no_autoflush:
+            writable = await db.scalar(text("SELECT pg_current_xact_id_if_assigned() IS NOT NULL"))
+        if writable is not False:
+            return False
+        await db.commit()
+        try:
+            result = await native_plan.activate_initial_group(request)
+        except (OSError, RuntimeError) as exc:
+            raise HarnessExecutionError(HarnessFailure(
+                code="unavailable", retry="safe", effects="none", message=str(exc)[:4000],
+            )) from exc
+        if result == "stale":
+            raise StaleAgentRunError("The PLAN attempt no longer owns this initial group branch.")
+        for task in (parent, *tasks):
+            await task_service.publish_updated(task)
+        return True
+
+    async def materialize_plan_children(
+        self, parent: AgentTask, drafts: Sequence[AgentTaskDraft],
+        *, anchor: PlanMaterializationAnchor | None = None,
+    ) -> Sequence[AgentTask] | None:
+        """Commit a leased parent's children or the leaves of its current unleased group."""
+        from . import native_plan
+
+        if not isinstance(parent, Task) or not native_plan.materialization_supported(descendants=anchor is not None):
+            return None
+        staged_anchor = None
+        if anchor is None:
+            if (lease := parent.lease_token) is None:
+                return None
+        else:
+            owner, slot = anchor.ancestor, anchor.step
+            group_plan = parent.plan or {}
+            if (not isinstance(owner, Task) or (lease := owner.lease_token) is None
+                    or owner.status != TaskStatus.PLAN or owner.paused or owner.cancel_requested
+                    or parent.lease_token is not None or parent.status != TaskStatus.PLAN or not parent.paused
+                    or parent.cancel_requested or parent.parent_id != owner.id or parent.agent_id != owner.agent_id
+                    or (owner.plan or {}).get("cursor", 0) != slot or (parent.data or {}).get("plan_step") != slot
+                    or not task_service.is_paused_for(parent, task_service.PAUSE_PLAN) or task_service.is_held_by_user(parent)
+                    or group_plan.get("cursor", 0) != 0 or set(group_plan) - {"steps", "cursor", "tool_catalog_version"}):
+                return None
+            root_step = _plan_step_snapshot(owner, slot)
+            raw_steps = group_plan.get("steps")
+            if root_step is None or root_step.get("collection") is not None or not isinstance(raw_steps, list):
+                return None
+            steps = cast(list[object], raw_steps)
+            if (root_step.get("steps") != steps or not 1 <= len(steps) <= 250
+                    or not all(_ordinary_leaf_step(step) for step in steps)):
+                return None
+            staged_anchor = native_plan.PreparedMaterializationAnchor(id=owner.id, revision=owner.revision,
+                step=slot, scope=(owner.data or {}).get(SCOPE_KEY), step_snapshot=dict(root_step))
+        if any(draft.parent_id != parent.id or draft.source_task_id is not None or draft.requester_agent_id is not None
+               or not draft.paused
+               or draft.agent_id != parent.agent_id or not isinstance(draft.data, Mapping)
+               or type(draft.data.get("plan_step")) is not int for draft in drafts):
+            return None
+        if anchor is not None and any(draft.plan or draft.idempotency_key is not None
+                                      or draft.status != TaskPhase.DISPATCH for draft in drafts):
+            return None
+
+        from app.agent import HarnessExecutionError
+        from app.agent.contracts import HarnessFailure
+        from core.database import get_db
+
+        db = get_db()
+        if db.in_nested_transaction() or db.new or db.dirty or db.deleted:
+            return None
+        parent_id, revision = parent.id, parent.revision
+        scope: object = (parent.data or {}).get(SCOPE_KEY)
+        prepared: list[Task] = []
+        for draft in drafts:
+            identity = None
+            if staged_anchor is not None:
+                index = cast(int, (draft.data or {})["plan_step"])
+                identity = task_service.plan_descendant_identity(parent.agent_id, parent.id, index)
+                prior = await db.get(Task, identity, execution_options={"include_historized": True})
+                if prior is not None and (prior.deleted_at is not None or prior.parent_id != parent.id
+                        or prior.agent_id != parent.agent_id or (prior.data or {}).get("plan_step") != index):
+                    # Preserve historical deleted/reindexed slot behavior,
+                    # without treating an unrelated stable-ID row as this child.
+                    return None
+            elif draft.idempotency_key is not None:
+                # The legacy idempotent submission API can return an archived
+                # row. Retain that compatibility path, not a second row.
+                if await task_service.get_submission(draft.agent_id, draft.idempotency_key) is not None:
+                    return None
+                identity = task_service.submission_identity(draft.agent_id, draft.idempotency_key)
+            child = await task_service.prepare_creation(_task_create(draft), identity=identity)
+            if staged_anchor is not None and (child.data or {}).get(SCOPE_KEY) != scope:
+                # The native boundary compares the exact canonical scope.
+                # Transitional scope encodings still use their legacy path.
+                return None
+            prepared.append(child)
+        with db.no_autoflush:
+            writable = await db.scalar(text("SELECT pg_current_xact_id_if_assigned() IS NOT NULL"))
+        if writable is not False or db.new or db.dirty or db.deleted:
+            return None
+        request = native_plan.materialization_request(parent_id, revision, lease, scope, prepared, anchor=staged_anchor)
+        if request is None:
+            return None
+        await db.commit()
+        try:
+            result = await native_plan.materialize_children(request)
+        except (OSError, RuntimeError) as exc:
+            raise HarnessExecutionError(HarnessFailure(
+                code="unavailable", retry="safe", effects="none", message=str(exc)[:4000],
+            )) from exc
+        if result.state == "stale":
+            raise StaleAgentRunError("The PLAN attempt no longer owns this child materialization.")
+        children = {task.id: task for task in await db.scalars(select(Task).where(Task.id.in_(result.children))
+                    .execution_options(populate_existing=True))}
+        if children.keys() != set(result.children):
+            raise StaleAgentRunError("A committed PLAN child is no longer part of this tree.")
+        for identity in result.created:
+            await task_service.publish_created(children[identity])
+        return as_agent_tasks([children[identity] for identity in result.children])
+
+    async def install_initial_collection_wave(
+        self, task: AgentTask, discovery: AgentTask, wave: InitialCollectionWave,
+    ) -> bool:
+        """Store the existing authorized first-wave projection under the group's own claim."""
+        from . import native_plan
+
+        if (not isinstance(task, Task) or not isinstance(discovery, Task)
+                or not native_plan.initial_collection_wave_supported()
+                or (lease := task.lease_token) is None or (root := task.parent_id) is None
+                or task.status != TaskStatus.PLAN or task.paused or task.cancel_requested
+                or discovery.parent_id != task.id or discovery.lease_token is not None
+                or discovery.status != TaskStatus.SUCCESS or discovery.cancel_requested
+                or (discovery.data or {}).get("plan_step") != 0
+                or task.agent_id is None or task.agent_id != discovery.agent_id):
+            return False
+        step: object = (task.data or {}).get("plan_step")
+        if type(step) is not int or step < 0:
+            return False
+        if any(key in (task.plan or {}) for key in ("inventory", "inventory_uri", "inventory_revision", "failure_task_id")):
+            return False
+        if not await _current_collection_root(task, root, step):
+            return False
+        request = native_plan.initial_collection_wave_request(task, discovery, lease, root, step,
+            inventory=wave.inventory, inventory_uri=wave.inventory_uri, inventory_revision=wave.inventory_revision,
+            wave_size=wave.wave_size, items=wave.items)
+        if request is None:
+            return False
+        return await _commit_collection_wave(task, lease, request, native_plan.initialize_collection_wave)
+
+    async def advance_collection_wave(
+        self, task: AgentTask, completed: AgentTask, *, cursor: int, wave_size: int,
+        items: Sequence[Mapping[str, object]],
+    ) -> bool:
+        """Store the next bounded wave after the exactly observed successful terminal item."""
+        from . import native_plan
+
+        if (not isinstance(task, Task) or not isinstance(completed, Task)
+                or not native_plan.next_collection_wave_supported()
+                or (lease := task.lease_token) is None or (root := task.parent_id) is None
+                or task.status != TaskStatus.PLAN or task.paused or task.cancel_requested
+                or completed.parent_id != task.id or completed.lease_token is not None
+                or completed.status != TaskStatus.SUCCESS or completed.cancel_requested
+                or (completed.data or {}).get("plan_step") != cursor
+                or task.agent_id is None or task.agent_id != completed.agent_id):
+            return False
+        step: object = (task.data or {}).get("plan_step")
+        previous = _plan_step_snapshot(task, cursor)
+        key = previous.get("collection_key") if previous is not None else None
+        if (type(step) is not int or step < 0 or not isinstance(key, str)
+                or completed.id != task_service.submission_identity(task.agent_id, f"collection:{task.id}:item:{key}")
+                or not await _current_collection_root(task, root, step)):
+            return False
+        request = native_plan.next_collection_wave_request(task, completed, lease, root, step, cursor, wave_size, items)
+        if request is None:
+            return False
+        return await _commit_collection_wave(task, lease, request, native_plan.advance_collection_wave)
+
+    async def finalize_plan_success(
+        self, task: AgentTask, children: Sequence[AgentTask], result: ExecutionResult,
+        *, cost: float, child_cost: float, feedback: str | None,
+    ) -> bool:
+        """Publish the complete, successful root of an ordinary PLAN."""
+        from . import native_plan
+
+        if (not isinstance(task, Task) or not native_plan.finalize_plan_success_supported()
+                or task.parent_id is not None or (lease := task.lease_token) is None
+                or task.status != TaskStatus.PLAN or task.paused or task.cancel_requested
+                or task_service.pause_reasons(task) or not result.success):
+            return False
+        plan = task.plan or {}
+        raw_steps: object = plan.get("steps")
+        if (not isinstance(raw_steps, list) or not 1 <= len(children) <= 250
+                or len(cast(list[object], raw_steps)) != len(children) or plan.get("cursor") != len(children)
+                or plan.get("collection") is not None or plan.get("failure_task_id") is not None
+                or not all(_ordinary_leaf_step(step) for step in cast(list[object], raw_steps))):
+            return False
+        settled: list[tuple[int, Task]] = []
+        for child in children:
+            leaf = _settled_plan_leaf(task, child)
+            if leaf is None:
+                return False
+            settled.append(leaf)
+        if {step for step, _child in settled} != set(range(len(children))):
+            return False
+
+        from app.agent import HarnessExecutionError
+        from app.agent.contracts import HarnessFailure
+        from core.database import get_db
+
+        db = get_db()
+        if db.in_nested_transaction() or db.new or db.dirty or db.deleted:
+            return False
+        request = native_plan.plan_success_request(
+            task, lease, settled, result.model_dump(mode="json"), cost=cost, child_cost=child_cost, feedback=feedback)
+        if request is None:
+            return False
+        with db.no_autoflush:
+            writable = await db.scalar(text("SELECT pg_current_xact_id_if_assigned() IS NOT NULL"))
+        if writable is not False:
+            return False
+        await db.commit()
+        try:
+            applied = await native_plan.finalize_plan_success(request)
+        except (OSError, RuntimeError) as exc:
+            raise HarnessExecutionError(HarnessFailure(
+                code="unavailable", retry="safe", effects="none", message=str(exc)[:4000],
+            )) from exc
+        if applied == "stale":
+            raise StaleAgentRunError("The PLAN result no longer matches the claimed root and terminal child set.")
+        await task_service.publish_updated(task)
+        if task.lease_token != lease or task.status != TaskStatus.SUCCESS:
+            raise StaleAgentRunError("The terminal PLAN lease changed before post-commit publication.")
+        return True
+
     async def refresh(self, task: Any) -> Any:
         from core.database import get_db
 
@@ -194,29 +910,7 @@ class SqlAlchemyAgentTaskAdapter:
         return task
 
     async def create(self, draft: AgentTaskDraft) -> Any:
-        data = TaskCreate(
-            label=draft.label,
-            objective=draft.objective,
-            status=TaskStatus(draft.status.value),
-            paused=draft.paused,
-            ai=draft.ai,
-            effort=draft.effort,
-            agent_id=draft.agent_id,
-            goal_id=draft.goal_id,
-            requester_agent_id=draft.requester_agent_id,
-            messenger_connection_id=draft.messenger_connection_id,
-            message_platform=draft.message_platform,
-            message_group_id=draft.message_group_id,
-            data=dict(draft.data) if draft.data is not None else None,
-            messages=(
-                [TaskMessage.model_validate(item) for item in draft.messages]
-                if draft.messages is not None
-                else None
-            ),
-            parent_id=draft.parent_id,
-            source_task_id=draft.source_task_id,
-            plan=dict(draft.plan) if draft.plan is not None else None,
-        )
+        data = _task_create(draft)
         if draft.idempotency_key is None:
             return await task_service.create(data)
         return await task_service.create(data, idempotency_key=draft.idempotency_key)
@@ -333,6 +1027,69 @@ class SqlAlchemyAgentTaskAdapter:
             return {}
         return dict(await inspect_operational_state(task))
 
+    async def execution_admission(self, task: AgentTask) -> TaskExecutionAdmission | None:
+        """Read the scheduler's own attempt history, not caller-supplied Task.data."""
+        from core.database import get_db
+
+        lease = getattr(task, "lease_token", None)
+        if not isinstance(lease, UUID):
+            return None
+        db = get_db()
+        execution_attempts = (
+            TaskAttempt.task_id == task.id, TaskAttempt.phase.in_((TaskStatus.DISPATCH.value, TaskStatus.EXEC.value)),
+        )
+        trace_column = TaskAttempt.data["agent_run"]
+        current = (await db.execute(select(TaskAttempt.id, TaskAttempt.attempt_number, trace_column.label("agent_run")).where(
+            *execution_attempts,
+            TaskAttempt.lease_token == lease, TaskAttempt.status == "CLAIMED", TaskAttempt.finished_at.is_(None),
+        ))).one_or_none()
+        if current is None:
+            return None
+        trace: object = current.agent_run
+        prior_attempts = (*execution_attempts, TaskAttempt.attempt_number < current.attempt_number)
+        previous = await db.scalar(select(TaskAttempt.id).where(*prior_attempts).limit(1))
+        if not isinstance(trace, Mapping) and previous is not None:
+            prior_trace = await db.scalar(select(trace_column).where(
+                *prior_attempts, func.jsonb_typeof(trace_column) == "object",
+            ).order_by(TaskAttempt.attempt_number.desc()).limit(1))
+            trace = prior_trace
+        latest = cast(Mapping[str, object], trace) if isinstance(trace, Mapping) else None
+        first = previous is None and latest is None
+        release: UUID | None = None
+        dispatch_release: UUID | None = None
+        if first and getattr(task, "parent_id", None) is not None:
+            from . import native_run_storage
+
+            if native_run_storage.plan_leaf_admission_supported():
+                release = await native_run_storage.plan_leaf_release(task.id, lease)
+        elif latest is not None and (raw_release := latest.get(LEGACY_PLAN_RELEASE_TRACE_KEY)) is not None:
+            from app.agent import HarnessCheckpointError
+            from . import native_run_storage
+
+            if not isinstance(raw_release, str) or not native_run_storage.plan_leaf_admission_supported():
+                raise HarnessCheckpointError("The admitted PLAN leaf needs its native Task run writer.")
+            try:
+                release = UUID(raw_release)
+            except ValueError:
+                raise HarnessCheckpointError("The archived PLAN release is invalid.") from None
+        elif first and not (getattr(task, "forced_route", None) == "EXEC"
+                            and getattr(task, "forced_effort", None) == "standard"):
+            from . import native_run_storage
+
+            if native_run_storage.direct_dispatch_admission_supported():
+                dispatch_release = await native_run_storage.dispatch_release(task.id, lease)
+        elif latest is not None and (raw_dispatch := latest.get(LEGACY_DISPATCH_RELEASE_TRACE_KEY)) is not None:
+            from app.agent import HarnessCheckpointError
+            from . import native_run_storage
+
+            if not isinstance(raw_dispatch, str) or not native_run_storage.direct_dispatch_admission_supported():
+                raise HarnessCheckpointError("The admitted Dispatcher route needs its native Task run writer.")
+            try:
+                dispatch_release = UUID(raw_dispatch)
+            except ValueError:
+                raise HarnessCheckpointError("The archived Dispatcher release is invalid.") from None
+        return TaskExecutionAdmission(current.id, first, latest, release, dispatch_release)
+
     async def activate_agent_run(
         self, task: Any, trace: Mapping[str, Any]
     ) -> UUID | None:
@@ -351,6 +1108,39 @@ class SqlAlchemyAgentTaskAdapter:
         local = dict(task.data or {})
         removed = set(before) - set(local) if history.has_changes() else set[str]()
         patch = {key: value for key, value in local.items() if key not in before or before[key] != value} if history.has_changes() else {}
+        from . import native_run_storage
+        route_marker: object = trace.get("task_admission")
+        native_release = LEGACY_PLAN_RELEASE_TRACE_KEY in trace or LEGACY_DISPATCH_RELEASE_TRACE_KEY in trace
+        guarded_cutover = route_marker in LEGACY_NATIVE_TASK_ADMISSIONS
+        cas_supported = native_run_storage.text_admission_cas_supported()
+        if guarded_cutover and not native_run_storage.task_admission_supported(route_marker):
+            from app.agent import HarnessCheckpointError
+            raise HarnessCheckpointError("The admitted native surface needs the current Task run writer.")
+
+        # A separate SQLx connection cannot join a caller's write transaction.
+        # Pass only the staged Task.data edits, and preserve the contextual path
+        # if the caller owns a savepoint, another mutation, or flushed SQL.
+        pending_elsewhere = db.new or db.deleted or any(entity is not task for entity in db.dirty)
+        if (native_run_storage.control_supported() and isinstance(task, Task)
+                and not db.in_nested_transaction() and not pending_elsewhere
+                and not any(attr.history.has_changes() for name, attr in inspect(task).attrs.items()
+                            if name != "data")):
+            with db.no_autoflush:
+                # Row locks and flushed database mutations assign an XID even
+                # when the ORM no longer lists an object as dirty.
+                writable = await db.scalar(text("SELECT pg_current_xact_id_if_assigned() IS NOT NULL"))
+            if writable is False:
+                task_id, objective = task.id, str(task.objective or "")
+                if history.has_changes():
+                    set_committed_value(task, "data", history.deleted[0] if history.deleted else None)
+                await db.commit()
+                attempt_id = await native_run_storage.activate(task_id, lease_token, objective, patch, removed, trace)
+                await task_service.publish_updated(task)
+                return attempt_id
+        if native_release:
+            from app.agent import HarnessCheckpointError
+            raise HarnessCheckpointError("The admitted release requires the native Task transaction.")
+
         # These writes never change keys. FOR NO KEY UPDATE still serializes writers
         # while allowing the FK locks held by in-flight LLM traces.
         # Context preparation may await other services while a reply commits.
@@ -384,6 +1174,25 @@ class SqlAlchemyAgentTaskAdapter:
         same_run = bool(existing_run_data) and str(
             existing_run_data.get("request_run_id") or ""
         ) == str(normalized.get("request_run_id") or "")
+        stored_data = cast(dict[str, Any], current.data or {})
+        if (
+            cas_supported
+            or guarded_cutover
+            or existing_run_data.get("task_admission") in LEGACY_NATIVE_TASK_ADMISSIONS
+        ):
+            admission = await self.execution_admission(cast(AgentTask, task))
+            prior = admission.latest_run if admission is not None else None
+            if (
+                (guarded_cutover and admission is None)
+                or ((guarded_cutover or existing_run_data.get("task_admission") in LEGACY_NATIVE_TASK_ADMISSIONS)
+                    and existing_run_data and existing_run_data != normalized)
+                or (not existing_run_data and prior is not None
+                    and prior.get("task_admission") in LEGACY_NATIVE_TASK_ADMISSIONS
+                    and {**prior, "attempt_id": str(attempt.id)} != normalized)
+                or (guarded_cutover and admission is not None and not admission.first_execution
+                    and (prior is None or prior.get("task_admission") not in LEGACY_NATIVE_TASK_ADMISSIONS))
+            ):
+                raise StaleAgentRunError("This Task already has a different admitted run.")
         attempt.data = {
             **existing_data,
             "agent_run": normalized,
@@ -392,7 +1201,6 @@ class SqlAlchemyAgentTaskAdapter:
             ),
         }
         set_committed_value(task, "revision", current.revision)
-        stored_data = cast(dict[str, Any], current.data or {})
         task.data = {
             **{key: value for key, value in stored_data.items() if key not in removed},
             **patch,
@@ -410,6 +1218,7 @@ class SqlAlchemyAgentTaskAdapter:
         data_patch: Mapping[str, Any] | None = None,
         execution_result: ExecutionResult | None = None,
         checkpoint_base: tuple[int, dict[str, int]] | None = None,
+        private_journal: Mapping[str, Any] | None = None,
     ) -> int | None:
         """Persist one run snapshot in its own serialized transaction.
 
@@ -419,6 +1228,16 @@ class SqlAlchemyAgentTaskAdapter:
         Use FOR NO KEY UPDATE: an uncommitted LLMCall references both the Task and
         its attempt, but must not block the checkpoint it is waiting for.
         """
+
+        from . import native_run_storage
+
+        if native_run_storage.supported():
+            return await native_run_storage.persist(
+                task_id, expected_objective, expected_attempt_id, data_patch, execution_result, checkpoint_base,
+                private_journal=private_journal,
+            )
+        if private_journal is not None:
+            raise RuntimeError("The native writer is required to persist a private Task journal.")
 
         from core.database import get_db_session
 
@@ -507,6 +1326,12 @@ class SqlAlchemyAgentTaskAdapter:
 
     async def record_agent_run_activity(self, task_id: UUID, attempt_id: UUID, run_id: UUID) -> None:
         """Refresh the watchdog from model data without rewriting the Task result."""
+        from . import native_run_storage
+
+        if native_run_storage.control_supported():
+            await native_run_storage.record_activity(task_id, attempt_id, run_id)
+            return
+
         from core.database import get_db_session
 
         now = datetime.now(timezone.utc)
@@ -542,6 +1367,12 @@ class SqlAlchemyAgentTaskAdapter:
         task_id, attempt_id = event.identity.task_id, event.identity.attempt_id
         if task_id is None or attempt_id is None:
             return
+        from . import native_run_storage
+
+        if native_run_storage.control_supported():
+            await native_run_storage.append_event(task_id, attempt_id, event)
+            return
+
         from core.database import get_db_session
 
         owns_lease = select(Task.id).where(Task.id == task_id, Task.lease_token == TaskAttempt.lease_token).exists()
@@ -845,7 +1676,8 @@ async def _task_model_admission(task_id: UUID, attempt_id: UUID, agent_id: int, 
                     raise ChildWaitRequested("The task is waiting for contributions from its children.")
                 if archived.get("status") == WAITING_FOR_CONSOLE_RECEIPT:
                     raise ConsoleReceiptRequired("The task needs its original Console receipt before another model request.")
-                if identity.get("driver_code") == "claude_embedded" and archived.get("status") == "waiting_for_authorization":
+                if (identity.get("driver_code") in {"claude_embedded", "rust_task_pilot"}
+                        and archived.get("status") == "waiting_for_authorization"):
                     raise ToolAuthorizationPending("Galaris is waiting for a tool authorization.")
     return task, identity
 
@@ -862,11 +1694,33 @@ async def authorize_task_inference(
 ) -> int | None:
     """Resolve the requester only for the current admitted Task execution and model."""
     task, identity = await _task_model_admission(task_id, attempt_id, agent_id, run_id=run_id, model_loop=model_loop)
+    _require_task_inference_model(identity, model_id, model_code, reasoning_effort, executor_profile_effort)
+    return task.requester_user_id
+
+
+def _require_task_inference_model(
+    identity: Mapping[str, object], model_id: int, model_code: str,
+    reasoning_effort: ReasoningEffort | None, executor_profile_effort: ExecutionEffort | None,
+) -> None:
     if (identity.get("model_id") != model_id or identity.get("model_code") != model_code
             or identity.get("reasoning_effort") != reasoning_effort
             or identity.get("executor_profile_effort") != executor_profile_effort):
         raise PermissionError("The task inference does not match the admitted run and model.")
-    return task.requester_user_id
+
+
+async def authorize_task_attachment_delivery(
+    task_id: UUID, attempt_id: UUID, agent_id: int, *, run_id: UUID, model_id: int, model_code: str,
+    reasoning_effort: ReasoningEffort | None, executor_profile_effort: ExecutionEffort | None = None,
+) -> str | None:
+    """Resolve the attachment policy from the same authoritative leased attempt."""
+    _, identity = await _task_model_admission(task_id, attempt_id, agent_id, run_id=run_id, model_loop=True)
+    _require_task_inference_model(identity, model_id, model_code, reasoning_effort, executor_profile_effort)
+    if LEGACY_TASK_ATTACHMENT_TRACE_KEY not in identity:
+        return None
+    expected = identity[LEGACY_TASK_ATTACHMENT_TRACE_KEY]
+    if identity.get("task_admission") != LEGACY_TEXT_TASK_ADMISSION or not isinstance(expected, str) or not expected:
+        raise PermissionError("The Task attachment does not belong to an admitted delivery.")
+    return expected
 
 
 async def authorize_internal_task_inference(task_id: UUID, attempt_id: UUID, agent_id: int, *, run_id: UUID) -> int | None:

@@ -1,4 +1,4 @@
-"""Qualify the bundled Claude SDK through Chat's Deep submission lifecycle."""
+"""Qualify the bundled Claude CLI through Chat's Deep submission lifecycle."""
 
 import asyncio
 import json
@@ -36,6 +36,16 @@ from core.params import runtime_settings
 from core.util import get_encryption_service
 from tests.test_embedded_claude_chat_effects import _gateway
 from tests.test_inference_lifecycle import runtime  # noqa: F401 - shared provider fixture
+
+
+def _require_native_transport(monkeypatch):
+    monkeypatch.setattr(settings, "APP_ENV", "dev")
+    assert claude_runtime.TASK_CLAUDE_TRANSPORT.is_file()
+
+    def forbid_sdk_turn(*_args, **_kwargs):
+        pytest.fail("A native Claude Deep turn must not use the Python SDK turn client.")
+
+    monkeypatch.setattr(claude_runtime, "ClaudeSDKClient", forbid_sdk_turn)
 
 
 @pytest.mark.asyncio
@@ -109,11 +119,20 @@ async def test_claude_deep_keeps_its_lease_while_waiting_for_a_process_slot(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("decision", [
-    "approved", "approved-after-reassignment", "recovered-approval", "denied", "cancelled",
-    "denied-budget-exhausted", "denied-legacy", "approved-tool-budget",
+@pytest.mark.parametrize(("decision", "native"), [
+    *((decision, False) for decision in (
+        "approved", "approved-after-reassignment", "recovered-approval", "denied", "cancelled",
+        "denied-budget-exhausted", "denied-legacy", "approved-tool-budget",
+    )),
+    pytest.param("approved", True, id="approved-rust"),
+    pytest.param("denied", True, id="denied-rust"),
+    pytest.param("cancelled", True, id="cancelled-rust"),
 ])
-async def test_claude_deep_parks_and_resumes_only_the_approved_submission(attachment_context, runtime, monkeypatch, tmp_path, decision):
+async def test_claude_deep_parks_and_resumes_only_the_approved_submission(
+    attachment_context, runtime, monkeypatch, tmp_path, decision, native,
+):
+    if native:
+        _require_native_transport(monkeypatch)
     db, model, requests, mode = runtime
     context = attachment_context
     actor = context["user_id"]
@@ -347,7 +366,12 @@ async def test_embedded_claude_gateway_rejects_ordinary_conversation_credentials
 
 
 @pytest.mark.asyncio
-async def test_embedded_claude_deep_continues_history_and_fences_each_submission(attachment_context, runtime, monkeypatch, tmp_path):
+@pytest.mark.parametrize("native", [False, True], ids=["sdk", "rust"])
+async def test_embedded_claude_deep_continues_history_and_fences_each_submission(
+    attachment_context, runtime, monkeypatch, tmp_path, native,
+):
+    if native:
+        _require_native_transport(monkeypatch)
     db, model, requests, mode = runtime
     context = attachment_context
     agent = await db.get(Agent, context["agent_id"])

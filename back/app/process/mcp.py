@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import StrictInt
 
+from app.services.contracts import current_tool_execution
 from app.services.mcp_loader import McpToolContext, context_language, mcp_tool
 from app.services.facade import AdministrationScope, administration_scope
 from core.i18n import render_prompt, t
@@ -251,6 +252,9 @@ async def process_start(
     actor_assignments: dict[str, StrictInt] | None = None,
 ) -> dict[str, Any]:
     refs = [ProcessFileInput.model_validate(item) for item in (files or [])]
+    execution = current_tool_execution()
+    operation = (execution.operation_id if (ctx.task_id is not None and execution is not None
+                                            and execution.track_mcp_dispatch and execution.durable_mcp_receipt) else None)
     try:
         response = await process_service.start_process(
             agent_id=ctx.agent_id,
@@ -260,6 +264,7 @@ async def process_start(
             wait_for_completion=wait_for_completion,
             idempotency_key=idempotency_key,
             task_id=ctx.task_id,
+            task_tool_operation=operation,
             runtime=ctx.runtime,
             external_input=True,
             typed_input=typed_values,

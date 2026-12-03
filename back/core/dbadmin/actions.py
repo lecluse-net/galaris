@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from collections.abc import Sequence
 
 from loguru import logger
-from sqlalchemy import select, text
 
 from core import settings
 from core.database import get_db_session
 from core.update_diagnostics import diagnostic_text
 
+from ._internal import action_journal
+from ._internal.dataset_merge import merge_native_dataset, merge_plain_dataset, run_native_reconciler
 from .contracts import (
     DbAdminActionResult,
     DbAdminActionStatus,
@@ -19,15 +20,16 @@ from .contracts import (
     DbAdminPhase,
     SchemaTransitionSet,
 )
-from .dataset import reconcile_dataset
-from .models import DbAdminActionRecord, DbAdminActionRevision
-from .registry import DbAdminAction, DbAdminRegistry
+from .dataset import DbAdminDatasetResult, reconcile_dataset
+from .datasource import DatasetContribution, DbAdminNativeDataset, DbAdminNativeReconciler
+from .registry import DbAdminAction, DbAdminNativeAction, DbAdminRegistry, ReconcilerContribution
 
 
 def _bounded_error(exc: Exception) -> str:
     message = str(exc).replace("\x00", "")
     if settings.POSTGRES_PASSWORD:
         message = message.replace(settings.POSTGRES_PASSWORD, "***")
+    message = diagnostic_text(message, limit=None)
     if len(message) <= 4_000:
         return message
     separator = "\n... diagnostic truncated ...\n"
@@ -37,117 +39,47 @@ def _bounded_error(exc: Exception) -> str:
 async def validate_open_actions(registry: DbAdminRegistry) -> tuple[DbAdminIssue, ...]:
     """Never forget an unfinished obligation merely because its code disappeared."""
 
-    registered = {action.key: action for action in registry.actions}
-    async with get_db_session() as session:
-        open_records = (
-            await session.scalars(
-                select(DbAdminActionRecord).where(
-                    DbAdminActionRecord.status.in_(("running", "deferred", "failed"))
-                )
-            )
-        ).all()
-        revisions = {
-            (revision.action_key, revision.checksum): revision.required
-            for revision in await session.scalars(select(DbAdminActionRevision))
-        }
+    return report_open_actions(await action_journal.validate(registry.actions), raise_on_fatal=True)
+
+
+def report_open_actions(
+    entries: Sequence[action_journal.ValidationEntry], *, raise_on_fatal: bool = False,
+) -> tuple[DbAdminIssue, ...]:
     issues: list[DbAdminIssue] = []
     # Emit every previous cause before validation can stop at the first mismatch
     # or a retry replaces last_error. Host update journals then retain the initial
     # failure even when the old container and its logs have already disappeared.
-    for record in open_records:
+    for entry in entries:
+        record = entry["record"]
+        previous_error = record["last_error"]
         logger.warning(
             "DbAdmin unfinished action: key={} phase={} status={} checksum={} attempts={} previous_error={}",
-            record.key, record.phase, record.status, record.checksum, record.attempts,
-            diagnostic_text(record.last_error) if record.last_error else "none recorded",
+            record["key"], record["phase"], record["status"], record["checksum"], record["attempts"],
+            diagnostic_text(previous_error) if previous_error else "none recorded",
         )
-    for record in open_records:
-        action = registered.get(record.key)
-        if action is not None and (
-            action.checksum == record.checksum
-            or record.checksum in action.compatible_checksums
-        ):
+    for entry in entries:
+        if (mismatch := entry["mismatch"]) is None:
             continue
+        record = entry["record"]
+        expected_checksum = mismatch["expected_checksum"]
         message = (
             "Unfinished DbAdmin action is no longer registered"
-            if action is None else "Unfinished DbAdmin action changed checksum without declared compatibility"
+            if expected_checksum is None else "Unfinished DbAdmin action changed checksum without declared compatibility"
         )
-        expected_checksum = action.checksum if action is not None else None
         message = (
-            f"{message}: {record.key}; status={record.status!r}; "
-            f"recorded_checksum={record.checksum!r}; expected_checksum={expected_checksum!r}"
+            f"{message}: {record['key']}; status={record['status']!r}; "
+            f"recorded_checksum={record['checksum']!r}; expected_checksum={expected_checksum!r}"
         )
-        # Legacy journals did not retain criticality. A present declaration can
-        # identify an optional obligation; a disappeared unknown one stays fatal.
-        required = revisions.get((record.key, record.checksum), action.required if action else True)
-        if required or (action is not None and action.required):
+        if mismatch["fatal"] and raise_on_fatal:
             raise DbAdminFatalError(message)
-        issues.append(DbAdminIssue("action_validation", message, record.key, fatal=False))
-        logger.error("DbAdmin optional action deferred: key={} reason={}", record.key, message)
+        issues.append(DbAdminIssue("action_validation", message, record["key"], fatal=mismatch["fatal"]))
+        logger.error("DbAdmin unfinished action blocked: key={} reason={}", record["key"], message)
     return tuple(issues)
-
-
-async def _record_status(
-    action: DbAdminAction,
-    status: str,
-    *,
-    error: str | None = None,
-    increment_attempts: bool = False,
-) -> None:
-    now = datetime.now(timezone.utc)
-    async with get_db_session() as session:
-        record = await session.get(DbAdminActionRecord, action.key)
-        if record is None:
-            record = DbAdminActionRecord(
-                key=action.key,
-                phase=action.phase.value,
-                checksum=action.checksum,
-                status=status,
-                attempts=1 if increment_attempts else 0,
-                last_error=error,
-                started_at=now if increment_attempts else None,
-                finished_at=now if status in {"applied", "already_satisfied"} else None,
-            )
-            session.add(record)
-            await session.flush()
-            session.add(DbAdminActionRevision(
-                action_key=action.key, checksum=action.checksum, required=action.required,
-            ))
-            return
-        if record.checksum != action.checksum and record.status not in {
-            "applied",
-            "already_satisfied",
-        } and record.checksum not in action.compatible_checksums:
-            raise DbAdminFatalError(
-                f"DbAdmin action {action.key!r} changed checksum while unfinished"
-            )
-        revision = await session.scalar(select(DbAdminActionRevision).where(
-            DbAdminActionRevision.action_key == action.key,
-            DbAdminActionRevision.checksum == action.checksum,
-        ))
-        if revision is None:
-            session.add(DbAdminActionRevision(
-                action_key=action.key, checksum=action.checksum, required=action.required,
-            ))
-        record.phase = action.phase.value
-        record.checksum = action.checksum
-        record.status = status
-        record.last_error = error
-        if increment_attempts:
-            record.attempts += 1
-            record.started_at = now
-        if status in {"applied", "already_satisfied"}:
-            record.finished_at = now
 
 
 async def stage_actions(registry: DbAdminRegistry, transitions: SchemaTransitionSet) -> None:
     """Persist obligations before DDL can make their triggering delta disappear."""
-    async with get_db_session() as session:
-        unfinished = set(await session.scalars(select(DbAdminActionRecord.key).where(
-            DbAdminActionRecord.status.in_(("running", "deferred", "failed")),
-        )))
-    for action in registry.actions:
-        if action.key not in unfinished and action.predicate(transitions):
-            await _record_status(action, "deferred")
+    await action_journal.stage(registry.actions, transitions)
 
 
 async def run_actions(
@@ -159,181 +91,148 @@ async def run_actions(
 
     results: list[DbAdminActionResult] = []
     issues: list[DbAdminIssue] = []
-    async with get_db_session() as session:
-        unfinished = {
-            record.key: record
-            for record in await session.scalars(
-                select(DbAdminActionRecord).where(
-                    DbAdminActionRecord.status.in_(("running", "deferred", "failed")),
-                )
-            )
-        }
-    for action in (item for item in registry.actions if item.phase is phase):
-        # A schema delta is transient evidence: after Atlas successfully expands the schema it
-        # disappears on the next process start. The durable action journal therefore keeps every
-        # unfinished obligation applicable until its postcondition is proven, including after a
-        # crash or a failed handler transaction.
-        if not action.predicate(transitions) and action.key not in unfinished:
+    actions = tuple(action for action in registry.actions if action.phase is phase)
+    admitted = await action_journal.plan(actions, transitions)
+    for action in actions:
+        if action.key not in admitted:
             continue
-        previous = unfinished.get(action.key)
-        if previous is not None and previous.checksum != action.checksum and previous.checksum not in action.compatible_checksums:
+        if not admitted[action.key]:
             # validate_open_actions reports the mismatch and protects contraction.
             # Never run changed code against an incompatible partial transformation.
             message = "checksum changed without declared compatibility; source data preserved"
             results.append(DbAdminActionResult(action.key, phase, DbAdminActionStatus.DEFERRED, message))
             issues.append(DbAdminIssue(phase.value, message, action.key, fatal=action.required))
             continue
-        try:
-            async with get_db_session() as session:
-                # Check before even evaluating the postcondition: that query can
-                # otherwise reference the destination before Atlas creates it.
-                for requirement in sorted(action.requires_schema):
-                    table, separator, column = requirement.partition(".")
-                    present = await session.scalar(text("""SELECT EXISTS(
-                        SELECT 1 FROM information_schema.columns
-                        WHERE table_schema='public' AND table_name=:table
-                        AND (CAST(:column AS text) IS NULL OR column_name=CAST(:column AS text)))"""),
-                        {"table": table, "column": column if separator else None})
-                    if not present:
-                        raise DbAdminFatalError(
-                            f"Action {action.key} in phase {phase.value} requires missing public.{requirement}; "
-                            "check its phase and schema prerequisites"
-                        )
-                satisfied = await action.postcondition(session, transitions)
-            if satisfied:
-                await _record_status(action, "already_satisfied")
-                results.append(
-                    DbAdminActionResult(
-                        action.key,
-                        phase,
-                        DbAdminActionStatus.ALREADY_SATISFIED,
-                    )
-                )
-                continue
-
-            await _record_status(action, "running", increment_attempts=True)
-            async with get_db_session() as session:
-                await action.handler(session, transitions)
-                satisfied = await action.postcondition(session, transitions)
-            if not satisfied:
-                await _record_status(
-                    action,
-                    "deferred",
-                    error="postcondition not satisfied",
-                )
-                results.append(
-                    DbAdminActionResult(
-                        action.key,
-                        phase,
-                        DbAdminActionStatus.DEFERRED,
-                        "postcondition not satisfied",
-                    )
-                )
-                issues.append(
-                    DbAdminIssue(
-                        phase.value,
-                        "postcondition not satisfied",
-                        action.key,
-                        fatal=False,
-                    )
-                )
-                continue
-            await _record_status(action, "applied")
-            results.append(
-                DbAdminActionResult(
-                    action.key,
-                    phase,
-                    DbAdminActionStatus.APPLIED,
-                )
-            )
-        except Exception as exc:
-            message = _bounded_error(exc)
-            logger.error(
-                "DbAdmin action failed: phase={} key={} error={}",
-                phase.value,
-                action.key,
-                message,
-            )
+        if isinstance(action, DbAdminNativeAction):
             try:
-                await _record_status(action, "failed", error=message)
-            except Exception as persist_exc:
-                logger.error(
-                    "Could not persist failed DbAdmin action {}: {}",
-                    action.key,
-                    _bounded_error(persist_exc),
-                )
-            results.append(
-                DbAdminActionResult(
-                    action.key,
-                    phase,
-                    DbAdminActionStatus.FAILED,
-                    message,
-                )
-            )
-            issues.append(
-                DbAdminIssue(phase.value, message, action.key, fatal=action.required)
-            )
+                receipt = await action_journal.execute_native(action, transitions)
+                if receipt["status"] == "skipped":
+                    continue
+                status = DbAdminActionStatus(receipt["status"])
+                message = receipt["message"]
+            except Exception as exc:
+                # A process/transport failure can follow a committed native
+                # receipt. Do not reopen the obligation based on that failure.
+                status = DbAdminActionStatus.FAILED
+                message = _bounded_error(exc)
+            results.append(DbAdminActionResult(action.key, phase, status, message or ""))
+            if status in (DbAdminActionStatus.DEFERRED, DbAdminActionStatus.FAILED):
+                detail = message or "native action did not converge"
+                logger.error("Native DbAdmin action incomplete: phase={} key={} error={}", phase.value, action.key, detail)
+                issues.append(DbAdminIssue(phase.value, detail, action.key, fatal=(
+                    action.required and status is DbAdminActionStatus.FAILED
+                )))
+            continue
+        result, issue = await run_legacy_action(action, transitions)
+        results.append(result)
+        if issue is not None:
+            issues.append(issue)
     return tuple(results), tuple(issues)
 
 
-async def run_datasets(
-    registry: DbAdminRegistry,
-) -> tuple[DbAdminIssue, ...]:
-    """Run permanent dataset reconcilers independently in deterministic order."""
+async def run_legacy_action(
+    action: DbAdminAction, transitions: SchemaTransitionSet,
+) -> tuple[DbAdminActionResult, DbAdminIssue | None]:
+    """Run a single Python effect already admitted by the durable journal."""
 
-    issues: list[DbAdminIssue] = []
-    for dataset in registry.datasets:
-        try:
-            async with get_db_session() as session:
-                result = await reconcile_dataset(session, dataset)
-                logger.info(
-                    "DbAdmin dataset result: key={} inserted={} updated={} "
-                    "restored={} removed={}",
-                    dataset.key,
-                    result.inserted,
-                    result.updated,
-                    result.restored,
-                    result.removed,
-                )
-            logger.info("DbAdmin dataset converged: {}", dataset.key)
-        except Exception as exc:
-            message = _bounded_error(exc)
-            logger.error(
-                "DbAdmin dataset failed: {} error={}", dataset.key, message
+    phase = action.phase
+    try:
+        # Check before a postcondition can query a missing destination.
+        missing = await action_journal.missing_prerequisite(action.requires_schema)
+        if missing is not None:
+            raise DbAdminFatalError(
+                f"Action {action.key} in phase {phase.value} requires missing public.{missing}; "
+                "check its phase and schema prerequisites"
             )
-            issues.append(
-                DbAdminIssue(
-                    "dataset",
-                    message,
-                    dataset.key,
-                    fatal=dataset.required,
-                )
+        async with get_db_session() as session:
+            satisfied = await action.postcondition(session, transitions)
+        if satisfied:
+            await action_journal.record(action, "already_satisfied")
+            return DbAdminActionResult(action.key, phase, DbAdminActionStatus.ALREADY_SATISFIED), None
+
+        await action_journal.record(action, "running")
+        async with get_db_session() as session:
+            await action.handler(session, transitions)
+            satisfied = await action.postcondition(session, transitions)
+        if not satisfied:
+            message = "postcondition not satisfied"
+            await action_journal.record(action, "deferred", error=message)
+            return (
+                DbAdminActionResult(action.key, phase, DbAdminActionStatus.DEFERRED, message),
+                DbAdminIssue(phase.value, message, action.key, fatal=False),
             )
-    return tuple(issues)
-
-
-async def run_reconcilers(
-    registry: DbAdminRegistry,
-) -> tuple[DbAdminIssue, ...]:
-    """Run derived-state reconcilers after every authoritative dataset."""
-
-    issues: list[DbAdminIssue] = []
-    for reconciler in registry.reconcilers:
+        await action_journal.record(action, "applied")
+        return DbAdminActionResult(action.key, phase, DbAdminActionStatus.APPLIED), None
+    except Exception as exc:
+        message = _bounded_error(exc)
+        logger.error("DbAdmin action failed: phase={} key={} error={}", phase.value, action.key, message)
         try:
+            await action_journal.record(action, "failed", error=message)
+        except Exception as persist_exc:
+            logger.error("Could not persist failed DbAdmin action {}: {}", action.key, _bounded_error(persist_exc))
+        return (
+            DbAdminActionResult(action.key, phase, DbAdminActionStatus.FAILED, message),
+            DbAdminIssue(phase.value, message, action.key, fatal=action.required),
+        )
+
+
+def report_dataset_result(key: str, result: DbAdminDatasetResult) -> None:
+    logger.info(
+        "DbAdmin dataset result: key={} inserted={} updated={} restored={} removed={}",
+        key, result.inserted, result.updated, result.restored, result.removed,
+    )
+    logger.info("DbAdmin dataset converged: {}", key)
+
+
+def data_issue(phase: str, key: str, required: bool, error: Exception) -> DbAdminIssue:
+    message = _bounded_error(error)
+    logger.error("DbAdmin {} failed: {} error={}", phase, key, message)
+    return DbAdminIssue(phase, message, key, fatal=required)
+
+
+async def refresh_dataset_consumer(dataset: DbAdminNativeDataset, result: DbAdminDatasetResult) -> None:
+    if dataset.after_commit is not None:
+        # Legacy consumers hydrate caches from the already committed database.
+        async with get_db_session() as session:
+            await dataset.after_commit(session, result)
+
+
+async def run_dataset(dataset: DatasetContribution) -> DbAdminIssue | None:
+    try:
+        if isinstance(dataset, DbAdminNativeDataset):
+            result = await merge_native_dataset(dataset)
+            await refresh_dataset_consumer(dataset, result)
+        else:
+            result = await merge_plain_dataset(dataset)
+            if result is None:
+                async with get_db_session() as session:
+                    result = await reconcile_dataset(session, dataset)
+        report_dataset_result(dataset.key, result)
+    except Exception as exc:
+        return data_issue("dataset", dataset.key, dataset.required, exc)
+    return None
+
+
+async def run_datasets(registry: DbAdminRegistry) -> tuple[DbAdminIssue, ...]:
+    """Run permanent datasets independently in deterministic order."""
+
+    return tuple([issue for dataset in registry.datasets if (issue := await run_dataset(dataset)) is not None])
+
+
+async def run_reconciler(reconciler: ReconcilerContribution) -> DbAdminIssue | None:
+    try:
+        if isinstance(reconciler, DbAdminNativeReconciler):
+            await run_native_reconciler(reconciler)
+        else:
             async with get_db_session() as session:
                 await reconciler.handler(session)
-            logger.info("DbAdmin reconciler converged: {}", reconciler.key)
-        except Exception as exc:
-            message = _bounded_error(exc)
-            logger.error(
-                "DbAdmin reconciler failed: {} error={}", reconciler.key, message
-            )
-            issues.append(
-                DbAdminIssue(
-                    "reconciler",
-                    message,
-                    reconciler.key,
-                    fatal=reconciler.required,
-                )
-            )
-    return tuple(issues)
+        logger.info("DbAdmin reconciler converged: {}", reconciler.key)
+    except Exception as exc:
+        return data_issue("reconciler", reconciler.key, reconciler.required, exc)
+    return None
+
+
+async def run_reconcilers(registry: DbAdminRegistry) -> tuple[DbAdminIssue, ...]:
+    """Run derived-state reconcilers after every authoritative dataset."""
+
+    return tuple([issue for reconciler in registry.reconcilers if (issue := await run_reconciler(reconciler)) is not None])

@@ -9,7 +9,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.dbadmin import DbAdminAction, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
+from core.dbadmin import DbAdminAction, DbAdminFatalError, DbAdminPhase, DbAdminRegistry, SchemaTransitionSet
 from core.storage.migration import (
     LegacyFile, cleanup_legacy_files, legacy_files_verified, transfer_legacy_files,
 )
@@ -137,6 +137,13 @@ async def cleaned(session: AsyncSession, delta: SchemaTransitionSet) -> bool:
 
 
 def register_dbadmin(registry: DbAdminRegistry) -> None:
+    keys = registry.native_action_keys("core.storage")
+    expected = frozenset({"core.storage.transfer_internal_files", "core.storage.remove_verified_legacy_sources"})
+    if keys:
+        if not expected <= keys:
+            raise DbAdminFatalError("Compiled internal file migration is missing a required phase")
+        registry.register_native_actions("core.storage")
+        return
     registry.register_action(DbAdminAction(
         key="core.storage.transfer_internal_files", phase=DbAdminPhase.AFTER_EXPAND,
         checksum="verified-inventory-v1", predicate=needs_file_storage,

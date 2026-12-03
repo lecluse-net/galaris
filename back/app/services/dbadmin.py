@@ -3,53 +3,35 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import lru_cache
+import json
+from pathlib import Path
 from typing import cast
 
-from sqlalchemy import Select, Table, case, delete, func, literal, select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import Table, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent import Agent
-from app.connection import Connection, ConnectionFunctionState, ConnectionParam, ServiceFunctionState
-from app.connection.facade import services_with_mcp_oauth_grants
-from core.dbadmin import DbAdminAction, DbAdminDataSource, DbAdminDataset, DbAdminPhase, DbAdminReconciler, DbAdminRegistry, SchemaTransitionSet
+from app.connection import Connection, ConnectionParam
+from core.dbadmin import (
+    DbAdminDataSource,
+    DbAdminDataset,
+    DbAdminFatalError,
+    DbAdminReconciler,
+    DbAdminRegistry,
+)
+from core.native_runtime import RuntimeFeature, runtime_binary
 
 from .mandatory_services import (
-    AGENT_DISCOVERY_TOOLS,
     AUTO_CONNECTED_INTEGRATED_SERVICE_CODES,
-    CONTACT_TOOLS, TASK_TOOLS, DOCUMENT_ANALYSIS_TOOLS, CONVERSATION_TASK_TOOLS, CONVERSATION_PROCESS_TOOLS,
     DEFAULT_ACTIVE_INTEGRATED_SERVICE_CODES,
-    GOAL_SELF_SERVICE_TOOLS,
-    PROCESS_SELF_SERVICE_TOOLS,
-    SERVICE_DISCOVERY_TOOLS,
     mandatory_service_rows,
     SYSTEM_SERVICE_CODES,
 )
+from .builtin_seed import LEGACY_NAMES
 from .models import Service
 from .descriptions import bridge_description
 from .contracts import FILE_INDEXING_PARAM, MANAGEMENT_SCOPE_PARAM
-from .secrets import MCP_AUTH_MODE_EXPLICIT
-
-
-def _legacy_services_with_mcp_oauth() -> Select[tuple[Service]]:
-    return select(Service).where(
-        Service.id.in_(services_with_mcp_oauth_grants()),
-        Service.mcp_config["type"].astext.in_(("http", "sse")),
-        Service.mcp_config[MCP_AUTH_MODE_EXPLICIT].as_boolean().is_not(True),
-        Service.mcp_config["auth"]["type"].astext.is_distinct_from("oauth"),
-    )
-
-
-async def _mcp_auth_modes_migrated(session: AsyncSession, _: SchemaTransitionSet) -> bool:
-    return await session.scalar(_legacy_services_with_mcp_oauth().with_only_columns(Service.id).limit(1)) is None
-
-
-async def _migrate_mcp_auth_modes(session: AsyncSession, _: SchemaTransitionSet) -> None:
-    for record in await session.scalars(_legacy_services_with_mcp_oauth().with_for_update()):
-        config = record.mcp_config or {}
-        auth = cast(dict[str, object], config.get("auth") or {})
-        record.mcp_config = {**config, "auth": {**auth, "type": "oauth"}, MCP_AUTH_MODE_EXPLICIT: True}
-    await session.flush()
 
 
 def _legacy_indexing_defaults(record: Service, schema: dict[str, object]) -> dict[str, object]:
@@ -61,19 +43,6 @@ def _legacy_indexing_defaults(record: Service, schema: dict[str, object]) -> dic
     if not mail_only and FILE_INDEXING_PARAM in defaults and FILE_INDEXING_PARAM not in (record.global_params or {}):
         defaults[FILE_INDEXING_PARAM] = {"value": record.file_indexing_mode or "excluded", "forced": False}
     return defaults
-
-
-async def _reconcile_standard_params(session: AsyncSession) -> None:
-    for record in await session.scalars(select(Service)):
-        from .service import connection_schema_for_service
-        schema = connection_schema_for_service(record)
-        if schema != record.connection_schema:
-            record.connection_schema = schema
-        defaults = _legacy_indexing_defaults(record, schema)
-        merged = _merge_global_defaults(record.global_params, defaults)
-        if merged != record.global_params:
-            record.global_params = cast(dict[str, object], merged)
-    await session.flush()
 
 
 def _merge_global_defaults(existing: object | None, desired: object) -> object:
@@ -98,14 +67,7 @@ async def _service_name_rows(session: AsyncSession) -> tuple[dict[str, object], 
     to the existing Service identity.
     """
     rows: list[dict[str, object]] = []
-    for old_code, code, label in (
-        ("agenda", "calendar", "Agenda"),
-        ("galaris_admin", "platform_admin", "Administration"),
-        ("process_admin", "process", "Processes"),
-        ("goal_management", "goal", "Goals"),
-        ("agent_admin", "agent", "Agent"),
-        ("service_admin", "service", "Services"),
-    ):
+    for old_code, code, label in LEGACY_NAMES:
         legacy = await session.scalar(select(Service.id).where(Service.code == old_code))
         if legacy is None:
             continue
@@ -146,22 +108,25 @@ async def _legacy_default_connection_rows(session: AsyncSession) -> tuple[dict[s
     return tuple({"id": identity, "active": True} for identity in ids)
 
 
+@lru_cache(maxsize=1)
+def _policy_transfer_routes() -> dict[str, dict[str, list[str]]]:
+    path = Path(__file__).with_name("policy_transfer_catalog.json")
+    return cast(dict[str, dict[str, list[str]]], json.loads(path.read_text(encoding="utf-8")))
+
+
+@lru_cache
+def _policy_transfer_sql(stem: str) -> str:
+    return Path(__file__).with_name(f"policy_transfer_{stem}.sql").read_text(encoding="utf-8")
+
+
 async def move_galaris_function_policies(session: AsyncSession) -> None:
-    """Move policies with the relocated tools and preserve destination overrides."""
-    from .legacy_names import BUILTIN_TOOL_RENAMES
-    transfers = {
-        "agent": AGENT_DISCOVERY_TOOLS, "service": SERVICE_DISCOVERY_TOOLS,
-        "goal": GOAL_SELF_SERVICE_TOOLS, "process": PROCESS_SELF_SERVICE_TOOLS,
-        "contact": CONTACT_TOOLS, "task": (*TASK_TOOLS, "task_stop", "task_work_update"), "document": DOCUMENT_ANALYSIS_TOOLS,
-    }
-    moves = {"galaris": transfers, "conversation": {
-        "document": ("document_show",),
-        "task": (*CONVERSATION_TASK_TOOLS, "task_retry", "task_submit", "task_status", "task_stop_conversation", *BUILTIN_TOOL_RENAMES["task"]),
-        "process": (*CONVERSATION_PROCESS_TOOLS, *BUILTIN_TOOL_RENAMES["process"]),
-    }}
+    """Compatibility path for explicit Service repair in the caller's transaction."""
     from .builtin_merge import rebind_action_history
+
+    moves = _policy_transfer_routes()
+    codes = set(moves) | {code for targets in moves.values() for code in targets}
     ids = dict((await session.execute(select(Service.code, Service.id).where(
-        Service.code.in_(("galaris", "conversation", *transfers)),
+        Service.code.in_(codes),
     ).order_by(Service.id).with_for_update())).tuples().all())
     for source, targets in moves.items():
         if source not in ids:
@@ -169,7 +134,7 @@ async def move_galaris_function_policies(session: AsyncSession) -> None:
         for code, names in targets.items():
             if code not in ids:
                 continue
-            await move_function_policies(session, ids[source], ids[code], f"{source} and {code}", names)
+            await move_function_policies(session, ids[source], ids[code], f"{source} and {code}", tuple(names))
         destinations = {(row.service_id, row.agent_id): row for row in await session.scalars(select(Connection).where(
             Connection.service_id.in_({ids[code] for code in targets if code in ids}), Connection.singleton_key == 0,
         ))}
@@ -180,53 +145,14 @@ async def move_galaris_function_policies(session: AsyncSession) -> None:
 async def move_function_policies(
     session: AsyncSession, origin: int, destination: int, description: str, names: tuple[str, ...],
 ) -> None:
-    # Archived agents may have stored function rules without a destination connection.
-    agent_alias = Connection.__table__.alias("destination_agent")
-    configured = select(Connection.agent_id).join(ConnectionFunctionState).where(
-        Connection.service_id == origin, ConnectionFunctionState.capability_kind == "tool",
-        ConnectionFunctionState.function_name.in_(names),
-        ~select(agent_alias.c.id).where(agent_alias.c.agent_id == Connection.agent_id,
-            agent_alias.c.service_id == destination, agent_alias.c.singleton_key == 0).exists(),
-    ).distinct()
-    session.add_all(Connection(service_id=destination, agent_id=agent_id, active=False)
-                    for agent_id in await session.scalars(configured))
+    """Run the same policy transfers for a caller-owned compatibility transaction."""
     await session.flush()
-    connections = cast(Table, Connection.__table__)
-    recipients = connections.alias("recipient_connections")
-    for model, reference in ((ServiceFunctionState, "service_id"), (ConnectionFunctionState, "connection_id")):
-        states = cast(Table, model.__table__)
-        matches = states.c.function_name.in_(names) & (states.c.capability_kind == "tool")
-        source = states
-        if model is ServiceFunctionState:
-            target = literal(destination)
-            matches = matches & (states.c.service_id == origin)
-        else:
-            source = states.join(connections, connections.c.id == states.c.connection_id).join(
-                recipients, (recipients.c.agent_id == connections.c.agent_id)
-                & (recipients.c.service_id == destination) & (recipients.c.singleton_key == 0),
-            )
-            target = recipients.c.id
-            matches = matches & (connections.c.service_id == origin)
-        columns = (reference, "function_name", "capability_kind", "enabled", "state")
-        targets = select(states.c.id, target.label(reference)).select_from(source).where(matches).cte()
-        moved = delete(states).where(states.c.id == targets.c.id).returning(
-            targets.c[reference], states.c.function_name, states.c.capability_kind, states.c.enabled, states.c.state,
-        ).cte()
-        transplant = insert(states).from_select(columns, select(moved))
-        current_state = func.coalesce(states.c.state, case((states.c.enabled, "enabled"), else_="disabled"))
-        incoming_state = func.coalesce(transplant.excluded.state,
-            case((transplant.excluded.enabled, "enabled"), else_="disabled"))
-        # PostgreSQL returns no row for a conflicting policy. Roll the entire
-        # move back in that case, including the delete from the original Service.
-        retained = transplant.on_conflict_do_update(
-            index_elements=(reference, "function_name", "capability_kind"),
-            set_={"state": states.c.state}, where=current_state == incoming_state,
-        ).returning(states.c.id).cte()
-        conflict = await session.scalar(select(
-            select(func.count()).select_from(moved).scalar_subquery()
-            != select(func.count()).select_from(retained).scalar_subquery(),
-        ))
-        if conflict:
+    connection = await session.connection()
+    args = (origin, destination, list(names))
+    await connection.exec_driver_sql(_policy_transfer_sql("connections"), args)
+    for scope, reference in (("service", "service_id"), ("local", "connection_id")):
+        result = await connection.exec_driver_sql(_policy_transfer_sql(scope), args)
+        if result.scalar_one():
             raise ValueError(f"Conflicting {reference} function policies between {description}")
 
 
@@ -383,51 +309,113 @@ def datasets(*, agent_id: int | None = None) -> tuple[DbAdminDataset, ...]:
 
 
 DATA_SOURCE = DbAdminDataSource(key="app.services", factory=datasets)
+_NATIVE_BUILTIN_GROUP = "app.services.builtin"
+_NATIVE_BUILTIN_KEYS = frozenset({
+    "app.services.legacy_default_connections",
+    "app.services.legacy_calendar_provider",
+    "app.services.builtin_names",
+    "app.services.mandatory.services",
+})
+_NATIVE_CONNECTION_KEYS = _NATIVE_BUILTIN_KEYS | {"app.services.mandatory.connections"}
+_NATIVE_FULL_KEYS = _NATIVE_CONNECTION_KEYS | {"app.services.bridge_descriptions"}
+_TOOL_RENAME_KEYS = frozenset({"app.services.rename_chat_tools", "app.services.rename_domain_tools"})
+_BUILTIN_RETIREMENT_KEY = "app.services.merge_builtin_services"
+_CONVERSATION_MERGE_KEY = "app.services.merge_conversation_into_chat"
+_MEDIA_RETIREMENT_KEY = "app.services.merge_media_and_search"
+
+
+def _register_builtin_datasets(registry: DbAdminRegistry) -> None:
+    # Explicit contextual reconciliation keeps its transaction. Only DbAdmin
+    # startup selects the compiled transactional implementation.
+    native_keys: frozenset[str]
+    allowed: tuple[frozenset[str], ...]
+    if runtime_binary(RuntimeFeature.BUILTIN_SERVICE_CONNECTIONS) is not None:
+        native_keys = registry.native_dataset_keys(_NATIVE_BUILTIN_GROUP)
+        allowed = (_NATIVE_FULL_KEYS, _NATIVE_CONNECTION_KEYS)
+    elif runtime_binary(RuntimeFeature.BUILTIN_SERVICE_DATASETS) is not None:
+        # Early v87 carried no Service datasets. Later builds added the four
+        # identity datasets without taking ownership of agent connections.
+        native_keys = registry.native_dataset_keys(_NATIVE_BUILTIN_GROUP)
+        allowed = (frozenset(), _NATIVE_BUILTIN_KEYS)
+    else:
+        native_keys = frozenset()
+        allowed = (native_keys,)
+    if native_keys not in allowed:
+        raise DbAdminFatalError("Compiled DbAdmin built-in Service datasets do not match this backend version")
+    if not native_keys:
+        registry.register_data_source(DATA_SOURCE)
+        return
+    registry.register_native_datasets(_NATIVE_BUILTIN_GROUP)
+    if native_keys != _NATIVE_FULL_KEYS:
+        registry.register_data_source(DbAdminDataSource(
+            key=DATA_SOURCE.key,
+            factory=lambda: tuple(dataset for dataset in datasets() if dataset.key not in native_keys),
+        ))
 
 
 def register_dbadmin(registry: DbAdminRegistry) -> None:
-    from .builtin_merge import (
-        merge_builtin_services, merge_conversation_into_chat, merge_media_and_search_services,
-        rename_chat_tools, rename_domain_tools,
-    )
+    registry.register_native_reconcilers("app.services")
+    registry.register_native_reconcilers("app.services.parameters")
+    registry.register_native_reconcilers("app.services.policy_transfer")
     from .naming_migration import register_naming_migration
     register_naming_migration(registry)
-    from .capability_migration import register_capability_migration
-    register_capability_migration(registry)
-    from .protocol_migration import register_protocol_migration
-    register_protocol_migration(registry)
-    registry.register_data_source(DATA_SOURCE)
-    registry.register_action(DbAdminAction(
-        key="app.services.explicit_mcp_oauth", phase=DbAdminPhase.AFTER_EXPAND,
-        checksum="preserve-existing-mcp-grants",
-        predicate=lambda _: True, handler=_migrate_mcp_auth_modes, postcondition=_mcp_auth_modes_migrated,
-        requires_schema=frozenset({"services.mcp_config", "connections.service_id", "connection_oauth.grant"}),
-    ))
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.services.galaris_function_policies", handler=move_galaris_function_policies,
-        depends_on=("app.services.mandatory.connections",),
-    ))
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.services.merge_builtin_services", handler=merge_builtin_services,
-        depends_on=("app.services.mandatory.connections",),
-    ))
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.services.merge_conversation_into_chat", handler=merge_conversation_into_chat,
-        depends_on=("app.services.galaris_function_policies", "app.services.merge_builtin_services"),
-    ))
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.services.rename_chat_tools", handler=rename_chat_tools,
-        depends_on=("app.services.merge_conversation_into_chat",),
-    ))
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.services.rename_domain_tools", handler=rename_domain_tools,
-        depends_on=("app.services.rename_chat_tools",),
-    ))
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.services.merge_media_and_search", handler=merge_media_and_search_services,
-        depends_on=("app.services.mandatory.connections",),
-    ))
-    registry.register_reconciler(DbAdminReconciler(
-        key="app.services.standard_params", handler=_reconcile_standard_params,
-        depends_on=("app.services.mandatory.services",),
-    ))
+    registry.register_native_actions("app.services.capabilities")
+    registry.register_native_actions("app.services.protocols")
+    _register_builtin_datasets(registry)
+    compiled_builtin_retirement = registry.native_reconciler_keys("app.services.builtin_retirement")
+    if not compiled_builtin_retirement:
+        # A development checkout can still be mounted on an earlier runtime.
+        from .builtin_merge import merge_builtin_services
+
+        registry.register_reconciler(DbAdminReconciler(
+            key=_BUILTIN_RETIREMENT_KEY, handler=merge_builtin_services,
+            depends_on=("app.services.mandatory.connections",),
+        ))
+    elif compiled_builtin_retirement != frozenset({_BUILTIN_RETIREMENT_KEY}):
+        raise DbAdminFatalError("Compiled DbAdmin built-in Service retirement catalogue is incomplete")
+    else:
+        registry.register_native_reconcilers("app.services.builtin_retirement")
+    compiled_conversation_merge = registry.native_reconciler_keys("app.services.conversation_merge")
+    if not compiled_conversation_merge:
+        # A development checkout can still be mounted on an earlier runtime.
+        from .builtin_merge import merge_conversation_into_chat
+
+        registry.register_reconciler(DbAdminReconciler(
+            key=_CONVERSATION_MERGE_KEY, handler=merge_conversation_into_chat,
+            depends_on=("app.services.galaris_function_policies", _BUILTIN_RETIREMENT_KEY),
+        ))
+    elif compiled_conversation_merge != frozenset({_CONVERSATION_MERGE_KEY}):
+        raise DbAdminFatalError("Compiled DbAdmin Conversation merge catalogue is incomplete")
+    else:
+        registry.register_native_reconcilers("app.services.conversation_merge")
+    compiled_renames = registry.native_reconciler_keys("app.services.tool_renames")
+    if not compiled_renames:
+        # A development checkout can still be mounted on an earlier runtime.
+        # Explicit runtime repair also keeps its caller-owned transaction.
+        from .builtin_merge import rename_chat_tools, rename_domain_tools
+
+        registry.register_reconciler(DbAdminReconciler(
+            key="app.services.rename_chat_tools", handler=rename_chat_tools,
+            depends_on=(_CONVERSATION_MERGE_KEY,),
+        ))
+        registry.register_reconciler(DbAdminReconciler(
+            key="app.services.rename_domain_tools", handler=rename_domain_tools,
+            depends_on=("app.services.rename_chat_tools",),
+        ))
+    elif compiled_renames != _TOOL_RENAME_KEYS:
+        raise DbAdminFatalError("Compiled DbAdmin Service tool rename family is incomplete")
+    else:
+        registry.register_native_reconcilers("app.services.tool_renames")
+    compiled_media_retirement = registry.native_reconciler_keys("app.services.media_retirement")
+    if not compiled_media_retirement:
+        # A development checkout can still be mounted on an earlier runtime.
+        from .builtin_merge import merge_media_and_search_services
+
+        registry.register_reconciler(DbAdminReconciler(
+            key=_MEDIA_RETIREMENT_KEY, handler=merge_media_and_search_services,
+            depends_on=("app.services.mandatory.connections",),
+        ))
+    elif compiled_media_retirement != frozenset({_MEDIA_RETIREMENT_KEY}):
+        raise DbAdminFatalError("Compiled DbAdmin media and search Service retirement catalogue is incomplete")
+    else:
+        registry.register_native_reconcilers("app.services.media_retirement")

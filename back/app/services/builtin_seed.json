@@ -1,0 +1,951 @@
+{
+  "connections": {
+    "agent": {
+      "default_active": true,
+      "mandatory": false
+    },
+    "browser": {
+      "default_active": true,
+      "mandatory": false
+    },
+    "calendar": {
+      "default_active": true,
+      "mandatory": true
+    },
+    "chat": {
+      "default_active": true,
+      "mandatory": true
+    },
+    "contact": {
+      "default_active": true,
+      "mandatory": true
+    },
+    "document": {
+      "default_active": true,
+      "mandatory": true
+    },
+    "file_sharing": {
+      "default_active": true,
+      "mandatory": true
+    },
+    "galaris": {
+      "default_active": true,
+      "mandatory": true
+    },
+    "goal": {
+      "default_active": true,
+      "mandatory": false
+    },
+    "lab": {
+      "default_active": false,
+      "mandatory": false
+    },
+    "memory": {
+      "default_active": true,
+      "mandatory": true
+    },
+    "multimedia": {
+      "default_active": true,
+      "mandatory": false
+    },
+    "process": {
+      "default_active": true,
+      "mandatory": false
+    },
+    "service": {
+      "default_active": true,
+      "mandatory": false
+    },
+    "skills": {
+      "default_active": true,
+      "mandatory": false
+    },
+    "task": {
+      "default_active": true,
+      "mandatory": true
+    }
+  },
+  "legacy_names": [
+    [
+      "agenda",
+      "calendar",
+      "Agenda"
+    ],
+    [
+      "galaris_admin",
+      "platform_admin",
+      "Administration"
+    ],
+    [
+      "process_admin",
+      "process",
+      "Processes"
+    ],
+    [
+      "goal_management",
+      "goal",
+      "Goals"
+    ],
+    [
+      "agent_admin",
+      "agent",
+      "Agent"
+    ],
+    [
+      "service_admin",
+      "service",
+      "Services"
+    ]
+  ],
+  "services": [
+    {
+      "can_disable": false,
+      "capabilities": [
+        "internal.calendar"
+      ],
+      "code": "calendar",
+      "connection_schema": {
+        "params": {
+          "services.management_scope": {
+            "builtin": true,
+            "default": "personal",
+            "description": "services.connectionParamDescriptions.managementScope",
+            "label": "services.connectionParamLabels.managementScope",
+            "options": [
+              {
+                "label": "services.connectionParamOptions.managementScope.personal",
+                "value": "personal"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.team",
+                "value": "team"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.all",
+                "value": "all"
+              }
+            ],
+            "order": 0,
+            "required": false,
+            "type": "string"
+          }
+        }
+      },
+      "description": "## Purpose\n\nKeep your personal appointments and dated reminders in Galaris without an external account. Each reminder creates a tracked Task. Use Goals for durable outcome-driven work and their own scheduled reviews; do not duplicate a Goal cycle as a calendar reminder.\n\n## Capabilities\n\nCreate, move and remove personal appointments, inspect availability and set dated reminders. Set reminder_minutes_before=0 for a reminder at the event start. Each due reminder admits one tracked Task.\n\n## Boundary with Goals\n\nUse Goals for an ongoing result, iterative work and scheduled progress reviews. Do not mirror a Goal cycle in the agenda. A Goal-related appointment is appropriate only for a distinct real-world commitment. Connected calendars are optional and retain their own function permissions.",
+      "file_share_config": null,
+      "global_params": {},
+      "label": "Agenda",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": null,
+      "task_config": null
+    },
+    {
+      "can_disable": true,
+      "capabilities": [],
+      "code": "service",
+      "connection_schema": {
+        "params": {
+          "services.management_scope": {
+            "builtin": true,
+            "default": "usage",
+            "description": "services.connectionParamDescriptions.managementScope",
+            "label": "services.connectionParamLabels.managementScope",
+            "options": [
+              {
+                "label": "services.connectionParamOptions.managementScope.usage",
+                "value": "usage"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.personal",
+                "value": "personal"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.team",
+                "value": "team"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.all",
+                "value": "all"
+              }
+            ],
+            "order": 0,
+            "required": false,
+            "type": "string"
+          }
+        }
+      },
+      "description": "## Purpose\n\nDiscover your available tools. Administer agent connections within the personal, team or all services.management_scope delegated on this connection. Shared Service definitions and global settings require all; exact function permissions still apply. Test HTTP/SSE MCP without saving or invoking remote functions; secrets remain server-side. ServiceAdmin and other administrative delegations remain human-only.\n\n## Capabilities\n\nDiscover available tools with services_list. With delegation, administer custom Services, inherited settings, optional agent connections and function permissions. Inspect impact and use version preconditions for mutations. Test an HTTP/SSE candidate or resolved connection before activation.\n\n## Requirements and limits\n\nActive by default with usage scope. The local services.management_scope delegates personal, team or all administration, constrained by each function grant. Shared definitions and global settings require all. Mandatory services, integrated definitions and administrative delegations remain protected. Secrets use existing configuration or agent-bound human-prepared references; stdio execution is outside this capability.",
+      "file_share_config": null,
+      "global_params": {},
+      "label": "Services",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": null,
+      "task_config": null
+    },
+    {
+      "can_disable": true,
+      "capabilities": [],
+      "code": "lab",
+      "connection_schema": {
+        "params": {}
+      },
+      "description": "## Purpose\n\nOperate all eleven AI Labs, compare experiments and diagnose Tasks.\n\n## Capabilities\n\nCreate and clone datasets, capture cases, generate synthetic drafts, edit experimental prompts, run repeated benchmarks, cancel/resume, rejudge, compare and review results. Long analyses and generations return durable Process references.\n\n## Access\n\nDisabled by default. Enable this connection and assign the galaris-lab skill to an experimenting agent. Real-source capture and Task diagnostics additionally require the relevant inspection functions on Galaris and Chat. Agent assessments are attributed separately from human reviews. Experimental edits do not promote production settings.",
+      "file_share_config": null,
+      "global_params": {},
+      "label": "Lab",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": null,
+      "task_config": null
+    },
+    {
+      "can_disable": true,
+      "capabilities": [],
+      "code": "multimedia",
+      "connection_schema": {
+        "params": {}
+      },
+      "description": "## Purpose\n\nAnalyze and generate media, transcribe speech and extract PDF pages as images.\n\n## Capabilities\n\nTranscribe audio or video and retrieve available public YouTube captions. Generate or read images, convert PDF pages into images, analyze audio and video, or generate sound, music and video. Tools use authorized resource URIs and the configured specialist model when required.",
+      "file_share_config": null,
+      "global_params": {},
+      "label": "Multimedia",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": null,
+      "task_config": null
+    },
+    {
+      "can_disable": false,
+      "capabilities": [
+        "internal.messenger"
+      ],
+      "code": "chat",
+      "connection_schema": {
+        "params": {
+          "chat.channel_enabled": {
+            "builtin": true,
+            "default": "true",
+            "description": "services.connectionParamDescriptions.chatChannel",
+            "label": "services.connectionParamLabels.chatChannel",
+            "options": [],
+            "order": 0,
+            "required": false,
+            "type": "boolean"
+          },
+          "services.management_scope": {
+            "builtin": true,
+            "default": "team",
+            "description": "services.connectionParamDescriptions.peerCommunication",
+            "label": "services.connectionParamLabels.peerCommunication",
+            "options": [
+              {
+                "label": "services.connectionParamOptions.peerCommunication.none",
+                "value": "none"
+              },
+              {
+                "label": "services.connectionParamOptions.peerCommunication.team",
+                "value": "team"
+              },
+              {
+                "label": "services.connectionParamOptions.peerCommunication.all",
+                "value": "all"
+              }
+            ],
+            "required": false,
+            "type": "string"
+          }
+        }
+      },
+      "description": "## Purpose\n\nProvide the native Galaris channel, resolve pending choices, present authorized repositories, manage voice calls and inspect permitted conversation turns.\n\n## Capabilities\n\n- Exchange messages and attachments through the Galaris channel.\n- Resolve pending choices and present authorized repositories.\n\n## Access\n\nThe system connection stays active. Enable or disable the internal channel per agent independently of external messaging. Individual functions require the applicable permissions.\n\n## Voice and execution diagnostics\n\nWith a compatible calling provider and function grants, start, list or end voice calls. Text-round and voice-turn inspection requires separate function grants and the delegated scope on Services. The transferred tools are disabled by default for new agents.",
+      "file_share_config": null,
+      "global_params": {
+        "chat.channel_enabled": {
+          "forced": false,
+          "value": "true"
+        }
+      },
+      "label": "Chat",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": {
+        "param_map": {},
+        "service": "internal",
+        "settings": {}
+      },
+      "task_config": null
+    },
+    {
+      "can_disable": true,
+      "capabilities": [],
+      "code": "browser",
+      "connection_schema": {
+        "params": {
+          "allow_local_network": {
+            "builtin": true,
+            "default": "false",
+            "description": "Allow asking permission for local network access; otherwise block it",
+            "label": "services.connectionParamLabels.allow_local_network",
+            "options": [],
+            "order": 1,
+            "required": false,
+            "type": "boolean"
+          },
+          "default_output": {
+            "builtin": true,
+            "default": "content",
+            "description": "Default browser response: content or screenshot",
+            "label": "services.connectionParamLabels.default_output",
+            "options": [
+              {
+                "label": "services.connectionParamOptions.browser.default_output.content",
+                "value": "content"
+              },
+              {
+                "label": "services.connectionParamOptions.browser.default_output.screenshot",
+                "value": "screenshot"
+              }
+            ],
+            "order": 5,
+            "required": false,
+            "type": "string"
+          },
+          "network_filter": {
+            "builtin": true,
+            "default": "",
+            "description": "Domains, *.subdomains, IPs or CIDRs separated by commas; optional :port (IPv6 in brackets)",
+            "label": "services.connectionParamLabels.network_filter",
+            "options": [],
+            "order": 3,
+            "required": false,
+            "type": "string"
+          },
+          "network_filter_mode": {
+            "builtin": true,
+            "default": "block",
+            "description": "block: deny listed destinations; allow: permit only listed destinations",
+            "label": "services.connectionParamLabels.network_filter_mode",
+            "options": [
+              {
+                "label": "services.connectionParamOptions.browser.network_filter_mode.block",
+                "value": "block"
+              },
+              {
+                "label": "services.connectionParamOptions.browser.network_filter_mode.allow",
+                "value": "allow"
+              }
+            ],
+            "order": 2,
+            "required": false,
+            "type": "string"
+          },
+          "permission_methods": {
+            "builtin": true,
+            "default": "POST PUT PATCH DELETE WEBSOCKET",
+            "description": "HTTP methods requiring remembered approval in per-site mode or on local networks, separated by spaces",
+            "label": "services.connectionParamLabels.permission_methods",
+            "options": [],
+            "order": 4,
+            "required": false,
+            "type": "string"
+          },
+          "public_access_mode": {
+            "builtin": true,
+            "default": "ask",
+            "description": "Allow public sites without per-site approval, or ask per site; local network restrictions and explicit denials remain active",
+            "label": "services.connectionParamLabels.public_access_mode",
+            "options": [
+              {
+                "label": "services.connectionParamOptions.browser.public_access_mode.allow",
+                "value": "allow"
+              },
+              {
+                "label": "services.connectionParamOptions.browser.public_access_mode.ask",
+                "value": "ask"
+              }
+            ],
+            "order": 0,
+            "required": false,
+            "type": "string"
+          }
+        }
+      },
+      "description": "## Purpose\n\nOpen and navigate web pages in an isolated browser session. Read accessible content, take screenshots, click controls, type, scroll and close the session. Actions on signed-in sites use that session’s access. Search the public web through the configured SearXNG provider.\n\n## Capabilities\n\n- **Navigate:** open pages, follow addresses, go back and close sessions.\n- **Understand interfaces:** read accessible page content and identify interactive elements.\n- **Act:** click, fill fields, submit input, use the keyboard and scroll.\n- **Inspect appearance:** capture screenshots and change viewport size to examine an interface.\n\n## When to use it\n\nUse it when complete pages must be read or websites require interaction. **Example:** read documentation, fill an authorized form or inspect a page's mobile layout.\n\n## Requirements and limits\n\nOptional Service, inactive by default. Sessions are isolated and tied to their work; they do not automatically reuse your personal browser. Actions use the account rights in that session. Enabling the Service does not itself authorize publishing, purchasing or sending data.\n\nUse search_web to find source URLs before opening selected pages. Search and browsing each have their own tool permissions.",
+      "file_share_config": null,
+      "global_params": {
+        "allow_local_network": {
+          "forced": false,
+          "value": "false"
+        },
+        "default_output": {
+          "forced": false,
+          "value": "content"
+        },
+        "network_filter": {
+          "forced": false,
+          "value": null
+        },
+        "network_filter_mode": {
+          "forced": false,
+          "value": "block"
+        },
+        "permission_methods": {
+          "forced": false,
+          "value": "POST PUT PATCH DELETE WEBSOCKET"
+        },
+        "public_access_mode": {
+          "forced": false,
+          "value": "allow"
+        }
+      },
+      "label": "Browser",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": null,
+      "task_config": null
+    },
+    {
+      "can_disable": false,
+      "capabilities": [],
+      "code": "galaris",
+      "connection_schema": {
+        "params": {}
+      },
+      "description": "## Purpose\n\nSearch official product documentation and inspect model calls and incidents within a delegated scope.\n\n## Access\n\nMandatory system Service. Each function is authorized independently.\n\n## Product knowledge\n\nEnable documentation_catalog and documentation_search to let any agent explain Galaris. Read sources with File sharing below galaris://documentation/. The galaris-knowledge system skill is available to authorized agents under their skill assignment policy. Documentation includes current guides, architecture decisions and explicitly prospective plans for the shipped version. Semantic search falls back to text search when the vector model or its index is unavailable.\n\nThe catalogue permission controls direct source URI access. Both documentation tools are eligible for Chat.\n\n## Execution diagnostics\n\nModel-call and incident inspection require a function grant and a delegated personal, team or global scope on Services. Failure journal: use incidents_list to filter and paginate LLM/tool failures, then incident_get for one sanitized trace. Date filters are inclusive and require timezone offsets. Personal/team scopes restrict incidents to their agents; all scope additionally exposes unowned incidents and shared pattern diagnoses, remediation, fix references and counts. These tools never resolve or purge incidents.",
+      "file_share_config": null,
+      "global_params": {},
+      "label": "Galaris",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": null,
+      "task_config": null
+    },
+    {
+      "can_disable": false,
+      "capabilities": [],
+      "code": "memory",
+      "connection_schema": {
+        "params": {}
+      },
+      "description": "## Purpose\n\nRetain private durable facts, decisions and attributed conversation summaries for future work, or permanently forget an eligible memory. Reading and searching use the File sharing Service.\n\n## Capabilities\n\n- **Remember:** retain a fact, preference or decision useful for future work as HTML content; its display label is derived from that content.\n- **Summarize:** condense a conversation into attributed facts, decisions, commitments and open questions instead of retaining the entire transcript.\n- **Forget:** permanently delete a memory the agent is entitled to forget, including its revisions.\n\n## When to use it\n\nUse it when information should survive a conversation and remain retrievable. **Example:** retain a confirmed project decision for future work. Use a working document for an evolving report or content to share with a team.\n\n## Requirements and limits\n\nMandatory system service. Standalone memories are private to their agent and have no authored title or independent sharing. Documents own titles, full content and sharing; optional shared summaries and their history belong to Document. Search uses the full document and its synthesis, returns one result per pair and applies current document permissions. Reading, searching and editing documents use File sharing. Sharing requires owner rights; mentioning or linking an item grants no access. Conversation synthesis is limited to 200 messages and 32,000 characters and needs an available model. Acquisition may store, merge or reject a memory.",
+      "file_share_config": null,
+      "global_params": {},
+      "label": "Memory",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": null,
+      "task_config": null
+    },
+    {
+      "can_disable": false,
+      "capabilities": [],
+      "code": "document",
+      "connection_schema": {
+        "params": {
+          "services.management_scope": {
+            "builtin": true,
+            "default": "personal",
+            "description": "services.connectionParamDescriptions.managementScope",
+            "label": "services.connectionParamLabels.managementScope",
+            "options": [
+              {
+                "label": "services.connectionParamOptions.managementScope.personal",
+                "value": "personal"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.team",
+                "value": "team"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.all",
+                "value": "all"
+              }
+            ],
+            "order": 0,
+            "required": false,
+            "type": "string"
+          }
+        }
+      },
+      "description": "## Purpose\n\nInspect and manage sharing of editorial HTML Documents. Document access is independent of personal agent memory.\n\n## Capabilities\n\nInspect Document permissions and discover recipients, then grant or revoke access to an owned Document. Manage Document access and present content in Chat.\n\n## Access\n\nUse document_sharing for recipient IDs and lock_version before document_share. Selected Document operations use File Sharing and apply Document scope, rights and revision checks. Read and edit general document:// content through File sharing. A URI or link grants no access. Personal memories cannot be shared.\n\n## Delegated scope\n\nThe Documents connection defaults to personal scope. Its tools check the owning agent's scope and require the document's read or write permission. A delegated editor can manage sharing on an in-scope agent's document.",
+      "file_share_config": null,
+      "global_params": {},
+      "label": "Documents",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": null,
+      "task_config": null
+    },
+    {
+      "can_disable": false,
+      "capabilities": [],
+      "code": "contact",
+      "connection_schema": {
+        "params": {
+          "services.management_scope": {
+            "builtin": true,
+            "default": "personal",
+            "description": "services.connectionParamDescriptions.managementScope",
+            "label": "services.connectionParamLabels.managementScope",
+            "options": [
+              {
+                "label": "services.connectionParamOptions.managementScope.personal",
+                "value": "personal"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.team",
+                "value": "team"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.all",
+                "value": "all"
+              }
+            ],
+            "order": 0,
+            "required": false,
+            "type": "string"
+          }
+        }
+      },
+      "description": "## Purpose\n\nFind and manage the contacts available to the agent.\n\n## Capabilities\n\nList, inspect, create and update contacts.\n\n## Access\n\nThe Contact connection defaults to personal scope. An authorized human can delegate team or global scope via services.management_scope. Each function retains its own permission. Use owner_agent_id to filter a list or choose the address book for a new contact.",
+      "file_share_config": null,
+      "global_params": {},
+      "label": "Contact",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": null,
+      "task_config": null
+    },
+    {
+      "can_disable": false,
+      "capabilities": [],
+      "code": "task",
+      "connection_schema": {
+        "params": {
+          "services.management_scope": {
+            "builtin": true,
+            "default": "personal",
+            "description": "services.connectionParamDescriptions.managementScope",
+            "label": "services.connectionParamLabels.managementScope",
+            "options": [
+              {
+                "label": "services.connectionParamOptions.managementScope.personal",
+                "value": "personal"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.team",
+                "value": "team"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.all",
+                "value": "all"
+              }
+            ],
+            "order": 0,
+            "required": false,
+            "type": "string"
+          }
+        }
+      },
+      "description": "## Purpose\n\nDelegate, track and control Tasks, including work requested in a conversation.\n\n## Capabilities\n\nDelegate work to a colleague, follow progress, update milestones or stop an eligible Task. In conversation, submit or amend work and pause, resume or retry Tasks.\n\n## Access\n\nThe Tasks connection defaults to personal scope. Team or global scope extends access to other agents' Tasks and enables delegation within that scope. Each function has its own permission.",
+      "file_share_config": null,
+      "global_params": {},
+      "label": "Tasks",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": null,
+      "task_config": null
+    },
+    {
+      "can_disable": false,
+      "capabilities": [],
+      "code": "file_sharing",
+      "connection_schema": {
+        "params": {}
+      },
+      "description": "## Purpose\n\nDiscover and manipulate authorized resources through canonical URIs: files, documents, memories, attachments and Galaris business records. Read, search, create, edit or transfer content where the provider supports it. This service grants neither access to other agents’ private resources nor an implicit local filesystem.\n\n## Capabilities\n\n- **Discover:** identify accessible spaces, browse collections and search by name or supported search modes.\n- **Read and inspect:** obtain metadata or read content in bounded portions from its canonical URI.\n- **Write:** create working documents or files, replace content, append text and make targeted edits.\n- **Transfer:** copy across spaces, move or delete where the storage service supports it, and manage document attachments.\n\n## When to use it\n\nUse it as the common entry point to content wherever it is stored. **Example:** read a document, enrich its existing version and copy an attachment to Nextcloud without moving the whole file through the conversation.\n\n## Requirements and limits\n\nMandatory system service. Each space retains its permissions and capabilities: Galaris business records are generally read-only, while Document owns editorial HTML at document://; Dataset owns independent JSON resources at data:// with their own revisions and sharing. Create Datasets directly at data:// with complete JSON in content. Verified old Document aliases remain readable. External storage requires its own connection; local space exists only with an available Console. Each owning domain enforces resource access and sharing.\n\n## PDF export\n\nfile_to_pdf converts supported raster images, Office/OpenDocument, RTF, HTML/SVG/Markdown and text resources into a validated PDF, without a model or Console. Pass the source URI and an explicit writable destination. The original stays intact and existing destinations are never overwritten. Multi-frame images retain all frames, up to 100; Office exports follow printable layout. HTML is static without scripts or external resources. Return the created application/pdf URI for Process inputs or requested delivery, and report conversion warnings. Unsupported formats and corrupt files fail explicitly.",
+      "file_share_config": null,
+      "global_params": {},
+      "label": "File sharing",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": null,
+      "task_config": null
+    },
+    {
+      "can_disable": true,
+      "capabilities": [],
+      "code": "process",
+      "connection_schema": {
+        "params": {
+          "services.management_scope": {
+            "builtin": true,
+            "default": "personal",
+            "description": "services.connectionParamDescriptions.managementScope",
+            "label": "services.connectionParamLabels.managementScope",
+            "options": [
+              {
+                "label": "services.connectionParamOptions.managementScope.usage",
+                "value": "usage"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.personal",
+                "value": "personal"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.team",
+                "value": "team"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.all",
+                "value": "all"
+              }
+            ],
+            "order": 0,
+            "required": false,
+            "type": "string"
+          }
+        }
+      },
+      "description": "## Purpose\n\nCreate and manage native business processes, run assigned workflows, and inspect authorized runs. Each agent starts with personal scope. Team and global management require explicit delegation.\n\n## Capabilities\n\nCreate and edit native definitions, start assigned workflows, inspect progress and manage run history. Existing sharing and function permissions apply.\n\n## Management scope\n\nThe connection starts active with personal scope. An authorized person can delegate team or global scope. Discovering and synchronizing engines or binding external workflows requires global scope.",
+      "file_share_config": null,
+      "global_params": {},
+      "label": "Processes",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": null,
+      "task_config": null
+    },
+    {
+      "can_disable": true,
+      "capabilities": [],
+      "code": "agent",
+      "connection_schema": {
+        "params": {
+          "services.management_scope": {
+            "builtin": true,
+            "default": "usage",
+            "description": "services.connectionParamDescriptions.managementScope",
+            "label": "services.connectionParamLabels.managementScope",
+            "options": [
+              {
+                "label": "services.connectionParamOptions.managementScope.usage",
+                "value": "usage"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.team",
+                "value": "team"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.all",
+                "value": "all"
+              }
+            ],
+            "order": 0,
+            "required": false,
+            "type": "string"
+          }
+        }
+      },
+      "description": "## Purpose\n\nDiscover agents and their roles. Administer agents, avatars, teams, connections and existing Harness selections within your human manager's current privileges and management scope.\n\n## Capabilities\n\nCreate, update and soft-delete agents; manage shared titles, groups and team memberships; configure optional connections, masked parameters and local function permissions; select and supervise existing Harnesses. Generate or regenerate another agent's avatar with agent_avatar_generate and explicit appearance/style instructions, including realistic human portraits, when your effective image model is configured. No separate Image Service is required.\n\n## Access\n\nActive by default with usage scope. Scope is bounded by services.management_scope (usage, team, all), excludes self-modification, and follows your active human manager's current privileges. Global management extends target scope but does not replace domain rights. Shared reference mutations require global management. Only humans can change administrative delegation. System Services remain protected. The usage scope exposes agent_list and agent_get. No skills, provider provisioning or task termination functions are included.\n\n## Portrait registration\n\nGeneration waits for registration and returns registered=true on success; it does not create a Process. A changed target profile/avatar or revoked delegation prevents late publication and preserves the current avatar.",
+      "file_share_config": null,
+      "global_params": {},
+      "label": "Agent",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": null,
+      "task_config": null
+    },
+    {
+      "can_disable": true,
+      "capabilities": [],
+      "code": "topic",
+      "connection_schema": {
+        "params": {}
+      },
+      "description": "## Purpose\n\nAdminister the shared thematic organization of Tasks, messages, conversation rounds, memories and documents. Create and edit Topics, inspect their contents, reassign items and merge or split Topics.\n\n## Capabilities\n\n- **Build shared organization:** create topics with a title, description and keywords, then update their metadata.\n- **Explore a topic:** inspect its record and list its assigned objects.\n- **Reorganize:** move items between topics, merge topics or split one by selecting the items to transfer.\n\n## When to use it\n\nUse it to keep activities and agents organized consistently. **Example:** group a project's tasks, exchanges and documents, then separate a subproject that has become independent.\n\n## Requirements and limits\n\nOptional administrative Service. Topics are shared across the instance, so reorganization has a collective scope. Updates check the current revision. Merging or moving changes organization without granting new content access rights.",
+      "file_share_config": null,
+      "global_params": {},
+      "label": "Topics",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": null,
+      "task_config": null
+    },
+    {
+      "can_disable": true,
+      "capabilities": [],
+      "code": "goal",
+      "connection_schema": {
+        "params": {
+          "services.management_scope": {
+            "builtin": true,
+            "default": "personal",
+            "description": "services.connectionParamDescriptions.managementScope",
+            "label": "services.connectionParamLabels.managementScope",
+            "options": [
+              {
+                "label": "services.connectionParamOptions.managementScope.usage",
+                "value": "usage"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.personal",
+                "value": "personal"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.team",
+                "value": "team"
+              },
+              {
+                "label": "services.connectionParamOptions.managementScope.all",
+                "value": "all"
+              }
+            ],
+            "order": 0,
+            "required": false,
+            "type": "string"
+          }
+        }
+      },
+      "description": "## Purpose\n\nCreate, track and manage long-running Goals. Every agent starts with an active connection and personal scope; team and global scope require explicit delegation.\n\n## Capabilities\n\nCreate and update durable goals, track progress, start cycles and manage the lifecycle. The connection starts active with personal scope. An authorized person can delegate team or global scope. Changes use the current revision to prevent concurrent overwrites.",
+      "file_share_config": null,
+      "global_params": {},
+      "label": "Goals",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": null,
+      "task_config": null
+    },
+    {
+      "can_disable": true,
+      "capabilities": [],
+      "code": "skills",
+      "connection_schema": {
+        "params": {
+          "services.management_scope": {
+            "builtin": true,
+            "default": "personal",
+            "description": "services.connectionParamDescriptions.skillsScope",
+            "label": "services.connectionParamLabels.skillsScope",
+            "options": [
+              {
+                "label": "services.connectionParamOptions.skillsScope.usage",
+                "value": "usage"
+              },
+              {
+                "label": "services.connectionParamOptions.skillsScope.personal",
+                "value": "personal"
+              },
+              {
+                "label": "services.connectionParamOptions.skillsScope.team",
+                "value": "team"
+              },
+              {
+                "label": "services.connectionParamOptions.skillsScope.all",
+                "value": "all"
+              }
+            ],
+            "order": 0,
+            "required": false,
+            "type": "string"
+          }
+        }
+      },
+      "description": "## Purpose\n\nUse authorized generic and private personal skill packages. The single Skills Service has server-owned usage, personal, team and all scopes. Personal permits managing only your own packages; team covers agents sharing any active team; all permits explicit global administration and generic distribution. Maintain files at galaris://skill/personnal/<your-agent-id>/<code>/ through File Sharing. A personal package cannot be shared or assigned. Ownership release is explicit, revisioned and replay-safe; the resulting generic starts disabled for everyone. Only a global human manager can delegate scope through services.management_scope on the Skills connection. System package files are read-only.\n\nUse authorized generic and private personal skill packages. The single Skills Service has server-owned usage, personal, team and all scopes. Personal permits managing only your own packages; team covers agents sharing any active team; all permits explicit global administration and generic distribution. Maintain files at galaris://skill/personnal/<your-agent-id>/<code>/ through File Sharing. A personal package cannot be shared or assigned. Ownership release is explicit, revisioned and replay-safe; the resulting generic starts disabled for everyone. Only a global human manager can delegate scope through services.management_scope on the Skills connection. System package files are read-only.",
+      "file_share_config": null,
+      "global_params": {},
+      "label": "Skills",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": null,
+      "task_config": null
+    },
+    {
+      "can_disable": true,
+      "capabilities": [
+        "console.file_share"
+      ],
+      "code": "console",
+      "connection_schema": {
+        "params": {
+          "code_runtime_port": {
+            "builtin": true,
+            "default": "",
+            "description": "Prepared external IDE broker loopback port (SSH PermitOpen required)",
+            "label": "services.connectionParamLabels.code_runtime_port",
+            "options": [],
+            "order": 0,
+            "required": false,
+            "type": "integer"
+          },
+          "code_runtime_token": {
+            "builtin": true,
+            "default": "",
+            "description": "Prepared external IDE broker credential; never sent to the browser",
+            "label": "services.connectionParamLabels.code_runtime_token",
+            "options": [],
+            "order": 1,
+            "required": false,
+            "type": "password"
+          },
+          "command_timeout_s": {
+            "builtin": true,
+            "default": "300",
+            "description": "Default command timeout in seconds",
+            "label": "services.connectionParamLabels.command_timeout_s",
+            "options": [],
+            "order": 9,
+            "required": false,
+            "type": "integer"
+          },
+          "connect_timeout_s": {
+            "builtin": true,
+            "default": "10",
+            "description": "SSH connection timeout in seconds",
+            "label": "services.connectionParamLabels.connect_timeout_s",
+            "options": [],
+            "order": 8,
+            "required": false,
+            "type": "integer"
+          },
+          "host": {
+            "builtin": true,
+            "default": "",
+            "description": "SSH server DNS name or IP address",
+            "label": "services.connectionParamLabels.host",
+            "options": [],
+            "order": 2,
+            "required": true,
+            "type": "string"
+          },
+          "known_host_key": {
+            "builtin": true,
+            "default": "",
+            "description": "Pinned SSH host public key or known_hosts entry",
+            "label": "services.connectionParamLabels.known_host_key",
+            "options": [],
+            "order": 7,
+            "required": true,
+            "type": "password"
+          },
+          "port": {
+            "builtin": true,
+            "default": "22",
+            "description": "SSH server port",
+            "label": "services.connectionParamLabels.port",
+            "options": [],
+            "order": 3,
+            "required": true,
+            "type": "integer"
+          },
+          "private_key": {
+            "builtin": true,
+            "default": "",
+            "description": "OpenSSH private key",
+            "label": "services.connectionParamLabels.private_key",
+            "options": [],
+            "order": 5,
+            "required": true,
+            "type": "password"
+          },
+          "private_key_passphrase": {
+            "builtin": true,
+            "default": "",
+            "description": "Optional private-key passphrase",
+            "label": "services.connectionParamLabels.private_key_passphrase",
+            "options": [],
+            "order": 6,
+            "required": false,
+            "type": "password"
+          },
+          "services.fileindexing": {
+            "builtin": true,
+            "default": "known_uris",
+            "description": "services.connectionParamDescriptions.fileindexing",
+            "label": "services.connectionParamLabels.fileindexing",
+            "options": [
+              {
+                "label": "services.connectionParamOptions.fileindexing.excluded",
+                "value": "excluded"
+              },
+              {
+                "label": "services.connectionParamOptions.fileindexing.known_uris",
+                "value": "known_uris"
+              }
+            ],
+            "required": false,
+            "type": "string"
+          },
+          "username": {
+            "builtin": true,
+            "default": "",
+            "description": "Dedicated Unix user",
+            "label": "services.connectionParamLabels.username",
+            "options": [],
+            "order": 4,
+            "required": true,
+            "type": "string"
+          }
+        }
+      },
+      "description": "## Purpose\n\nExecute commands and manage long-running processes on the configured SSH account: start, poll, send input and stop. Its home directory becomes the console:// resource provider for File sharing. Access is limited by that account and the configured host key.\n\n## Capabilities\n\n- **Check the environment:** inspect SSH connectivity, permissions, working directory and execution capabilities.\n- **Execute:** run commands or scripts and read output, exit codes and errors.\n- **Track long work:** start a process, poll new output, send input or stop it.\n- **Work with files:** expose the remote home directory to File sharing through `console://`.\n\n## When to use it\n\nUse it for development, calculations, conversions or programmatic file analysis. **Example:** run a script on data, monitor its progress and retrieve the resulting artifact.\n\n## Requirements and limits\n\nRequires a configured SSH server, account and host key; the native console requires a harness with SSH Console support. Remote account permissions apply. Some process-control commands require the Galaris execution helper. Installed software and network access depend on the server; privileged access is never implicit.",
+      "file_share_config": {
+        "base_url": "",
+        "param_map": {},
+        "service": "console"
+      },
+      "global_params": {
+        "code_runtime_port": {
+          "forced": false,
+          "value": null
+        },
+        "code_runtime_token": {
+          "forced": false,
+          "value": null
+        },
+        "command_timeout_s": {
+          "forced": false,
+          "value": "300"
+        },
+        "connect_timeout_s": {
+          "forced": false,
+          "value": "10"
+        },
+        "host": {
+          "forced": false,
+          "value": null
+        },
+        "known_host_key": {
+          "forced": false,
+          "value": null
+        },
+        "port": {
+          "forced": false,
+          "value": "22"
+        },
+        "private_key": {
+          "forced": false,
+          "value": null
+        },
+        "private_key_passphrase": {
+          "forced": false,
+          "value": null
+        },
+        "services.fileindexing": {
+          "forced": false,
+          "value": "known_uris"
+        },
+        "username": {
+          "forced": false,
+          "value": null
+        }
+      },
+      "label": "Console SSH",
+      "listener_config": null,
+      "mcp_config": null,
+      "messenger_config": null,
+      "task_config": null
+    }
+  ]
+}

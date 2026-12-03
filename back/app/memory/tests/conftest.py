@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.models import Agent, Title
 from core.storage import NativeFileStorage, register_storage, reset_storage_registry
+from core.user import UserModel
 
 
 async def create_memory_task(db: AsyncSession, agent_id: int):
@@ -20,13 +21,13 @@ async def create_memory_task(db: AsyncSession, agent_id: int):
     return task.id
 
 
-@pytest_asyncio.fixture
-async def agents(db: AsyncSession) -> tuple[Agent, Agent]:
+async def _seed_memory_agents(db: AsyncSession, manager: UserModel | None = None) -> tuple[Agent, Agent]:
     suffix = uuid4().hex[:10]
     title = Title(label=f"Memory test {suffix}", gender="X")
     db.add(title)
     await db.flush()
     first = Agent(
+        user=manager,
         title_id=title.id,
         first_name="Alice",
         last_name="Memory",
@@ -34,6 +35,7 @@ async def agents(db: AsyncSession) -> tuple[Agent, Agent]:
         agent_driver="internal",
     )
     second = Agent(
+        user=manager,
         title_id=title.id,
         first_name="Bob",
         last_name="Memory",
@@ -43,6 +45,18 @@ async def agents(db: AsyncSession) -> tuple[Agent, Agent]:
     db.add_all([first, second])
     await db.flush()
     return first, second
+
+
+@pytest_asyncio.fixture
+async def agents(db: AsyncSession) -> tuple[Agent, Agent]:
+    return await _seed_memory_agents(db)
+
+
+@pytest_asyncio.fixture
+async def committed_agents(dbadmin_db: AsyncSession) -> tuple[Agent, Agent]:
+    manager = UserModel(email=f"memory-manager-{uuid4().hex}@example.test", hashed_password="unused", is_active=True)
+    dbadmin_db.add(manager)
+    return await _seed_memory_agents(dbadmin_db, manager)
 
 
 @pytest_asyncio.fixture

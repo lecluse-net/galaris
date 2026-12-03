@@ -139,6 +139,7 @@ async def stream_inference(
         model_budget_available=model_budget_available,
         wait_for_runtime_capacity=wait_for_runtime_capacity,
         conversation=isinstance(origin, EmbeddedDeepInference),
+        task=isinstance(origin, EmbeddedTaskInference),
         language=(media_context.language or "en") if media_context is not None else "en",
     )) as events:
         async for event in events:

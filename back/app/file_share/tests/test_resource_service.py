@@ -263,6 +263,45 @@ async def test_console_create_write_and_collection_move_keep_home_relative_uris(
 
 
 @pytest.mark.asyncio
+async def test_managed_copy_requires_source_access_and_preserves_collection_filename(
+    db,
+    resource_console: TemporaryFileTransport,
+) -> None:
+    from app.agent import Agent, Title
+
+    title = Title(label="Synthetic", gender="X")
+    db.add(title)
+    await db.flush()
+    owner = Agent(title_id=title.id, code="file-owner", first_name="Synthetic", last_name="Owner")
+    other = Agent(title_id=title.id, code="file-reader", first_name="Synthetic", last_name="Reader")
+    db.add_all([owner, other])
+    await db.flush()
+    owner_ctx = ResourceContext(agent_id=owner.id, runtime="internal")
+    other_ctx = ResourceContext(agent_id=other.id, runtime="internal")
+    content = b"\x00\xffsynthetic payload"
+    source = await resource_service.resource_create(owner_ctx, "file://", content, name="source.bin")
+    resource_console.resolve_path("exports", create_parent=False).mkdir()
+    destination = resource_console.resolve_path("exports/source.bin", create_parent=False)
+
+    with pytest.raises(PermissionError):
+        await resource_service.resource_copy(other_ctx, source.uri, "console://exports/source.bin")
+    assert not destination.exists()
+
+    copied = await resource_service.resource_copy(owner_ctx, source.uri, "console://exports/")
+    assert copied.source_uri == source.uri
+    assert copied.uri == "console://exports/source.bin"
+    assert copied.size == len(content)
+    assert destination.read_bytes() == content
+
+    destination.write_bytes(b"keep existing contents")
+    with pytest.raises(FileExistsError):
+        await resource_service.resource_copy(owner_ctx, source.uri, copied.uri)
+    assert destination.read_bytes() == b"keep existing contents"
+    await resource_service.resource_copy(owner_ctx, source.uri, copied.uri, overwrite=True)
+    assert destination.read_bytes() == content
+
+
+@pytest.mark.asyncio
 async def test_console_copy_and_move_detect_existing_collections_without_slash(
     resource_console: TemporaryFileTransport,
 ) -> None:

@@ -102,6 +102,8 @@ async def _make_admin_fixture(db):
 @pytest.mark.parametrize("level", ["usage", "team", "all"])
 async def test_agent_administration_never_allows_self_mutation(db, admin_fixture, level):
     from app.connection import connection_service
+    from app.services.authorization import AUTHORIZATION_META_KEY
+    from app.services.contracts import EXECUTION_META_KEY
     caller, _, _, _, _, _, connection = admin_fixture
     await connection_service.set_param(connection.id, "services.management_scope", level, scope_edit_authorized=True)
     ctx = mcp_loader.McpToolContext(caller.id, "internal")
@@ -112,6 +114,19 @@ async def test_agent_administration_never_allows_self_mutation(db, admin_fixture
     tool = await db.scalar(select(Service).where(Service.code == "browser"))
     with pytest.raises(PermissionError):
         await connections_mcp.agent_connection_create(ctx, caller.id, tool.code)
+    if level == "all":
+        from app.connection import facade as connections
+
+        await connections.set_connection_function_state(connection.id, "agent_update", "ask")
+        server = await mcp_loader.build_agent_galaris_fastmcp(caller.id, allowed_tool_names={"agent_update"})
+        async with Client(server) as client:
+            refused = await client.call_tool(
+                "agent_update", {"agent_id": caller.id, "changes": {"personality": "<p>Forbidden change.</p>"}},
+                meta={EXECUTION_META_KEY: {"operation_id": str(uuid4())}}, raise_on_error=False,
+            )
+        assert refused.is_error and "cannot modify itself" in refused.content[0].text
+        assert refused.meta[EXECUTION_META_KEY]["outcome"] == "rejected"
+        assert AUTHORIZATION_META_KEY not in refused.meta
 
 
 @pytest.mark.asyncio
