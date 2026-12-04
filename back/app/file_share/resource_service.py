@@ -486,11 +486,15 @@ async def _connected_destination_transport(
 async def _transfer_source_name(
     ctx: ResourceContext,
     source: ResourceUri,
+    *,
+    fallback: str | None = None,
 ) -> str:
     """Return the provider-visible source filename for a collection destination."""
 
-    descriptor = await resource_info(ctx, source)
-    return reference_filename(descriptor.name, _resource_name(source, "resource.bin"))
+    # HTTPS metadata derives the filename from the URL too. A separate HEAD
+    # can be refused even when the download itself is authorized.
+    name = _resource_name(source) if source.scheme == "https" else (await resource_info(ctx, source)).name
+    return reference_filename(name, fallback or _resource_name(source, "resource.bin"))
 
 
 async def _existing_destination_is_collection(
@@ -2419,8 +2423,7 @@ async def resource_copy(
             )
         source_name = reference_filename(source_remote, _resource_name(source_ref))
         if destination_ref.is_collection:
-            source_descriptor = await resource_info(ctx, source_ref)
-            source_name = reference_filename(source_descriptor.name, source_name)
+            source_name = await _transfer_source_name(ctx, source_ref, fallback=source_name)
 
     async def copy_to_transport(
         transport: FileTransport, filename: str, *, target: str = "",

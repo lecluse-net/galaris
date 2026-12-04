@@ -145,9 +145,10 @@ async def test_agent_decides_after_tool_errors_without_exhausting_retry_budget(d
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure_stage", ["download", "upload"])
-async def test_file_copy_source_failure_can_retry_but_lost_upload_cannot(
-    monkeypatch, tmp_path, failure_stage,
+@pytest.mark.parametrize("failure_stage", ["head", "download", "upload"])
+@pytest.mark.parametrize("trailing_slash", [True, False])
+async def test_https_file_copy_into_console_collection_preserves_effect_evidence(
+    monkeypatch, tmp_path, failure_stage, trailing_slash,
 ):
     # This journey diagnoses transport outcomes after authorization; the actual
     # approval boundary has separate real-DB dispatch/replay coverage.
@@ -161,12 +162,16 @@ async def test_file_copy_source_failure_can_retry_but_lost_upload_cannot(
     from app.services import mcp_loader
 
     destination = TemporaryFileTransport(tmp_path / "console")
-    marker = destination.root_path() / "report.xlsx"
+    collection = destination.root_path() / "reports"
+    collection.mkdir()
+    marker = collection / "report.xlsx"
     fail = True
+    requests = []
 
     def response(request):
+        requests.append(request.method)
         return httpx.Response(
-            403 if fail and failure_stage == "download" else 200,
+            403 if request.method == "HEAD" or (fail and failure_stage == "download") else 200,
             content=b"report",
         )
 
@@ -205,27 +210,36 @@ async def test_file_copy_source_failure_can_retry_but_lost_upload_cannot(
     save = AsyncMock()
     journal = HarnessRunCheckpoint(_request(save_checkpoint=save))
     toolset = wrap_toolsets([MCPToolset(ExecutionEvidenceClient(server))], journal)[0]
-    args = {"source": "https://example.org/report.xlsx", "destination": "console://report.xlsx"}
+    args = {
+        "source": "https://example.org/report.xlsx",
+        "destination": "console://reports/" if trailing_slash else "console://reports",
+    }
     ctx = SimpleNamespace(
         messages=[ModelResponse(parts=[ToolCallPart("file_copy", args, "copy")])],
         tool_call_id="copy",
     )
     tool = SimpleNamespace(tool_def=SimpleNamespace(metadata={}))
-    failure = await toolset.call_tool("file_copy", args, ctx, tool)
-    assert failure["status"] == "error"
-    assert failure["outcome"] == ("rejected" if failure_stage == "download" else "unknown")
+    receipt = await toolset.call_tool("file_copy", args, ctx, tool)
+    assert requests == ["GET"]
+    if failure_stage == "head":
+        assert journal.effects[-1]["status"] == "completed"
+        assert marker.read_bytes() == b"report"
+        return
+    assert receipt["status"] == "error"
+    assert receipt["outcome"] == ("rejected" if failure_stage == "download" else "unknown")
 
     resumed = HarnessRunCheckpoint(_request(resume_checkpoint=save.await_args.args[0]))
     await resumed.prepare_resume()
     if failure_stage == "upload":
         assert marker.read_bytes() == b"report"
-        assert resumed.take_replay("file_copy", args) == (True, failure)
+        assert resumed.take_replay("file_copy", args) == (True, receipt)
     else:
         assert not marker.exists()
         assert resumed.effects[0]["outcome"] == "rejected"
         fail = False
         await toolset.call_tool("file_copy", args, ctx, tool)
         assert marker.read_bytes() == b"report"
+        assert requests == ["GET", "GET"]
 
 
 @pytest.mark.asyncio
