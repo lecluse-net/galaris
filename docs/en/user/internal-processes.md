@@ -30,16 +30,15 @@ the last available page is loaded. Collapsed lists load only catalogue summaries
 run lists or detailed views.
 Runs show their start date and time, duration, identifier, status,
 then the result before the actions. **Refresh** at the top of the page also reloads open
-sublists. In development, **Create an internal process** is in the same toolbar. Duration excludes time spent waiting to start,
+sublists. Duration excludes time spent waiting to start,
 updates during execution and stops at completion. A missing start time leaves duration
 unavailable.
 Each internal process has a human or agent owner and read or write access granted to users, agents and groups;
 it can also be shared publicly. Users also see managed agents' processes.
 Definitions without an active owner are restricted to human PROCESS_ADMIN administrators.
 
-Creating an internal process through the interface is temporarily available only in
-development mode (`APP_ENV=dev`). Other environments retain viewing, authorized editing
-and monitoring of existing processes. This UI restriction does not replace API or MCP permissions.
+**Create an internal process** appears in the catalogue toolbar in every environment for
+users with the `PROCESS_EDIT` or `PROCESS_ADMIN` privilege.
 
 ## Build and save
 

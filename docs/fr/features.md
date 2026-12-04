@@ -183,8 +183,8 @@ jusqu’à leur résultat.
 Les [processus BPMN internes](user/internal-processes.md) coordonnent aussi agents,
 humains, outils et appels REST, avec variables typées, branches, boucles et sous-processus.
 Les échanges humains passent par la messagerie ; le suivi présente le graphe du run,
-ses données, ses fichiers et ses attentes. La création dans l'interface reste temporairement
-réservée au mode développement. Les runs gardent leur propre état dans Process.
+ses données, ses fichiers et ses attentes. Les utilisateurs habilités peuvent créer des
+processus internes depuis le catalogue. Les runs gardent leur propre état dans Process.
 Une condition IA peut confier un travail à un agent ou demander directement une décision
 booléenne à un modèle explicitement choisi, sans outils ni tâche auxiliaire.
 

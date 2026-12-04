@@ -33,7 +33,7 @@ une suppression, la dernière page disponible est chargée. Les listes repliées
 ni leurs listes d’exécutions ni les fiches détaillées ; seuls les résumés du catalogue sont lus.
 Les exécutions présentent la date et l’heure de début, la durée,
 l’identifiant, le statut, puis le résultat avant les actions. Le bouton **Rafraîchir**
-en haut de page recharge aussi les sous-listes ouvertes. En développement, **Créer un processus interne** figure dans la même barre. La durée exclut l’attente avant
+en haut de page recharge aussi les sous-listes ouvertes. La durée exclut l’attente avant
 le démarrage, évolue pendant l’exécution et se fige à la fin. Une date de début absente
 laisse la durée indisponible.
 Chaque processus interne a un propriétaire humain ou agent et des droits de lecture ou d'écriture attribués aux
@@ -41,10 +41,8 @@ utilisateurs, agents et groupes ; il peut aussi être partagé publiquement. Les
 processus des agents gérés. Sans propriétaire actif, la définition est réservée aux
 administrateurs humains PROCESS_ADMIN.
 
-La création d'un processus interne depuis l'interface est temporairement disponible
-uniquement en mode développement (`APP_ENV=dev`). Les autres environnements conservent
-la consultation, l'édition autorisée et le suivi des processus existants. Cette restriction
-d'interface ne remplace pas les droits API et MCP.
+Le bouton **Créer un processus interne** figure dans la barre du catalogue, dans tous les
+environnements, pour les utilisateurs disposant du privilège `PROCESS_EDIT` ou `PROCESS_ADMIN`.
 
 ## Construire et enregistrer
 

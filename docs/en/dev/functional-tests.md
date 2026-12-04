@@ -1795,8 +1795,9 @@ The external editor preserves drafts after failed saves, respects read-only acce
 ignores late responses from another process. Delayed views can close and reopen on desktop/mobile.
 The measurement scenario attaches module requests, decoded bytes
 and display time without a fragile timing threshold. `e2e/specs/process-catalogue.spec.mjs`
-opens the list and editor with real APIs, expands five executions launched through the API,
-checks that the mobile catalogue excludes external workflows, and prohibits loading full agent profiles.
+creates a process from the catalogue in the production frontend build, reopens it and expands
+five executions launched through the API. It checks that the mobile catalogue excludes external
+workflows and that full agent profiles are not loaded.
 `storeConcurrency.test.mjs` protects independent definition display and agent options surviving
 a filter change.
 

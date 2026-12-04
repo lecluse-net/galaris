@@ -1973,9 +1973,10 @@ L’éditeur externe conserve les brouillons après
 échec, respecte la lecture seule et ignore une réponse tardive d’un autre processus. Les fiches
 retardées restent refermables et se rouvrent sur ordinateur/mobile. Le scénario de mesure
 joint les requêtes de modules, leur volume décodé et le délai d'affichage, sans seuil temporel
-fragile. `e2e/specs/process-catalogue.spec.mjs` ouvre la liste puis l'éditeur avec les vraies
-API, déplie cinq exécutions réellement lancées, vérifie que le catalogue mobile exclut
-les processus externes et contrôle que les profils complets des agents ne sont pas chargés. `storeConcurrency.test.mjs`
+fragile. `e2e/specs/process-catalogue.spec.mjs` crée un processus depuis le catalogue dans le
+frontend compilé en mode production, le rouvre et déplie cinq exécutions réellement lancées.
+Il vérifie que le catalogue mobile exclut les processus externes et que les profils complets
+des agents ne sont pas chargés. `storeConcurrency.test.mjs`
 protège l'affichage indépendant des définitions et la conservation des agents lors d'un filtre.
 
 `back/app/process/tests/test_catalogue_performance.py` mesure les listes autorisées sur une

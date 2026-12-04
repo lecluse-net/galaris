@@ -4627,8 +4627,8 @@ exécution et compteurs d’exécutions actives ou en attente humaine, sous droi
 l’éditeur ; sa flèche charge les runs à la demande. Les filtres, pages et dépliages sont conservés
 pendant la session ; événements et reconnexion actualisent les sous-listes ouvertes.
 **Intégrations** rassemble santé, compteurs, ajout externe et synchronisation n8n.
-La création depuis l’interface d’un **processus interne est réservée au mode `dev`** ; les contrats
-natifs et les autres fonctions restent soumis aux privilèges et ACL ordinaires.
+Dans tous les environnements, **Créer un processus interne** ouvre l’éditeur pour les utilisateurs
+ayant le privilège `PROCESS_EDIT` ou `PROCESS_ADMIN`.
 
 L’éditeur natif propose titre, description, propriétaire, partage et diagramme directement
 manipulable : début/fin, ajout et insertion d’activités, liens et conditions, glisser des connexions,
@@ -5691,7 +5691,7 @@ nom du jeton utilisé et conserve le fournisseur et le modèle réellement solli
 | Preuve de livraison | Artefact actif et reçu concordants pour la validation du plan ; un autre fichier livré ne valide pas le résultat demandé. |
 | Samba | SMB 2–3 signé, chiffrement SMB 3 optionnel, compte distant et TCP 445 joignable ; aucun montage ni lien public. |
 | Réseau messagerie | WhatsApp exige HTTPS public ; OneBot une adresse joignable. Les avertissements de l’interface ne certifient pas la connectivité. |
-| Processus natifs | Sous-ensemble BPMN exécutable v1/v2, avec données propres aux runs ; création UI interne en dev seulement, sans retry/handler de secours automatique. Un résultat d’effet incertain exige réconciliation. |
+| Processus natifs | Sous-ensemble BPMN exécutable v1/v2, avec données propres aux runs. Un résultat d’effet incertain exige une réconciliation. Les retries et handlers de secours automatiques sont indisponibles. |
 | Python natif | Calcul pur Monty borné et isolé ; ni CPython généraliste, ni packages, réseau ou capacités hôte implicites. Une activité Programme nécessite un exécuteur qualifié. |
 | Espace de code | Checkout SSH existant et runtime code-server requis ; droits de dépôt indépendants, pas de coédition des buffers ni d’autorisation implicite de publier. L’aperçu Markdown natif reste limité sous Firefox. |
 | Fichiers internes | `file://` identifie des octets immuables, sans ouvrir le disque de l’hôte ; propriétaires et références métier gouvernent chaque lecture. |
