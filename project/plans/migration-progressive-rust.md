@@ -1,21 +1,47 @@
-# Migration progressive du backend vers Rust — piste exploratoire
+# Migration progressive du backend vers Rust
 
 - Statut : `design`
-- Revue des sources : 2026-10-27 ; approfondissement documentaire des alternatives à Pydantic AI.
-- Portée : étude d'une migration ascendante par bibliothèque native PyO3.
-- Réalisation : aucune migration engagée ; neuf sondes synthétiques Rig exécutées en Docker,
-  sans driver Rust intégré, campagne LLM comparative ni benchmark de performance.
+- Ordre retenu sur `dev` le 4 décembre 2026 : DbAdmin et schémas, inférence et exécution agentique, puis Memory.
+- Référence de reprise : la branche `rust` contient des implémentations candidates pour les trois lots.
 
-## Résultat recherché et décisions encore ouvertes
+## Ordre de migration retenu
+
+1. **DbAdmin et schémas.** Reprendre le pilote Rust de DbAdmin et garder un seul schéma PostgreSQL `public`,
+   partagé par les deux runtimes. Pendant la transition, Rust peut appliquer via Atlas le SQL produit
+   par les modèles SQLAlchemy de `dev`. Faire ensuite du SQL déclaratif la référence commune et
+   vérifier la compatibilité des mappings Python et des accès Rust sur PostgreSQL. Chaque module déclaré
+   fournit ses schémas, actions de migration, datasets et reconcilers. `make update` reste le point d'entrée
+   pour les montées en version. Qualifier la montée depuis une base de la version précédente peuplée,
+   la préservation des données et la convergence lors d'une seconde exécution.
+2. **Inférence et exécution agentique.** Reprendre `galaris-llm` derrière la façade Python
+   [`app.llm.facade`](../../back/app/llm/facade.py). Enregistrer les fournisseurs par driver et utiliser
+   `rig-core` pour les capacités qualifiées. Commencer par un résumé de document structuré, puis exercer
+   le streaming du Chat avant de remplacer le harnais Pydantic AI. Garder `app.agent` comme façade
+   d'exécution. Vérifier depuis les façades la validation, les retries, les coûts, les outils,
+   l'annulation et la reprise avant chaque bascule.
+3. **Memory.** Reprendre `galaris-memory` derrière la façade Python
+   [`app.memory.facade`](../../back/app/memory/facade.py). Porter d'abord le rappel en lecture avec
+   `search_memory`, puis les écritures et les révisions. Conserver la portée et l'isolation par agent,
+   les droits sur les sources, le classement et les transactions. Les documents partagés restent sous
+   la responsabilité de Document.
+
+Les façades Python gardent les contrats existants pendant le portage. Le backend Rust pourra ensuite
+appeler les mêmes bibliothèques directement. Les routes et privilèges restent déclarés dans leurs
+modules, et la compatibilité de l'API reste vérifiée avec les tests existants.
+
+## Étude exploratoire du 27 octobre 2026
+
+Les sections suivantes conservent les hypothèses, les sondes et la numérotation des lots de l'étude
+d'octobre. L'ordre retenu pour la reprise figure dans la section précédente.
+
+### Résultat recherché par l'étude
 
 Évaluer si un noyau Rust améliore la fiabilité de la concurrence, la consommation de
 ressources et la maintenance de Galaris, en conservant les comportements existants.
 Porter progressivement les dépendances autonomes, puis leurs consommateurs. Chaque
 tranche doit pouvoir être qualifiée et conservée sans engager une réécriture totale.
 
-Ce document est une piste de travail, pas une autorisation d'implémentation, de déploiement
-ou d'appels fournisseurs payants. Il ne change ni les priorités ni l'architecture acceptée.
-Les lots ci-dessous sont tous à réaliser ; leurs critères sont des preuves attendues.
+L'étude proposait des expériences et des critères de qualification avant chaque décision de bascule.
 
 Trois destinations doivent rester distinctes :
 
@@ -95,7 +121,7 @@ Un workspace candidat serait `back/native/`, avec des bibliothèques de domaine 
 crate de liaison Python. Ce chemin et ce découpage sont à confirmer au lot R02 ; ne pas
 créer une crate par fichier ni un nouveau système d'activation concurrent à `modules.py`.
 
-## Ordre des lots et points de décision
+## Ordre des lots étudiés en octobre 2026
 
 ```text
 R00 référence -> R01 risque Pydantic AI -> décision sur l'expérience native
