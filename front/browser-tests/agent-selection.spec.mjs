@@ -31,9 +31,20 @@ async function choose(page, label) {
 
 for (const width of [390, 1440]) {
   for (const dark of [false, true]) {
-    test(`team sections keep duplicate memberships selectable and refresh on reopening (${width}px, dark=${dark})`, async ({ page }, testInfo) => {
+    test(`team sections reuse memberships on reopening and update after a save (${width}px, dark=${dark})`, async ({ page }, testInfo) => {
       await page.setViewportSize({ width, height: 900 })
-      await jsonRoute(page, '**/api/agents/selection?*', groupedAgents)
+      const reads = new Map()
+      let saved = false
+      await page.route('**/api/agents/selection?*', route => {
+        const scope = new URL(route.request().url()).searchParams.get('scope')
+        reads.set(scope, (reads.get(scope) ?? 0) + 1)
+        const rows = saved ? groupedAgents.map(agent => ({ ...agent, teams: agent.teams.filter(team => team.id !== 20) })) : groupedAgents
+        return route.fulfill({ json: rows })
+      })
+      await page.route('**/api/agents/teams/20/members/7', route => {
+        saved = true
+        return route.fulfill({ status: 204 })
+      })
       await mount(page, harness, { dark, props: { page: 'grouped', options: groupedChoices, modelValue: 8 } })
       const input = page.getByRole('combobox').first()
       await input.click()
@@ -48,9 +59,13 @@ for (const width of [390, 1440]) {
       await expect(page.getByRole('listbox')).toHaveCount(0)
       await expect.poll(() => page.evaluate(() => window.testApp.events.at(-1)?.value)).toBe(7)
       await choose(page, 'All agents')
-      // Keyboard selection now starts in the popup search and is covered below.
-      await jsonRoute(page, '**/api/agents/selection?*', groupedAgents.map(agent => ({ ...agent, teams: [] })))
       await input.click()
+      await expect(page.getByText('Research', { exact: true })).toBeVisible()
+      expect(Object.fromEntries(reads)).toEqual({ management: 1, catalogue: 1 })
+      await page.evaluate(async () => {
+        const { teamService } = await import('/app/agent/services/teamService.ts')
+        await teamService.membership(20, 7, false)
+      })
       await expect(page.getByText('Research', { exact: true })).toHaveCount(0)
       await expect(page.getByRole('option', { name: 'Alice Arbre', exact: true })).toHaveCount(1)
       await page.keyboard.press('Escape')
@@ -173,7 +188,13 @@ for (const unavailable of ['unauthorized', 'absent', 'disabled']) {
     await fixtures(page)
     await mount(page, harness, { props: { page: 'first', options } })
     await choose(page, 'Bob Exemple')
-    if (unavailable === 'unauthorized') await jsonRoute(page, '**/api/agents/selection?*', selections.slice(0, 1))
+    if (unavailable === 'unauthorized') {
+      await jsonRoute(page, '**/api/agents/selection?*', selections.slice(0, 1))
+      await page.evaluate(async () => {
+        const { useAgentStore } = await import('/app/agent/stores/agentStore.ts')
+        await useAgentStore(window.testApp.pinia).loadSelection('management', true)
+      })
+    }
     await page.evaluate(({ options, unavailable }) => window.testApp.setProps({
       page: 'second', modelValue: null,
       options: unavailable === 'absent' ? options.filter(option => option.value !== 8)
@@ -182,7 +203,8 @@ for (const unavailable of ['unauthorized', 'absent', 'disabled']) {
     await expect(page.getByText('All agents', { exact: true })).toBeVisible()
     await page.getByRole('combobox').click()
     await expect(page.getByRole('option', { name: 'Alice Arbre', exact: true })).toBeVisible()
-    expect(await page.evaluate(() => window.testApp.events.at(-1)?.value)).toBe(8)
+    const changes = await page.evaluate(() => window.testApp.events.map(event => event.value))
+    expect(changes).toEqual(unavailable === 'unauthorized' ? [8, null] : [8])
     await page.keyboard.press('Escape')
   })
 }
@@ -203,15 +225,19 @@ test('token renewal keeps the remembered agent, while logout clears it', async (
   expect(await page.evaluate(() => window.testApp.events)).toEqual([])
 })
 
-test('a remembered default waits for options loaded after authorization', async ({ page }) => {
+test('a remembered default waits for options without reloading authorization', async ({ page }) => {
   await fixtures(page)
+  let attempts = 0
+  await page.route('**/api/agents/selection?scope=management', route => {
+    attempts++
+    return route.fulfill({ json: selections })
+  })
   await mount(page, harness, { props: { page: 'first', options } })
   await choose(page, 'Bob Exemple')
-  const response = page.waitForResponse('**/api/agents/selection?*')
   await page.evaluate(() => window.testApp.setProps({ page: 'pending-options', modelValue: null, options: [] }))
-  await response
   await page.evaluate(options => window.testApp.setProps({ options }), options)
   await expect(page.getByText('Bob Exemple', { exact: true })).toBeVisible()
+  expect(attempts).toBe(1)
 })
 
 test('changing the authenticated session clears the shared default', async ({ page }) => {

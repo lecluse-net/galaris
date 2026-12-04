@@ -12,6 +12,7 @@ from core.database import get_db
 from core.user import HumanActor, UserModel
 
 from .access import human_item_clause, readable_item_clause, writable_item_clause
+from .document_attachment_service import ATTACHMENT_METADATA_KEY
 from .models import Document, DocumentNesting, DocumentTag, DocumentTagAssignment
 
 
@@ -104,7 +105,8 @@ async def describe_folder(identity: UUID | None, actor: int | HumanActor) -> dic
 
 
 async def list_folder(identity: UUID | None, actor: int | HumanActor, *,
-    limit: int = 50, offset: int = 0, query: str = "", navigation: bool = False) -> dict[str, object]:
+    limit: int = 50, offset: int = 0, query: str = "", navigation: bool = False,
+    attachment_agent_id: int | None = None) -> dict[str, object]:
     """List subfolders and readable documents throughout the selected branch.
 
     Navigation lists a single directory level and unfiled documents at its root.
@@ -119,7 +121,8 @@ async def list_folder(identity: UUID | None, actor: int | HumanActor, *,
         DocumentTag.icon.label("icon"), literal(True).label("is_collection"),
         literal("inode/directory").label("media_type"), literal("folder").label("document_format"),
         literal(False).label("can_write"), literal(None).label("size"), literal(None).label("revision"),
-        literal(None).label("checksum"), literal(None).label("updated_at"), literal(None).label("temporal")).where(
+        literal(None).label("checksum"), literal(None).label("updated_at"), literal(None).label("temporal"),
+        false().label("agent_attachments")).where(
         DocumentTag.deleted_at.is_(None), folder_acl)
     if folder is not None:
         folder_query = folder_query.where(DocumentTag.parent_id == identity, DocumentTag.user_id == folder.user_id)
@@ -148,11 +151,17 @@ async def list_folder(identity: UUID | None, actor: int | HumanActor, *,
             DocumentNesting.parent_document_id == documents.c.id).where(DocumentNesting.user_id == documents.c.user_id))
         acl = human_item_clause(actor.user_id) if isinstance(actor, HumanActor) else readable_item_clause(actor)
         write_acl = human_item_clause(actor.user_id, write=True) if isinstance(actor, HumanActor) else writable_item_clause(actor)
+        manifest = Document.metadata_[ATTACHMENT_METADATA_KEY]
+        agent_attachments = false() if attachment_agent_id is None else and_(
+            Document.document_format != "data", readable_item_clause(attachment_agent_id),
+            func.jsonb_typeof(manifest) == "array", manifest != [],
+        )
         membership = Document.id.in_(select(documents.c.id))
         document_query = select(Document.id.label("id"), Document.title.label("name"),
             literal(None).label("icon"), literal(False).label("is_collection"), Document.media_type,
             Document.document_format, write_acl.label("can_write"), Document.size_bytes.label("size"),
-            Document.revision, Document.content_hash.label("checksum"), Document.updated_at, Document.temporal).where(
+            Document.revision, Document.content_hash.label("checksum"), Document.updated_at, Document.temporal,
+            agent_attachments.label("agent_attachments")).where(
             membership if folder else ~membership, Document.deleted_at.is_(None),
             Document.document_format.not_in(("dataset", "process")), acl, Document.title.ilike(pattern, escape="\\"))
         entries = union_all(folder_query, document_query).subquery()
@@ -176,6 +185,7 @@ async def list_folder(identity: UUID | None, actor: int | HumanActor, *,
             **({"revision": row["revision"], "checksum": row["checksum"],
                 "modified_at": row["updated_at"].isoformat() if row["updated_at"] is not None else None}
                 if navigation and not collection else {}),
+            **({"attachment_collection_uri": f"document://{row['id']}/attachments/"} if row["agent_attachments"] else {}),
             capabilities=["info", "list", "read"] if collection else capabilities,
             metadata={"document_folder": True, "icon": row["icon"], "offset_unit": "item", "read_page_size": 200} if collection
                 else {"document_format": row["document_format"], "temporal": row["temporal"]} if navigation else {}))

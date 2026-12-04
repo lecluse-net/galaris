@@ -161,6 +161,7 @@ export default {
         connectionCheck: 'Vérification des connexions',
       },
       saved: 'Paramètre enregistré', saveError: 'Impossible d’enregistrer le paramètre', testConfiguration: 'Tester la configuration',
+      draftConflict: 'Ce paramètre a changé pendant votre saisie.', useSavedValue: 'Utiliser la valeur enregistrée', saveDraftVersion: 'Enregistrer ma version',
       invalidFileSize: 'Saisissez une taille en Mo dans les limites autorisées, par pas de {step} Mo.',
       testSuccess: 'Configuration opérationnelle', testNeedsAttention: 'Configuration à vérifier', testError: 'Le test de configuration a échoué',
       secretConfigured: 'Secret configuré et chiffré', secretUnchanged: 'Configuré — saisir une valeur pour le remplacer', clearSecret: 'Effacer le secret',
@@ -601,6 +602,7 @@ export default {
         connectionCheck: 'Connection checks',
       },
       saved: 'Setting saved', saveError: 'Could not save the setting', testConfiguration: 'Test configuration',
+      draftConflict: 'This setting changed while you were editing it.', useSavedValue: 'Use saved value', saveDraftVersion: 'Save my version',
       invalidFileSize: 'Enter a size in MB within the allowed limits, in steps of {step} MB.',
       testSuccess: 'Configuration is operational', testNeedsAttention: 'Configuration needs attention', testError: 'Configuration test failed',
       secretConfigured: 'Secret configured and encrypted', secretUnchanged: 'Configured — enter a value to replace it', clearSecret: 'Clear secret',
@@ -961,6 +963,7 @@ export default {
         agentConnection: '{provider} · 智能体 #{agent} · 连接 #{connection}', lastReception: '最近接收：{date}', receptionActive: '接收正常', receptionInactive: '未接收', receptionUnknown: '状态未知',
       },
       advanced: '高级设置', tuning: '调优', openDocumentation: '打开文档', saved: '配置已保存', saveError: '无法保存配置', testConfiguration: '测试配置',
+      draftConflict: '编辑期间此设置已更改。', useSavedValue: '使用已保存的值', saveDraftVersion: '保存我的版本',
       invalidFileSize: '请输入允许范围内的大小（MB），步长为 {step} MB。',
       layout: {
         activity: '启用', topics: '主题与知识',

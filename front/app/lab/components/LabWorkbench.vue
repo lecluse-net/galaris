@@ -229,18 +229,19 @@ import { labPreviewText as previewText } from '../textPresentation'
 import LabValueEditor from './LabValueEditor.vue'
 import LabParameterEditor from './LabParameterEditor.vue'
 import TopicMessageRangeImportDialog from './TopicMessageRangeImportDialog.vue'
-import { labWorkbenchService as api, type LabKey, type LabDescriptor, type LabDataset, type LabCase, type LabRun, type LabPreview } from '../services/labWorkbenchService'
-import type { LabConfig } from '../services/evaluationService'
+import { labWorkbenchService as api, type LabKey, type LabDataset, type LabCase, type LabRun, type LabPreview } from '../services/labWorkbenchService'
+import { useEvaluationStore } from '../stores/evaluationStore'
 
 const { mechanism, canEdit } = defineProps<{ mechanism: LabKey; canEdit: boolean }>()
 const { mismatch: captureMismatch, run: withCaptureConfirmation, confirm: confirmCapture, cancel: cancelCapture } = useCaptureConfirmation()
 const { t, locale } = useI18n()
 const $q = useQuasar()
-const descriptors = ref<LabDescriptor[]>([])
+const catalogue = useEvaluationStore()
+const descriptors = computed(() => catalogue.descriptors)
 const descriptor = computed(() => descriptors.value.find(item => item.key === mechanism))
 const variableLabel = computed(() => t('evaluation.contract.variables.' + (descriptor.value?.contract.variable_name ?? 'request')))
 const resultLabel = computed(() => t('evaluation.contract.results.' + (descriptor.value?.contract.result_name ?? 'dispatch_decision')))
-const config = ref<LabConfig | null>(null)
+const config = computed(() => catalogue.config)
 const datasets = ref<LabDataset[]>([])
 const datasetId = ref<string | null>(null)
 const dataset = ref<LabDataset | null>(null)
@@ -333,9 +334,10 @@ async function reload() {
   const current = ++generation, key = mechanism
   loading.value = true; dismissError?.()
   try {
-    const [all, settings, list] = await Promise.all([api.descriptors(), api.config(), api.datasets(key)])
-    if (current !== generation) return
-    descriptors.value = all; config.value = settings; datasets.value = list
+    const [, , list] = await Promise.all([catalogue.loadDescriptors(), catalogue.loadConfig(), api.datasets(key)])
+    if (current !== generation || !catalogue.config) return
+    const settings = catalogue.config
+    datasets.value = list
     candidateId.value ??= mechanism === 'goal_tracking' ? settings.decision_llms[0]?.id ?? null : mechanism === 'dispatcher' ? settings.dispatcher_llm_id : settings.lab_llm_id
     judgeId.value ??= settings.lab_llm_id
     const id = list.some(item => item.id === datasetId.value) ? datasetId.value : list[0]?.id ?? null

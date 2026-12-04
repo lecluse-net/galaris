@@ -17,11 +17,12 @@
       <q-btn v-if="canEdit" color="primary" icon="add" :label="$t('services.newService')" @click="catalogOpen = true" />
     </div>
 
-    <q-banner v-if="serviceRequests.fetchServices?.error" class="q-mb-md" role="alert">
-      {{ $t('services.listLoadError') }}
-      <template #action><q-btn outline color="primary" :label="$t('common.retry')" @click="loadServices" /></template>
+    <q-banner v-if="serviceRead.error" class="q-mb-md" role="alert">
+      {{ $t(serviceRead.accessDenied ? 'common.catalogueAccessDenied' : serviceRead.hasSnapshot ? 'common.catalogueStale' : 'services.listLoadError') }}
+      <template #action><q-btn color="primary" :label="$t('common.retry')" :loading="serviceRead.pending" @click="loadServices" /></template>
     </q-banner>
     <q-table
+      v-if="!serviceRead.error || serviceRead.hasSnapshot"
       :rows="visibleTools" :filter="search" :filter-method="filterTools"
       :no-results-label="$t('services.noSearchResults')" :columns="columns"
       grid hide-header row-key="id" :loading="serviceStore.loading"
@@ -62,7 +63,7 @@
 
     <ServiceImportDialog v-model="importDialogOpen" :can-edit="canEdit" @imported="onServiceImported" />
 
-    <ServiceGlobalParameters v-model="globalParamsDialogOpen" :tool="globalParamsTool" @saved="loadServices" />
+    <ServiceGlobalParameters v-model="globalParamsDialogOpen" :tool="globalParamsTool" />
     <ServiceConversationTools v-model="conversationToolsOpen" :tool="conversationToolsService"
       :label="conversationToolsService ? localizedToolLabel(conversationToolsService) : ''" :can-edit="canEdit" />
 
@@ -469,7 +470,7 @@
 
 <script setup lang="ts">
 import { DialogHeader } from '@/core/util'
-import { storeRequests } from '@/core/util/facade'
+import { storeCatalogueReadState } from '@/core/util/facade'
 import { ref, computed, watch, onMounted, onActivated } from 'vue'
 import ServiceCatalog from './ServiceCatalog.vue'
 import ServiceCard from './ServiceCard.vue'
@@ -503,7 +504,7 @@ import { isAxiosError } from 'axios'
 import type { ServiceDeletionImpact } from '../services/serviceApi'
 import { useI18n } from 'vue-i18n'
 import { capabilityCode, capabilityLabels, toolCapabilitySelections } from '../capabilities'
-import type { CapabilityDefinition, CapabilityProtocol } from '../services/serviceApi'
+import type { CapabilityProtocol } from '../services/serviceApi'
 import { connectionParamLabel, SERVICE_ORIGINS, sortedConnectionParamEntries, toolMessageKey, toolOrigin, type ServiceOrigin } from '../presentation'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import ServiceGlobalParameters from './ServiceGlobalParameters.vue'
@@ -515,9 +516,9 @@ const $q = useQuasar()
 const { t, te } = useI18n()
 const serviceStore = useServiceStore()
 const emit = defineEmits<{ deleted: [id: number] }>()
-const serviceRequests = storeRequests(serviceStore)
+const serviceRead = storeCatalogueReadState(serviceStore, 'services')
 const privilegeStore = usePrivilegeStore()
-const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.SERVICE_EDIT))
+const canEdit = computed(() => !serviceRead.accessDenied && privilegeStore.hasPrivilege(privileges.SERVICE_EDIT))
 const canGenerateSkill = computed(() => canEdit.value
   && privilegeStore.hasPrivilege(privileges.TASK_EDIT)
   && privilegeStore.hasPrivilege(privileges.SKILL_EDIT)
@@ -601,11 +602,11 @@ const paramTypeOptions = [
 ]
 
 // Available file-share bridges returned by the backend drive the form.
-const fileShareBridges = ref<FileShareBridge[]>([])
+const fileShareBridges = computed(() => serviceStore.fileShareBridges)
 const currentFileShareBridge = computed<FileShareBridge | null>(() =>
   fileShareBridges.value.find(b => b.service === form.value.file_share_config.service) ?? null
 )
-const messengerBridges = ref<MessengerBridge[]>([])
+const messengerBridges = computed(() => serviceStore.messengerBridges)
 const currentMessengerBridge = computed<MessengerBridge | null>(() =>
   messengerBridges.value.find(
     bridge => bridge.service === form.value.messenger_config.service
@@ -632,8 +633,7 @@ async function exportTool(tool: Service) {
 
 const importDialogOpen = ref(false)
 
-async function onServiceImported(code: string, reveal: boolean): Promise<void> {
-  await loadServices()
+function onServiceImported(code: string, reveal: boolean): void {
   if (!reveal || importDialogOpen.value) return
   const imported = serviceStore.services.find(tool => tool.code === code)
   origin.value = imported ? toolOrigin(imported) : 'custom'
@@ -663,7 +663,7 @@ const hasMail = ref(false)
 const hasCalendar = ref(false)
 const selectedCapabilities = ref<string[]>([])
 const protocolMenuOpen = ref(false)
-const capabilityDefinitions = ref<CapabilityDefinition[]>([])
+const capabilityDefinitions = computed(() => serviceStore.capabilities)
 const capabilityCatalogLoading = ref(false), capabilityCatalogError = ref(false)
 const protocolSettings = ref<Record<string, Record<string, string | null>>>({})
 const protocolParamMaps = ref<Record<string, Record<string, string>>>({})
@@ -775,7 +775,7 @@ function removeCapability(value: string) {
 }
 async function fetchCapabilities() {
   capabilityCatalogLoading.value = true; capabilityCatalogError.value = false
-  try { capabilityDefinitions.value = (await serviceApi.getCapabilities()).data }
+  try { await serviceStore.fetchCapabilities() }
   catch { capabilityCatalogError.value = true }
   finally { capabilityCatalogLoading.value = false }
 }
@@ -1294,21 +1294,11 @@ async function doDelete() {
 }
 
 async function fetchFileShareBridges() {
-  try {
-    const { data } = await serviceApi.getFileShareBridges()
-    fileShareBridges.value = data
-  } catch {
-    fileShareBridges.value = []
-  }
+  try { await serviceStore.fetchFileShareBridges() } catch { /* Optional configuration catalogue. */ }
 }
 
 async function fetchMessengerBridges() {
-  try {
-    const { data } = await serviceApi.getMessengerBridges()
-    messengerBridges.value = data
-  } catch {
-    messengerBridges.value = []
-  }
+  try { await serviceStore.fetchMessengerBridges() } catch { /* Optional configuration catalogue. */ }
 }
 
 async function loadServices(): Promise<void> {
@@ -1321,9 +1311,13 @@ onActivated(() => {
 
 onMounted(() => {
   void loadServices()
+  void fetchCapabilities()
+})
+
+watch(dialogOpen, open => {
+  if (!open) return
   void fetchFileShareBridges()
   void fetchMessengerBridges()
-  void fetchCapabilities()
 })
 </script>
 

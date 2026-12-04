@@ -285,13 +285,11 @@ import type { QTableProps } from 'quasar'
 import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { toolMessageKey } from '@/app/services/facade'
-import { AgentSelect, getAgentSelection } from '@/app/agent'
+import { AgentSelect, useAgentChoices } from '@/app/agent'
 import { SystemServiceIcon, ServiceFilterSelect } from '@/app/services'
 import connectionService, {
   saveFunctionPolicy,
   waitForFunctionPolicyWrites,
-  permissionConnectionOptions,
-  type PermissionConnectionOption,
   type ConnectionFunctionInfo,
   type EffectiveFunctionState,
   type FunctionState,
@@ -300,18 +298,19 @@ import connectionService, {
 } from '../services/connectionService'
 
 import { privileges, usePrivilegeStore } from '@/core/authorize'
+import { useConnectionStore } from '../stores/connectionStore'
 import FunctionPolicyToggle from './FunctionPolicyToggle.vue'
 
 const SESSION_FILTER_AGENT_KEY = 'authorization_filter_agent_id'
 const SESSION_FILTER_TOOL_KEY = 'authorization_filter_service_id'
 const SESSION_FILTER_STATE_KEY = 'authorization_filter_state'
-const CONNECTION_PAGE_SIZE = 500
 
 type FilterState = 'active' | 'inactive' | 'ask' | 'all'
 
 const $q = useQuasar()
 const { t } = useI18n()
-const agents = ref<{ id: number; first_name: string; last_name: string }[]>([])
+const choices = useAgentChoices()
+const agents = computed(() => choices.agents.map(agent => ({ id: agent.id, first_name: agent.label, last_name: '' })))
 const tools = computed(() => [...new Map(connections.value.map(connection => [connection.service_id, {
   id: connection.service_id, code: connection.service_code, label: connection.service_label,
   icon: connection.service_icon,
@@ -319,8 +318,7 @@ const tools = computed(() => [...new Map(connections.value.map(connection => [co
 }])).values()])
 async function loadAgents(): Promise<void> {
   try {
-    const options = await getAgentSelection('management')
-    if (!disposed) agents.value = options.map(agent => ({ id: agent.id, first_name: agent.label, last_name: '' }))
+    await choices.fetchAgents()
   } catch {
     if (!disposed) connectionsError.value = t('connection.auth.loadConnectionsError')
   }
@@ -336,7 +334,8 @@ const filterTool = ref<number | null>(null)
 const filterState = ref<FilterState>('all')
 const selectedConnectionId = ref<number | null>(null)
 
-const connections = ref<PermissionConnectionOption[]>([])
+const store = useConnectionStore()
+const connections = computed(() => store.permissionOptions ?? [])
 const systemConnection = computed(() => {
   const connection = connections.value.find(item => item.id === selectedConnectionId.value)
   return tools.value.find(tool => tool.id === connection?.service_id)?.can_disable === false
@@ -415,20 +414,10 @@ async function loadConnections(): Promise<void> {
   connectionsLoading.value = true
   connectionsError.value = null
   try {
-    const loadedConnections: PermissionConnectionOption[] = []
-    let skip = 0
-    while (true) {
-      const data = await permissionConnectionOptions(skip, CONNECTION_PAGE_SIZE)
-      if (requestId !== connectionRequestId) return
-      loadedConnections.push(...data)
-      if (data.length < CONNECTION_PAGE_SIZE) break
-      skip += data.length
-    }
-    connections.value = loadedConnections
+    await store.loadPermissionOptions()
   } catch (error) {
     if (requestId !== connectionRequestId) return
     console.error('Error loading authorization connections:', error)
-    connections.value = []
     connectionsError.value = t('connection.auth.loadConnectionsError')
   } finally {
     if (requestId === connectionRequestId) connectionsLoading.value = false

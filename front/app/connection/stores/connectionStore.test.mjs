@@ -20,7 +20,10 @@ function setup() {
   const { useConnectionStore } = loadTypescript(new URL('./connectionStore.ts', import.meta.url), {
     vue, pinia, axios,
     '@/core/api': { sessionGeneration: () => generation },
-    '@/core/util/facade': sessionStoreScope(new EventTarget(), () => generation),
+    '@/core/util/facade': {
+      ...sessionStoreScope(new EventTarget(), () => generation),
+      onSessionReadInvalidation: () => () => undefined,
+    },
     '../services/connectionService': { __esModule: true, default: service },
     '../contracts': { CONNECTIONS_CHANGED_EVENT: 'connections-changed' },
   })

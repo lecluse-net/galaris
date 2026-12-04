@@ -37,7 +37,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { sizeInMegabytes, sizeFromMegabytes } from '@/core/util'
-import { harnessService, type HarnessExecutionConfiguration, type HarnessExecutionPolicy } from '../services/harnessService'
+import type { HarnessExecutionPolicy } from '../services/harnessService'
+import { useHarnessCatalogueStore } from '../stores/harnessCatalogueStore'
 
 const { providerCode } = defineProps<{
   providerCode?: string
@@ -46,7 +47,8 @@ const { t, te } = useI18n()
 const privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.HARNESS_CONFIG_EDIT)
   && privilegeStore.hasPrivilege(privileges.AGENT_MANAGE_ALL))
-const configurations = ref<HarnessExecutionConfiguration[]>([])
+const catalogue = useHarnessCatalogueStore()
+const configurations = computed(() => catalogue.configurations)
 const code = ref('')
 const loading = ref(false)
 const saving = ref(false)
@@ -84,14 +86,13 @@ watch(selected, value => {
 })
 
 async function load(): Promise<void> {
-  if (loading.value || configurations.value.length) return
+  if (loading.value) return
   const ticket = ++generation
   loading.value = true
   failed.value = false
   try {
-    const result = await harnessService.executionConfigurations()
+    await catalogue.loadConfigurations()
     if (ticket !== generation) return
-    configurations.value = result.data
     code.value = availableConfigurations.value[0]?.provider_code ?? ''
   } catch {
     if (ticket === generation) failed.value = true
@@ -113,11 +114,10 @@ async function save(): Promise<void> {
   saveFailed.value = false
   saved.value = false
   try {
-    const result = await harnessService.saveExecutionConfiguration(current.provider_code, current.revision, update)
+    const result = await catalogue.saveConfiguration(current.provider_code, current.revision, update)
     if (ticket !== generation) return
-    configurations.value = configurations.value.map(item => item.provider_code === current.provider_code ? result.data : item)
     // The selection watcher clears feedback while replacing its snapshot.
-    policy.value = displayPolicy(result.data.descriptor.policy)
+    policy.value = displayPolicy(result.descriptor.policy)
     await nextTick()
     if (ticket !== generation) return
     saved.value = true

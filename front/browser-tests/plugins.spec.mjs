@@ -26,9 +26,13 @@ test('inspect an archive, install it inactive and manage its release after reope
   await page.route('**/api/plugins', route => route.fulfill({ json: release ? [release] : [] }))
   await page.route('**/api/plugins/preview', route => {
     previewAttempts++
-    return previewAttempts === 1
-      ? route.fulfill({ status: 422, json: { detail: 'invalid_signature' } })
-      : route.fulfill({ json: preview })
+    if (previewAttempts === 1) {
+      return route.fulfill({ status: 422, json: { detail: 'invalid_signature' } })
+    }
+    if (previewAttempts === 2) {
+      return route.fulfill({ json: { ...preview, compatibility: 'legacy_executable' } })
+    }
+    return route.fulfill({ json: preview })
   })
   await page.route('**/api/plugins/install', route => {
     release = { ...preview, installed: true, active: false, selected: false, forced: false }
@@ -61,6 +65,12 @@ test('inspect an archive, install it inactive and manage its release after reope
   await expect(dialog.getByRole('alert')).toContainText('La signature ou une empreinte est invalide.')
   await expect(dialog.getByRole('button', { name: 'Installer', exact: true })).toBeDisabled()
   await dialog.getByRole('button', { name: 'Réessayer', exact: true }).click()
+  await expect(dialog.getByText('Cette version utilise l’ancien contrat Python.', { exact: false })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Installer', exact: true })).toBeDisabled()
+  await expect(dialog.getByRole('checkbox', { name: /Forcer/ })).toHaveCount(0)
+  await dialog.locator('input[type=file]').setInputFiles({
+    name: 'updated.zip', mimeType: 'application/zip', buffer: Buffer.from('synthetic replacement fixture'),
+  })
   await expect(dialog.getByText('Premier Service', { exact: true })).toBeVisible()
   await expect(dialog.getByText('Second Service', { exact: true })).toBeVisible()
   await expect(dialog.getByRole('checkbox', { name: /Forcer/ })).toHaveCount(0)

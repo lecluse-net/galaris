@@ -3,6 +3,43 @@ import { test, expect, mount, jsonRoute } from './fixtures.mjs'
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP8/x8AAwMCAHwG0LwAAAAASUVORK5CYII=', 'base64')
 const harness = 'test-support/browser/AgentAvatarHarness.vue'
 
+for (const width of [390, 1440]) {
+  test(`replacing and deleting a user's photo updates chat, share and selection views (${width}px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const original = '/api/auth/avatars/synthetic-original'
+    const replacement = '/api/auth/avatars/synthetic-new'
+    const other = '/api/auth/avatars/synthetic-other'
+    const user = { id: 1, email: 'avatar@example.invalid', display_name: 'Synthetic account', avatar_url: original }
+    let reject = true
+    await page.route('**/api/auth/me/avatar', route => {
+      if (route.request().method() === 'POST' && reject) return route.fulfill({ status: 422, json: { detail: 'Synthetic rejected upload' } })
+      return route.fulfill({ json: { ...user, avatar_url: route.request().method() === 'DELETE' ? null : replacement } })
+    })
+    await page.route('**/api/auth/avatars/*', route => route.fulfill({ contentType: 'image/png', body: png }))
+    await mount(page, 'test-support/browser/UserAvatarHarness.vue', { props: { original, other }, user, dark: width < 1024 })
+    const portraits = page.getByRole('img', { name: 'Synthetic account', exact: true })
+    const otherPortrait = page.getByRole('img', { name: 'Another account', exact: true })
+    const sources = () => portraits.evaluateAll(nodes => nodes.map(node => node.getAttribute('src')))
+    const upload = () => page.evaluate(() => window.testApp.auth.uploadAvatar(
+      new File(['synthetic'], 'synthetic.png', { type: 'image/png' }),
+    ).then(() => true, () => false))
+
+    await expect.poll(sources).toEqual([original, original, original])
+    expect(await upload()).toBe(false)
+    await expect.poll(sources).toEqual([original, original, original])
+    reject = false
+    expect(await upload()).toBe(true)
+    await expect.poll(sources).toEqual([replacement, replacement, replacement])
+    await expect(otherPortrait).toHaveAttribute('src', other)
+    await page.evaluate(() => window.testApp.auth.deleteAvatar())
+    await expect(portraits).toHaveCount(0)
+    await expect(otherPortrait).toHaveAttribute('src', other)
+    await jsonRoute(page, '**/api/auth/me', { ...user, avatar_url: replacement, language: 'en' })
+    await page.evaluate(() => window.testApp.emitSocket('user_avatar.self', { data: {} }))
+    await expect.poll(sources).toEqual([replacement, replacement, replacement])
+  })
+}
+
 test('both authorized avatar endpoints reuse their own portraits after a full page reload', async ({ page }) => {
   await page.addInitScript(() => {
     if (!localStorage.getItem('galaris:session-generation')) {
@@ -226,7 +263,7 @@ test('agent selectors share reads by scope, survive one cancelled reader and ret
   await mount(page, harness, { props: { showManagement: false } })
   reads.length = 0
   const result = await page.evaluate(async () => {
-    const { getAgentSelection } = await import('/app/agent/services/agentSelectionService.ts')
+    const { getAgentSelection } = await import('/app/agent/stores/agentStore.ts')
     const controller = new AbortController()
     const cancelled = getAgentSelection('management', controller.signal)
       .then(() => 'unexpected success', error => error.name)
@@ -240,5 +277,5 @@ test('agent selectors share reads by scope, survive one cancelled reader and ret
     return { labels: [second[0].label, teams[0].label], ids: second.map(agent => agent.id), cancelled: await cancelled }
   })
   expect(result).toEqual({ labels: ['Émile Exemple', 'Émile Exemple'], ids: [7, 8], cancelled: 'AbortError' })
-  expect(reads.sort()).toEqual(['management', 'management', 'teams'])
+  expect(reads.sort()).toEqual(['management', 'teams'])
 })

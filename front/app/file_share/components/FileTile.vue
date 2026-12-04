@@ -18,6 +18,10 @@
     <q-tooltip>{{ entry.uri }}</q-tooltip>
   </q-btn>
   <div v-if="selectable" class="file-tile-actions">
+  <q-btn v-if="attachmentCollection" flat round dense color="primary" icon="attach_file"
+    :aria-label="t('files.openAttachments', { name: displayName })" @click="openAttachments">
+    <q-tooltip>{{ t('files.resourceLabels.collection_attachments') }}</q-tooltip>
+  </q-btn>
   <q-btn v-if="!entry.is_collection && entry.capabilities.includes('read') && browserResourceKind(entry.media_type, entry.name)"
     flat round dense color="primary" icon="visibility"
     :aria-label="t('files.previewItem', { name: displayName })" @click="emit('preview', entry)">
@@ -36,16 +40,20 @@ import { useI18n } from 'vue-i18n'
 import { QBtn } from 'quasar'
 import { FolderIcon, LibraryIcon, documentFolderId, WorkingDocumentThumbnail, ResourceThumbnail, browserResourceKind, formatFileSize, queuePreview } from '@/core/util'
 import { agentResourceId } from '@/app/agent'
-import { fileBrowserService, type FileEntry } from '../services/fileBrowserService'
+import { documentAttachmentCollection, fileBrowserService, type FileEntry } from '../services/fileBrowserService'
 import { resourceTarget, resourceLabel, collectionLabel, isSkillPackage, executionResourceLabel } from '../presentation'
 
 const { entry, agentId, compact = false, selectable = false, selected = false, thumbnailsEnabled = false } = defineProps<{
   entry: FileEntry; agentId: number; compact?: boolean; selectable?: boolean; selected?: boolean; thumbnailsEnabled?: boolean
 }>()
-const emit = defineEmits<{ open: [entry: FileEntry, event: Event]; activate: [entry: FileEntry]; select: [entry: FileEntry, event: Event]; preview: [entry: FileEntry] }>()
+const emit = defineEmits<{ open: [entry: FileEntry, event: Event]; activate: [entry: FileEntry]; select: [entry: FileEntry, event: Event]; preview: [entry: FileEntry]; 'open-attachments': [uri: string] }>()
 const { t, locale } = useI18n()
 const tile = useTemplateRef<QBtn>('tile')
 const thumbnail = ref('')
+const attachmentCollection = computed(() => selectable ? documentAttachmentCollection(entry) : null)
+function openAttachments(): void {
+  if (attachmentCollection.value) emit('open-attachments', attachmentCollection.value)
+}
 const documentId = computed(() => /^document:\/\/([^/]+)$/.exec(entry.uri)?.[1] ?? null)
 const process = computed(() => ['process', 'process_run'].includes(resourceTarget(entry, agentId)?.kind ?? ''))
 const resourceAgent = computed(() => agentResourceId(entry.uri))

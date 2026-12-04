@@ -360,6 +360,12 @@ et gzip du graphe d'imports statiques (JS/CSS), séparée de tous les chunks. L'
 asynchrone : consulter un document ne doit pas initialiser son moteur d'édition. La mesure
 exclut les polices et les appels API ; le service worker conserve son précache complet,
 donc le volume téléchargé pour une installation PWA n'est pas celui du graphe initial.
+Lors d'une mise à jour, les URL hachées et les révisions de contenu Workbox permettent
+de réutiliser les ressources inchangées. Le worker installe les nouvelles ressources avant
+de remplacer l'ancien et conserve le mode hors ligne. Le premier passage depuis une version
+qui renouvelait toutes les révisions peut remplir de nouveau le précache une fois.
+Le parcours `e2e/specs/pwa.spec.mjs` compare dans Chromium les requêtes et les
+octets téléchargés pour une même mise à jour, avec et sans réutilisation.
 
 `startup_by_locale` inclut aussi le catalogue français ou chinois sélectionné : ne pas
 confondre la réduction des imports statiques avec celle du démarrage dans chaque langue.

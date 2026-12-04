@@ -41,27 +41,27 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AgentSelect, getAgentSelection, type AgentSelectionOption } from '@/app/agent'
+import { AgentSelect, getAgentSelection, useAgentChoices } from '@/app/agent'
 import { AgentFileBrowser, resourceLabel, executionResourceLabel, type FileEntry } from '@/app/file_share/interface'
 const open = defineModel<boolean>({ default: false })
 const { agentId = null, busy = false, error = '', title = '', single = false } = defineProps<{ agentId?: number | null; busy?: boolean; error?: string; title?: string; single?: boolean }>()
 const emit = defineEmits<{ select: [entries: FileEntry[], agentId: number]; hide: [] }>()
 const { t, locale } = useI18n()
-const selectedAgent = ref<number | null>(agentId), selected = ref<FileEntry[]>([]), agents = ref<AgentSelectionOption[]>([])
+const selectedAgent = ref<number | null>(agentId), selected = ref<FileEntry[]>([])
+const choices = useAgentChoices()
 const loadingAgents = ref(false), agentError = ref(false)
 const previewing = ref(false)
 const query = ref<string | null>('')
 const validSelection = computed(() => single ? selected.value.length === 1 && !selected.value[0]!.is_collection : selected.value.length > 0)
 const browser = useTemplateRef<InstanceType<typeof AgentFileBrowser>>('browser')
 let request: AbortController | undefined
-const agentOptions = computed(() => agents.value.map(agent => ({ value: agent.id, label: agent.label, hasAvatar: agent.has_avatar })))
+const agentOptions = computed(() => choices.agents.map(agent => ({ value: agent.id, label: agent.label, hasAvatar: agent.has_avatar })))
 async function loadAgents(): Promise<void> {
   request?.abort(); const controller = new AbortController(); request = controller
   loadingAgents.value = true; agentError.value = false
   try {
     const result = await getAgentSelection('management', controller.signal)
     if (controller.signal.aborted) return
-    agents.value = result
     selectedAgent.value = result.some(agent => agent.id === agentId) ? agentId : result[0]?.id ?? null
   } catch { if (!controller.signal.aborted) agentError.value = true }
   finally { if (!controller.signal.aborted) loadingAgents.value = false }

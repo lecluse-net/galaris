@@ -618,7 +618,7 @@ watch(canAssign, allowed => {
 }, { immediate: true })
 
 async function refreshCatalogue(): Promise<void> {
-  try { await store.fetchSkills() }
+  try { await store.fetchSkills(true) }
   catch { $q.notify({ type: 'negative', message: t('skills.error') }) }
 }
 

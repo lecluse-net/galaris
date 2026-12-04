@@ -43,6 +43,7 @@
       <InternalParticipantAvatar
         v-else
         :name="entry.senderName"
+        :user-id="entry.senderUserId"
         :avatar-url="entry.avatarUrl"
         size="32px"
         class="message-avatar"
@@ -525,6 +526,7 @@ const timelineEntries = computed(() => {
         ? message?.sender?.agent_id ?? pendingTranscription?.sender?.agent_id ?? (showAgent ? props.agentId : null)
         : null,
       avatarUrl: message?.sender?.avatar_url ?? pendingTranscription?.sender?.avatar_url,
+      senderUserId: message?.sender?.galaris_user_id ?? pendingTranscription?.sender?.galaris_user_id,
       activity,
       copyRoundId: message ? roundIdByMessageId.value.get(message.id) : undefined,
       createdAt: message?.created_at ?? pendingTranscription?.started_at ?? entry.deepInputCreatedAt ?? null,

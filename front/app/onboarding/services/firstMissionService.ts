@@ -1,7 +1,7 @@
 import api from '@/core/api'
+import { readDialogueAgentMemberships } from '@/personMemberships'
 
 export interface MissionAgent { agent_id: number; display_name: string; active: boolean; team_heading?: string; without_team?: boolean }
-interface AgentTeams { id: number; label: string; teams?: { id: number; name: string; order: number }[] }
 export interface MissionJob { room: string; client: string; text: string; message: string | null }
 export interface MissionTask { id: string; label: string; status: string; paused: boolean }
 export interface MissionDocument { id: string; label: string; uri: string }
@@ -11,8 +11,8 @@ export const firstMissionService = {
     const status = (await api.get<{ enabled: boolean; chat_enabled: boolean }>('/chat/status', { signal })).data
     if (!status.enabled || !status.chat_enabled) return []
     const agents = (await api.get<{ agents: MissionAgent[] }>('/chat/recipients', { params: { page: 1, page_size: 500 }, signal })).data.agents.filter(agent => agent.active)
-    let memberships: AgentTeams[]
-    try { memberships = (await api.get<AgentTeams[]>('/agents/selection', { params: { scope: 'dialogue' }, signal })).data }
+    let memberships: Awaited<ReturnType<typeof readDialogueAgentMemberships>>
+    try { memberships = await readDialogueAgentMemberships(signal) }
     catch (error) { if (signal.aborted) throw error; return agents }
     const eligible = new Set(agents.map(agent => agent.agent_id))
     const visible = [...agents, ...memberships.filter(agent => agent.label && !eligible.has(agent.id))

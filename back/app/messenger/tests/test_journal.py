@@ -831,6 +831,20 @@ async def test_journal_preserves_native_attachment_uuid(db: AsyncSession) -> Non
 
 
 @pytest.mark.asyncio
+async def test_later_messages_preserve_known_metadata_for_the_same_provider_file(db: AsyncSession) -> None:
+    connection = await _connection(db)
+    attachment = ObservedMessengerFile(id="provider-file", name="inventory.txt", mime="text/plain", kind="document", size=20)
+    for index, size in enumerate((20, None, 25)):
+        message = Message(id=f"inventory-message-{index}", platform="internal", service_id=connection.service_id,
+            sender=User(id="human", connection_id=connection.id), recipient=User(id="agent", connection_id=connection.id),
+            room=Room(id="inventory-room"), attachments=[attachment.model_copy(update={"size": size})], time=index)
+        assert await journal.persist_inbound(message, connection_id=connection.id, platform="internal")
+        stored = await db.scalar(select(FileModel).where(FileModel.connection_id == connection.id,
+            FileModel.external_identifier == attachment.id).execution_options(populate_existing=True))
+        assert stored is not None and stored.size_bytes == (25 if index == 2 else 20)
+
+
+@pytest.mark.asyncio
 async def test_journal_history_pages_are_stable_complete_and_room_scoped(
     db: AsyncSession,
 ) -> None:

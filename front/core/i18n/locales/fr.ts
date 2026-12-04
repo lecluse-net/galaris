@@ -18,6 +18,8 @@ export default {
     close: 'Fermer',
     confirm: 'Confirmer',
     retry: 'Réessayer',
+    catalogueStale: 'Impossible d’actualiser la liste. Les dernières données disponibles sont affichées.',
+    catalogueAccessDenied: 'Vous n’avez plus accès à cette liste.',
     refresh: 'Rafraîchir',
     search: 'Rechercher',
     loading: 'Chargement…',

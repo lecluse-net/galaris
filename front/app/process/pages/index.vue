@@ -9,7 +9,7 @@
       <q-select v-model="archive" :options="archiveOptions" emit-value map-options dense outlined
         :label="t('processes.catalogue.archive')" />
       <q-btn color="primary" outline icon="refresh" :label="t('processes.refresh')" @click="refreshCatalogue" />
-      <q-btn v-if="isDev && canEdit" color="primary" icon="add" :label="t('nativeProcesses.newProcess')" to="/process/new-internal" />
+      <q-btn v-if="canEdit" color="primary" icon="add" :label="t('nativeProcesses.newProcess')" to="/process/new-internal" />
     </div>
 
     <ProcessCatalogue ref="catalogue" :runs-revision="runListRevision" />
@@ -26,7 +26,6 @@ import { PageHeader } from '@/core/util'
 import ProcessCatalogue from '../components/ProcessCatalogue.vue'
 import { useProcessCatalogueStore } from '../stores/catalogueStore'
 
-const isDev = import.meta.env.VITE_APP_ENV === 'dev'
 const { t } = useI18n()
 const privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.PROCESS_ADMIN) || privilegeStore.hasPrivilege(privileges.PROCESS_EDIT))

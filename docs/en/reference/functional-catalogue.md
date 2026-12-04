@@ -3667,8 +3667,8 @@ external-agent filtering, sorting and server pagination. Authorised summaries sh
 latest execution and active/human-waiting counts. Rows open editors; expansion loads runs on demand.
 Filters, pages and expansion survive navigation during the session; events/reconnection refresh
 open sublists. **Integrations** groups health, counters, external creation and n8n synchronisation.
-Interface creation of an **internal Process is restricted to `dev` mode**; native contracts and
-other operations retain ordinary privileges and resource permissions.
+In every environment, **Create an internal process** opens the editor for users with the
+`PROCESS_EDIT` or `PROCESS_ADMIN` privilege.
 
 The native editor provides title, description, ownership, sharing and an interactive diagram:
 start/end, activity addition/insertion, links/conditions, connection dragging, layout, zoom,
@@ -4521,7 +4521,7 @@ for subsequent calls without editing client files. Logs retain token name and ac
 | Delivery evidence | Matching active artifact and receipt for plan validation; another delivered file cannot validate the requested result. |
 | Samba | Signed SMB 2–3, optional SMB 3 encryption, remote account and reachable TCP 445; no mount or public link. |
 | Messaging network | WhatsApp needs public HTTPS; OneBot a reachable address. UI warnings do not certify connectivity. |
-| Native Processes | Executable BPMN v1/v2 subset with Process-owned run data; internal UI creation is dev-only, without automatic retries/recovery handlers. Uncertain effects require reconciliation. |
+| Native Processes | Executable BPMN v1/v2 subset with Process-owned run data. Uncertain effects require reconciliation. Automatic retries and recovery handlers are unavailable. |
 | Native Python | Bounded isolated pure Monty computation; no general CPython, packages, network or implicit host capabilities. Program activities need a qualified executor. |
 | Code workspace | Existing SSH checkout and code-server runtime required; independent repository access, no shared unsaved buffers or implicit publication approval. Native Markdown preview is limited in Firefox. |
 | Internal files | `file://` identifies immutable bytes without exposing host disks; owners/business references govern every read. |

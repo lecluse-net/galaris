@@ -117,7 +117,7 @@ async def _synchronize_files(
                 )
                 .on_conflict_do_update(
                     constraint="uq_messenger_file_connection_external",
-                    set_=values,
+                    set_={**values, "size_bytes": File.size_bytes if attachment.size is None else attachment.size},
                 )
                 .returning(File.id)
             )

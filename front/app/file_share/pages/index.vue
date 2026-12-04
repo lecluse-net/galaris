@@ -36,7 +36,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
-import { AgentAvatar, AgentSelect, getAgentSelection, type AgentSelectionOption } from '@/app/agent'
+import { AgentAvatar, AgentSelect, getAgentSelection, useAgentChoices } from '@/app/agent'
 import { FolderIcon, PageHeader } from '@/core/util'
 import { AUTH_TOKEN_CHANGED_EVENT } from '@/core/api'
 import AgentFileBrowser from '../components/AgentFileBrowser.vue'
@@ -51,7 +51,8 @@ const resourceUri = computed(() => typeof route.query.uri === 'string' && route.
 function pageStyle(offset: number, height: number): { height: string } {
   return { height: `${Math.max(0, height - offset)}px` }
 }
-const agents = ref<AgentSelectionOption[]>([])
+const choices = useAgentChoices()
+const agents = computed(() => choices.agents)
 const agentId = computed<number | null>({
   get: () => typeof route.query.agent_id === 'string'
     ? agents.value.find(agent => String(agent.id) === route.query.agent_id)?.id ?? null : null,
@@ -77,14 +78,12 @@ async function loadAgents(): Promise<void> {
   const request = new AbortController(); controller = request
   loading.value = true; error.value = false
   try {
-    const result = await getAgentSelection('management', request.signal)
-    if (request.signal.aborted) return
-    agents.value = result
+    await getAgentSelection('management', request.signal)
   } catch { if (!request.signal.aborted) error.value = true }
   finally { if (!request.signal.aborted) loading.value = false }
 }
 function sessionChanged(event: Event): void {
-  session.value++; controller?.abort(); agents.value = []
+  session.value++; controller?.abort()
   if ((event as CustomEvent<string | null>).detail) void loadAgents()
 }
 onMounted(() => { void loadAgents(); window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, sessionChanged) })

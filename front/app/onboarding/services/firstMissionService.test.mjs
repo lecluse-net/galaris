@@ -11,10 +11,12 @@ test('first mission keeps active recipients and repeats their identity within ea
     '@/core/api': { __esModule: true, default: { get: async url => {
       if (url === '/chat/status') return { data: { enabled: true, chat_enabled: true } }
       if (url === '/chat/recipients') return { data: { agents: recipients } }
-      if (unavailable) throw Error('offline')
-      assert.equal(url, '/agents/selection')
-      return { data: [{ id: 7, teams: [support, research] }, { id: 8, teams: [support] }, { id: 9, teams: [] }] }
+      assert.fail(`Unexpected request ${url}`)
     } } },
+    '@/personMemberships': { readDialogueAgentMemberships: async () => {
+      if (unavailable) throw Error('offline')
+      return [{ id: 7, teams: [support, research] }, { id: 8, teams: [support] }, { id: 9, teams: [] }]
+    } },
   })
   const signal = new AbortController().signal
   assert.deepEqual(await firstMissionService.agents(signal), [

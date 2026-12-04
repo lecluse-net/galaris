@@ -7,7 +7,7 @@ import { loadTypescript } from '../../test-support/load-typescript.mjs'
 import { sessionReadCache } from '../../test-support/session-read-cache.mjs'
 import { sessionStoreScope } from '../../test-support/session-store.mjs'
 
-test('preferences reuse parameters across sections, refresh after edits, expiry and session changes', async t => {
+test('preferences reuse parameters across sections and keep saved changes until a refresh or session change', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 0 })
   const window = new EventTarget()
   let generation = 'one', value = 'initial', reads = 0, denied = false
@@ -33,19 +33,16 @@ test('preferences reuse parameters across sections, refresh after edits, expiry 
     await Promise.all(Array.from({ length: 20 }, () => store.fetchParams()))
     await store.fetchParams()
     assert.equal(reads, 1)
-    store.params[0].value = 'unsaved local edit'
-    await store.fetchParams()
-    assert.equal(store.getParamValue('synthetic_setting'), 'initial')
     await store.updateParam('synthetic_setting', 'saved')
     await store.fetchParams()
-    assert.equal(reads, 2)
+    assert.equal(reads, 1)
     assert.equal(store.getParamValue('synthetic_setting'), 'saved')
     value = 'another client'
     await store.fetchParams(true)
     assert.equal(store.getParamValue('synthetic_setting'), 'another client')
     t.mock.timers.tick(300_001)
     await store.fetchParams()
-    assert.equal(reads, 4)
+    assert.equal(reads, 2)
     generation = 'two'
     window.dispatchEvent(new Event('auth'))
     denied = true
@@ -53,10 +50,9 @@ test('preferences reuse parameters across sections, refresh after edits, expiry 
     assert.deepEqual(store.params, [])
     denied = false
     await store.fetchParams()
-    assert.equal(reads, 6)
-    store.params[0].value = 'draft to preserve'
+    assert.equal(reads, 4)
     denied = 'offline'
     await store.fetchParams(true)
-    assert.equal(store.getParamValue('synthetic_setting'), 'draft to preserve')
+    assert.equal(store.getParamValue('synthetic_setting'), 'another client')
   } finally { store.$dispose() }
 })

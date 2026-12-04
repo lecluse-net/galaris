@@ -7,8 +7,9 @@ async function privilegePage(page, { canManage = true, failFirstMove = false } =
     { id: 4, display_name: 'Synthetic other list', privileges: [] },
   ]
   const writes = []
-  await page.route('**/api/authorize/privileges', route => route.fulfill({ json: [privilege] }))
-  await page.route('**/api/authorize/privilege-lists', route => route.fulfill({ json: lists }))
+  const reads = { privileges: 0, lists: 0 }
+  await page.route('**/api/authorize/privileges', route => { reads.privileges++; return route.fulfill({ json: [privilege] }) })
+  await page.route('**/api/authorize/privilege-lists', route => { reads.lists++; return route.fulfill({ json: lists }) })
   await page.route('**/api/authorize/privilege-lists/*/privileges', route => {
     const request = route.request()
     const listId = Number(new URL(request.url()).pathname.split('/').at(-2))
@@ -28,11 +29,11 @@ async function privilegePage(page, { canManage = true, failFirstMove = false } =
   const card = name => page.locator('.privilege-list-card').filter({ hasText: name })
   const chip = page.getByText(privilege.display_name, { exact: true })
   await expect(chip).toBeVisible()
-  return { privilege, writes, unassigned, card, chip }
+  return { privilege, reads, writes, unassigned, card, chip }
 }
 
 for (const target of ['title', 'contents']) test(`privileges move between lists and back when dropped on ${target}`, async ({ page }) => {
-  const { privilege, writes, unassigned, card, chip } = await privilegePage(page)
+  const { privilege, reads, writes, unassigned, card, chip } = await privilegePage(page)
   const destination = card('Synthetic destination')
   const other = card('Synthetic other list')
   const dropTarget = list => target === 'title' ? list.locator('.privilege-list-name') : list.locator('.privilege-list-drop-zone')
@@ -44,6 +45,7 @@ for (const target of ['title', 'contents']) test(`privileges move between lists 
 
   await chip.dragTo(dropTarget(other))
   await expect(other.getByText(privilege.display_name, { exact: true })).toBeVisible()
+  await expect(destination.getByText(privilege.display_name, { exact: true })).toHaveCount(0)
   expect(writes).toHaveLength(2)
   expect(writes[1]).toEqual({ method: 'POST', listId: 4, body: { privilege_ids: [17] } })
 
@@ -51,6 +53,7 @@ for (const target of ['title', 'contents']) test(`privileges move between lists 
   await expect(unassigned.getByText(privilege.display_name, { exact: true })).toBeVisible()
   expect(writes).toHaveLength(3)
   expect(writes[2]).toEqual({ method: 'DELETE', listId: 4, body: { privilege_ids: [17] } })
+  expect(reads).toEqual({ privileges: 1, lists: 1 })
 })
 
 test('a failed privilege move preserves the source and can be retried', async ({ page }) => {
@@ -206,7 +209,13 @@ test('role switches save for the originating role and recover from a failed writ
   const writes = []
   let releaseWrite
   const delayedWrite = new Promise(resolve => { releaseWrite = resolve })
-  await page.route('**/api/authorize/roles', route => route.fulfill({ json: roles }))
+  let roleReads = 0
+  await page.route('**/api/authorize/roles', route => { roleReads++; return route.fulfill({ json: roles }) })
+  await page.route('**/api/authorize/roles/1', route => {
+    expect(route.request().method()).toBe('PUT')
+    Object.assign(roles[0], route.request().postDataJSON())
+    return route.fulfill({ json: roles[0] })
+  })
   await jsonRoute(page, '**/api/authorize/privilege-lists', [])
   await jsonRoute(page, '**/api/authorize/privileges', [privilege])
   await page.route('**/api/authorize/roles/*/privileges', async route => {
@@ -220,7 +229,7 @@ test('role switches save for the originating role and recover from a failed writ
     role.privileges = method === 'POST' ? [privilege] : []
     return route.fulfill({ json: role })
   })
-  await mount(page, 'core/user/pages/users.vue', { privileges: ['MANAGE_ROLE'] })
+  await mount(page, 'core/user/pages/users.vue', { privileges: ['MANAGE_ROLE'], shell: true })
   await page.evaluate(() => window.testApp.patchStore(
     'core/authorize/stores/authorizeStore.ts', 'useAuthorizeStore', { activeRole: { id: 1, code: 'FIRST' } },
   ))
@@ -251,6 +260,14 @@ test('role switches save for the originating role and recover from a failed writ
   expect(writes).toEqual(['POST', 'POST', 'DELETE'].map(method => ({
     method, roleId: 1, body: { privilege_ids: [17] },
   })))
+  const activeRoleLabel = page.locator('.user-role')
+  await expect(activeRoleLabel).toContainText('First role')
+  await page.getByRole('button', { name: 'Edit role', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('textbox', { name: 'Display name', exact: true }).fill('Renamed synthetic role')
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(activeRoleLabel).toContainText('Renamed synthetic role')
+  expect(roleReads).toBe(1)
   await mount(page, 'core/user/pages/users.vue', { privileges: ['MANAGE_ROLE'] })
   await expect(toggle).not.toBeChecked()
 })

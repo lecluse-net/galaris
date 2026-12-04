@@ -13,6 +13,7 @@ export { localizedAuthorizeLabel } from './presentation'
 export { configurePrivilegeCatalogue, privilegeCatalogueEnabled } from './access'
 
 // Stores
+export { useAuthorizeCatalogueStore } from './stores/authorizeCatalogueStore'
 export { useAuthorizeStore } from './stores/authorizeStore'
 export { usePrivilegeStore } from './stores/privilegeStore'
 

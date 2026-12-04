@@ -8,6 +8,7 @@
     <strong v-else>{{ choice.title }}</strong>
     <RichText v-if="choice.body_html" :content="choice.body_html" :open-document-in-dialog="choice.is_authorization" />
     <SafeMessageContent v-else-if="choice.body" :content="choice.body" />
+    <ApprovalProcessDiagram v-if="choice.process_diagram" :graph="choice.process_diagram" />
     <div class="interaction-options">
       <q-btn color="primary"
         v-for="option in visibleOptions"
@@ -38,7 +39,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { RichText } from '@/core/util'
+import { ApprovalProcessDiagram, RichText } from '@/core/util'
 import { chatService } from '../services/chatService'
 import type { MessengerInteraction } from '../types'
 import SafeMessageContent from './SafeMessageContent.vue'

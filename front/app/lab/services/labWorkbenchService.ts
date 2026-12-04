@@ -1,5 +1,4 @@
 import api from '@/core/api'
-import type { LabConfig } from './evaluationService'
 import type { EvaluationMechanism } from './mechanismEvaluationService'
 export interface CostSummary {
   calls: number; estimated_calls: number; unknown_calls: number; running_calls: number
@@ -124,7 +123,6 @@ export const labWorkbenchService = {
   },
   async review(key: LabKey, id: string, campaign_id?: string) { return (await api.get<ReviewQueue>(`${base(key)}/runs/${id}/human-review`, { params: { campaign_id } })).data },
   async submitReview(key: LabKey, id: string, data: ReviewSubmission) { return (await api.post<ReviewQueue>(`${base(key)}/runs/${id}/human-review`, data)).data },
-  async config() { return (await api.get<LabConfig>('/evaluation/config')).data },
   async descriptors() { return (await api.get<LabDescriptor[]>('/evaluation/mechanisms')).data },
   async datasets(key: LabKey) { return (await api.get<LabDataset[]>(`${base(key)}/datasets`)).data },
   async createDataset(key: LabKey, name: string) { return (await api.post<LabDataset>(`${base(key)}/datasets`, { name })).data },

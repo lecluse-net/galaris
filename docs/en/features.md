@@ -170,9 +170,9 @@ business workflows tracked from submission to outcome.
 
 [Internal BPMN Processes](user/internal-processes.md) also coordinate agents, humans,
 tools and REST calls using typed variables, branches, loops and subprocesses. Human
-exchanges use messaging; monitoring shows the run graph, data, files and waits. Creation
-through the UI remains temporarily restricted to development mode. Runs retain their
-own state in Process.
+exchanges use messaging, and monitoring shows the run graph, data, files and waits.
+Authorized users can create internal processes from the catalogue. Runs retain their own
+state in Process.
 
 The [file browser](user/files.md) explores each agent's accessible locations. For Git,
 the [conversational code editor](user/code-editor.md) lets humans and agents work on the

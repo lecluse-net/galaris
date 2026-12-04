@@ -24,10 +24,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { apiErrorDetail } from '@/core/api'
-import { AgentTeamSelect, getAgentSelection, type AgentSelectionOption } from '@/app/agent'
+import { AgentTeamSelect, useAgentChoices } from '@/app/agent'
 import { skillService, type Skill } from '../services/skillService'
 
 const skill = defineModel<Skill | null>({ required: true })
@@ -35,7 +35,8 @@ const emit = defineEmits<{ converted: [] }>()
 const { t } = useI18n()
 const owner = ref<number | null>(null)
 const code = ref('')
-const owners = ref<AgentSelectionOption[]>([])
+const choices = useAgentChoices()
+const owners = computed(() => choices.agents)
 const revision = ref(0)
 const ready = ref(false)
 const loading = ref(false)
@@ -65,9 +66,8 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const [agents, response] = await Promise.all([getAgentSelection('management'), skillService.getSkill(id)])
+    const [, response] = await Promise.all([choices.fetchAgents(), skillService.getSkill(id)])
     if (current !== generation) return
-    owners.value = agents
     revision.value = response.data.revision
     ready.value = true
   } catch (cause) {

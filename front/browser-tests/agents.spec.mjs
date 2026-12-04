@@ -279,7 +279,7 @@ test('reopening another agent ignores a late harness selection and retries a fai
   let failCatalogue = false
   await page.route('**/api/harnesses/catalog?*', route => route.fulfill(failCatalogue
     ? { status: 503, json: { detail: 'Synthetic catalogue failure' } }
-    : { json: [{ id: 'old', name: 'Old Harness' }, { id: 'current', name: 'Current Harness' }] }))
+    : { json: [{ id: 'old', name: 'Old Harness', enabled: true }, { id: 'current', name: 'Current Harness', enabled: true }] }))
   let release, started = false
   const pending = new Promise(resolve => { release = resolve })
   await page.route('**/api/harnesses/agents/7', async route => {
@@ -307,6 +307,11 @@ test('reopening another agent ignores a late harness selection and retries a fai
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
     failCatalogue = true
+    await edit('Lyra Example').click()
+    await expect(dialog.getByLabel('Harness', { exact: true })).toHaveValue('Current Harness')
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await mount(page, 'app/index/pages/agent.vue', { privileges: ['AGENT_EDIT'] })
     await edit('Lyra Example').click()
     await expect(dialog.getByLabel('First name *', { exact: true })).toHaveValue('Lyra')
     await expect(page.getByText('Unable to load Harnesses.', { exact: true })).toBeVisible()
@@ -379,19 +384,22 @@ test('models load on demand without losing the saved profile, voice or identity 
   } finally { release() }
 })
 
-test('four harness names are unambiguous and Claude saves and reopens', async ({ page }, testInfo) => {
+test('embedded harnesses save, reopen, and switch back to Python', async ({ page }, testInfo) => {
   await agentFixtures(page)
   await page.setViewportSize({ width: 1440, height: 1000 })
   const saved = { ...agent, agent_driver: 'internal', is_owner: true }
   let claudeAvailable = true
   const writes = []
   await page.route('**/api/agents?*', route => route.fulfill({ json: [saved] }))
-  await page.route('**/api/agents/drivers', route => route.fulfill({ json: embeddedDrivers(claudeAvailable) }))
+  await page.route('**/api/agents/drivers', route => route.fulfill({ json: [
+    ...embeddedDrivers(claudeAvailable),
+    { name: 'rust_task_pilot', label_key: 'agent.harnessRust', transport: 'embedded', available: true, manages_runtime: false },
+  ] }))
   await jsonRoute(page, '**/api/agents/managers', [agent.user])
   await jsonRoute(page, '**/api/agents/titles?*', [{ id: agent.title_id, label: 'agent_titles.ms', gender: 'F' }])
   await jsonRoute(page, '**/api/harnesses/catalog?*', [
-    { id: '98b34442-5102-4392-b348-428c75c7b544', provider_code: 'codex', name: 'Codex', containerized: true },
-    { id: 'ae7472cd-7001-488b-b899-d2bcd06d2fa3', provider_code: 'deepseek_harness', name: 'DeepSeek Agent', containerized: true },
+    { id: '98b34442-5102-4392-b348-428c75c7b544', provider_code: 'codex', name: 'Codex', containerized: true, enabled: true },
+    { id: 'ae7472cd-7001-488b-b899-d2bcd06d2fa3', provider_code: 'deepseek_harness', name: 'DeepSeek Agent', containerized: true, enabled: true },
   ])
   await jsonRoute(page, '**/api/harnesses/agents/7/status', {
     status: 'internal', managed: false, lifecycle_status: 'internal', capabilities: [], available_actions: [],
@@ -419,20 +427,29 @@ test('four harness names are unambiguous and Claude saves and reopens', async ({
 
   await open('Pydantic AI')
   await selection.click()
-  await expect(page.getByRole('option')).toHaveCount(4)
-  for (const name of ['Pydantic AI', 'Claude Agent', 'DeepSeek Agent', 'Codex']) {
+  for (const name of ['Pydantic AI', 'Claude Agent', 'Rust Harness', 'DeepSeek Agent', 'Codex']) {
     await expect(page.getByRole('option', { name, exact: true })).toBeVisible()
   }
+  await page.getByRole('option', { name: 'Rust Harness', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Edit', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(writes).toEqual([{ driver_code: 'rust_task_pilot' }])
+  await open('Rust Harness')
+  await selection.click()
   await page.getByRole('option', { name: 'Claude Agent', exact: true }).click()
   await dialog.getByRole('button', { name: 'Edit', exact: true }).click()
   await expect(dialog).toHaveCount(0)
-  expect(writes).toEqual([{ driver_code: 'claude_embedded' }])
+  expect(writes).toEqual([{ driver_code: 'rust_task_pilot' }, { driver_code: 'claude_embedded' }])
   await open('Claude Agent')
   await dialog.screenshot({ path: testInfo.outputPath('embedded-claude-desktop.png'), animations: 'disabled' })
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
 
   claudeAvailable = false
+  await page.evaluate(async () => {
+    const { useAgentStore } = await import('/app/agent/stores/agentStore.ts')
+    await useAgentStore(window.testApp.pinia).loadDrivers(true)
+  })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.evaluate(() => window.testApp.dark(true))
   await open('Claude Agent (unavailable)')
@@ -441,7 +458,9 @@ test('four harness names are unambiguous and Claude saves and reopens', async ({
   await page.getByRole('option', { name: 'Pydantic AI', exact: true }).click()
   await dialog.getByRole('button', { name: 'Edit', exact: true }).click()
   await expect(dialog).toHaveCount(0)
-  expect(writes).toEqual([{ driver_code: 'claude_embedded' }, { driver_code: 'internal' }])
+  expect(writes).toEqual([
+    { driver_code: 'rust_task_pilot' }, { driver_code: 'claude_embedded' }, { driver_code: 'internal' },
+  ])
 })
 
 const activeHarnessTask = { id: '00000000-0000-4000-8000-000000000081', label: 'Synthetic active task' }
@@ -543,7 +562,7 @@ test('failed blocker inspection prevents a harness switch', async ({ page }) => 
   expect(requests).toEqual(['inspect'])
 })
 
-test('reopening agent management refreshes catalogues and reloading retrieves them again', async ({ page }) => {
+test('agent management shares one catalogue per app instance including empty lists', async ({ page }) => {
   await agentFixtures(page)
   const reads = { agents: 0, titles: 0, groups: 0 }
   for (const [key, url] of Object.entries({ agents: '**/api/agents?*', titles: '**/api/agents/titles?*', groups: '**/api/agents/groups?*' })) {
@@ -558,7 +577,7 @@ test('reopening agent management refreshes catalogues and reloading retrieves th
     await window.testApp.mount(options)
   }, options)
   await expect(page.getByRole('button', { name: 'New Agent', exact: true })).toBeVisible()
-  // A new management visit refreshes grants and shared reference data, including empty lists.
+  // The harness creates a new Pinia instance for each mount.
   await page.evaluate(async () => {
     const { useAgentStore } = await import('/app/agent/stores/agentStore.ts')
     const store = useAgentStore(window.testApp.pinia)

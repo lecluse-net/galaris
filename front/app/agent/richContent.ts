@@ -1,11 +1,13 @@
 import type { RichContentContribution } from '@/core/util'
 import { agentResourceId } from './resourceUri'
 import { agentService } from './services/agentService'
+import { useAgentStore } from './stores/agentStore'
 export default {
   linkIcon: 'person',
   async search(query) {
-    const { data } = await agentService.getAgents()
-    return data.filter(agent => `${agent.first_name} ${agent.last_name} ${agent.job_title}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).slice(0, 50).map(agent => ({ uri: `galaris://agent/${agent.id}`, title: `${agent.first_name} ${agent.last_name}`, context: agent.job_title ?? '' }))
+    const store = useAgentStore()
+    await store.fetchAgents()
+    return store.agents.filter(agent => `${agent.first_name} ${agent.last_name} ${agent.job_title}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).slice(0, 50).map(agent => ({ uri: `galaris://agent/${agent.id}`, title: `${agent.first_name} ${agent.last_name}`, context: agent.job_title ?? '' }))
   },
   href(uri) { const match = /^galaris:\/\/agent\/([1-9][0-9]*)$/.exec(uri); return match ? `/agent?agent_id=${match[1]}` : null },
   target(uri, title = '', agentId = null) {

@@ -68,6 +68,7 @@ import { solaireCss } from '@/core/util'
 import ResourcePicker from '@/resourcePicker.vue'
 import importMessages from '../importI18n'
 import { documentService } from '../services/documentService'
+import { useDocumentFormatStore } from '../stores/documentFormatStore'
 import type { DocumentArchiveContents, DocumentLibraryEntry, DocumentOwnerOption, DocumentRecord, DocumentTag } from '../types'
 interface ImportItem {
   key: string; name: string; mime: string; title: string; file?: File; source?: { uri: string; agent_id: number }
@@ -87,7 +88,9 @@ function registerImportMessages(): void {
 }
 watch(locale, registerImportMessages, { immediate: true, flush: 'sync' })
 const items = ref<ImportItem[]>([]), pickerOpen = ref(false), busy = ref(false), currentFile = ref('')
-const owner = ref<DocumentOwnerOption | null>(null), formats = ref<{ extensions: string[]; media_types: string[] } | null>(null)
+const owner = ref<DocumentOwnerOption | null>(null)
+const formatStore = useDocumentFormatStore()
+const formats = computed(() => formatStore.importFormats)
 const loading = ref(false), loadError = ref(false), pagination = ref({ page: 1, rowsPerPage: 50 })
 const archiveOptions = computed(() => [
   { value: 'file', label: t('documents.imports.archiveFile') },
@@ -121,10 +124,9 @@ async function loadOptions(): Promise<void> {
   const generation = ++optionsGeneration
   loading.value = true; loadError.value = false
   try {
-    const [choices, supported] = await Promise.all([documentService.listDocumentOwnerOptions(), documentService.importFormats()])
+    const [choices] = await Promise.all([documentService.listDocumentOwnerOptions(), formatStore.loadImportFormats()])
     if (disposed || generation !== optionsGeneration) return
     owner.value = choices.users.find(value => value.is_current_user) ?? choices.agents.find(value => value.id === props.agentId) ?? choices.agents[0] ?? null
-    formats.value = supported
   } catch { if (!disposed && generation === optionsGeneration) loadError.value = true }
   finally { if (generation === optionsGeneration) loading.value = false }
 }
@@ -215,7 +217,7 @@ async function run(): Promise<void> {
 }
 watch(() => props.files, files => { addLocalFiles(files); if (files.length) emit('filesConsumed') }, { immediate: true })
 watch(open, value => { if (value && !busy.value) void loadOptions() }, { immediate: true })
-function resetSession(): void { open.value = false; pickerOpen.value = false; items.value = []; owner.value = null; formats.value = null; ++optionsGeneration }
+function resetSession(): void { open.value = false; pickerOpen.value = false; items.value = []; owner.value = null; ++optionsGeneration }
 window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, resetSession)
 onBeforeUnmount(() => { disposed = true; ++optionsGeneration; window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, resetSession) })
 </script>

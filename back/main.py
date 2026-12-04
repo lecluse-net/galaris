@@ -378,9 +378,11 @@ class ProcessHumanDirectoryAdapter:
 
 register_process_human_directory(ProcessHumanDirectoryAdapter())
 
-from app.process import register_process_human_messenger
+from app.process import project_creation_diagram, register_process_human_messenger
 from app.conversation import ProcessHumanMessenger
+from app.services.authorization_presentation import register_process_approval_diagram
 register_process_human_messenger(ProcessHumanMessenger())
+register_process_approval_diagram(project_creation_diagram)
 
 # Context composition is driver-neutral: both internal and Hermes runs receive
 # the same governed long-term and Messenger-session snapshots.

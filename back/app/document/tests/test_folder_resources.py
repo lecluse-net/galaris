@@ -276,6 +276,40 @@ async def test_folder_http_authorization_and_independent_attachment_membership(c
 
 
 @pytest.mark.asyncio
+async def test_managed_folder_only_advertises_attachment_collections_the_agent_can_read(db, agents, memory_storage):
+    from app.document import document_sharing
+    from app.document.document_attachment_service import add_document_attachment_bytes
+    from app.document.schemas import DocumentSharingUpdate
+
+    owner = await human(db)
+    scope = AgentManagementScope(user_id=owner.id, agent_ids=frozenset({agents[1].id}))
+    folder = await document_tags.write_tag(owner.id, DocumentTagWrite(name="Synthetic picker folder", parent_id=None))
+    visible = await document(agents[0], owner, "Synthetic document with attachment")
+    empty = await document(agents[0], owner, "Synthetic document without attachments")
+    await document_tags.move_document(scope, visible.id, folder.id)
+    await document_tags.move_document(scope, empty.id, folder.id)
+    attachment = await add_document_attachment_bytes(visible.id, actor_agent_id=HumanActor(owner.id),
+        name="Inventaire.txt", media_type="text/plain", content=b"Synthetic attachment content")
+    ctx = ResourceContext(agent_id=agents[1].id, runtime="internal", management_scope=scope, browser_navigation=True)
+    parent_uri, document_uri = f"document://folders/{folder.id}/", f"document://{visible.id}"
+    collection = f"{document_uri}/attachments/"
+
+    async def pointers():
+        listing = await resource_list(ctx, parent_uri)
+        assert {entry.uri for entry in listing.entries} == {document_uri, f"document://{empty.id}"}
+        return {entry.uri: entry.attachment_collection_uri for entry in listing.entries if entry.attachment_collection_uri}
+
+    assert await pointers() == {}
+    sharing = await document_sharing.update_sharing(visible.id, DocumentSharingUpdate(kind="agent", id=agents[1].id,
+        can_write=False, expected_lock_version=visible.lock_version), scope)
+    assert await pointers() == {document_uri: collection}
+    assert [entry.uri for entry in (await resource_list(ctx, collection)).entries] == [f"{collection}{attachment.id}"]
+    await document_sharing.update_sharing(visible.id, DocumentSharingUpdate(kind="agent", id=agents[1].id,
+        can_write=None, expected_lock_version=sharing.lock_version), scope)
+    assert await pointers() == {}
+
+
+@pytest.mark.asyncio
 async def test_folder_membership_does_not_grant_foreign_documents(db, agents, memory_storage):
     from app.document.folder_resources import list_folder
 

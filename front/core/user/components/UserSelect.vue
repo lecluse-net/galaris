@@ -5,7 +5,7 @@
     <template #selected>
       <div v-if="selectedOption" class="row items-center no-wrap q-gutter-sm">
         <UserAvatar v-if="selectedOption.value !== null" :name="selectedOption.label"
-          :avatar-url="selectedOption.avatarUrl" size="28px" />
+          :user-id="selectedOption.value" :avatar-url="selectedOption.avatarUrl" size="28px" />
         <span class="ellipsis">{{ selectedOption.label }}</span>
       </div>
       <span v-else class="text-grey-7">{{ t('user.selectPlaceholder') }}</span>
@@ -13,7 +13,7 @@
     <template #option="scope">
       <q-item v-bind="scope.itemProps" :aria-label="scope.opt.label">
         <q-item-section v-if="scope.opt.value !== null" avatar>
-          <UserAvatar :name="scope.opt.label" :avatar-url="scope.opt.avatarUrl" size="32px" />
+          <UserAvatar :name="scope.opt.label" :user-id="scope.opt.value" :avatar-url="scope.opt.avatarUrl" size="32px" />
         </q-item-section>
         <q-item-section>
           <q-item-label>{{ scope.opt.label }}</q-item-label>

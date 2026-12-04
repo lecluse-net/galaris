@@ -7,7 +7,7 @@
         <q-btn v-if="checked && !matrixTool && !conflict" color="primary" icon="add" no-caps
             :label="t('messagingProviders.matrix.createService')" :loading="creating" :disable="!homeserver" @click="createService" />
         <q-btn v-else-if="error && !checking" color="primary" icon="refresh" no-caps
-            :label="t('common.retry')" @click="loadTools" />
+            :label="t('common.retry')" @click="loadTools()" />
         <q-btn v-else-if="!checking && (matrixTool || conflict)" to="/services" outline color="primary" icon="settings" no-caps
             :label="t('messagingProviders.matrix.openServices')" />
     </div>
@@ -32,13 +32,13 @@ const checking = ref(false)
 const matrixTool = computed(() => serviceStore.services.find(tool => tool.messenger_config?.service === 'matrix'))
 const conflict = computed(() => !matrixTool.value && serviceStore.services.some(tool => tool.code === 'matrix'))
 
-async function loadTools(): Promise<boolean> {
+async function loadTools(force = false): Promise<boolean> {
     if (!canEdit.value || checking.value) return false
     checking.value = true
     checked.value = false
     error.value = false
     try {
-        await serviceStore.fetchServices()
+        await serviceStore.fetchServices(force)
         checked.value = true
         return true
     } catch {
@@ -60,7 +60,7 @@ async function createService(): Promise<void> {
     error.value = false
     try {
         // Refresh before writing: another Service may have been configured since opening.
-        if (!await loadTools() || !canEdit.value || !homeserver.value || matrixTool.value || conflict.value) return
+        if (!await loadTools(true) || !canEdit.value || !homeserver.value || matrixTool.value || conflict.value) return
         await serviceStore.createService({
             code: 'matrix',
             label: 'Matrix',

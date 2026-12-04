@@ -1,5 +1,10 @@
 <template>
   <section v-if="canViewAgents" :class="{ 'agent-page--preview': previewAgentId !== undefined }">
+    <q-banner v-if="previewAgentId === undefined && agentsRead.error" role="alert" class="q-mb-md">
+      {{ agentsRead.accessDenied ? t('common.catalogueAccessDenied') : agentsRead.hasSnapshot
+        ? t('common.catalogueStale') : apiErrorDetail(agentsRead.error) ?? t('common.anError') }}
+      <template #action><q-btn color="primary" :label="t('common.retry')" :loading="agentsRead.pending" @click="agentStore.fetchAgents(true)" /></template>
+    </q-banner>
     <q-banner v-if="previewAgentId !== undefined && catalogueRequests.fetchTitles?.error" role="alert" class="q-mb-md">
       {{ t('agent.tabTitles') }} · {{ apiErrorDetail(catalogueRequests.fetchTitles.error) ?? t('common.anError') }}
       <template #action><q-btn outline color="primary" :label="t('common.retry')" @click="agentStore.fetchTitles(true)" /></template>
@@ -603,11 +608,10 @@ import { DialogHeader, ResourceDetailDialog, useResourceDetail } from '@/core/ut
 import { showConfirmationDialog } from '@/core/util'
 import { ref, shallowRef, onUnmounted, reactive, computed, useId, watch, type Component } from 'vue'
 import { useAgentStore, agentService } from '@/app/agent/facade'
-import type { Agent, AgentManagerInfo, ExecutorDriverInfo } from '@/app/agent/contracts'
+import type { Agent, AgentManagerInfo } from '@/app/agent/contracts'
 import { AgentCard, getAgentDriverTab, titleLabel } from '@/app/agent/interface'
-import { harnessService } from '@/app/harnesses'
+import { harnessService, useHarnessCatalogueStore } from '@/app/harnesses'
 import type {
-  HarnessCatalogEntry,
   HarnessSelection,
   HarnessTaskBlocker,
   HarnessTaskBlockers,
@@ -622,7 +626,7 @@ import { useI18n } from 'vue-i18n'
 import { isAxiosError } from 'axios'
 import { apiErrorDetail, sessionGeneration } from '@/core/api'
 import { RichTextEditor } from '@/core/util'
-import { storeRequests } from '@/core/util/facade'
+import { storeCatalogueReadState, storeRequests } from '@/core/util/facade'
 import { AgentAuxiliaryDialogs, AvatarGenerationDialog, AgentMcpPanel } from '@/app/agent'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { TeamMembersDialog } from '@/core/team'
@@ -634,7 +638,9 @@ const emit = defineEmits<{ deleted: [] }>()
 const $q = useQuasar()
 const { t } = useI18n()
 const agentStore = useAgentStore()
+const harnesses = useHarnessCatalogueStore()
 const catalogueRequests = storeRequests(agentStore)
+const agentsRead = storeCatalogueReadState(agentStore, 'agents')
 const previewRecord = shallowRef(props.previewAgent)
 const agents = computed(() => previewAgentId.value === undefined ? agentStore.agents : previewRecord.value ? [previewRecord.value] : [])
 
@@ -642,10 +648,10 @@ function applyPreviewAgent(updated: Agent): void {
   if (!pageDisposed && updated.id === previewAgentId.value) previewRecord.value = updated
 }
 
-async function refreshVisibleAgents(): Promise<void> {
+async function refreshVisibleAgents(force = false): Promise<void> {
   const id = previewAgentId.value
   if (id === undefined) {
-    await agentStore.fetchAgents()
+    await agentStore.fetchAgents(force)
     return
   }
   const session = sessionGeneration()
@@ -665,7 +671,7 @@ const canViewAgents = computed(() => privilegeStore.hasPrivilege('AGENT_ACCESS')
 const canViewTeams = computed(() => privilegeStore.hasPrivilege('TEAM_ACCESS'))
 const canEditTeamMembers = computed(() => canViewTeams.value && privilegeStore.hasPrivilege('TEAM_MEMBERS_EDIT'))
 const showAddToTeamDialog = ref(false)
-const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.AGENT_EDIT))
+const canEdit = computed(() => (previewAgentId.value !== undefined || !agentsRead.accessDenied) && privilegeStore.hasPrivilege(privileges.AGENT_EDIT))
 const canManageAllAgents = computed(() => (
   privilegeStore.hasPrivilege(privileges.AGENT_MANAGE_ALL)
 ))
@@ -796,8 +802,8 @@ const titleOptions = computed(() => {
 const managers = ref<AgentManagerInfo[]>([])
 const managersLoading = ref(false)
 const INTERNAL_HARNESS = 'internal'
-const embeddedDrivers = ref<ExecutorDriverInfo[]>([])
-const harnessCatalog = ref<HarnessCatalogEntry[]>([])
+const embeddedDrivers = computed(() => agentStore.drivers.filter(driver => driver.transport === 'embedded'))
+const harnessCatalog = computed(() => isAgentEdit.value ? harnesses.enabledEntries : [])
 const selectedHarness = ref<string | null>(null)
 const initialHarness = ref<HarnessSelection | null>(null)
 const harnessSelectionLoading = ref(false)
@@ -860,14 +866,12 @@ async function loadHarnessSelection(agent: Agent | null, generation: number): Pr
   harnessSelectionLoading.value = true
   harnessSelectionLoaded.value = false
   try {
-    const [drivers, catalogue, selection] = await Promise.all([
-      agentService.getDrivers(),
-      agent ? harnessService.catalog(true) : null,
+    const [, , selection] = await Promise.all([
+      agentStore.loadDrivers(),
+      agent ? harnesses.loadEntries() : null,
       agent ? harnessService.selection(agent.id) : null,
     ])
     if (!isCurrentAgentDialog(generation)) return
-    embeddedDrivers.value = drivers.data.filter(driver => driver.transport === 'embedded')
-    harnessCatalog.value = catalogue?.data ?? []
     initialHarness.value = selection?.data ?? null
     selectedHarness.value = agent
       ? initialHarnessValue.value
@@ -889,7 +893,7 @@ const fetchManagers = async (generation: number): Promise<void> => {
     if (!isCurrentAgentDialog(generation)) return
     managers.value = data
     if (!isAgentEdit.value && agentForm.user_id === null) {
-      agentForm.user_id = data.find(manager => manager.is_current_user)?.id ?? null
+      agentForm.user_id = managers.value.find(manager => manager.is_current_user)?.id ?? null
     }
   } catch {
     if (isCurrentAgentDialog(generation)) {
@@ -1182,8 +1186,6 @@ const resetAgentForm = () => {
   agentForm.profile_id = null
   agentForm.fallback_profile_id = null
   agentForm.voice_selection = NO_VOICE
-  embeddedDrivers.value = []
-  harnessCatalog.value = []
   selectedHarness.value = null
   initialHarness.value = null
   harnessSelectionLoaded.value = false
@@ -1341,7 +1343,7 @@ const onAgentSubmit = async () => {
         // The status endpoint owns lifecycle/action projection; do not reconstruct it
         // from the selection response (which has no runtime observation).
         markHarnessSelectionPending(agentId)
-        await refreshVisibleAgents()
+        await refreshVisibleAgents(true)
         const savedAgent = agents.value.find(agent => agent.id === agentId)
         if (savedAgent) await fetchHarnessStatus(savedAgent, true)
       }

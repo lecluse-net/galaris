@@ -142,7 +142,7 @@
                   <q-banner v-else-if="languageLoadError" rounded>
                     {{ t('onboarding.error.description') }}
                     <template #action>
-                      <q-btn outline color="primary"  no-caps :label="t('common.retry')" @click="loadLanguage" />
+                      <q-btn outline color="primary"  no-caps :label="t('common.retry')" @click="loadLanguage()" />
                     </template>
                   </q-banner>
                   <div v-else-if="configuredLanguage" class="welcome-language__saved" role="status">
@@ -278,10 +278,10 @@ async function completeSetup(): Promise<void> {
   if (helpStore.dismissed.includes(WELCOME_DISMISSAL_KEY)) await router.push('/')
 }
 
-async function loadLanguage(): Promise<void> {
+async function loadLanguage(force = false): Promise<void> {
   languageLoading.value = true
   languageLoadError.value = false
-  await paramsStore.fetchParams(true)
+  await paramsStore.fetchParams(force)
   languageLoadError.value = Boolean(paramsStore.error)
   languageLoading.value = false
 }
@@ -439,7 +439,7 @@ function statusFor(step: SetupStep): StepStatus {
 
 function refresh(): void {
   void onboardingStore.fetchOverview()
-  if (canAccessParams.value) void loadLanguage()
+  if (canAccessParams.value) void loadLanguage(true)
 }
 </script>
 

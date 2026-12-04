@@ -6,7 +6,7 @@
 import { onMounted } from 'vue'
 import { useMeta } from 'quasar'
 import { useBrowserTheme } from '../quasar-user-options'
-import { provideContextHelp } from './user/facade'
+import { provideContextHelp, provideSignedInAvatar } from './user/facade'
 import { MainLayout } from '@/app/index'
 import { useAuthStore } from './user/facade'
 import { configurePrivilegeCatalogue, useAuthorizeStore, usePrivilegeStore } from './authorize'
@@ -16,6 +16,7 @@ useBrowserTheme()
 useMeta({ title: settings.APP_LABEL })
 configurePrivilegeCatalogue(settings.is_dev)
 const authStore = useAuthStore()
+provideSignedInAvatar()
 provideContextHelp()
 const authorizeStore = useAuthorizeStore()
 const privilegeStore = usePrivilegeStore()

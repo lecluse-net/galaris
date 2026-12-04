@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, JsonValue
 from app.services.contracts import McpPresentation
 
 from .document_focus import DocumentFocus as DocumentFocus
@@ -96,6 +96,7 @@ class NativeMessengerInteraction(BaseModel):
     title: str
     body: str
     body_html: str | None = None
+    process_diagram: dict[str, JsonValue] | None = None
     options: list[NativeInteractionOption]
     free_text: bool
     status: str

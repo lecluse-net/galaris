@@ -156,3 +156,30 @@ test('resource changes ignore late results, recover from errors and adapt to ano
   await expect(page.getByRole('option', { name: 'TTS', exact: true })).toBeVisible()
   await expect(page.getByRole('option', { name: 'Documents / PDF', exact: true })).toHaveCount(0)
 })
+
+test('switching providers cancels the obsolete detail request and keeps the selected configuration', async ({ page }) => {
+  const second = { ...provider, id: 22, name: 'Another provider' }
+  const configuration_fields = [{ key: 'region', label: 'Region', required: false }]
+  await setup(page, [
+    { ...catalogItem, configuration_fields },
+    { ...catalogItem, configuration_fields, key: 'second', code: 'second', display_name: second.name, connection: second },
+  ])
+  let release
+  const delayed = new Promise(resolve => { release = resolve })
+  await page.route('**/api/llm-providers/21', async route => {
+    await delayed
+    await route.fulfill({ json: { ...provider, configuration: { region: 'obsolete-region' } } }).catch(() => undefined)
+  })
+  await jsonRoute(page, '**/api/llm-providers/22', { ...second, configuration: { region: 'selected-region' } })
+  await jsonRoute(page, '**/api/llm-providers/22/resources?*', { models: [] })
+  const isFirstDetail = request => new URL(request.url()).pathname === '/api/llm-providers/21'
+  const first = page.waitForRequest(isFirstDetail)
+  try {
+    await mount(page, 'app/llm/components/ProviderWorkspace.vue', { privileges: ['LLM_PROVIDER_EDIT'], containerStyle: { height: '100vh' } })
+    await first
+    const obsolete = page.waitForEvent('requestfailed', { predicate: isFirstDetail })
+    await page.locator('.provider-list-panel').getByText(second.name, { exact: true }).click()
+    await obsolete
+    await expect(page.getByRole('textbox', { name: 'Region', exact: true })).toHaveValue('selected-region')
+  } finally { release() }
+})

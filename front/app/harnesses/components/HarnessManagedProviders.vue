@@ -56,11 +56,13 @@ import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { HarnessProviderSettings } from '@/core/params'
 import { harnessBrand } from '../branding'
 import HarnessExecutionSettings from './HarnessExecutionSettings.vue'
-import { harnessService, type HarnessCatalogEntry } from '../services/harnessService'
+import type { HarnessCatalogEntry } from '../services/harnessService'
+import { useHarnessCatalogueStore } from '../stores/harnessCatalogueStore'
 
 const props = defineProps<{ entries: HarnessCatalogEntry[] }>()
 const emit = defineEmits<{ updated: [entry: HarnessCatalogEntry] }>()
 const { t } = useI18n()
+const catalogue = useHarnessCatalogueStore()
 const privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.HARNESS_CONFIG_EDIT)
   && privilegeStore.hasPrivilege(privileges.AGENT_MANAGE_ALL))
@@ -84,11 +86,11 @@ async function persist(entry: HarnessCatalogEntry, enabled: boolean): Promise<vo
   busy.value = entry.id
   error.value = ''
   try {
-    const result = await harnessService.updateCatalogEntry(entry.id, {
+    const result = await catalogue.update(entry.id, {
       name: entry.name, enabled, base_url: entry.base_url, model: entry.model, settings: entry.settings,
     })
     if (disposed) return
-    emit('updated', result.data)
+    emit('updated', result)
     pending.value = null
   } catch {
     if (!disposed) { error.value = t('harnesses.catalog.activationError'); pending.value = null }

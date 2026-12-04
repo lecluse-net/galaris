@@ -16,11 +16,13 @@ async function setup(page, overrides = {}, catalogOverrides = {}) {
   }
   const other = { ...item, key: 'other', code: 'other', display_name: 'Other synthetic connection', connection: null }
   const writes = []
+  const reads = { providers: 0, catalogue: 0 }
   const controls = { beforeSave: null, failSave: false }
-  await page.route('**/api/llm-providers', route => route.fulfill({ json: [provider] }))
-  await page.route('**/api/llm-providers/catalog', route => route.fulfill({
-    json: { items: [{ ...item, connection: provider }, other], users: [], active_user_count: 1 },
-  }))
+  await page.route('**/api/llm-providers', route => { reads.providers++; return route.fulfill({ json: [provider] }) })
+  await page.route('**/api/llm-providers/catalog', route => {
+    reads.catalogue++
+    return route.fulfill({ json: { items: [{ ...item, connection: provider }, other], users: [], active_user_count: 1 } })
+  })
   await jsonRoute(page, '**/api/llm-providers/llms', [])
   await jsonRoute(page, '**/api/llm-providers/31/resources?*', { models: [] })
   const persist = async route => {
@@ -42,12 +44,12 @@ async function setup(page, overrides = {}, catalogOverrides = {}) {
   const panel = page.locator('.provider-config-panel')
   await expect(panel.getByText(item.display_name, { exact: true })).toBeVisible()
   await expect(panel.getByRole('textbox', { name: 'Region', exact: true })).toHaveValue(provider.configuration.region || '')
-  return { panel, writes, controls, read: () => provider }
+  return { panel, reads, writes, controls, read: () => provider }
 }
 
 for (const custom of [false, true]) {
   test(`provider concurrency saves zero, survives reopening and rejects invalid input (custom: ${custom})`, async ({ page }) => {
-    const { panel, writes, read } = await setup(page, {
+    const { panel, reads, writes, read } = await setup(page, {
       is_active: true, api_key_configured: true, max_concurrent_calls: custom ? 1 : 10,
       configuration: { region: 'synthetic-region' },
     }, custom ? { key: 'custom:31', code: null, is_custom: true,
@@ -67,6 +69,8 @@ for (const custom of [false, true]) {
     expect(writes).toHaveLength(before)
     await limit.fill('2')
     await expect.poll(() => read().max_concurrent_calls).toBe(2)
+    expect(reads.providers).toBe(0)
+    if (!custom) expect(reads.catalogue).toBe(1)
   })
 }
 
@@ -306,6 +310,33 @@ test('an incomplete subscription can be disabled without acknowledging or select
   await page.getByRole('switch').click()
   await expect.poll(() => page.evaluate(() => window.testApp.events.filter(event => event.name === 'auto-save').map(event => event.value)))
     .toMatchObject([{ is_active: false, user_id: null, subscription_acknowledged: false }])
+})
+
+test('connecting and disconnecting updates the provider catalogue without rereading it', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 1100 })
+  const { panel, reads, read } = await setup(page, {
+    is_active: true, configuration: { region: 'synthetic-region' }, oauth_connected: false,
+  }, { auth_type: 'oauth_device' })
+  await jsonRoute(page, '**/api/llm-providers/31/oauth/device', {
+    verification_uri: 'https://provider.example.invalid/activate', user_code: 'TEST-CODE',
+    device_auth_id: 'synthetic-login', interval: 1, expires_in: 60,
+  })
+  await page.route('**/api/llm-providers/31/oauth/device/poll', route => {
+    read().oauth_connected = true
+    return route.fulfill({ json: { status: 'connected', oauth_connected: true } })
+  })
+  await page.route('**/api/llm-providers/31/oauth', route => {
+    expect(route.request().method()).toBe('DELETE')
+    read().oauth_connected = false
+    return route.fulfill({ status: 204 })
+  })
+  await panel.getByRole('button', { name: 'Connect account', exact: true }).click()
+  const disconnect = panel.getByRole('button', { name: 'Disconnect account', exact: true })
+  await expect(disconnect).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await disconnect.click()
+  await expect(panel.getByRole('button', { name: 'Connect account', exact: true })).toBeVisible()
+  expect(reads).toEqual({ providers: 0, catalogue: 1 })
 })
 
 test('save errors preserve input for retry and missing edit privileges prevent autosave', async ({ page }) => {

@@ -563,7 +563,8 @@ for authored HTML and Datasets for editable JSON when those are the requested re
   max_results: int = 50, cursor: str = "") -> str`
   For an exact public HTTPS page or document URL, including a URL ending in `/`, use
   `mode="text"` for lexical passages (the default) or `mode="semantic"` for a question
-  about its content. Use `search_web` to discover sources across sites.
+  about its content. Use `search_web` to discover sources across sites. If the origin refuses
+  access, choose another authorized source.
   Collection and title discovery default to `name`. Use `file_read` to inspect an exact
   `galaris://` resource and `file_search` with its collection URI to discover resources.
 - `file_read(uri: str, offset: int = 0, max_chars: int = 20000) -> str`

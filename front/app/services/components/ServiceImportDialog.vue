@@ -51,12 +51,13 @@ import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { sessionGeneration } from '@/core/api'
 import { DialogHeader } from '@/core/util/facade'
-import serviceApi from '../services/serviceApi'
+import { useServiceStore } from '../stores/serviceStore'
 
 const open = defineModel<boolean>({ required: true })
 const { canEdit } = defineProps<{ canEdit: boolean }>()
 const emit = defineEmits<{ imported: [code: string, reveal: boolean] }>()
 const { t } = useI18n()
+const store = useServiceStore()
 const $q = useQuasar()
 const titleId = useId()
 const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
@@ -141,7 +142,7 @@ async function submit(): Promise<void> {
   pendingSubmission.value = generation
   error.value = ''
   try {
-    const { data } = await serviceApi.importService(yaml.value, overwrite)
+    const data = await store.importService(yaml.value, overwrite)
     if (!activeSession()) return
     const reveal = current()
     if (reveal) open.value = false

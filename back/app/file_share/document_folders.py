@@ -33,7 +33,8 @@ async def folder_info(ctx: ResourceContext, uri: ResourceUri) -> ResourceDescrip
 async def folder_list(ctx: ResourceContext, uri: ResourceUri, *, limit: int, cursor: str | None,
     query: str = "", navigation: bool = False) -> ResourceListing:
     listing = await list_folder_resources(_identity(uri), _actor(ctx),
-        limit=limit, offset=int(cursor or "0"), query=query, navigation=navigation)
+        limit=limit, offset=int(cursor or "0"), query=query, navigation=navigation,
+        attachment_agent_id=ctx.agent_id if navigation and ctx.browser_navigation and ctx.management_scope else None)
     listing["uri"] = str(uri)
     result = ResourceListing.model_validate(listing)
     for entry in [*result.entries, *result.ancestors]:

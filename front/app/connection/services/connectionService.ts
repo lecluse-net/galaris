@@ -1,9 +1,13 @@
 import api, { sessionGeneration, SupersededSessionError } from '@/core/api'
 import type { AxiosRequestConfig, AxiosResponse } from 'axios'
-import type { Service, ServiceIcon } from '@/app/services'
+import type { ServiceIcon } from '@/app/services'
+import { invalidateSessionReads } from '@/core/util/facade'
 import { CONNECTIONS_CHANGED_EVENT } from '../contracts'
 
 function connectionsChanged<T>(response: T): T {
+    invalidateSessionReads('connection-options')
+    invalidateSessionReads('calendar-connections')
+    invalidateSessionReads('file-schemes')
     window.dispatchEvent(new Event(CONNECTIONS_CHANGED_EVENT))
     return response
 }
@@ -216,9 +220,7 @@ export default {
     testConnection(connectionId: number): Promise<AxiosResponse<ConnectionTestResult>> {
         return api.post(`/connections/${connectionId}/test`)
     },
-    async getServiceOptions(): Promise<Service[]> {
-        return (await api.get<Service[]>('/connections/service-options')).data
-    },
+
     getConnectionOverviews(skip = 0, limit = 500): Promise<AxiosResponse<ConnectionOverview[]>> {
         return api.get('/connections/overview', { params: { skip, limit } })
     },

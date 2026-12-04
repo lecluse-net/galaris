@@ -338,7 +338,7 @@ import { useI18n } from 'vue-i18n'
 import { QScrollArea, useQuasar, type QForm } from 'quasar'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import type {
-  LLMProviderDetail,
+  LLMProvider,
   LLMProviderTestResponse,
   ProviderCatalogItem,
   ProviderUserOption,
@@ -352,7 +352,7 @@ const $q = useQuasar()
 
 const props = defineProps<{
   item: ProviderCatalogItem | null
-  detail: LLMProviderDetail | null
+  detail: LLMProvider | null
   saving?: boolean
   testing?: boolean
   oauthLoading?: boolean

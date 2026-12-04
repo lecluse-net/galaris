@@ -2097,3 +2097,68 @@ async def test_external_proxy_guards_dispatch_and_keeps_capability_kinds_separat
         if remember:
             subsequent = await client.call_tool(f"{code}_same", {"value": "future"}, raise_on_error=False)
             assert not subsequent.is_error and effects == ["once", "future"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["graph", "xml", "invalid"])
+async def test_process_creation_approval_shows_the_proposed_diagram_without_executable_source(action, source):
+    from app.connection import facade as connections
+    from app.messenger import read_internal_interaction
+    from app.messenger.models import Interaction
+    from app.process import ProcessDefinition
+    from app.process.bpmn import ExclusiveGateway, Flow, Node, Workflow, to_bpmn
+    from app.services.authorization_notifications import deliver_authorization_notifications
+    from app.services.authorization_presentation import present_authorization
+    from app.services.mcp_authorization import bind_native_action
+    from app.services.mcp_loader import McpToolContext, load_mcp_tools
+    from app.services.models import Service
+
+    graph = Workflow(schema_version="galaris.bpmn/v2", token_semantics="bpmn", nodes=[
+        Node(id="start", kind="start"),
+        Node(id="route", kind="if", exclusive_gateway=ExclusiveGateway(default_flow="skip_review")),
+        Node(id="review", kind="task", title="Review application", config={"prompt": "Synthetic execution instructions"}),
+        Node(id="end", kind="end", title="https://example.test/receipt?token=synthetic-secret"),
+    ], flows=[Flow(id="start_route", source="start", target="route"),
+              Flow(id="needs_review", source="route", target="review", condition="false()"),
+              Flow(id="skip_review", source="route", target="end"), Flow(id="review_end", source="review", target="end")])
+    arguments = {"title": "Synthetic review", "code": "synthetic_process_review"}
+    definition_inputs = {"graph": graph.model_dump(mode="json")} if source == "graph" else {
+        "xml": to_bpmn(graph, "synthetic_process_review") if source == "xml" else "<broken-synthetic-definition>",
+    }
+    arguments.update(definition_inputs)
+    async with get_db_session() as db:
+        chat = await db.scalar(select(Service).where(Service.code == "chat"))
+        process = await db.scalar(select(Service).where(Service.code == "process"))
+        await connections.get_or_create_connection(chat.id, action.agent_id)
+        connection = await connections.get_or_create_connection(process.id, action.agent_id)
+        await connections.set_connection_function_state(connection.id, "process_create", "ask")
+        definition = next(item for item in load_mcp_tools() if item.name == "process_create")
+        request = await bind_native_action(McpToolContext(action.agent_id, "internal"), definition, arguments)
+    identifier = await pending(request)
+    await deliver_authorization_notifications()
+
+    async with get_db_session() as db:
+        row = await db.get(ActionAuthorization, identifier)
+        choice = await db.get(Interaction, row.interaction_id)
+        view = await read_internal_interaction(row.approver_user_id, UUID(choice.room_id), choice.id)
+        review = await present_authorization(row, arguments=arguments, language="en")
+        assert view.can_answer and view.is_authorization
+        assert view.process_diagram == review["process_diagram"]
+        assert "Synthetic review" in view.body
+        assert all(fragment not in (view.body + (view.body_html or ""))
+                   for fragment in ("Synthetic execution instructions", "galaris.bpmn", "<broken-synthetic", "extensionElements"))
+        if source == "invalid":
+            assert view.process_diagram is None
+            assert "could not be displayed" in view.body
+        else:
+            diagram = view.process_diagram
+            assert [node["id"] for node in diagram["nodes"]] == ["start", "route", "review", "end"]
+            assert {(flow["source"], flow["target"]) for flow in diagram["flows"]} == {
+                ("start", "route"), ("route", "review"), ("route", "end"), ("review", "end"),
+            }
+            assert diagram["nodes"][1]["exclusive_gateway"]["default_flow"] == "skip_review"
+            assert diagram["nodes"][2]["title"] == "Review application"
+            assert diagram["nodes"][2]["config"] == {}
+            assert diagram["nodes"][3]["title"] == "https://example.test/receipt"
+            assert next(flow for flow in diagram["flows"] if flow["id"] == "needs_review")["condition"] == "…"
+        assert await db.scalar(select(ProcessDefinition.id).where(ProcessDefinition.code == arguments["code"])) is None

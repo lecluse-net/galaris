@@ -8,7 +8,9 @@ import { sessionStoreScope } from '../../test-support/session-store.mjs'
 function setup(service) {
   const { useSkillStore } = loadTypescript(new URL('./stores/skillStore.ts', import.meta.url), {
     vue, pinia, '@/core/api': { sessionGeneration: () => 'synthetic-session' },
-    '@/core/util/facade': sessionStoreScope(), '../services/skillService': { skillService: service },
+    '@/core/util/facade': { ...sessionStoreScope(), onSessionReadInvalidation: () => () => undefined },
+    '@/app/agent': {},
+    '../services/skillService': { skillService: service },
   })
   return useSkillStore(pinia.createPinia())
 }

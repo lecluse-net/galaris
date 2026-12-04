@@ -149,7 +149,7 @@ async def deliver_authorization_notifications() -> None:
                 agent_id=row.agent_id, user_id=row.approver_user_id,
                 request=ChoiceRequest(
                     kind=KIND, title=t("permissions.title", language),
-                    body=body, body_html=body_html,
+                    body=body, body_html=body_html, process_diagram=presentation.get("process_diagram"),
                     options=options,
                     metadata={"authorization_request_id": str(row.id)},
                     timeout_seconds=(max(1, int((row.expires_at - now).total_seconds()))

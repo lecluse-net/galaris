@@ -28,6 +28,8 @@
             :name="selectedViewer.display_name"
             size="26px"
           />
+          <UserAvatar v-else-if="authStore.user?.avatar_url" :user-id="authStore.user.id"
+            :name="authStore.user.display_name || authStore.user.email" size="26px" aria-hidden="true" />
           <q-icon v-else name="visibility" />
         </template>
         <template #option="scope">
@@ -39,6 +41,8 @@
                 :name="scope.opt.label"
                 size="30px"
               />
+              <UserAvatar v-else-if="authStore.user?.avatar_url" :user-id="authStore.user.id"
+                :name="authStore.user.display_name || authStore.user.email" size="30px" aria-hidden="true" />
               <q-icon v-else name="person" />
             </q-item-section>
             <q-item-section>
@@ -117,6 +121,7 @@
 import { computed, ref, useId, useTemplateRef, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { StatusBadge } from '@/core/util'
+import { UserAvatar, useAuthStore } from '@/core/user'
 import { sourceTranslationKey } from '../sourcePresentation'
 import { displayMessageText } from '../messagePresentation'
 import type { ChatViewerAgent, MessengerRoom } from '../types'
@@ -128,6 +133,7 @@ const emit = defineEmits<{ changed: [room: MessengerRoom]; select: [room: Messen
 const search = ref(props.searchValue ?? '')
 watch(() => props.searchValue, value => { if (value !== undefined) search.value = value })
 const { t, locale } = useI18n()
+const authStore = useAuthStore()
 const roomListId = useId()
 const now = ref(Date.now())
 

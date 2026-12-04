@@ -17,11 +17,11 @@
 
 <script setup lang="ts">
 import { DialogHeader } from '@/core/util'
-import { onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePrivilegeStore } from '@/core/authorize'
-import { teamService, type Team } from '../services/teamService'
-import { teamContributions, type LoadedTeamContribution } from '../contributions'
+import { useTeamStore } from '../stores/teamStore'
+import { teamContributions } from '../contributions'
 import TeamEditor from './TeamEditor.vue'
 
 const { teamId } = defineProps<{ teamId: number | null }>()
@@ -29,8 +29,10 @@ const open = defineModel<boolean>({ required: true })
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
 const privileges = usePrivilegeStore()
-const team = ref<Team>()
-const contributions = shallowRef<LoadedTeamContribution[]>([])
+const teamStore = useTeamStore()
+const team = computed(() => teamStore.teams.find(row => row.id === teamId))
+const availableContributions = computed(() => teamContributions.filter(item => privileges.hasPrivilege(item.privilege)))
+const contributions = computed(() => availableContributions.value.map(definition => ({ definition, members: definition.catalogue() })))
 const loading = ref(false)
 const error = ref(false)
 let generation = 0
@@ -42,16 +44,9 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = false
   try {
-    const [rows, entries] = await Promise.all([
-      teamService.list(),
-      Promise.all(teamContributions.filter(item => privileges.hasPrivilege(item.privilege))
-        .map(async definition => ({ definition, members: await definition.load() }))),
-    ])
+    await Promise.all([teamStore.load(), ...availableContributions.value.map(definition => definition.load())])
     if (current !== generation) return
-    const currentTeam = rows.find(row => row.id === targetId)
-    if (!currentTeam) throw new Error('Team unavailable')
-    team.value = currentTeam
-    contributions.value = entries
+    if (!teamStore.teams.some(row => row.id === targetId)) throw new Error('Team unavailable')
   } catch {
     if (current === generation) error.value = true
   } finally {
@@ -61,8 +56,6 @@ async function load(): Promise<void> {
 
 watch(() => [open.value, teamId] as const, ([visible]) => {
   generation++
-  team.value = undefined
-  contributions.value = []
   if (visible) void load()
 }, { immediate: true })
 onBeforeUnmount(() => { generation++ })

@@ -75,10 +75,8 @@ import { isAxiosError } from 'axios'
 import AgentAvatar from './AgentAvatar.vue'
 import AgentTeamSelect from './AgentTeamSelect.vue'
 import { useAgentStore } from '../stores/agentStore'
-import { useAgentSelectionStore } from '../stores/agentSelectionStore'
 import { AUTH_TOKEN_CHANGED_EVENT, apiErrorDetail, isCancelledRequest } from '@/core/api'
-import { privileges as privilegeCodes, usePrivilegeStore } from '@/core/authorize'
-import { getAgentSelection, type AgentSelectionScope, type AgentSelectionOption as AuthorizedAgent } from '../services/agentSelectionService'
+import type { AgentSelectionScope } from '../services/agentSelectionService'
 
 defineOptions({ inheritAttrs: false })
 
@@ -90,7 +88,7 @@ interface AgentSelectOption {
   hasAvatar?: boolean
 }
 
-const { options, allLabel, label, loadAgents = true, scope = 'management' } = defineProps<{
+const { options, allLabel, label, scope = 'management' } = defineProps<{
   options?: readonly AgentSelectOption[]
   allLabel?: string
   label?: string
@@ -99,14 +97,11 @@ const { options, allLabel, label, loadAgents = true, scope = 'management' } = de
 }>()
 const model = defineModel<number | null>({ required: true })
 const agentStore = useAgentStore()
-const selectionStore = useAgentSelectionStore()
-const privileges = usePrivilegeStore()
-const authorized = ref<AuthorizedAgent[]>([])
+const authorized = computed(() => agentStore.selections[scope] ?? [])
 const loading = ref(false)
 const failed = ref(false)
 const failureDetail = ref('')
 let request = 0
-let selectionController: AbortController | undefined
 let popupOpen = false
 let defaultPending = model.value === null
 const { t } = useI18n()
@@ -134,7 +129,7 @@ const selectedOption = computed(
 function select(value: number | null): void {
   if (value === null || allowedOptions.value.some(option => option.value === value && !option.disable)) {
     defaultPending = false
-    selectionStore.remember(value)
+    agentStore.remember(value)
     model.value = value
   }
 }
@@ -144,9 +139,9 @@ function applyDefault(): void {
     defaultPending = false
     return
   }
-  if (!defaultPending || selectionStore.selectedAgentId === null) return
+  if (!defaultPending || agentStore.selectedAgentId === null) return
   const preferred = allowedOptions.value.find(option => (
-    option.value === selectionStore.selectedAgentId && !option.disable
+    option.value === agentStore.selectedAgentId && !option.disable
   ))
   if (preferred) {
     defaultPending = false
@@ -156,26 +151,15 @@ function applyDefault(): void {
 
 async function refresh(): Promise<void> {
   const current = ++request
-  selectionController?.abort()
-  const controller = new AbortController()
-  selectionController = controller
   loading.value = true
   failed.value = false
   try {
-    const result = await getAgentSelection(scope, controller.signal)
-    if (current !== request) return
-    if (loadAgents && scope === 'management' && agentStore.agents.length === 0
-      && privileges.hasAnyPrivilege([privilegeCodes.AGENT_ACCESS, privilegeCodes.AGENT_EDIT])) {
-      await agentStore.fetchAgents()
-      if (current !== request) return
-      if (agentStore.error) throw agentStore.error
-    }
-    authorized.value = result
+    await agentStore.loadSelection(scope)
+    if (current !== request || !agentStore.selections[scope]) return
     if (model.value !== null && !allowedIds.value.has(model.value)) model.value = null
     applyDefault()
   } catch (error) {
     if (current !== request || isCancelledRequest(error)) return
-    authorized.value = []
     failed.value = true
     failureDetail.value = [t('agent.selectionLoadError'), apiErrorDetail(error)].filter(Boolean).join(' ')
     // A transport failure does not revoke the user's choice. Keep it for recovery;
@@ -183,7 +167,6 @@ async function refresh(): Promise<void> {
     if (isAxiosError(error) && [401, 403].includes(error.response?.status ?? 0)) model.value = null
   } finally {
     if (current === request) {
-      selectionController = undefined
       loading.value = false
     }
   }
@@ -191,16 +174,13 @@ async function refresh(): Promise<void> {
 
 function cancelRefresh(): void {
   request += 1
-  selectionController?.abort()
-  selectionController = undefined
   loading.value = false
 }
 
 function invalidate(): void {
   cancelRefresh()
-  authorized.value = []
   failed.value = false
-  if (popupOpen || model.value !== null || (defaultPending && selectionStore.selectedAgentId !== null)) void refresh()
+  if (popupOpen || model.value !== null || (defaultPending && agentStore.selectedAgentId !== null)) void refresh()
 }
 function open(): void {
   popupOpen = true
@@ -210,12 +190,22 @@ function close(): void {
   popupOpen = false
   cancelRefresh()
 }
-watch(() => [scope, privileges.privileges], invalidate, { immediate: true, deep: true })
+watch(() => scope, invalidate, { immediate: true })
 watch(model, value => {
   applyDefault()
   if (value !== null && !allowedIds.value.has(value) && !loading.value) void refresh()
 })
 watch(allowedOptions, applyDefault)
+watch(() => agentStore.selections[scope], (agents, previous) => {
+  if (agents && model.value !== null && !allowedIds.value.has(model.value)) model.value = null
+  if (!agents && previous && !agentStore.selectionErrors[scope] && (popupOpen || model.value !== null)) void refresh()
+})
+watch(() => agentStore.selectionErrors[scope], error => {
+  if (!error) { failed.value = false; return }
+  failed.value = true
+  failureDetail.value = [t('agent.selectionLoadError'), apiErrorDetail(error)].filter(Boolean).join(' ')
+  if (isAxiosError(error) && [401, 403].includes(error.response?.status ?? 0)) model.value = null
+})
 onBeforeUnmount(() => {
   cancelRefresh()
   window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, invalidate)

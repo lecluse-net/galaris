@@ -17,7 +17,7 @@
         />
         <ServiceFilterSelect
           v-model="filterTool"
-          :tools="serviceStore.services"
+          :tools="serviceChoices"
           :label="$t('connection.filterTool')"
           style="min-width: 200px"
         />
@@ -96,7 +96,7 @@
           <ServiceIdentityIcon :service="toolsById.get(props.row.service_id)" class="q-mr-sm" />
           {{ getToolLabel(props.row.service_id) }}
           <SystemServiceIcon v-if="isSystemTool(props.row.service_id)" class="q-ml-xs" />
-          <ServiceOriginBadge :tool="serviceStore.services.find(tool => tool.id === props.row.service_id)" class="q-ml-sm" />
+          <ServiceOriginBadge :tool="serviceChoices.find(tool => tool.id === props.row.service_id)" class="q-ml-sm" />
           <ConsoleSoftwareBadges v-if="canInspectConsoleSoftware(props.row)" :connection="props.row"
             :revision="consoleSoftwareRevisions[props.row.id]" />
         </q-td>
@@ -153,7 +153,7 @@
                   <div class="text-weight-medium ellipsis">
                     {{ getToolLabel(props.row.service_id) }}
                     <SystemServiceIcon v-if="isSystemTool(props.row.service_id)" class="q-ml-xs" />
-                    <ServiceOriginBadge :tool="serviceStore.services.find(tool => tool.id === props.row.service_id)" class="q-ml-sm" />
+                    <ServiceOriginBadge :tool="serviceChoices.find(tool => tool.id === props.row.service_id)" class="q-ml-sm" />
                   </div>
                   <div class="text-caption text-grey-7 ellipsis">
                     {{ getAgentName(props.row.agent_id) }}
@@ -280,7 +280,7 @@
               :loading="connectionStore.loading"
               :agent-options="agentOptions"
               :service-options="serviceOptions"
-              :tools="serviceStore.services"
+              :tools="serviceChoices"
               :default-agent-id="managedFilterAgent"
               :default-tool-id="filterTool"
               :persist-for-action="persistForAction"
@@ -325,14 +325,14 @@ import type { QTableProps } from 'quasar'
 import { useQuasar } from 'quasar'
 import { useConnectionStore, type Connection } from '../stores/connectionStore'
 import connectionService, { type ConnectionActionResult, type ConnectionCreate, type ConnectionUpdate } from '../services/connectionService'
-import { AgentSelect, getAgentSelection, type AgentSelectionOption } from '@/app/agent'
+import { AgentSelect, useAgentChoices } from '@/app/agent'
 import ConnectionForm from './ConnectionForm.vue'
 import ConnectionTestButton from './ConnectionTestButton.vue'
 import ConnectionPermissions from './ConnectionPermissions.vue'
 import ConsoleSoftwareBadges from './ConsoleSoftwareBadges.vue'
 import { SystemServiceIcon, ServiceIdentityIcon, ServiceFilterSelect, ServiceOriginBadge, type Service } from '@/app/services'
 import { useI18n } from 'vue-i18n'
-import { connectionParamLabel, connectionParamOptions, toolMessageKey } from '@/app/services/facade'
+import { useServiceStore, connectionParamLabel, connectionParamOptions, toolMessageKey } from '@/app/services/facade'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { mailService, type MailApproverOption } from '../services/mailService'
 import { refreshMailAvailability } from '../availability'
@@ -363,9 +363,12 @@ interface VisibleConnectionParam {
 
 const connectionStore = useConnectionStore()
 const connectionRequests = storeRequests(connectionStore)
-const agentOptionsData = ref<AgentSelectionOption[]>([])
-const teamAgentLabels = ref(new Map<number, string>())
-const serviceStore = reactive({ services: [] as Service[], loading: false })
+const agentChoices = useAgentChoices()
+const agentOptionsData = computed(() => agentChoices.agents)
+const teamAgentChoices = useAgentChoices(() => 'catalogue')
+const teamAgentLabels = computed(() => new Map(teamAgentChoices.agents.map(agent => [agent.id, agent.label])))
+const serviceStore = useServiceStore()
+const serviceChoices = computed(() => serviceStore.connectionOptions)
 const { t, te } = useI18n()
 const $q = useQuasar()
 const privilegeStore = usePrivilegeStore()
@@ -384,7 +387,7 @@ function canTestConnection(connection: Connection): boolean {
 }
 function canInspectPermissions(connection: Connection): boolean {
   return connection.managed !== false && canViewPermissions.value
-    && Boolean(serviceStore.services.find(tool => tool.id === connection.service_id)?.has_function_permissions)
+    && Boolean(serviceChoices.value.find(tool => tool.id === connection.service_id)?.has_function_permissions)
 }
 const showPermissionTab = computed(() => currentConnection.value !== null && canInspectPermissions(currentConnection.value))
 const canViewPermissions = computed(() => privilegeStore.hasAnyPrivilege([
@@ -455,7 +458,7 @@ const pagination = ref({
 
 const isEdit = computed(() => !!currentConnection.value || Boolean(props.previewConnectionId))
 const agentsById = computed(() => new Map(agentOptionsData.value.map(agent => [agent.id, agent])))
-const toolsById = computed(() => new Map(serviceStore.services.map(tool => [tool.id, tool])))
+const toolsById = computed(() => new Map(serviceChoices.value.map(tool => [tool.id, tool])))
 
 function canInspectConsoleSoftware(connection: Connection): boolean {
   return canTestConnection(connection) && toolsById.value.get(connection.service_id)?.code === 'console'
@@ -504,7 +507,7 @@ const agentOptions = computed(() =>
 )
 
 const serviceOptions = computed(() =>
-  serviceStore.services.filter(tool => tool.can_disable !== false || tool.id === currentConnection.value?.service_id)
+  serviceChoices.value.filter(tool => tool.can_disable !== false || tool.id === currentConnection.value?.service_id)
     .map(tool => ({ id: tool.id, label: localizedToolLabel(tool) }))
 )
 
@@ -719,13 +722,13 @@ async function persistForAction(payload: ConnectionPersistencePayload): Promise<
     && connection.agent_id === payload.data.agent_id
     && connection.service_id === payload.data.service_id
   )
-  if (duplicate && !serviceStore.services.find(tool => tool.id === payload.data.service_id)?.has_mail) {
+  if (duplicate && !serviceChoices.value.find(tool => tool.id === payload.data.service_id)?.has_mail) {
     setDuplicateError(payload.data.agent_id, payload.data.service_id)
     throw new Error(duplicateConnectionMessage(payload.data.agent_id, payload.data.service_id))
   }
 
   try {
-    const tool = serviceStore.services.find(tool => tool.id === payload.data.service_id)
+    const tool = serviceChoices.value.find(tool => tool.id === payload.data.service_id)
     const atomicParams = Object.hasOwn(payload.params, 'services.management_scope') || tool?.has_mail || tool?.code === 'console' || tool?.code === 'chat'
     const data = { ...payload.data, ...(atomicParams ? { params: payload.params } : {}) }
     const connection = id
@@ -758,14 +761,14 @@ async function onSubmit(payload: ConnectionPersistencePayload) {
     && connection.agent_id === payload.data.agent_id
     && connection.service_id === payload.data.service_id
   )
-  if (duplicate && !serviceStore.services.find(tool => tool.id === payload.data.service_id)?.has_mail) {
+  if (duplicate && !serviceChoices.value.find(tool => tool.id === payload.data.service_id)?.has_mail) {
     setDuplicateError(payload.data.agent_id, payload.data.service_id)
     return
   }
 
   try {
     let connection: Connection
-    const tool = serviceStore.services.find(tool => tool.id === payload.data.service_id)
+    const tool = serviceChoices.value.find(tool => tool.id === payload.data.service_id)
     const atomicParams = Object.hasOwn(payload.params, 'services.management_scope') || tool?.has_mail || tool?.code === 'console' || tool?.code === 'chat'
     const data = { ...payload.data, ...(atomicParams ? { params: payload.params } : {}) }
 
@@ -875,10 +878,7 @@ async function reloadConnections(): Promise<void> {
   try {
     await connectionStore.fetchConnectionOverview()
     if (connectionStore.connections.some(connection => connection.managed === false)) {
-      const agents = await getAgentSelection('catalogue')
-      teamAgentLabels.value = new Map(agents.map(agent => [agent.id, agent.label]))
-    } else {
-      teamAgentLabels.value = new Map()
+      await teamAgentChoices.fetchAgents()
     }
   } catch (error) {
     console.error('Error loading connection overview:', error)
@@ -905,15 +905,15 @@ watch([filterAgent, filterTool], () => {
 // Apply the status filter client-side without reloading.
 watch(filterState, () => { if (!props.previewConnectionId) saveFiltersToSession() })
 
-watch(() => serviceStore.services.map(tool => tool.id), ids => {
+watch(() => serviceChoices.value.map(tool => tool.id), ids => {
   if (!serviceStore.loading && filterTool.value !== null && !ids.includes(filterTool.value)) filterTool.value = null
 })
 
 async function loadConnectionsTab(): Promise<void> {
   await Promise.all([
     reloadConnections(),
-    getAgentSelection('management').then(options => { agentOptionsData.value = options }),
-    connectionService.getServiceOptions().then(options => { serviceStore.services = options }),
+    agentChoices.fetchAgents(),
+    serviceStore.loadConnectionOptions(),
     loadApproverLabels(),
   ])
 }

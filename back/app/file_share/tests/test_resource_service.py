@@ -5,9 +5,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import httpx
 import pytest
 
-from app.file_share import resource_service
+from app.file_share import resource_service, web_transport
 from app.file_share.file_contracts import FileEntry, FileMutation
 from app.file_share.messenger_transport import MessengerFileTransport
 from app.file_share.resource_contracts import ResourceContext, ResourceDescriptor
@@ -676,6 +677,45 @@ async def test_messenger_copy_uses_the_pinned_transport_and_visible_filename(
         "inbox/received-report.pdf",
         create_parent=False,
     ).read_bytes() == b"content"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("destination", ["console://inbox/", "console://inbox"])
+async def test_https_copy_to_collection_uses_the_url_filename_without_head(
+    resource_console: TemporaryFileTransport,
+    monkeypatch: pytest.MonkeyPatch,
+    destination: str,
+) -> None:
+    source = "https://files.example/reports/synthetic%20report.txt?download=1"
+    content = b"Synthetic report"
+    methods = []
+    resource_console.resolve_path("inbox", create_parent=False).mkdir()
+
+    async def resolve(url):
+        assert url == source
+        return web_transport._ResolvedHttpsTarget(
+            url=url, hostname="files.example", host_header="files.example", addresses=("1.1.1.1",),
+        )
+
+    async def respond(request):
+        methods.append(request.method)
+        if request.method == "HEAD":
+            return httpx.Response(403)
+        return httpx.Response(200, content=content)
+
+    monkeypatch.setattr(web_transport, "_resolve_public_https", resolve)
+    monkeypatch.setattr(web_transport, "_new_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+
+    result = await resource_service.resource_copy(
+        ResourceContext(agent_id=1, runtime="internal", console_resource=object()),
+        source,
+        destination,
+    )
+
+    assert methods == ["GET"]
+    assert result.uri == "console://inbox/synthetic%20report.txt"
+    assert result.size == len(content)
+    assert resource_console.resolve_path("inbox/synthetic report.txt", create_parent=False).read_bytes() == content
 
 
 @pytest.mark.asyncio

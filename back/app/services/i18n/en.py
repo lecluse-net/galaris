@@ -65,6 +65,10 @@ default: dict[str, object] = {
         "objective": "Task objective",
         "process_code": "Process",
         "workflow_id": "Process",
+        "process_outline": "Proposed workflow",
+        "process_start": "Start",
+        "process_end": "End",
+        "process_diagram_unavailable": "The proposed diagram could not be displayed.",
         "run_id": "Run",
         "changes": "Proposed changes",
         "actions": {

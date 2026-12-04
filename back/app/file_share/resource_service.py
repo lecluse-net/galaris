@@ -214,6 +214,25 @@ def _resource_name(reference: ResourceUri, fallback: str = "resource") -> str:
     return name if name not in {"", ".", ".."} else fallback
 
 
+def _https_descriptor(reference: ResourceUri, entry: FileEntry) -> ResourceDescriptor:
+    return ResourceDescriptor(
+        uri=str(reference),
+        name=_resource_name(reference),
+        media_type=entry.mime_type,
+        size=entry.size,
+        modified_at=entry.modified_at or None,
+        capabilities=list(_WEB_CAPABILITIES),
+    )
+
+
+async def materialize_https_snapshot(
+    reference: ResourceUri, destination: Path, *, max_bytes: int,
+) -> ResourceDescriptor:
+    async with asyncio.timeout(120):
+        entry = await PublicHttpsFileTransport().download_snapshot(str(reference), destination, max_bytes=max_bytes)
+    return _https_descriptor(reference, entry)
+
+
 def _uri(scheme: str, locator: str, *, collection: bool = False) -> str:
     suffix = "/" if collection and locator and not locator.endswith("/") else ""
     encoded = quote(locator, safe="/!$&'()*+,-.;=@_~:")
@@ -467,11 +486,14 @@ async def _connected_destination_transport(
 async def _transfer_source_name(
     ctx: ResourceContext,
     source: ResourceUri,
+    *,
+    fallback: str | None = None,
 ) -> str:
     """Return the provider-visible source filename for a collection destination."""
 
-    descriptor = await resource_info(ctx, source)
-    return reference_filename(descriptor.name, _resource_name(source, "resource.bin"))
+    # Public HTTPS filenames come from the URL, including when HEAD is unavailable.
+    name = _resource_name(source) if source.scheme == "https" else (await resource_info(ctx, source)).name
+    return reference_filename(name, fallback or _resource_name(source, "resource.bin"))
 
 
 async def _existing_destination_is_collection(
@@ -811,14 +833,7 @@ async def resource_info(
             include_sha256=include_checksum,
         )
         if reference.scheme == "https":
-            return ResourceDescriptor(
-                uri=str(reference),
-                name=_resource_name(reference),
-                media_type=entry.mime_type,
-                size=entry.size,
-                modified_at=entry.modified_at or None,
-                capabilities=list(_WEB_CAPABILITIES),
-            )
+            return _https_descriptor(reference, entry)
         descriptor = _entry_descriptor(
             reference.scheme,
             entry,
@@ -2392,8 +2407,7 @@ async def resource_copy(
         source_uri = str(source_ref)
     source_name = reference_filename(source_remote, _resource_name(source_ref))
     if destination_ref.is_collection:
-        source_descriptor = await resource_info(ctx, source_ref)
-        source_name = reference_filename(source_descriptor.name, source_name)
+        source_name = await _transfer_source_name(ctx, source_ref, fallback=source_name)
     if destination_ref.scheme == "console":
         destination_transport, destination_path = await _console_reference(ctx, destination_ref)
         if destination_ref.is_collection:
@@ -2865,9 +2879,12 @@ async def resource_search(
     normalized_query = query.strip()
     if not normalized_query:
         raise ValueError("A non-empty file search query is required.")
-    # HTTPS paths ending in a slash can identify a single page.
+    # A public HTTPS path ending in a slash may identify a page, not a collection.
+    if mode != "name" and reference.scheme == "https":
+        from .document_search import search_https_document
+        return await search_https_document(ctx, reference, normalized_query, mode=mode, cursor=cursor)
     if (mode != 'name' and reference.locator
-        and (reference.scheme == "https" or not reference.is_collection)
+        and not reference.is_collection
         and (reference.scheme not in {'galaris', 'memory', 'document', 'data'}
              or _document_attachment_ids(reference) is not None)):
         descriptor = await resource_info(ctx, reference)

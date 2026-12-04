@@ -7,7 +7,8 @@ export interface TeamContribution {
   labelKey: string
   component: Component
   privilege: string
-  load(): Promise<TeamMember[]>
+  catalogue(): TeamMember[]
+  load(): Promise<void>
   setMembership(teamId: number, memberId: number, present: boolean): Promise<void>
 }
 export interface LoadedTeamContribution { definition: TeamContribution; members: TeamMember[] }

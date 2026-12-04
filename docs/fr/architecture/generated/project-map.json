@@ -2366,6 +2366,7 @@
         "files": [
           "back/app/file_share/browser_router.py",
           "back/app/file_share/document_facade.py",
+          "back/app/file_share/document_search.py",
           "back/app/file_share/enrichment.py",
           "back/app/file_share/fingerprinting.py",
           "back/app/file_share/indexing.py",
@@ -23285,16 +23286,13 @@
         "files": [
           "front/app/agent/components/AgentAvatar.vue",
           "front/app/agent/components/AgentSelect.vue",
-          "front/app/agent/composables/useAgentChoices.ts",
           "front/app/agent/composables/useAgentMcp.ts",
-          "front/app/agent/composables/useAgentTeamMetadata.ts",
           "front/app/agent/composables/useHarnessLogs.ts",
           "front/app/agent/services/agentDialogueService.ts",
           "front/app/agent/services/agentSelectionService.ts",
           "front/app/agent/services/agentService.ts",
           "front/app/agent/services/mcpTokenService.ts",
           "front/app/agent/services/teamService.ts",
-          "front/app/agent/stores/agentSelectionStore.ts",
           "front/app/agent/stores/agentStore.ts"
         ],
         "source": "app/agent",
@@ -23302,7 +23300,6 @@
       },
       {
         "files": [
-          "front/app/agent/components/AgentSelect.vue",
           "front/app/agent/components/AgentTitlesPanel.vue",
           "front/app/agent/navigation.ts"
         ],
@@ -23319,6 +23316,7 @@
       {
         "files": [
           "front/app/agent/components/TeamAgentMembers.vue",
+          "front/app/agent/stores/agentStore.ts",
           "front/app/agent/team.ts"
         ],
         "source": "app/agent",
@@ -23337,7 +23335,6 @@
           "front/app/agent/richContent.ts",
           "front/app/agent/services/agentDialogueService.ts",
           "front/app/agent/services/agentOptionGroups.ts",
-          "front/app/agent/services/agentSelectionService.ts",
           "front/app/agent/services/agentService.ts",
           "front/app/agent/services/teamService.ts",
           "front/app/agent/stores/agentStore.ts"
@@ -23431,7 +23428,8 @@
           "front/app/calendar/components/CalendarSettings.vue",
           "front/app/calendar/components/CalendarSyncMonitor.vue",
           "front/app/calendar/components/CalendarWorkspace.vue",
-          "front/app/calendar/services/calendarService.ts"
+          "front/app/calendar/services/calendarService.ts",
+          "front/app/calendar/stores/calendarCatalogueStore.ts"
         ],
         "source": "app/calendar",
         "target": "core/api"
@@ -23476,7 +23474,8 @@
           "front/app/calendar/components/CalendarSettings.vue",
           "front/app/calendar/components/CalendarWorkspace.vue",
           "front/app/calendar/presentation.ts",
-          "front/app/calendar/richContent.ts"
+          "front/app/calendar/richContent.ts",
+          "front/app/calendar/stores/calendarCatalogueStore.ts"
         ],
         "source": "app/calendar",
         "target": "core/util"
@@ -23580,6 +23579,7 @@
           "front/app/chat/code/components/CodeEditorHost.vue",
           "front/app/chat/components/ChatProfilePreferences.vue",
           "front/app/chat/components/MessageResourcePreviews.vue",
+          "front/app/chat/components/RoomList.vue",
           "front/app/chat/useComposerDraft.ts"
         ],
         "source": "app/chat",
@@ -23601,6 +23601,7 @@
           "front/app/chat/components/ConversationProcessesPanel.vue",
           "front/app/chat/components/DocumentConversationPanel.vue",
           "front/app/chat/components/InteractionChoice.vue",
+          "front/app/chat/components/InternalParticipantAvatar.vue",
           "front/app/chat/components/MarkdownAttachmentPreview.vue",
           "front/app/chat/components/MessageResourcePreviews.vue",
           "front/app/chat/components/MessageTimeline.vue",
@@ -23733,6 +23734,7 @@
           "front/app/connection/pages/mail.vue",
           "front/app/connection/pages/permissions.vue",
           "front/app/connection/permissionPresentation.ts",
+          "front/app/connection/services/connectionService.ts",
           "front/app/connection/stores/connectionStore.ts"
         ],
         "source": "app/connection",
@@ -24017,6 +24019,7 @@
           "front/app/document/pluginHost.ts",
           "front/app/document/richContent.ts",
           "front/app/document/services/documentService.ts",
+          "front/app/document/stores/documentFormatStore.ts",
           "front/app/document/tagEmojiCatalog.ts",
           "front/app/document/tagIcon.ts",
           "front/app/document/text/index.ts",
@@ -24132,7 +24135,9 @@
           "front/app/file_share/pages/index.vue",
           "front/app/file_share/pages/settings.vue",
           "front/app/file_share/presentation.ts",
-          "front/app/file_share/richContent.ts"
+          "front/app/file_share/richContent.ts",
+          "front/app/file_share/services/fileBrowserService.ts",
+          "front/app/file_share/stores/fileSchemeStore.ts"
         ],
         "source": "app/file_share",
         "target": "core/util"
@@ -24151,6 +24156,7 @@
           "front/app/goal/pages/index.vue",
           "front/app/goal/services/categoryService.ts",
           "front/app/goal/services/goalService.ts",
+          "front/app/goal/stores/goalCategoryStore.ts",
           "front/app/goal/stores/goalStore.ts"
         ],
         "source": "app/goal",
@@ -24192,7 +24198,8 @@
           "front/app/goal/components/GoalRecurrenceEditor.vue",
           "front/app/goal/pages/index.vue",
           "front/app/goal/presentation.ts",
-          "front/app/goal/richContent.ts"
+          "front/app/goal/richContent.ts",
+          "front/app/goal/stores/goalCategoryStore.ts"
         ],
         "source": "app/goal",
         "target": "core/util"
@@ -24207,7 +24214,8 @@
       {
         "files": [
           "front/app/harnesses/services/harnessService.ts",
-          "front/app/harnesses/services/managerService.ts"
+          "front/app/harnesses/services/managerService.ts",
+          "front/app/harnesses/stores/harnessCatalogueStore.ts"
         ],
         "source": "app/harnesses",
         "target": "core/api"
@@ -24246,7 +24254,8 @@
           "front/app/harnesses/components/HarnessManagerConfiguration.vue",
           "front/app/harnesses/components/HarnessManagerHelp.vue",
           "front/app/harnesses/components/HarnessManagerRelease.vue",
-          "front/app/harnesses/settings.ts"
+          "front/app/harnesses/settings.ts",
+          "front/app/harnesses/stores/harnessCatalogueStore.ts"
         ],
         "source": "app/harnesses",
         "target": "core/util"
@@ -24579,6 +24588,7 @@
           "front/app/llm/services/llmProviderService.ts",
           "front/app/llm/services/personalLlmService.ts",
           "front/app/llm/services/profileCatalogService.ts",
+          "front/app/llm/stores/llmProviderStore.ts",
           "front/app/llm/useLlmCallProgress.ts"
         ],
         "source": "app/llm",
@@ -24663,7 +24673,8 @@
       {
         "files": [
           "front/app/memory/pages/contacts.vue",
-          "front/app/memory/pages/index.vue"
+          "front/app/memory/pages/index.vue",
+          "front/app/memory/richContent.ts"
         ],
         "source": "app/memory",
         "target": "app/agent"
@@ -24704,7 +24715,6 @@
           "front/app/memory/components/MemoryItemThumbnail.vue",
           "front/app/memory/pages/contacts.vue",
           "front/app/memory/pages/index.vue",
-          "front/app/memory/richContent.ts",
           "front/app/memory/services/contactService.ts",
           "front/app/memory/services/memoryService.ts",
           "front/app/memory/useContactResource.ts"
@@ -24806,7 +24816,8 @@
       },
       {
         "files": [
-          "front/app/plugin/services/pluginApi.ts"
+          "front/app/plugin/services/pluginApi.ts",
+          "front/app/plugin/stores/pluginStore.ts"
         ],
         "source": "app/plugin",
         "target": "core/api"
@@ -24831,7 +24842,8 @@
         "files": [
           "front/app/plugin/components/PluginCard.vue",
           "front/app/plugin/components/PluginImportDialog.vue",
-          "front/app/plugin/pages/index.vue"
+          "front/app/plugin/pages/index.vue",
+          "front/app/plugin/stores/pluginStore.ts"
         ],
         "source": "app/plugin",
         "target": "core/util"
@@ -25026,7 +25038,8 @@
         "files": [
           "front/app/skill/components/PersonalSkillManager.vue",
           "front/app/skill/components/SkillAuthorizationManager.vue",
-          "front/app/skill/components/SkillOwnershipDialog.vue"
+          "front/app/skill/components/SkillOwnershipDialog.vue",
+          "front/app/skill/stores/skillStore.ts"
         ],
         "source": "app/skill",
         "target": "app/agent"
@@ -25310,7 +25323,8 @@
       },
       {
         "files": [
-          "front/bridge/hermes/services/hermesService.ts"
+          "front/bridge/hermes/services/hermesService.ts",
+          "front/bridge/hermes/stores/hermesCatalogueStore.ts"
         ],
         "source": "bridge/hermes",
         "target": "core/api"
@@ -25331,7 +25345,8 @@
       },
       {
         "files": [
-          "front/bridge/hermes/components/HermesAgentConfiguration.vue"
+          "front/bridge/hermes/components/HermesAgentConfiguration.vue",
+          "front/bridge/hermes/stores/hermesCatalogueStore.ts"
         ],
         "source": "bridge/hermes",
         "target": "core/util"
@@ -25447,6 +25462,7 @@
           "front/core/authorize/components/RoleManager.vue",
           "front/core/authorize/services/authorize.service.ts",
           "front/core/authorize/services/privilege.service.ts",
+          "front/core/authorize/stores/authorizeCatalogueStore.ts",
           "front/core/authorize/stores/authorizeStore.ts"
         ],
         "source": "core/authorize",
@@ -25494,7 +25510,8 @@
           "front/core/authorize/components/RoleManager.vue",
           "front/core/authorize/components/UserPreferencesMenu.vue",
           "front/core/authorize/index.ts",
-          "front/core/authorize/pages/profile.vue"
+          "front/core/authorize/pages/profile.vue",
+          "front/core/authorize/stores/authorizeCatalogueStore.ts"
         ],
         "source": "core/authorize",
         "target": "core/util"
@@ -25540,7 +25557,8 @@
           "front/core/params/components/PreferencesSectionPage.vue",
           "front/core/params/services/configurationService.ts",
           "front/core/params/services/paramsService.ts",
-          "front/core/params/stores/paramsStore.ts"
+          "front/core/params/stores/paramsStore.ts",
+          "front/core/params/useSettingDraft.ts"
         ],
         "source": "core/params",
         "target": "core/api"
@@ -25579,7 +25597,6 @@
           "front/core/params/components/SettingFieldControl.vue",
           "front/core/params/pages/harnesses/[provider].vue",
           "front/core/params/pages/index.vue",
-          "front/core/params/services/paramsService.ts",
           "front/core/params/settingsTypes.ts",
           "front/core/params/stores/paramsStore.ts"
         ],
@@ -25589,7 +25606,8 @@
       {
         "files": [
           "front/core/team/components/TeamEditor.vue",
-          "front/core/team/services/teamService.ts"
+          "front/core/team/services/teamService.ts",
+          "front/core/team/stores/teamStore.ts"
         ],
         "source": "core/team",
         "target": "core/api"
@@ -25616,7 +25634,9 @@
         "files": [
           "front/core/team/components/TeamEditor.vue",
           "front/core/team/components/TeamManager.vue",
-          "front/core/team/components/TeamMembersDialog.vue"
+          "front/core/team/components/TeamMembersDialog.vue",
+          "front/core/team/services/teamService.ts",
+          "front/core/team/stores/teamStore.ts"
         ],
         "source": "core/team",
         "target": "core/util"
@@ -25685,6 +25705,8 @@
           "front/core/user/index.ts",
           "front/core/user/pages/tokens.vue",
           "front/core/user/pages/users.vue",
+          "front/core/user/services/authService.ts",
+          "front/core/user/signedInAvatar.ts",
           "front/core/user/stores/tokenStore.ts"
         ],
         "source": "core/user",
@@ -26117,7 +26139,8 @@
           "components",
           "i18n.ts",
           "pages",
-          "services"
+          "services",
+          "stores"
         ],
         "exists": true,
         "layer": "core",
@@ -26280,7 +26303,8 @@
           "components",
           "i18n.ts",
           "pages",
-          "services"
+          "services",
+          "stores"
         ],
         "exists": true,
         "layer": "app",
@@ -26323,7 +26347,8 @@
           "navigation.ts",
           "pages",
           "presentation.ts",
-          "services"
+          "services",
+          "stores"
         ],
         "exists": true,
         "layer": "app",
@@ -26405,7 +26430,8 @@
           "navigation.ts",
           "pages",
           "presentation.ts",
-          "services"
+          "services",
+          "stores"
         ],
         "exists": true,
         "layer": "app",
@@ -26671,7 +26697,8 @@
           "navigation.ts",
           "pages",
           "presentation.ts",
-          "services"
+          "services",
+          "stores"
         ],
         "exists": true,
         "layer": "app",
@@ -26922,7 +26949,8 @@
         "capabilities": [
           "components",
           "i18n.ts",
-          "services"
+          "services",
+          "stores"
         ],
         "exists": true,
         "layer": "bridge",

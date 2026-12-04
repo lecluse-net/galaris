@@ -51,9 +51,11 @@ Depuis le 12 septembre 2026, `make update` prend aussi en charge le développeme
 dev sont reconstruites avec cache, puis la stack redémarre et attend un backend sain. La commande
 de démarrage dev appelle DbAdmin avant Uvicorn, comme l’entrypoint de production.
 Depuis le 16 septembre 2026, les mises à jour ordinaires de production réutilisent également
-le cache Docker, tout en vérifiant les images de base avec `--pull`. L’invalidation du cache PWA
-reste propre à chaque compilation frontend ; elle n’exige pas de reconstruire les dépendances
-et les exécuteurs inchangés. Le chemin `RELEASE_DIR` conserve ses images qualifiées sans reconstruction.
+le cache Docker, tout en vérifiant les images de base avec `--pull`. Le build frontend produit
+le manifeste de précache PWA. Depuis le 2 décembre 2026, ses entrées suivent les URL hachées ou
+les révisions de contenu, et non un identifiant aléatoire de compilation. Cette invalidation
+n’exige pas de reconstruire les dépendances et les exécuteurs inchangés. Le chemin `RELEASE_DIR`
+conserve ses images qualifiées sans reconstruction.
 `make sync-db` rejoue le même orchestrateur dans le conteneur de développement sans redémarrage.
 Les tests utilisent également ce chemin sur leur PostgreSQL éphémère.
 

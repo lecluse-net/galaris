@@ -23,7 +23,7 @@
       </q-tab-panel>
       <q-tab-panel name="managed">
         <HarnessManagerHelp />
-        <HarnessManagedProviders :entries="managed" @updated="updateEntry" />
+        <HarnessManagedProviders :entries="managed" />
         <q-expansion-item class="harness-preferences__advanced q-mt-lg" icon="code"
           :label="t('harnesses.catalog.composeTitle')" :caption="t('harnesses.preferences.composeHint')">
           <div class="q-pa-md">
@@ -33,7 +33,7 @@
         </q-expansion-item>
       </q-tab-panel>
       <q-tab-panel name="external">
-        <HarnessCatalogGrid :entries="external" @updated="updateEntry" @removed="removeEntry" />
+        <HarnessCatalogGrid :entries="external" />
       </q-tab-panel>
     </q-tab-panels>
   </section>
@@ -44,7 +44,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { SettingsFields } from '@/core/params'
-import { harnessService, type HarnessCatalogEntry } from '../services/harnessService'
+import { useHarnessCatalogueStore } from '../stores/harnessCatalogueStore'
 import { managedComposeFields } from '../managedSettings'
 import { inputFields } from '../runtimeSettings'
 import HarnessCatalogGrid from './HarnessCatalogGrid.vue'
@@ -67,7 +67,8 @@ watch(() => route.query.tab, requested => {
   }
 }, { immediate: true })
 const catalogTab = computed(() => tab.value === 'managed' || tab.value === 'external')
-const entries = ref<HarnessCatalogEntry[]>([])
+const catalogue = useHarnessCatalogueStore()
+const entries = computed(() => catalogue.entries)
 const managed = computed(() => entries.value.filter(item => item.containerized))
 const external = computed(() => entries.value.filter(item => !item.containerized))
 const loading = ref(false)
@@ -77,20 +78,13 @@ let disposed = false
 function selectTab(value: string): void {
   void router.replace({ query: { ...route.query, tab: value } })
 }
-function updateEntry(entry: HarnessCatalogEntry): void {
-  const exists = entries.value.some(item => item.id === entry.id)
-  entries.value = exists ? entries.value.map(item => item.id === entry.id ? entry : item) : [...entries.value, entry]
-}
-function removeEntry(id: string): void {
-  entries.value = entries.value.filter(item => item.id !== id)
-}
+
 async function load(): Promise<void> {
   if (loading.value) return
   loading.value = true
   failed.value = false
   try {
-    const result = await harnessService.catalog()
-    if (!disposed) entries.value = result.data
+    await catalogue.loadEntries()
   } catch { if (!disposed) failed.value = true }
   finally { if (!disposed) loading.value = false }
 }

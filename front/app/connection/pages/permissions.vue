@@ -68,14 +68,17 @@ import { useI18n } from 'vue-i18n'
 import { PageHeader, solaireCss } from '@/core/util'
 import { permissionStates } from '../permissionPresentation'
 import { AUTH_TOKEN_CHANGED_EVENT, getStoredAccessToken, sessionGeneration } from '@/core/api'
-import { AgentTeamSelect, getAgentSelection, type AgentSelectionOption } from '@/app/agent'
+import { AgentTeamSelect, useAgentChoices } from '@/app/agent'
 import PermissionDashboardPanel from '../components/PermissionDashboardPanel.vue'
 import { createPermissionDashboard } from '../services/permissionDashboardSources'
 import type { PermissionCounts, PermissionState } from '../services/permissionDashboard'
 import { getActionAuthorization } from '../services/permissionService'
 const { t } = useI18n()
 const route = useRoute(), router = useRouter()
-const agents = ref<AgentSelectionOption[]>([]), filteredAgents = ref<AgentSelectionOption[]>([])
+const choices = useAgentChoices()
+const agents = computed(() => choices.agents)
+const agentSearch = ref('')
+const filteredAgents = computed(() => agents.value.filter(agent => agent.label.toLocaleLowerCase().includes(agentSearch.value)))
 const agentId = ref<number | null>(null), search = ref<string | null>(''), state = ref<PermissionState>('all')
 const customizedOnly = ref(false), appliedSearch = ref('')
 const initializing = ref(false), initializeError = ref(false), revision = ref(0)
@@ -94,11 +97,11 @@ function sessionChanged() {
   const next = sessionGeneration()
   if (next === session) return
   session = next; generation++; dashboard.value?.dispose(); dashboard.value = undefined
-  agents.value = []; filteredAgents.value = []; agentId.value = null; counts.value = {}; customizedCounts.value = {}; requestAgentId = undefined
+  agentSearch.value = ''; agentId.value = null; counts.value = {}; customizedCounts.value = {}; requestAgentId = undefined
   if (getStoredAccessToken()) void initialize()
 }
 function filterAgents(value: string, update: (callback: () => void) => void) {
-  update(() => { filteredAgents.value = agents.value.filter(agent => agent.label.toLocaleLowerCase().includes(value.toLocaleLowerCase())) })
+  update(() => { agentSearch.value = value.toLocaleLowerCase() })
 }
 function toggleState(value: Exclude<PermissionState, 'all'>) {
   state.value = state.value === value ? 'all' : value
@@ -113,7 +116,8 @@ async function initialize() {
   const current = ++generation
   initializing.value = true; initializeError.value = false
   try {
-    const selection = await getAgentSelection('management')
+    await choices.fetchAgents()
+    const selection = agents.value
     const requestId = typeof route.query.request === 'string' ? route.query.request : undefined
     const request = requestId ? await getActionAuthorization(requestId) : undefined
     if (disposed || current !== generation) return
@@ -126,7 +130,6 @@ async function initialize() {
       await router.replace({ path: '/permissions', query: { ...route.query, agent_id: String(target) } })
       if (disposed || current !== generation) return
     }
-    agents.value = selection; filteredAgents.value = selection
     dashboard.value?.dispose()
     dashboard.value = createPermissionDashboard(t, selection)
     requestAgentId = request?.agent_id

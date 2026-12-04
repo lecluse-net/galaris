@@ -1,8 +1,7 @@
-import { toRaw } from 'vue'
-import { withSessionScope, storeRequestFailure } from '@/core/util/facade'
+import { invalidateStoreCatalogue, loadStoreCatalogue, withSessionScope, storeRequestFailure } from '@/core/util/facade'
 import { defineStore } from 'pinia'
-import { isAxiosError } from 'axios'
-import { sessionGeneration } from '@/core/api'
+import { sessionGeneration, SupersededSessionError } from '@/core/api'
+
 import {
     paramsService,
     type ParamItem,
@@ -16,7 +15,6 @@ interface ParamsState {
     error: unknown
 }
 
-const reads = new WeakMap<object, symbol>()
 
 export const useParamsStore = withSessionScope(defineStore('params', {
     state: (): ParamsState => ({
@@ -55,24 +53,20 @@ export const useParamsStore = withSessionScope(defineStore('params', {
          */
         async fetchParams(force = false): Promise<void> {
             const reportFailure = storeRequestFailure(this, 'fetchParams')
-            const request = Symbol()
-            reads.set(toRaw(this), request)
-            const generation = sessionGeneration()
-            const current = () => reads.get(toRaw(this)) === request && generation === sessionGeneration()
-            this.loading = true
-            this.error = null
             try {
-                const response = await paramsService.getParamsList(force)
-                if (!current()) return
-                this.params = response.data.params
+                await loadStoreCatalogue(this, 'params', async current => {
+                    this.error = null
+                    try {
+                        const { data } = await paramsService.getParamsList()
+                        if (current()) this.params = data.params
+                    } catch (error) {
+                        if (!current() || (error instanceof DOMException && error.name === 'AbortError')) throw error
+                        this.error = error
+                        throw error
+                    }
+                }, force, () => { this.params = [] })
             } catch (error) {
-                if (!current() || (error instanceof DOMException && error.name === 'AbortError')) return
-                if (isAxiosError(error) && [401, 403].includes(error.response?.status ?? 0)) this.params = []
-                this.error = error
-                reportFailure(error)
-                console.error('Error fetching params:', error)
-            } finally {
-                if (current()) this.loading = false
+                if (!(error instanceof DOMException && error.name === 'AbortError')) reportFailure(error)
             }
         },
 
@@ -87,6 +81,7 @@ export const useParamsStore = withSessionScope(defineStore('params', {
             clearSecret = false,
             promptAction?: PromptAction,
         ): Promise<void> {
+            const session = sessionGeneration()
             this.loading = true
             this.error = null
             try {
@@ -96,6 +91,8 @@ export const useParamsStore = withSessionScope(defineStore('params', {
                     prompt_action: promptAction,
                 }
                 const response = await paramsService.updateParam(name, update)
+                if (session !== sessionGeneration()) throw new SupersededSessionError()
+                invalidateStoreCatalogue(this, 'params', true)
                 // Update local state after a successful request.
                 const param = this.params.find(p => p.name === name)
                 if (param) {

@@ -1,17 +1,10 @@
 import { test, expect } from '@playwright/test'
+import { loginPluginOwner, qualificationEditor } from '../plugin-release-fixture.mjs'
 
 test('a broken signed update preserves the browser editor and its saved bytes', async ({ page, request }) => {
   const seed = await request.post('/api/__test/seed')
   expect(seed.ok(), await seed.text()).toBeTruthy()
-  const owner = await seed.json()
-  const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
-  await page.goto('/user/login')
-  await refresh
-  await page.locator('input[type=email]').fill(owner.email)
-  await page.locator('input[type=password]').fill(owner.password)
-  const authenticated = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const { access_token: token } = await (await authenticated).json()
+  const token = await loginPluginOwner(page, await seed.json())
   const headers = { Authorization: `Bearer ${token}`, 'X-Editorial-Profile-Version': '1' }
   const account = await request.get('/api/auth/me', { headers })
   expect(account.ok(), await account.text()).toBeTruthy()
@@ -24,17 +17,17 @@ test('a broken signed update preserves the browser editor and its saved bytes', 
     const preview = await request.post('/api/plugins/preview', { headers, multipart: { file } })
     expect(preview.ok(), await preview.text()).toBeTruthy()
     const { digest, host_identity } = await preview.json()
-    if (version === '1.0.0') expect(digest).toBe('bf6ff313c02ae50fc26d7956ab8e6c5404062b0f48540c66f015977a8ebfd516')
+    if (version === '1.0.0') expect(digest).toBe(qualificationEditor.originalDigest)
     const stored = await request.post('/api/plugins/install', { headers, multipart: { file, digest, host_identity } })
     expect(stored.ok(), await stored.text()).toBeTruthy()
     expect((await stored.json()).active).toBe(false)
     return host_identity
   }
 
-  const code = 'fixture.revision-editor'
+  const { code, label } = qualificationEditor
   const original = await install('1.0.0')
   await page.goto('/plugin')
-  const card = page.getByRole('article', { name: /Éditeur de qualification|Qualification editor/ })
+  const card = page.getByRole('article', { name: label })
   const activation = card.getByRole('switch')
   await expect(activation).toHaveAttribute('aria-checked', 'false')
   await activation.click()

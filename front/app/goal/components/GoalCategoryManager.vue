@@ -34,17 +34,18 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { apiErrorDetail, sessionGeneration } from '@/core/api'
 import { showConfirmationDialog } from '@/core/util'
-import { categoryService } from '../services/categoryService'
+import { useGoalCategoryStore } from '../stores/goalCategoryStore'
 import type { GoalCategory } from '../types'
 
 const { active } = defineProps<{ active: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
-const categories = ref<GoalCategory[]>([])
+const store = useGoalCategoryStore()
+const categories = computed(() => store.categories)
 const drafts = reactive<Record<number, string>>({})
 const newLabel = ref('')
 const loading = ref(false)
@@ -62,11 +63,10 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const result = await categoryService.list()
+    await store.load()
     if (request !== generation || session !== sessionGeneration()) return
-    categories.value = result
     for (const key of Object.keys(drafts)) delete drafts[Number(key)]
-    for (const category of result) drafts[category.id] = category.label
+    for (const category of categories.value) drafts[category.id] = category.label
   } catch (caught) {
     if (request === generation && session === sessionGeneration()) error.value = apiErrorDetail(caught) || t('goal.categories.error')
   } finally {
@@ -93,14 +93,14 @@ async function mutate(action: () => Promise<unknown>): Promise<void> {
 
 function createCategory(): void {
   const label = newLabel.value.trim()
-  if (label) void mutate(() => categoryService.create(label))
+  if (label) void mutate(() => store.create(label))
 }
 function save(category: GoalCategory): void {
   const label = drafts[category.id]?.trim()
-  if (label && label !== category.label) void mutate(() => categoryService.update(category.id, label))
+  if (label && label !== category.label) void mutate(() => store.update(category.id, label))
 }
 function confirmDelete(category: GoalCategory): void {
   showConfirmationDialog({ title: t('goal.categories.deleteTitle'), message: t('goal.categories.deleteConfirm', { label: category.label }), ok: t('goal.delete'), cancel: t('common.cancel'), color: 'negative' })
-    .onOk(() => { void mutate(() => categoryService.delete(category.id)) })
+    .onOk(() => { void mutate(() => store.remove(category.id)) })
 }
 </script>

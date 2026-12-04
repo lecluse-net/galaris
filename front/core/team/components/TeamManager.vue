@@ -1,7 +1,7 @@
 <template>
   <div>
     <q-banner v-if="error" class="q-mb-md" role="alert">
-      {{ t('team.error') }}<template #action><q-btn outline color="primary"  :label="t('team.retry')" @click="load" /></template>
+      {{ t('team.error') }}<template #action><q-btn outline color="primary"  :label="t('team.retry')" @click="load()" /></template>
     </q-banner>
     <q-table :rows="teams" :columns="columns" row-key="id" :loading="loading || reordering" :filter="search" :grid="$q.screen.lt.md"
       :rows-per-page-options="[10, 20, 50, 100, 500]" :pagination="{ rowsPerPage: 50 }">
@@ -76,11 +76,12 @@
 
 <script setup lang="ts">
 import { DialogHeader } from '@/core/util'
-import { computed, onMounted, ref, shallowRef } from 'vue'
+import { computed, onActivated, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar, type QTableColumn } from 'quasar'
 import { usePrivilegeStore } from '@/core/authorize'
-import { teamService, type Team } from '../services/teamService'
+import type { Team } from '../services/teamService'
+import { useTeamStore } from '../stores/teamStore'
 import { teamContributions, type LoadedTeamContribution } from '../contributions'
 import TeamEditor from './TeamEditor.vue'
 import TeamHumanSummary from './TeamHumanSummary.vue'
@@ -91,8 +92,10 @@ const $q = useQuasar()
 const privileges = usePrivilegeStore()
 const canEdit = computed(() => privileges.hasPrivilege('TEAM_ACCESS') && privileges.hasPrivilege('TEAM_EDIT'))
 const canMembers = computed(() => privileges.hasPrivilege('TEAM_ACCESS') && privileges.hasPrivilege('TEAM_MEMBERS_EDIT'))
-const teams = ref<Team[]>([])
-const contributions = shallowRef<LoadedTeamContribution[]>([])
+const teamStore = useTeamStore()
+const teams = computed(() => teamStore.teams)
+const availableContributions = computed(() => teamContributions.filter(item => privileges.hasPrivilege(item.privilege)))
+const contributions = computed(() => availableContributions.value.map(definition => ({ definition, members: definition.catalogue() })))
 const search = ref('')
 const loading = ref(false)
 const error = ref(false)
@@ -137,21 +140,15 @@ async function move(id: number, target: number, after: boolean): Promise<void> {
   if (!canReorder.value || id === target) return
   reordering.value = true
   try {
-    await teamService.move(id, target, after)
-    await load()
+    await teamStore.move(id, target, after)
   } catch { error.value = true } finally { reordering.value = false }
 }
-async function load(): Promise<void> {
+async function load(force = false): Promise<void> {
+  if (loading.value) return
   loading.value = true
   error.value = false
   try {
-    const [rows, entries] = await Promise.all([
-      teamService.list(),
-      Promise.all(teamContributions.filter(item => privileges.hasPrivilege(item.privilege))
-        .map(async definition => ({ definition, members: await definition.load() }))),
-    ])
-    teams.value = rows
-    contributions.value = entries
+    await Promise.all([teamStore.load(force), ...availableContributions.value.map(definition => definition.load())])
   } catch { error.value = true } finally { loading.value = false }
 }
 function edit(team?: Team): void {
@@ -167,12 +164,13 @@ async function remove(): Promise<void> {
   if (!pendingDelete.value || !canEdit.value || deleting.value) return
   deleting.value = true
   try {
-    await teamService.remove(pendingDelete.value.id)
+    await teamStore.remove(pendingDelete.value.id)
     pendingDelete.value = null
     await load()
   } catch { error.value = true } finally { deleting.value = false }
 }
 onMounted(load)
+onActivated(load)
 </script>
 
 <style scoped>

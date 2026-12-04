@@ -387,6 +387,10 @@ export default {
         return api.get('/services', { signal })
     },
 
+    getConnectionOptions(): Promise<AxiosResponse<Service[]>> {
+        return api.get('/connections/service-options')
+    },
+
     getCapabilities(): Promise<AxiosResponse<CapabilityDefinition[]>> {
         return api.get('/services/capabilities')
     },

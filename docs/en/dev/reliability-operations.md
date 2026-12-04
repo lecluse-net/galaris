@@ -321,6 +321,11 @@ bytes for eager static JS/CSS imports, separately from all chunks. The HTML edit
 asynchronous: reading a document should not initialize its editing engine. The measurement
 excludes fonts and API calls. The service worker retains its full precache, so offline
 installation downloads differ from the initial dependency graph.
+On update, hashed URLs and Workbox content revisions let the worker reuse unchanged
+assets. It installs new assets before replacing the previous worker and preserves offline
+support. The first update from a version that renewed every revision may refill the
+precache once. The `e2e/specs/pwa.spec.mjs` journey compares asset requests
+and transferred bytes in Chromium for the same update with and without reuse.
 
 `startup_by_locale` also includes the selected French or Chinese catalog: distinguish the
 static import reduction from startup savings in each language. English remains available

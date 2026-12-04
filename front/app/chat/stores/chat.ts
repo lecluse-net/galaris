@@ -6,6 +6,7 @@ import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { usePrivilegeStore } from '@/core/authorize'
 import { AUTH_TOKEN_CHANGED_EVENT, getStoredAccessToken, sessionGeneration } from '@/core/api'
+import { observeUserAvatarChanges } from '@/userAvatarEvents'
 import { websocket, BaseRoom } from '@/core/websocket'
 import { chatService as service } from '../services/chatService'
 import { applyVoiceTranscriptionEvent, loadMessageActivitySnapshot, mergeConversationActivity, mergeChatMessages, orderChatMessages, reconcileLiveRoundFromActivitySnapshot, reconcileVoiceTranscriptions, shouldShowLiveConversationRound, startLiveConversationRound } from '../liveState'
@@ -876,6 +877,46 @@ export function useChatState(documentId: () => string | null = () => null) {
   function onPersonalScopeChanged(): void {
     if (viewerAgentId.value === null) void refreshFromSignal(Boolean(selectedRoom.value))
   }
+  let stopAvatarRefresh: (() => void) | undefined
+  async function refreshAuthorAvatars(currentSession: () => boolean): Promise<void> {
+    const room = selectedRoom.value
+    if (!room || room.source) return
+    const generation = selectedRoomGeneration
+    const scope = viewerAgentId.value
+    const current = () => currentSession() && connected && selectedRoomGeneration === generation
+      && viewerAgentId.value === scope && selectedRoom.value?.id === room.id
+    const observed = new Set(messages.value.map(item => item.sender?.galaris_user_id).filter(id => id != null))
+    if (!observed.size) return
+    const photos = new Map<number, string | null>()
+    // Read only the already-loaded window, never walk an entire conversation.
+    // A single recent page is sufficient when all its authors are present.
+    const size = Math.min(500, Math.max(messagesPageSize, messages.value.length))
+    const pages = Math.ceil(messages.value.length / size)
+    for (let page = 1; page <= pages && photos.size < observed.size; page++) {
+      const { items } = await service.messages(room.id, page, size, scope)
+      if (!current()) return
+      for (const { sender } of items) {
+        const id = sender?.galaris_user_id
+        if (id != null && observed.has(id) && !photos.has(id)) photos.set(id, sender?.avatar_url ?? null)
+      }
+    }
+    if (!current() || !photos.size) return
+    function updated(sender: MessengerMessage['sender']): MessengerMessage['sender'] {
+      if (!sender) return null
+      const id = sender.galaris_user_id
+      if (id == null || !photos.has(id)) return sender
+      const avatar_url = photos.get(id) ?? null
+      return sender.avatar_url === avatar_url ? sender : { ...sender, avatar_url }
+    }
+    messages.value = messages.value.map(message => {
+      const sender = updated(message.sender)
+      return sender === message.sender ? message : { ...message, sender }
+    })
+    pendingVoiceTranscriptions.value = pendingVoiceTranscriptions.value.map(transcription => {
+      const sender = updated(transcription.sender)
+      return sender === transcription.sender ? transcription : { ...transcription, sender }
+    })
+  }
   function connect(): void {
     if (connected) return
     connected = true
@@ -887,6 +928,7 @@ export function useChatState(documentId: () => string | null = () => null) {
     websocket.onEvent('chat', 'runtime', onRuntime)
     websocket.onEvent('chat', 'call', onCall)
     websocket.onEvent('chat', 'voice_transcription', onVoiceTranscription)
+    stopAvatarRefresh = observeUserAvatarChanges(refreshAuthorAvatars)
     websocket.onConnect(onConnect)
     window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, onAuthChanged)
   }
@@ -897,6 +939,8 @@ export function useChatState(documentId: () => string | null = () => null) {
     readAcknowledgement = null
     stopCatchUp()
     signalRefresh = null
+    stopAvatarRefresh?.()
+    stopAvatarRefresh = undefined
     if (subscribedRoom) websocket.leaveRoom(subscribedRoom)
     subscribedRoom = null
     if (!connected) return

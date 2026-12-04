@@ -83,13 +83,14 @@ for (const mode of ['complete', 'missing', 'fallback']) test(`calendar groups ex
   const model = await calendar(page, { feeds })
   await jsonRoute(page, '**/api/calendars/connection-options', feeds.map(feed => ({ id: feed.connection_id, agent_id: 7, label: `Synthetic connection ${feed.connection_id}` })))
   let recovered = false, groupedReads = 0
+  let failureStatus = 503
   const individualReads = []
   await page.route('**/api/calendars?*', route => {
     const params = new URL(route.request().url()).searchParams
     const connection = Number(params.get('connection_id'))
     if (connection) {
       individualReads.push(connection)
-      if (mode === 'fallback' && connection === 43 && !recovered) return route.fulfill({ status: 503, json: { detail: 'Synthetic unavailable source' } })
+      if (mode === 'fallback' && connection === 43 && !recovered) return route.fulfill({ status: failureStatus, json: { detail: 'Synthetic unavailable source' } })
       return route.fulfill({ json: model.feeds.filter(feed => feed.connection_id === connection) })
     }
     groupedReads++
@@ -117,6 +118,18 @@ for (const mode of ['complete', 'missing', 'fallback']) test(`calendar groups ex
   }
   await expect(page.getByRole('checkbox', { name: model.feeds[1].label, exact: true })).toBeVisible()
   expect(groupedReads).toBe(2)
+  if (mode === 'fallback') {
+    recovered = false
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+    await expect(page.getByRole('alert')).toBeVisible()
+    const second = page.getByRole('checkbox', { name: model.feeds[1].label, exact: true })
+    await expect(second).toBeVisible()
+    failureStatus = 403
+    await page.getByRole('button', { name: 'Retry', exact: true }).click()
+    await expect(second).toHaveCount(0)
+    await expect(page.getByRole('checkbox', { name: feed.label, exact: true })).toBeVisible()
+    expect(groupedReads).toBe(4)
+  }
 })
 
 for (const width of [390, 1440]) test(`calendar reference menu works with button, right click and keyboard at ${width}px`, async ({ page }, testInfo) => {
@@ -788,6 +801,8 @@ test('time selection supports reverse ranges, cancellation, keyboard and midnigh
 
 test('calendar settings save action activation and resolve conflicts using an explicit revision', async ({ page }) => {
   const model = await calendar(page, { feeds: [{ ...feed, source_kind: 'caldav', actions_enabled: false }] })
+  const feedReads = []
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/calendars') feedReads.push(request) })
   const resolutions = []
   await jsonRoute(page, '**/api/calendars/9/sync-runs?*', [{ id: 'synthetic-conflict-run', started_at: event.start, finished_at: event.end, state: 'conflict', stage: 'push', error_category: 'Synthetic conflict', progress: null }])
   await jsonRoute(page, '**/api/calendars/9/conflicts?*', [{ event_id: id, revision: 3, local_ical: 'Synthetic local revision', remote_ical: 'Synthetic remote revision', local_deleted: false, remote_deleted: false }])
@@ -798,8 +813,11 @@ test('calendar settings save action activation and resolve conflicts using an ex
   await page.getByRole('menuitem', { name: 'Calendar settings', exact: true }).click()
   const settings = page.getByRole('dialog')
   await settings.getByRole('switch', { name: 'Enable scheduled actions for this calendar', exact: true }).check()
+  await settings.getByRole('textbox', { name: 'Label', exact: true }).fill('Renamed synthetic calendar')
   await settings.getByRole('button', { name: 'Save', exact: true }).click()
-  await expect.poll(() => model.writes.find(row => row.method === 'settings')?.body).toMatchObject({ actions_enabled: true })
+  await expect.poll(() => model.writes.find(row => row.method === 'settings')?.body).toMatchObject({ actions_enabled: true, label: 'Renamed synthetic calendar' })
+  await expect(page.getByRole('checkbox', { name: 'Renamed synthetic calendar', exact: true })).toBeVisible()
+  expect(feedReads).toHaveLength(1)
   await settings.getByRole('textbox', { name: 'Label', exact: true }).fill('Unsaved synthetic calendar label')
   await settings.getByRole('tab', { name: 'Synchronization', exact: true }).click()
   await expect(settings.getByRole('spinbutton', { name: 'Automatic synchronization interval (hours)', exact: true })).toHaveCount(0)

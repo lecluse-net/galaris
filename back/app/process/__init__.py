@@ -106,6 +106,7 @@ def register_scheduler_jobs(register: PeriodicJobRegistrar, unregister: Periodic
 
 from .human_directory import (ProcessHumanContact, ProcessHumanDelivery, ProcessHumanDirectory, register_process_human_directory,
     ProcessHumanRequest, ProcessHumanMessenger, register_process_human_messenger)
+from .approval_preview import project_creation_diagram as project_creation_diagram
 
 __all__ = [
     "ProcessHumanContact", "ProcessHumanDelivery", "ProcessHumanDirectory", "register_process_human_directory",

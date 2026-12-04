@@ -209,6 +209,10 @@ default: dict[str, object] = {
         "objective": "任务目标",
         "process_code": "流程",
         "workflow_id": "流程",
+        "process_outline": "拟议流程",
+        "process_start": "开始",
+        "process_end": "结束",
+        "process_diagram_unavailable": "无法显示拟议的流程图。",
         "run_id": "运行",
         "changes": "拟议的更改",
         "actions": {

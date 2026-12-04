@@ -174,7 +174,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { QTableProps } from 'quasar'
-import { AgentSelect, getAgentSelection } from '@/app/agent'
+import { AgentSelect, useAgentChoices } from '@/app/agent'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { apiErrorDetail } from '@/core/api'
 import { ActionContextMenu, CodeEditor, Markdown, type ContextAction } from '@/core/util'
@@ -192,7 +192,8 @@ const ownerId = ref<number | null>(null)
 const search = ref<string | null>('')
 const rows = ref<PersonalSkill[]>([])
 const learningEvidence = ref<SkillLearningEvidence[]>([])
-const ownerOptions = ref<{ value: number; label: string; hasAvatar: boolean }[]>([])
+const choices = useAgentChoices()
+const ownerOptions = computed(() => canEdit.value ? choices.agents.map(agent => ({ value: agent.id, label: agent.label, hasAvatar: agent.has_avatar })) : [])
 const ownerDraft = ref<number | null>(null)
 const loading = ref(false)
 const error = ref(false)
@@ -216,15 +217,14 @@ async function reload(): Promise<void> {
   loading.value = true
   error.value = false
   try {
-    const [catalogue, selection] = await Promise.all([
+    const [catalogue] = await Promise.all([
       skillService.getPersonalSkills({ owner_agent_id: ownerId.value, search: search.value || '',
         page: pagination.value.page, page_size: pagination.value.rowsPerPage }),
-      canEdit.value ? getAgentSelection('management') : Promise.resolve([]),
+      canEdit.value ? choices.fetchAgents() : undefined,
     ])
     if (request !== generation) return
     rows.value = catalogue.data.items
     pagination.value.rowsNumber = catalogue.data.total
-    ownerOptions.value = selection.map(agent => ({ value: agent.id, label: agent.label, hasAvatar: agent.has_avatar }))
   } catch {
     if (request === generation) error.value = true
   } finally {

@@ -104,7 +104,7 @@ export const RichText = /* @__PURE__ */ defineAsyncView(() => import('./componen
 export const EditorialContent = /* @__PURE__ */ defineAsyncView(() => import('./components/EditorialContent.vue'))
 export { attachmentReference, richTextExcerpt, richLinkHref, searchRichLinks, type RichContentContribution } from './richText'
 export { richLinkTarget, richLinkCard, richLinkPreviewImage, resolveDocumentReferenceImage, sanitizeRichHtml } from './richText'
-export { ResourceThumbnail, DocumentResourceReferences } from './resourceContributions'
+export { ResourceThumbnail, DocumentResourceReferences, ApprovalProcessDiagram } from './resourceContributions'
 export { documentFolderId, documentFolderHref, canonicalFolderLink } from './documentFolderResource'
 export { wallTime, zonedInstant } from './timezone'
 export { documentResourceHtml } from './documentResources'

@@ -329,8 +329,8 @@ export default {
         return api.put(`/llm-providers/catalog/${encodeURIComponent(code)}`, data)
     },
 
-    getProvider(id: number): Promise<AxiosResponse<LLMProviderDetail>> {
-        return api.get(`/llm-providers/${id}`)
+    getProvider(id: number, signal?: AbortSignal): Promise<AxiosResponse<LLMProviderDetail>> {
+        return api.get(`/llm-providers/${id}`, { signal })
     },
 
     getProviderQuota(id: number, signal?: AbortSignal): Promise<AxiosResponse<ProviderQuota>> {

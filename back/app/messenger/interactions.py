@@ -7,11 +7,11 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Optional, cast
 from uuid import UUID, uuid4
 
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from sqlalchemy import String, cast as sql_cast, delete, or_, select, update
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -44,6 +44,7 @@ class ChoiceRequest(BaseModel):
     title: str
     body: str = ""
     body_html: str | None = None
+    process_diagram: dict[str, JsonValue] | None = None
     options: list[ChoiceOption] = Field(default_factory=lambda: [])
     free_text: bool = False
     interpretation_required: bool = False
@@ -94,6 +95,7 @@ _reminder_guards: dict[str, ReminderGuard] = {}
 _PROCESSING_TIMEOUT_SECONDS = 30
 _REFERENCE_RE = re.compile(r"#([A-F0-9]{8,12})\b", re.IGNORECASE)
 _BODY_HTML_KEY = "_body_html"
+_PROCESS_DIAGRAM_KEY = "_authorization_process_diagram"
 _REMINDER_DELAYS_KEY = "_reminder_delays"
 _REMINDER_DUE_KEY = "_reminder_due"
 _REMINDER_PROMPT_KEY = "interaction_reminder_prompt"
@@ -264,10 +266,13 @@ async def create_choice(
     reference = uuid4().hex[:8].upper()
     metadata = dict(request.metadata)
     metadata.pop(_BODY_HTML_KEY, None)
+    metadata.pop(_PROCESS_DIAGRAM_KEY, None)
     metadata.pop(_REMINDER_DUE_KEY, None)
     metadata.pop(_REMINDER_DELAYS_KEY, None)
     if request.body_html:
         metadata[_BODY_HTML_KEY] = request.body_html
+    if choice_is_authorization(request.kind) and request.process_diagram:
+        metadata[_PROCESS_DIAGRAM_KEY] = request.process_diagram
     metadata["interpretation_required"] = request.interpretation_required
     metadata["language"] = _language(request.language)
     if request.reminder_delays:
@@ -303,9 +308,17 @@ def choice_body_html(record: Interaction) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def choice_process_diagram(record: Interaction) -> dict[str, JsonValue] | None:
+    value = (record.metadata_ or {}).get(_PROCESS_DIAGRAM_KEY)
+    if choice_is_authorization(record.kind) and isinstance(value, dict):
+        return cast(dict[str, JsonValue], value)
+    return None
+
+
 def _choice_metadata(record: Interaction) -> dict[str, Any]:
     metadata = dict(record.metadata_ or {})
     metadata.pop(_BODY_HTML_KEY, None)
+    metadata.pop(_PROCESS_DIAGRAM_KEY, None)
     metadata.pop(_REMINDER_DUE_KEY, None)
     metadata.pop(_REMINDER_DELAYS_KEY, None)
     return metadata

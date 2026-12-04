@@ -8,10 +8,10 @@ registerDrawingSample()
 <script setup lang="ts">
 import { ref, useTemplateRef } from 'vue'
 import { DocumentEditor } from '@/app/document'
-import { documentService } from '@/app/document/services/documentService'
+import { useDocumentFormatStore } from '@/app/document/stores/documentFormatStore'
 const { archive } = defineProps<{ documentId: string; agentId: number; archive?: boolean }>()
 const ready = ref(!archive)
-if (archive) void documentService.formats().then(() => { ready.value = true })
+if (archive) void useDocumentFormatStore().loadFormats().then(() => { ready.value = true })
 const editor = useTemplateRef<InstanceType<typeof DocumentEditor>>('editor')
 defineExpose({ captureFocus: () => editor.value?.captureFocus() })
 </script>

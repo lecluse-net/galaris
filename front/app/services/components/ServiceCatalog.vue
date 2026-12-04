@@ -36,12 +36,15 @@ import { useI18n } from 'vue-i18n'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import ServiceIcon from './ServiceIcon.vue'
 import ServicePresetAction from './ServicePresetAction.vue'
-import serviceApi, { type Service, type ServiceCatalog, type ServiceCreate, type ServicePreset } from '../services/serviceApi'
+import type { Service, ServiceCreate, ServicePreset } from '../services/serviceApi'
+import { useServiceStore } from '../stores/serviceStore'
 const { installed } = defineProps<{ installed: Service[] }>()
 const emit = defineEmits<{ select: [definition: ServiceCreate] }>()
 const { t, locale } = useI18n(), privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.SERVICE_EDIT))
-const catalog = ref<ServiceCatalog | null>(null), loading = ref(false), error = ref(''), search = ref<string | null>('')
+const store = useServiceStore()
+const catalog = computed(() => store.catalog)
+const loading = ref(false), error = ref(''), search = ref<string | null>('')
 let generation = 0
 onBeforeUnmount(() => generation++)
 async function load(refresh: boolean) {
@@ -49,10 +52,9 @@ async function load(refresh: boolean) {
   const current = ++generation
   loading.value = true; error.value = ''
   try {
-    const { data } = await (refresh ? serviceApi.refreshCatalog() : serviceApi.getCatalog())
+    await store.fetchCatalog(refresh)
     if (current !== generation) return
-    catalog.value = data
-    if (data.refresh_failed) error.value = t('services.catalogRefreshError')
+    if (catalog.value?.refresh_failed) error.value = t('services.catalogRefreshError')
   } catch { if (current === generation) error.value = t('services.catalogLoadError') }
   finally { if (current === generation) loading.value = false }
 }

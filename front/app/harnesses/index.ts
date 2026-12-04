@@ -12,3 +12,4 @@ export {
   type HarnessTaskBlockers,
 } from './services/harnessService'
 export { harnessBrand, type HarnessBrand } from './branding'
+export { useHarnessCatalogueStore } from './stores/harnessCatalogueStore'

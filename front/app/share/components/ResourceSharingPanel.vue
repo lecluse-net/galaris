@@ -3,7 +3,7 @@
     :loading="loading" :saving="saving" :error="error" @save="save" @reload="load">
     <template #avatar="{ recipient, size }">
       <slot name="avatar" :recipient="recipient" :size="size">
-        <PersonAvatar :name="recipient.label" :avatar-url="recipient.avatar_url" :size="size" />
+        <PersonAvatar :name="recipient.label" :user-id="recipient.kind === 'user' ? recipient.id : null" :avatar-url="recipient.avatar_url" :size="size" />
       </slot>
     </template>
   </SharingPanel>
@@ -12,6 +12,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { PersonAvatar } from '@/core/util/facade'
+import { observeUserAvatarChanges } from '@/userAvatarEvents'
 import { SharingPanel } from '../panel'
 import type { SharingDraft } from '../sharing'
 import type { SharingState, SharingUpdate } from '../types'
@@ -71,5 +72,15 @@ watch(() => [props.itemId, props.reader, props.writer], () => {
 watch(() => props.lockVersion, value => {
   if (value !== state.value?.lock_version) void load()
 })
-onBeforeUnmount(() => { generation++ })
+const stopAvatarRefresh = observeUserAvatarChanges(async currentSession => {
+  const previous = state.value
+  if (!previous || loading.value || saving.value) return
+  if (![previous.owner, ...previous.grants, ...previous.options].some(item => item?.kind === 'user')) return
+  const current = generation
+  const result = await props.reader(props.itemId)
+  if (!currentSession() || current !== generation || state.value !== previous || saving.value) return
+  state.value = result
+  emit('permission', result.can_manage)
+})
+onBeforeUnmount(() => { generation++; stopAvatarRefresh() })
 </script>

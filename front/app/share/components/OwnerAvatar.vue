@@ -1,5 +1,6 @@
 <template>
-  <PersonAvatar :name="owner.label" :avatar-url="owner.kind === 'agent' ? agentUrl : owner.avatar_url" :size="size" />
+  <PersonAvatar :name="owner.label" :user-id="owner.kind === 'user' ? owner.id : null"
+    :avatar-url="owner.kind === 'agent' ? agentUrl : owner.avatar_url" :size="size" />
 </template>
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'

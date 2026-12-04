@@ -172,18 +172,30 @@ class PublicHttpsFileTransport:
 
     async def download_to(self, remote: str, dest: Path, *, target: str = "", max_bytes: int = DEFAULT_DOWNLOAD_BYTES) -> int:
         del target
+        entry = await self.download_snapshot(remote, dest, max_bytes=max_bytes)
+        assert entry.size is not None
+        return entry.size
+
+    async def download_snapshot(self, remote: str, dest: Path, *, max_bytes: int) -> FileEntry:
+        """Return metadata from the same GET that supplied the downloaded bytes."""
+
         limit = min(max_bytes, _MAX_BYTES)
         client, response, _final_url = await self._request("GET", remote, stream=True)
-        total = 0
         try:
             declared = response.headers.get("content-length")
             if declared and int(declared) > limit:
                 raise ValueError("HTTPS resource exceeds the maximum file size.")
             total = await copy_download(response.aiter_bytes(min(64 * 1024, limit + 1)), dest, max_bytes=limit)
+            return FileEntry(
+                path=remote,
+                is_dir=False,
+                size=total,
+                modified_at=response.headers.get("last-modified", ""),
+                mime_type=response.headers.get("content-type", "application/octet-stream").partition(";")[0].strip().lower(),
+            )
         finally:
             await response.aclose()
             await client.aclose()
-        return total
 
     async def read_bytes(
         self,

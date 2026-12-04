@@ -78,6 +78,7 @@ class ResourceDescriptor(BaseModel):
     checksum: str | None = None
     etag: str | None = None
     capabilities: list[ResourceCapability] = Field(default_factory=_empty_capabilities)
+    attachment_collection_uri: str | None = Field(default=None, exclude_if=lambda uri: uri is None)
     metadata: dict[str, Any] = Field(default_factory=dict[str, Any])
 
     @computed_field

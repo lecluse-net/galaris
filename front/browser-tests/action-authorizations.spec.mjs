@@ -1,4 +1,26 @@
 import { test, expect, mount, jsonRoute } from './fixtures.mjs'
+import { proposedProcessDiagram } from './data.mjs'
+
+test('process approval shows the proposed diagram while source is only in technical details', async ({ page }, testInfo) => {
+  const row = { id: 'process-review', agent_id: 7, approver_user_id: 1, source: 'mcp',
+    capability_kind: 'tool', capability_name: 'process_create', status: 'pending', can_answer: true,
+    title: 'Create a process', preview: 'Synthetic process proposal', arguments: { xml: '<synthetic-technical-source />' },
+    presentation: { title: 'Create a process', fields: [{ label: 'Title', value: 'Review workflow' }],
+      process_diagram: proposedProcessDiagram } }
+  await jsonRoute(page, '**/api/services/action-authorizations?*', { items: [row], total: 1 })
+  await jsonRoute(page, '**/api/services/action-authorizations/process-review', row)
+  await mount(page, 'app/connection/components/ActionAuthorizations.vue', {
+    shell: true, privileges: ['PERMISSION_ACCESS', 'PERMISSION_DECIDE'],
+  })
+  await page.getByRole('button', { name: 'Review request' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('button', { name: 'Review application · review' })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Allow this action' })).toBeEnabled()
+  await expect(dialog.getByText(/synthetic-technical-source/)).toBeHidden()
+  await dialog.screenshot({ path: testInfo.outputPath('process-review.png'), animations: 'disabled' })
+  await dialog.getByText('Technical details', { exact: true }).click()
+  await expect(dialog.getByText(/synthetic-technical-source/)).toBeVisible()
+})
 
 test('goal approval renders editorial HTML and preserves literal parameters', async ({ page }, testInfo) => {
   const row = { id: 'goal-review', agent_id: 7, approver_user_id: 1, source: 'mcp',

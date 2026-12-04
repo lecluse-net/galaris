@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 
-test('the process catalogue loads summaries and opens its editor with the real API', async ({ page, request }, testInfo) => {
+test('the production process catalogue creates a process and loads its execution summaries', async ({ page, request }, testInfo) => {
   const errors = collectPageErrors(page)
   const fixture = await (await request.post('/api/__test/seed')).json()
   const title = `Synthetic catalogue process ${fixture.agent_id}`
@@ -13,14 +13,17 @@ test('the process catalogue loads summaries and opens its editor with the real A
   await page.locator('button[type=submit]').click()
   const session = await (await authentication).json()
   await expect(page.locator('input[type=password]')).toHaveCount(0)
-  const created = await request.post('/api/processes/internal/definitions', { headers: { Authorization: `Bearer ${session.access_token}` }, data: {
-    agent_id: fixture.agent_id, title, owner: 'user', graph: {
-      schema_version: 'galaris.bpmn/v1', nodes: [{ id: 'start', kind: 'start' }, { id: 'end', kind: 'end' }],
-      flows: [{ id: 'finish', source: 'start', target: 'end' }],
-    },
-  } })
+  await page.goto('/process')
+  await page.getByRole('link', { name: /^(Create an internal process|Créer un processus interne)$/ }).click()
+  await page.getByRole('textbox', { name: /^(Title|Titre)$/ }).fill(title)
+  await expect(page.getByRole('combobox', { name: /^(Owner|Propriétaire)$/ })).toHaveAttribute('aria-disabled', 'false')
+  const creation = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === '/api/processes/internal/definitions')
+  await page.getByRole('button', { name: /^(Save|Enregistrer)$/ }).click()
+  const created = await creation
   expect(created.ok(), await created.text()).toBeTruthy()
   const definition = await created.json()
+  await expect(page).toHaveURL(new RegExp(`/process/internal/${definition.code}$`))
   const runIds = []
   for (let index = 0; index < 5; index++) {
     const launched = await request.post(`/api/processes/internal/definitions/${definition.code}/runs`, {

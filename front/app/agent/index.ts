@@ -9,9 +9,8 @@ export { default as ManagedAgentSelect } from './components/ManagedAgentSelect.v
 export { default as AgentTeamSelect } from './components/AgentTeamSelect.vue'
 export { useAgentStore } from './stores/agentStore'
 export { useAgentChoices } from './composables/useAgentChoices'
-export { useAgentSelectionStore } from './stores/agentSelectionStore'
 export type { Agent } from './services/agentService'
-export { getAgentSelection } from './services/agentSelectionService'
+export { getAgentSelection } from './stores/agentStore'
 export type { AgentSelectionOption } from './services/agentSelectionService'
 
 export const AgentMcpPanel = /* @__PURE__ */ defineAsyncView(() => import('./components/AgentMcpPanel.vue'))

@@ -31,3 +31,15 @@ export const contactResource = {
     postal_addresses: [{ label: 'Office', street: '12 Synthetic Street', postal_code: '12345', city: 'Synthetic City', region: '', country: 'FR' }] },
   created_at: '2026-01-01T00:00:00Z', updated_at: null,
 }
+export const proposedProcessDiagram = {
+  schema_version: 'galaris.bpmn/v1',
+  nodes: [
+    { id: 'start', kind: 'start', title: '', config: {}, x: 0, y: 0 },
+    { id: 'review', kind: 'task', title: 'Review application', config: {}, x: 0, y: 0 },
+    { id: 'end', kind: 'end', title: '', config: {}, x: 0, y: 0 },
+  ],
+  flows: [
+    { id: 'start_review', source: 'start', target: 'review', condition: null },
+    { id: 'review_end', source: 'review', target: 'end', condition: null },
+  ],
+}

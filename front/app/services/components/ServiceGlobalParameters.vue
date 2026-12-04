@@ -71,14 +71,16 @@ import { apiErrorDetail, sessionGeneration } from '@/core/api'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { DialogHeader } from '@/core/util/facade'
 import serviceApi, { type Service, type ConnectionParamDef, type ConnectionParamOption, type ServiceGlobalParamUpdate } from '../services/serviceApi'
+import { useServiceStore } from '../stores/serviceStore'
 import { connectionParamLabel, connectionParamMessageKey, sortedConnectionParamEntries, toolMessageKey } from '../presentation'
 import { loadServiceUserOptions } from '../parameterChoices'
 import ConnectionParamInput from './ConnectionParamInput.vue'
 
 const props = defineProps<{ modelValue: boolean; tool: Service | null }>()
-const emit = defineEmits<{ 'update:modelValue': [value: boolean]; saved: [] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 const { t, te } = useI18n(), $q = useQuasar()
 const privilegeStore = usePrivilegeStore()
+const store = useServiceStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.SERVICE_EDIT))
 type GlobalParamRow = ConnectionParamDef & {
   name: string
@@ -169,8 +171,7 @@ async function saveGlobalParams(): Promise<void> {
   }
   pendingSaves.add(request.id)
   try {
-    await serviceApi.updateGlobalParams(request.id, params)
-    emit('saved')
+    await store.saveGlobalParams(request.id, params)
     if (!request.current()) return
     emit('update:modelValue', false)
     $q.notify({ type: 'positive', message: t('services.globalParamsUpdated') })

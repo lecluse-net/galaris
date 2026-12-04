@@ -123,7 +123,7 @@ import { useQuasar, type QTableColumn, type QTableProps } from 'quasar'
 import { websocket } from '@/core/websocket'
 import { usePrivilegeStore, privileges } from '@/core/authorize'
 import { ExecutionDateFilters, startVisiblePolling } from '@/core/util'
-import { getAgentSelection, type AgentSelectionOption } from '@/app/agent'
+import { useAgentChoices } from '@/app/agent'
 import { agentService } from '@/app/agent/facade'
 import LlmCall from './LlmCall.vue'
 import { llmCallService } from '../services/llmCallService'
@@ -134,7 +134,8 @@ import { useLlmCallProgress } from '../useLlmCallProgress'
 const { t, locale } = useI18n()
 const $q = useQuasar()
 const privilegeStore = usePrivilegeStore()
-const agents = ref<AgentSelectionOption[]>([])
+const choices = useAgentChoices()
+const agents = computed(() => choices.agents)
 const liveCalls = ref<LLMCall[]>([])
 const deepRoom = ref<string | null>(null)
 const recentCalls = ref<LLMCall[]>([])
@@ -395,7 +396,7 @@ function agentAvatarUrl(agentId?: number): string | undefined {
 }
 
 async function loadAgents(): Promise<void> {
-  try { agents.value = await getAgentSelection('management') }
+  try { await choices.fetchAgents() }
   catch { error.value = t('common.anError'); return }
   await Promise.all(agents.value.map(async agent => {
     if (!agent.has_avatar || agentAvatarUrls[agent.id]) return

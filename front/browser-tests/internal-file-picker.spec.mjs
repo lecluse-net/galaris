@@ -70,3 +70,64 @@ for (const width of [1440, 390]) test(`internal file picker keeps multiple selec
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page).toHaveURL(/\/chat$/)
 })
+
+test('a Document still selects normally and only its granted collection offers attachment browsing', async ({ page }) => {
+  const root = 'document://'
+  const document = `${root}22222222-2222-4222-8222-222222222222`
+  const collection = `${document}/attachments/`
+  const image = `${collection}33333333-3333-4333-8333-333333333333`
+  const opened = []
+  await jsonRoute(page, '**/api/file-share/browser/schemes?*', [
+    { scheme: 'document', label: 'Documents', capabilities: ['list'], native: true },
+  ])
+  await page.route('**/api/file-share/browser/thumbnail?*', route => route.fulfill({ status: 404 }))
+  await page.route('**/api/file-share/browser/entries?*', route => {
+    const query = new URL(route.request().url()).searchParams
+    const uri = query.get('uri')
+    opened.push({ uri, management: query.get('management') })
+    if (uri === root) return route.fulfill({ json: listing([
+      { ...entry(document, 'Synthetic observatory'), attachment_collection_uri: collection },
+      { ...entry(`${root}44444444-4444-4444-8444-444444444444`, 'No collection'), metadata: { has_attachments: true } },
+      { ...entry(`${root}55555555-5555-4555-8555-555555555555`, 'Different Document'), attachment_collection_uri: collection },
+      { ...entry(`${root}66666666-6666-4666-8666-666666666666`, 'Not canonical'),
+        attachment_collection_uri: `${root}66666666-6666-4666-8666-666666666666/attachments/?extra=1` },
+    ]) })
+    if (uri === collection) return route.fulfill({ json: listing([
+      { ...entry(image, 'Synthetic sensor.png'), media_type: 'image/png' },
+    ]) })
+    return route.fulfill({ status: 404 })
+  })
+
+  await mount(page, 'resourcePicker.vue', { props: { modelValue: true, agentId: 7 } })
+  const picker = page.getByRole('dialog')
+  const main = picker.getByRole('main')
+  await main.getByRole('button', { name: 'Open Documents', exact: true }).click()
+  const tile = main.getByRole('button', { name: 'Select Synthetic observatory', exact: true })
+  const check = main.getByRole('checkbox', { name: 'Select Synthetic observatory', exact: true })
+  await tile.click()
+  await expect(check).toBeChecked()
+  await tile.click()
+  await expect(check).not.toBeChecked()
+
+  const attachments = main.getByRole('button', { name: /^Attachments for / })
+  await expect(attachments).toHaveCount(1)
+  await attachments.press('Enter')
+  const navigation = main.getByRole('navigation', { name: 'File navigation' })
+  await expect(navigation.getByRole('button', { name: 'Attachments', exact: true })).toHaveAttribute('aria-current', 'location')
+  await expect(navigation.getByRole('button')).toHaveCount(2)
+  const png = main.getByRole('button', { name: 'Select Synthetic sensor.png', exact: true })
+  await png.click()
+  await picker.getByRole('button', { name: 'Select', exact: true }).click()
+  const selected = await page.evaluate(() => window.testApp.events.filter(event => event.name === 'select').at(-1).args)
+  expect(selected[0].map(value => value.uri)).toEqual([image])
+  expect(opened).toContainEqual({ uri: collection, management: 'true' })
+  expect(opened.every(value => value.uri === root || value.uri === collection)).toBe(true)
+
+  await mount(page, 'app/file_share/components/AgentFileBrowser.vue', {
+    props: { agentId: 7 }, containerStyle: { height: '100vh', display: 'flex' },
+  })
+  const browser = page.getByRole('main')
+  await browser.getByRole('button', { name: 'Open Documents', exact: true }).click()
+  await expect(browser.getByRole('button', { name: 'Open Synthetic observatory', exact: true })).toBeVisible()
+  await expect(browser.getByRole('button', { name: /^Attachments for / })).toHaveCount(0)
+})

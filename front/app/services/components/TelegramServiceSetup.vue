@@ -6,7 +6,7 @@
         <q-btn v-if="checked && !telegramTool && !conflict" color="primary" icon="add" no-caps
             :label="t('messagingProviders.telegram.createService')" :loading="creating" @click="createService" />
         <q-btn v-else-if="error && !checking" color="primary" icon="refresh" no-caps
-            :label="t('common.retry')" @click="loadTools" />
+            :label="t('common.retry')" @click="loadTools()" />
         <q-btn v-else-if="!checking && (telegramTool || conflict)" to="/services" outline color="primary" icon="settings" no-caps
             :label="t('messagingProviders.telegram.openServices')" />
     </div>
@@ -31,13 +31,13 @@ const checking = ref(false)
 const telegramTool = computed(() => serviceStore.services.find(tool => tool.messenger_config?.service === 'telegram'))
 const conflict = computed(() => !telegramTool.value && serviceStore.services.some(tool => tool.code === 'telegram'))
 
-async function loadTools(): Promise<boolean> {
+async function loadTools(force = false): Promise<boolean> {
     if (!canEdit.value || checking.value) return false
     checking.value = true
     checked.value = false
     error.value = false
     try {
-        await serviceStore.fetchServices()
+        await serviceStore.fetchServices(force)
         checked.value = true
         return true
     } catch {
@@ -59,7 +59,7 @@ async function createService(): Promise<void> {
     error.value = false
     try {
         // Refresh before writing: another Service may have been configured since opening.
-        if (!await loadTools() || !canEdit.value || telegramTool.value || conflict.value) return
+        if (!await loadTools(true) || !canEdit.value || telegramTool.value || conflict.value) return
         await serviceStore.createService({
             code: 'telegram',
             label: 'Telegram',
