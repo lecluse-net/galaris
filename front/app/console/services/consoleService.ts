@@ -84,11 +84,6 @@ export interface ConsoleConnectionStatus {
   error?: string
 }
 
-export interface ConsoleConnectionTestResult {
-  connection_id: number
-  status: ConsoleConnectionStatus
-}
-
 export interface ConsoleSoftwareStatus {
   helper: 'current' | 'outdated' | 'missing' | 'unknown'
   editor_configured: boolean | null
@@ -99,14 +94,6 @@ export interface ConsoleHelperInstallResult {
   path: string
   version: string
   status: ConsoleConnectionStatus
-}
-
-export interface ConsoleEditorInstallResult {
-  connection_id: number
-  port: number
-  version: string
-  ready: boolean
-  already_installed: boolean
 }
 
 export const consoleService = {
@@ -128,17 +115,11 @@ export const consoleService = {
   generateKey(connectionId: number): Promise<AxiosResponse<{ connection_id: number; public_key: string }>> {
     return api.post(`/console/connections/${connectionId}/generate-key`)
   },
-  testConnection(connectionId: number): Promise<AxiosResponse<ConsoleConnectionTestResult>> {
-    return api.post(`/console/connections/${connectionId}/test`)
-  },
   softwareStatus(connectionId: number, signal: AbortSignal): Promise<AxiosResponse<ConsoleSoftwareStatus>> {
     return api.get(`/console/connections/${connectionId}/software`, { signal })
   },
   installHelper(connectionId: number): Promise<AxiosResponse<ConsoleHelperInstallResult>> {
     return api.post(`/console/connections/${connectionId}/install-helper`)
-  },
-  installEditor(connectionId: number): Promise<AxiosResponse<ConsoleEditorInstallResult>> {
-    return api.post(`/console/connections/${connectionId}/install-editor`)
   },
   scanHostKey(host: string, port: number): Promise<AxiosResponse<{ host: string; port: number; key: string; fingerprint: string }>> {
     return api.post('/console/host-key/scan', { host, port })

@@ -234,7 +234,11 @@ def test_packaged_helper_exposes_the_expected_version() -> None:
         text=True,
     )
 
-    assert helper_payload() == asset.read_bytes()
+    from io import BytesIO
+    from zipfile import ZipFile
+    with ZipFile(BytesIO(helper_payload())) as archive:
+        assert archive.read("__main__.py") == asset.read_bytes()
+        assert "editor_native.py" in archive.namelist()
     assert result.stdout.strip() == f"galaris-exec {HELPER_VERSION}"
 
 
@@ -411,6 +415,7 @@ async def test_installation_requires_verified_operation_recovery(
 
     transport = SimpleNamespace(
         config=SimpleNamespace(host="console.example.test"),
+        editor_architecture=AsyncMock(return_value="amd64"),
         status=AsyncMock(return_value=ConsoleStatus(
             reachable=True, authenticated=True, host_key_verified=True,
             home_writable=True, sftp_available=True, galaris_exec_available=True,
@@ -419,14 +424,19 @@ async def test_installation_requires_verified_operation_recovery(
         install_helper=AsyncMock(return_value="/home/agent/.galaris/bin/galaris-exec"),
         close=AsyncMock(),
     )
+    setup_editor = AsyncMock()
+    monkeypatch.setattr(helper_service, "_editor_setup", setup_editor)
+    monkeypatch.setattr(helper_service, "helper_payload", lambda _arch: b"synthetic helper")
     monkeypatch.setattr(helper_service, "resolve_connection", AsyncMock(return_value=object()))
     monkeypatch.setattr(helper_service, "SshExecutionTransport", lambda config: transport)
     if recovery_available:
         result = await helper_service.install_connection_helper(42)
+        setup_editor.assert_awaited_once_with(42, "/home/agent/.galaris/bin/galaris-exec")
         assert result.status.operation_recovery_available
     else:
         with pytest.raises(RuntimeError, match="verification failed"):
             await helper_service.install_connection_helper(42)
+        setup_editor.assert_not_awaited()
     transport.close.assert_awaited_once()
 
 

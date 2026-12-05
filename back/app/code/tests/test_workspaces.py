@@ -486,7 +486,8 @@ async def test_linked_live_task_presents_before_completion_and_superseded_round_
 
 @pytest.mark.asyncio
 async def test_http_launch_tickets_sharing_and_heartbeat_have_durable_effects(repository_scope, db, monkeypatch):
-    from httpx import ASGITransport, AsyncClient
+    from httpx import ASGITransport, AsyncClient, ConnectError, MockTransport, Response
+    from contextlib import asynccontextmanager
     from main import app
     from core.database import database, middleware
     from core.settings import settings
@@ -508,19 +509,59 @@ async def test_http_launch_tickets_sharing_and_heartbeat_have_durable_effects(re
     monkeypatch.setattr(settings, "APP_HOST", "https://localhost:8484")
     headers = {"Authorization": "Bearer " + token}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="https://localhost:8484") as http:
-        from bridge.code_server.adapter import CodeServerRuntime
+        from bridge.code_server import adapter
+
+        session_url = f"/api/code/workspaces/{workspace.id}/sessions"
+        with monkeypatch.context() as patch:
+            patch.setattr(settings, "APP_HOST", "https://localhost:8484/incorrect-path")
+            invalid_origin = await http.post(session_url, headers=headers, json={})
+            assert invalid_origin.status_code == 503
+            assert invalid_origin.json() == {"detail": "code_editor_origin_invalid"}
+            runtime.open.assert_not_awaited()
 
         # Use the real adapter's preflight: an accessible external checkout alone
         # does not provide an IDE, and the API must retain this actionable cause.
         config = repository_scope[2]
-        runtime.open.side_effect = CodeServerRuntime(AsyncMock(return_value=config)).open
-        unavailable = await http.post(f"/api/code/workspaces/{workspace.id}/sessions", headers=headers, json={})
+        runtime.open.side_effect = adapter.CodeServerRuntime(AsyncMock(return_value=config)).open
+        unavailable = await http.post(session_url, headers=headers, json={})
         assert unavailable.status_code == 503
         assert unavailable.json() == {"detail": "code_runtime_not_configured"}
         failed_session = await db.scalar(select(CodeSession).where(CodeSession.workspace_id == workspace.id))
         assert failed_session.state == "failed"
+
+        # Exercise the supported broker responses and keep unknown upstream text private.
+        configured = config.model_copy(update={"code_runtime_port": 32123, "code_runtime_token": SecretStr("synthetic-editor-token")})
+        reference = runtime.connection.return_value.model_copy(update={"fingerprint": connection_generation(configured)})
+
+        @asynccontextmanager
+        async def broker_tunnel(_config):
+            yield "http://synthetic-broker.test"
+
+        async def launch(_config, *args):
+            await adapter.CodeServerRuntime(AsyncMock(return_value=configured)).open(reference, *args)
+
+        runtime.open.side_effect = launch
+        with monkeypatch.context() as patch:
+            patch.setattr(adapter, "code_runtime_tunnel", broker_tunnel)
+            for broker_result, reason in (
+                (ConnectError("synthetic private transport error"), "code_editor_external_unreachable"),
+                (Response(503, text="Editor update in progress"), "code_editor_updating"),
+                (Response(502, text="Editor runtime could not start"), "code_editor_start_failed"),
+                (Response(429, text="Retained profile quota reached; administrator cleanup is required"), "code_editor_profile_limit"),
+                (Response(503, text="synthetic private broker output"), "code_editor_unavailable"),
+            ):
+                def respond(_request):
+                    if isinstance(broker_result, ConnectError):
+                        raise broker_result
+                    return broker_result
+
+                patch.setattr(adapter.httpx, "AsyncClient", lambda **kwargs: AsyncClient(**kwargs, transport=MockTransport(respond)))
+                unavailable = await http.post(session_url, headers=headers, json={})
+                assert unavailable.status_code == 503
+                assert unavailable.json() == {"detail": reason}
+
         runtime.open.side_effect = None
-        opened = await http.post(f"/api/code/workspaces/{workspace.id}/sessions", headers=headers, json={})
+        opened = await http.post(session_url, headers=headers, json={})
         assert opened.status_code == 200, opened.text
         # Ordinary opening leaves native VS Code navigation unchanged.
         runtime.navigate.assert_not_awaited()
@@ -641,27 +682,24 @@ async def test_editor_deployment_endpoint_requires_edit_rights_and_agent_ownersh
         assert "sessions_active" in blocked.json()["detail"]
 
 
-def test_editor_deployment_bundle_contains_its_local_docker_build_inputs():
-    from fnmatch import fnmatch
-    from shlex import split
-    from bridge.code_server.deployment import deployment_files
+def test_console_helper_and_editor_are_delivered_as_one_executable(tmp_path):
+    import subprocess
+    import sys
+    from zipfile import ZipFile
+    from app.console import HELPER_VERSION, helper_payload
 
-    files = deployment_files()
-    for line in files["Dockerfile"].decode().replace("\\\n", " ").splitlines():
-        instruction = line.split(maxsplit=1)
-        if not instruction or instruction[0].upper() not in {"COPY", "ADD"}:
-            continue
-        arguments = split(line, comments=True)
-        if any(argument.startswith("--from=") for argument in arguments):
-            continue
-        for source in (argument for argument in arguments[1:-1] if not argument.startswith("--")):
-            assert any(fnmatch(name, source) or name.startswith(source.rstrip("/") + "/")
-                       for name in files), f"Missing Docker build input in editor deployment bundle: {source}"
+    helper = tmp_path / "galaris-exec"
+    helper.write_bytes(helper_payload("amd64"))
+    with ZipFile(helper) as archive:
+        assert archive.read("editor-version") == b"4.144.0"
+        assert archive.getinfo("editor-runtime.tar.gz").file_size > 1_000_000
+    assert subprocess.check_output([sys.executable, helper, "--version"], text=True).strip() == f"galaris-exec {HELPER_VERSION}"
+    assert "serve" in subprocess.check_output([sys.executable, helper, "editor", "--help"], text=True)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("forwarding_works,management_works", [(False, True), (True, True), (True, False)])
-@pytest.mark.parametrize("automatic", [False, "current", "changed", "busy", "wrong_port", "wrong_credential", "unmanaged", "remote_busy", "remote_unknown"])
+@pytest.mark.parametrize("automatic", [False, "current", "changed", "busy", "wrong_port", "wrong_credential", "unmanaged", "remote_busy", "remote_unknown", "reinstall", "reinstall_wrong_credential"])
 async def test_console_editor_deployment_only_publishes_verified_credentials_and_preserves_links(repository_scope, db, monkeypatch, forwarding_works, management_works, automatic):
     import json
     from contextlib import asynccontextmanager
@@ -672,6 +710,8 @@ async def test_console_editor_deployment_only_publishes_verified_credentials_and
     from app.connection.facade import set_params_bulk, get_params_as_dict
     from bridge.code_server import deployment
 
+    monkeypatch.setattr(deployment, "helper_payload", lambda _arch: b"synthetic helper")
+
     _, agent, config, target, _ = repository_scope
     from app.agent import AgentManagementScope
     monkeypatch.setattr(editor_service, "current_management_scope", AsyncMock(return_value=AgentManagementScope(user_id=agent.user_id, agent_ids=frozenset({agent.id}) if management_works else frozenset())))
@@ -679,28 +719,23 @@ async def test_console_editor_deployment_only_publishes_verified_credentials_and
         "private_key": config.private_key.get_secret_value(), "known_host_key": config.known_host_key})
     workspace = await service.register_repository("console://project/", agent.id)
     synthetic_token = "synthetic-editor-deployment-credential-0000001"
-    configured_token = "synthetic-different-credential-0000000001" if automatic == "wrong_credential" else synthetic_token
+    restoring = automatic in ("reinstall", "reinstall_wrong_credential")
+    configured_token = "synthetic-different-credential-0000000001" if automatic in ("wrong_credential", "reinstall_wrong_credential") else synthetic_token
     if automatic:
         await set_params_bulk(config.connection_id, {"code_runtime_port": "32124" if automatic == "wrong_port" else "32123", "code_runtime_token": configured_token})
         if automatic in ("current", "busy"):
             # Current runtimes remain usable; upgrades must preserve live buffers.
             await service.open_session(workspace.id, None)
     await db.commit()
-    from pathlib import PurePosixPath
     import asyncssh
 
-    files = {}
-    directories = {"/", "/home", target.home}
+    state_path = target.home + "/.galaris/code-editor"
 
     class RemoteFile:
-        def __init__(self, path):
-            self.path = path
         async def __aenter__(self):
             return self
         async def __aexit__(self, *args):
             pass
-        async def write(self, payload):
-            files[self.path] = payload
         async def read(self, count):
             return synthetic_token.encode()[:count]
 
@@ -708,24 +743,12 @@ async def test_console_editor_deployment_only_publishes_verified_credentials_and
         async def realpath(self, path):
             return path
         async def lstat(self, path):
-            if path not in directories:
-                raise asyncssh.SFTPNoSuchFile("Synthetic missing directory")
-            return object()
-        async def mkdir(self, path):
-            assert str(PurePosixPath(path).parent) in directories
-            directories.add(path)
-        async def chmod(self, path, mode):
-            pass
-        async def posix_rename(self, source, destination):
-            files[destination] = files.pop(source)
-        async def remove(self, path):
-            import asyncssh
-            if path not in files:
-                raise asyncssh.SFTPNoSuchFile("Synthetic missing file")
-            files.pop(path)
+            if automatic and not restoring and path == state_path + "/native.json":
+                return object()
+            raise asyncssh.SFTPNoSuchFile("Synthetic missing file")
         def open(self, path, *args, **kwargs):
-            assert str(PurePosixPath(path).parent) in directories
-            return RemoteFile(path)
+            assert path == state_path + "/credential"
+            return RemoteFile()
         def exit(self):
             pass
 
@@ -733,9 +756,11 @@ async def test_console_editor_deployment_only_publishes_verified_credentials_and
         host_key_verified=True, home_writable=True, sftp_available=True)),
         connection=AsyncMock(return_value=SimpleNamespace(start_sftp_client=AsyncMock(return_value=Sftp()))),
         home=AsyncMock(return_value=target.home), close=AsyncMock(),
+        editor_architecture=AsyncMock(return_value="amd64"),
+        install_helper=AsyncMock(return_value=target.home + "/.galaris/bin/galaris-exec"),
         exec=AsyncMock(return_value=ConsoleResult(status="completed", exit_code=0,
             stdout=json.dumps({"port": 32123, "version": "4.141.0", "already_installed": False}))))
-    if automatic:
+    if automatic and not restoring:
         deployed = transport.exec.return_value
         if automatic in ("remote_busy", "remote_unknown"):
             deployed = ConsoleResult(status="failed", exit_code=1,
@@ -766,8 +791,13 @@ async def test_console_editor_deployment_only_publishes_verified_credentials_and
             json={"ready": True, "protocol": 1, "version": "4.141.0"})))
     monkeypatch.setattr(deployment.httpx, "AsyncClient", client)
     monkeypatch.setattr(editor_service, "_installer", deployment.deploy_connection_code_editor)
-    succeeded = forwarding_works and (management_works or automatic) and automatic not in ("busy", "wrong_port", "wrong_credential", "unmanaged", "remote_busy", "remote_unknown")
+    succeeded = forwarding_works and (management_works or automatic) and automatic not in (
+        "busy", "wrong_port", "wrong_credential", "unmanaged", "remote_busy", "remote_unknown", "reinstall_wrong_credential",
+    )
     install = deployment.update_connection_code_editor if automatic else editor_service.install_connection_editor
+    if restoring:
+        from functools import partial
+        install = partial(deployment.setup_helper_editor, installed_helper=target.home + "/.galaris/bin/galaris-exec")
     if automatic == "unmanaged":
         assert await install(config.connection_id) is None
     elif automatic in ("remote_busy", "remote_unknown"):
@@ -779,11 +809,13 @@ async def test_console_editor_deployment_only_publishes_verified_credentials_and
         assert failure.value.diagnostic[0]["stderr"] == "Synthetic Docker explanation"
     elif succeeded:
         result = await install(config.connection_id)
-        assert result.ready and result.port == 32123
-        assert synthetic_token not in result.model_dump_json()
+        if not restoring:
+            assert result.ready and result.port == 32123
+            assert synthetic_token not in result.model_dump_json()
     else:
         message = ("configured port" if automatic == "wrong_port" else
                    "configured credential" if automatic == "wrong_credential" else
+                   "retained editor credential does not match" if automatic == "reinstall_wrong_credential" else
                    "wait for sessions to expire" if automatic == "busy" else
                    "forwarding verification failed" if not forwarding_works else "management access changed")
         with pytest.raises(ValueError, match=message):
@@ -795,6 +827,13 @@ async def test_console_editor_deployment_only_publishes_verified_credentials_and
     transport.close.assert_awaited_once()
     if automatic in ("busy", "wrong_port", "wrong_credential", "unmanaged"):
         assert transport.exec.await_count == 1  # Inspection only, no replacement.
+    if automatic == "reinstall":
+        transport.exec.assert_awaited_once()
+        assert transport.exec.await_args.args[0].endswith("galaris-exec editor install --restore-port 32123")
+        transport.install_helper.assert_not_awaited()
+        assert params["code_runtime_port"] == "32123"
+    if automatic == "reinstall_wrong_credential":
+        transport.exec.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -819,8 +858,8 @@ async def test_editor_maintenance_selects_only_active_configured_external_consol
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("recognized", [False, True])
-async def test_editor_update_reports_failures_without_secrets_and_continues_other_targets(repository_scope, db, monkeypatch, capsys, recognized, tmp_path):
+@pytest.mark.parametrize("reason", [None, "docker_command_failed", "editor_missing"])
+async def test_editor_update_reports_failures_without_secrets_and_continues_other_targets(repository_scope, db, monkeypatch, capsys, reason, tmp_path):
     import code_editor_update
     from bridge.code_server import deployment
     from app.connection.facade import set_params_bulk
@@ -842,10 +881,10 @@ async def test_editor_update_reports_failures_without_secrets_and_continues_othe
         await set_params_bulk(identifier, {"host": "synthetic.test", "code_runtime_port": "32123",
             "code_runtime_token": "synthetic-private-editor-credential-00001"})
     await db.commit()
-    error = (deployment.EditorDeploymentError("upgrade", "docker_command_failed", [{
+    error = (deployment.EditorDeploymentError("inspection" if reason == "editor_missing" else "upgrade", reason, [{
                  "command": "docker top synthetic-runtime -eo comm", "exit_code": 1,
                  "stderr": "Couldn't find PID field in ps output; token=synthetic-private-editor-credential-00001",
-             }]) if recognized else
+             }]) if reason else
              RuntimeError("synthetic-private-editor-credential-00001"))
     updater = AsyncMock(side_effect=[error,
         ConsoleEditorInstallResult(connection_id=second.id, port=32123, version="4.141.0", ready=True, already_installed=True)])
@@ -855,13 +894,18 @@ async def test_editor_update_reports_failures_without_secrets_and_continues_othe
     output = capsys.readouterr()
     assert "update failed" in output.err and "rerun make update" in output.err
     assert "verified" in output.out
-    assert ("docker_command_failed" in output.err) == recognized
+    if reason:
+        assert reason in output.err
+    if reason == "editor_missing":
+        assert "check the galaris-exec user service" in output.err
+        assert "Install or update galaris-exec" in output.err
+        assert "original port, credential and profiles" in output.err
     assert "synthetic-private-editor-credential-00001" not in output.err + output.out
     diagnostics = list(tmp_path.glob("update-*.json"))
     assert len(diagnostics) == 1
     assert str(diagnostics[0]) in output.err
     assert "synthetic-private-editor-credential-00001" not in diagnostics[0].read_text()
-    if recognized:
+    if reason:
         assert "Couldn't find PID field" in diagnostics[0].read_text()
         assert '"exit_code": 1' in diagnostics[0].read_text()
 

@@ -101,13 +101,11 @@ pour ces informations. Afficher un diff ne vaut pas approbation de commit ou de 
 La disponibilité dépend de la [configuration administrateur](../admin/code-editor.md),
 y compris pour une Console externe.
 Si l’ouverture indique que l’éditeur n’est pas configuré pour cette Console externe,
-un gestionnaire de la connexion peut cliquer directement sur **Déployer l’éditeur de code**
-dans la connexion Console de l’agent et enregistrer cette connexion. Le déploiement vérifie SSH
-automatiquement. La discussion reste utilisable ; vous pourrez
-rouvrir le dépôt après cette configuration.
+un gestionnaire peut cliquer sur **Installer ou mettre à jour galaris-exec** dans la connexion
+Console de l’agent. Après la vérification SSH, rouvrez le dépôt dans la discussion.
 
 Si `chat_repository_show` signale un refus de permission, vérifiez aussi que la connexion
-Console de l’agent est active. Tester ou déployer l’éditeur conserve son état enregistré.
+Console de l’agent est active. Tester ou mettre à jour `galaris-exec` conserve son état enregistré.
 
 Après le déploiement initial, les éditeurs gérés des connexions SSH actives sont vérifiés et
 mis à niveau si nécessaire lors de chaque mise à jour de Galaris. Aucun bouton de mise à jour

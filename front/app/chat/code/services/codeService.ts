@@ -3,10 +3,26 @@ import { isAxiosError } from 'axios'
 import type { CodeRecovery, CodeSession, CodeWorkspace, EditorMode, RepositoryCandidates } from '../types'
 
 export function codeErrorTranslationKey(error: unknown): string {
-  const detail = isAxiosError<{ detail?: unknown }>(error) ? error.response?.data.detail : null
-  if (detail === 'code_runtime_not_configured') return 'code.runtimeNotConfigured'
-  if (detail === 'code_directory_not_repository') return 'code.directoryNotRepository'
-  if (detail === 'code_discovery_forbidden') return 'code.discoveryForbidden'
+  if (!isAxiosError<{ detail?: unknown }>(error)) return 'code.error'
+  const { response } = error
+  if (!response) return 'code.networkError'
+  switch (response.data?.detail) {
+    case 'code_console_unreachable': return 'code.consoleUnreachable'
+    case 'code_directory_not_repository': return 'code.directoryNotRepository'
+    case 'code_discovery_forbidden': return 'code.discoveryForbidden'
+    case 'code_editor_busy': return 'code.editorBusy'
+    case 'code_editor_credentials_rejected': return 'code.editorCredentialsRejected'
+    case 'code_editor_embedded_unreachable': return 'code.editorEmbeddedUnreachable'
+    case 'code_editor_external_unreachable': return 'code.editorExternalUnreachable'
+    case 'code_editor_origin_invalid': return 'code.editorOriginInvalid'
+    case 'code_editor_profile_conflict': return 'code.editorProfileConflict'
+    case 'code_editor_profile_limit': return 'code.editorProfileLimit'
+    case 'code_editor_start_failed': return 'code.editorStartFailed'
+    case 'code_editor_updating': return 'code.editorUpdating'
+    case 'code_runtime_not_configured': return 'code.runtimeNotConfigured'
+  }
+  if (response.status === 401) return 'code.sessionRequired'
+  if (response.status === 403 || response.status === 404 || response.status === 410) return 'code.repositoryAccess'
   return 'code.error'
 }
 

@@ -17,7 +17,7 @@ from core.database import get_db
 from core.settings import settings
 from core.user import current_web_session_family, get_current_user, get_user_record, web_session_active
 
-from .contracts import CodeConnection, CodeRuntimeNotConfiguredError, CodeSessionUnavailableError, RepositoryCandidates, RepositoryReferenceError, WorkspaceTarget, Mode, RUNTIME_CONFIGURATION_LOCK_OFFSET, runtime
+from .contracts import CodeConnection, CodeEditorError, CodeSessionUnavailableError, RepositoryCandidates, RepositoryReferenceError, WorkspaceTarget, Mode, RUNTIME_CONFIGURATION_LOCK_OFFSET, runtime
 from .models import CodeConversationLink, CodeDisplayRequest, CodeGrant, CodeSession, CodeWorkspace
 from .schemas import SessionInfo, WorkspaceInfo
 
@@ -36,7 +36,7 @@ def editor_origin() -> str:
     if (parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.path
             or parsed.query or parsed.fragment or parsed.username or parsed.password
             or (not settings.is_dev and parsed.scheme != "https")):
-        raise RuntimeError("Configure a secure APP_HOST origin")
+        raise CodeEditorError("code_editor_origin_invalid", "Configure a secure APP_HOST origin")
     return value
 
 
@@ -218,7 +218,7 @@ async def open_session(identifier: UUID, requested: Mode | None) -> SessionInfo:
         count = await get_db().scalar(select(func.count()).select_from(CodeSession).where(
             CodeSession.user_id == user_id, CodeSession.state.in_(["opening", "ready"])))
         if (count or 0) >= 8:
-            raise RuntimeError("Editor session quota reached; close browser tabs and wait for inactive sessions to expire")
+            raise CodeEditorError("code_editor_busy", "Editor session quota reached")
         session = CodeSession(id=uuid4(), workspace_id=identifier, user_id=user_id,
             role_id=role_id_ctx.get(), session_family=family, auth_version=user.auth_version,
             role_bound=role_id_ctx.get() is not None,
@@ -232,9 +232,9 @@ async def open_session(identifier: UUID, requested: Mode | None) -> SessionInfo:
     except Exception as exc:
         session.state = "failed"
         await get_db().commit()
-        if isinstance(exc, CodeRuntimeNotConfiguredError):
+        if isinstance(exc, CodeEditorError):
             raise
-        raise RuntimeError("The prepared code runtime could not open this repository") from None
+        raise CodeEditorError("code_editor_unavailable") from None
     session.state = "ready"
     session.expires_at = now() + timedelta(minutes=10)
     await get_db().commit()
@@ -291,7 +291,7 @@ async def resume_session(identifier: UUID) -> tuple[CodeSession, CodeWorkspace, 
         CodeSession.user_id == session.user_id, CodeSession.id != session.id,
         CodeSession.state.in_(["opening", "ready"])))
     if (count or 0) >= 8:
-        raise RuntimeError("Editor session quota reached")
+        raise CodeEditorError("code_editor_busy", "Editor session quota reached")
     restarted = False
     try:
         await runtime().touch(config, session.id)
@@ -302,10 +302,12 @@ async def resume_session(identifier: UUID) -> tuple[CodeSession, CodeWorkspace, 
     await get_db().commit()
     try:
         await runtime().open(config, target, session.id, cast(Mode, session.mode))
-    except Exception:
+    except Exception as exc:
         session.state = "failed"
         await get_db().commit()
-        raise RuntimeError("Editor recovery unavailable; keep this tab for recovery") from None
+        if isinstance(exc, CodeEditorError):
+            raise
+        raise CodeEditorError("code_editor_unavailable") from None
     # Recheck live rights after starting external work, before granting access.
     session.state = "ready"
     await session_workspace(session, resuming=True)

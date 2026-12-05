@@ -1062,8 +1062,6 @@ for (const mobile of [false, true]) {
     const open = chat.getByRole('button', { name: 'Edit', exact: true })
     await open.click()
     const dialog = page.getByRole('dialog')
-    await dialog.getByText('Inherited global parameters (1)', { exact: true }).click()
-    await dialog.getByRole('button', { name: 'Customize', exact: true }).click()
     const internalChannel = dialog.getByRole('switch', { name: 'Internal channel' })
     await expect(internalChannel).toHaveAttribute('aria-checked', 'true')
     await internalChannel.press('Space')

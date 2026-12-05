@@ -10,9 +10,21 @@ from asyncssh import Error as SshError
 from core.database import get_db
 from app.agent import Agent
 
-from app.code import CodeConnection, CodeRuntimeNotConfiguredError, WorkspaceTarget, Mode, RuntimeEndpoint
+from app.code import CodeConnection, CodeEditorError, CodeEditorFailure, CodeRuntimeNotConfiguredError, WorkspaceTarget, Mode, RuntimeEndpoint
 from app.code.contracts import CodeSessionUnavailableError, RepositoryCandidates
 from app.console import SshConnectionConfig, code_runtime_tunnel, connection_generation, discover_repository, list_repositories, resolve_active_connection, resolve_ssh_connection
+
+
+# Recognize the fixed responses of supported brokers, including already deployed versions.
+_BROKER_FAILURES: dict[tuple[int, str], CodeEditorFailure] = {
+    (403, "Runtime authentication required"): "code_editor_credentials_rejected",
+    (409, "Session target cannot change"): "code_editor_profile_conflict",
+    (409, "Retained session target cannot change"): "code_editor_profile_conflict",
+    (429, "Editor session quota reached"): "code_editor_busy",
+    (429, "Retained profile quota reached; administrator cleanup is required"): "code_editor_profile_limit",
+    (502, "Editor runtime could not start"): "code_editor_start_failed",
+    (503, "Editor update in progress"): "code_editor_updating",
+}
 
 
 class CodeServerRuntime:
@@ -40,32 +52,33 @@ class CodeServerRuntime:
         try:
             target = await discover_repository(await self._config(connection), path)
         except (SshError, OSError, TimeoutError):
-            raise RuntimeError("Console repository discovery unavailable") from None
+            raise CodeEditorError("code_console_unreachable") from None
         return WorkspaceTarget.model_validate(target.model_dump())
 
     async def repositories(self, connection: CodeConnection) -> RepositoryCandidates:
         try:
             listing = await list_repositories(await self._config(connection))
         except (SshError, OSError, TimeoutError):
-            raise RuntimeError("Console repository discovery unavailable") from None
+            raise CodeEditorError("code_console_unreachable") from None
         return RepositoryCandidates.model_validate(listing.model_dump())
 
     @asynccontextmanager
     async def endpoint(self, reference: CodeConnection) -> AsyncGenerator[RuntimeEndpoint]:
         config = await self._config(reference)
+        embedded = config.host == "ssh-executor"
         try:
-            if config.host == "ssh-executor":
+            if embedded:
                 credential = Path("/run/galaris-code/token").read_text().strip()
                 if len(credential) < 32:
-                    raise RuntimeError("Missing code runtime credential")
+                    raise CodeEditorError("code_editor_credentials_rejected", "Missing code runtime credential")
                 yield RuntimeEndpoint(url="http://code-executor:8766", credential=credential)
             else:
                 if config.code_runtime_port is None or config.code_runtime_token is None:
-                    raise CodeRuntimeNotConfiguredError("The external Console has no prepared code runtime")
+                    raise CodeRuntimeNotConfiguredError()
                 async with code_runtime_tunnel(config) as url:
                     yield RuntimeEndpoint(url=url, credential=config.code_runtime_token.get_secret_value())
         except (SshError, OSError, httpx.HTTPError):
-            raise RuntimeError("The prepared code runtime or its transport is unavailable") from None
+            raise CodeEditorError("code_editor_embedded_unreachable" if embedded else "code_editor_external_unreachable") from None
 
     async def _request(self, config: CodeConnection, method: str, path: str, data: dict[str, object] | None = None) -> None:
         async with self.endpoint(config) as endpoint:
@@ -74,7 +87,9 @@ class CodeServerRuntime:
                     headers={"Authorization": f"Bearer {endpoint.credential}"}, json=data)
                 if response.status_code == 410:
                     raise CodeSessionUnavailableError("The editor session has stopped")
-                response.raise_for_status()
+                if not response.is_success:
+                    reason = _BROKER_FAILURES.get((response.status_code, response.text), "code_editor_unavailable")
+                    raise CodeEditorError(reason)
 
     async def open(self, config: CodeConnection, target: WorkspaceTarget, session: UUID, mode: Mode) -> None:
         await self._request(config, "POST", "/sessions", {

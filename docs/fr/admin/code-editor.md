@@ -54,97 +54,40 @@ y compris leurs métadonnées communes dans ce home. Le serveur vérifie les ide
 répertoires à la découverte et sur les descripteurs utilisés pour les montages : une
 connexion modifiée ou un dépôt remplacé ne redirige pas silencieusement un ancien espace.
 
-## Console externe préparée
+## Console SSH externe
 
-Dans la connexion **Console** de l’agent, choisissez une cible externe et cliquez directement
-sur **Déployer l’éditeur de code**, puis enregistrez la connexion. La vérification SSH est
-automatique ; un test manuel préalable n’est pas nécessaire. L’infobulle explique ce que le
-déploiement installe. Une configuration globale imposée affiche une raison explicite au clic. Cette action
-administrative explicite envoie le bundle versionné par SFTP avec la clé hôte approuvée,
-construit et démarre code-server, vérifie le service à travers le tunnel SSH et enregistre
-son accès chiffré dans Galaris. Aucun jeton n’est retourné au navigateur.
+Sur la cible Linux amd64 ou arm64, préparez **Python 3.11 ou ultérieur**, le module `aiohttp`
+pour `/usr/bin/python3`, Bubblewrap avec les montages par descripteur et le gestionnaire
+systemd utilisateur. Le compte SSH doit
+pouvoir créer des namespaces utilisateur. Activez le maintien de son service hors session
+avec `loginctl enable-linger <compte>` sur la cible si nécessaire. Autorisez le transfert
+SSH local vers le port de l’éditeur sur `127.0.0.1` selon la politique OpenSSH de la machine.
+Ce déploiement n’utilise ni Docker ni réseau Compose sur la cible.
 
-**Tester** et **Déployer l’éditeur de code** conservent l’état actif déjà enregistré
-de la connexion. Une nouvelle connexion reste inactive jusqu’à son enregistrement ;
-une connexion volontairement désactivée n’est pas réactivée par ces actions.
-`chat_repository_show` exige une Console active : vérifiez cet état si l’accès est refusé.
+Dans **Connexions**, ouvrez la Console de l’agent et cliquez sur **Installer ou mettre à jour
+galaris-exec** dans la configuration SSH. Le fichier livré inclut VS Code. L’action démarre
+le service utilisateur `galaris-exec.service` sur loopback. Galaris le vérifie via le tunnel
+SSH et chiffre son jeton dans la connexion. Une mise à jour conserve le port, le jeton et
+les profils dans `~/.galaris/code-editor/state`, ainsi que l’activation enregistrée de la connexion.
 
-La cible doit être Linux, disposer de Python 3, de Docker avec Compose accessibles au compte
-SSH et autoriser les namespaces utilisateur et le transfert de port local. Le bouton
-n’installe pas Docker et ne modifie pas sshd. Sans ces prérequis, le déploiement échoue
-explicitement et peut être relancé après correction. Le build initial peut prendre plusieurs
-minutes et nécessite l’accès aux images et paquets de l’image épinglée.
+Chaque `make update` vérifie les éditeurs natifs gérés des connexions actives. Une nouvelle
+version de `galaris-exec` est mise en service après vérification de l’absence de sessions
+actives. Un échec de démarrage ou de vérification restaure le service précédent.
 
-Chaque compte Unix reçoit un service privé, avec un port loopback attribué par Docker et
-un profil conservé. Seul son home est monté dans le broker ; les processus IDE gardent leurs
-montages limités aux dépôts approuvés. Après l’installation initiale, le bouton de déploiement
-disparaît. Chaque `make update`, en développement comme en production et depuis une release,
-vérifie les éditeurs des connexions SSH externes actives déjà configurées. Le bundle livré avec
-Galaris est comparé au bundle installé : un service à jour est vérifié sans reconstruction ni
-interruption de ses sessions ; un bundle différent est mis à niveau automatiquement.
-Les connexions inactives et sans éditeur configuré ne sont pas équipées automatiquement.
-Un broker administré manuellement reste sous votre responsabilité et est signalé sans modification.
-
-Enregistrez vos fichiers et terminez les sessions avant une mise à niveau ; les sessions masquées
-restent ouvertes. Une session active bloque le remplacement, et une panne SSH, Docker ou de
-vérification fait échouer la mise à jour globale, sans annoncer un succès incomplet. Les autres
-cibles indépendantes sont tout de même vérifiées. Corrigez le problème puis relancez `make update`.
-Le diagnostic indique l’étape (`inspection` ou `upgrade`) et un motif reconnu, par exemple
-`sessions_active`, `docker_access` ou `user_namespaces`, sans afficher les sorties distantes ni
-les secrets. `unknown` signifie que le contrôleur n’a pas fourni de motif reconnu. Cette étape
-vient après le redémarrage et la disponibilité de Galaris : son échec ne signifie pas que
-l’application est arrêtée. Pour `sessions_active`, fermez les sessions de toutes les connexions
-qui utilisent le même compte Unix, y compris les sessions masquées.
-Chaque échec de maintenance affiche aussi le chemin d’un diagnostic privé et persistant
-dans `/data/update-diagnostics/` du backend. Il conserve la commande Docker, son code de
-sortie, l’explication renvoyée et les causes successives après masquage des secrets,
-y compris pour une erreur inconnue. Une erreur de stockage est signalée dans le terminal.
-La mise à niveau conserve le port privé, le credential et les profils retenus, et restaure l’image
-précédente si la construction ou la vérification locale échoue. La création de sessions est bloquée
-pendant le remplacement. L’automatisation ne modifie jamais les paramètres d’accès enregistrés.
-Une session IDE ouverte empêche aussi de changer son accès
-au runtime ; enregistrez ses buffers et terminez-la avant cette modification.
-Les dépôts présentés avant le déploiement conservent leur URI
-si leur identité vérifiée est inchangée ; un checkout remplacé reste refusé.
-
-`chat_repository_show` n’installe rien à distance. Pour une installation administrée manuellement,
-distribuez le répertoire versionné `code-executor/` sur la cible Linux, puis utilisez
-[`compose.external.yaml`](../../../code-executor/compose.external.yaml) :
-
-1. Choisissez `CODE_TARGET_HOME_ROOT`, parent des homes approuvés, et conservez leurs chemins
-   absolus dans les montages. Ne montez ni `/`, ni un socket Docker dans le runtime.
-2. Démarrez explicitement `docker compose -f compose.external.yaml up -d --build` dans ce
-   répertoire après l’autorisation de préparation. Le port 8766 est publié seulement sur loopback.
-3. Transmettez le credential de contrôle à l’administrateur de Galaris par un canal privé.
-   Renseignez les paramètres Console `code_runtime_port=8766` et `code_runtime_token`.
-   Ce dernier est chiffré comme les autres mots de passe de connexion.
-4. Épinglez la clé hôte SSH de la Console. Autorisez pour cette identité de transport
-   `AllowTcpForwarding local` avec `PermitOpen 127.0.0.1:8766`, selon la configuration OpenSSH
-   administrée. Les autres destinations restent interdites.
-5. Vérifiez l’ouverture dans le Chat. Un tunnel refusé, une clé hôte changée ou un runtime
-   absent donnent une erreur ; aucune copie ou installation de secours n’est effectuée.
-
-Un accès SSH fonctionnel au dépôt ne suffit pas pour ouvrir l’éditeur. Si le port ou le
-jeton du runtime manque dans la connexion Console, le Chat signale que cette Console externe
-n’est pas configurée pour l’éditeur. Vérifiez ces deux paramètres après la préparation.
-Une modification manuelle de la configuration de la Console change l’identité de la cible :
-demandez à l’agent de présenter à nouveau le dépôt avec `chat_repository_show` avant de l’ouvrir.
-
-La clé SSH de transport Console et les clés SSH de forge sont deux usages différents.
-Le Git humain utilise les secondes depuis le runtime, avec la configuration déjà présente
-dans le dépôt/home. Les chemins externes au home, agents SSH non montés, moteurs de
-credential spéciaux et paquets absents du runtime nécessitent une préparation administrée.
-Le terminal complet de la Console et le redémarrage de ses services ne sont pas fournis.
+L’éditeur continue de monter seulement les dépôts autorisés, leurs métadonnées et les
+éléments Git et SSH nécessaires. En consultation, les montages restent en lecture seule
+et le processus est privé de réseau. Le tunnel utilise la clé de transport Console ;
+Git utilise les clés de forge du compte. `chat_repository_show` exige une Console
+active et peut présenter un dépôt sans installer de logiciel.
 
 ## Exploitation, récupération et vérification
 
-Si `make update` échoue à l’étape `editors`, consultez le diagnostic JSON dont le chemin
-est affiché. Il conserve la commande, son statut et les sorties masquées. Un échec Docker
-de construction se distingue d’un refus dû à des sessions actives. Le backend fournit le
-bundle complet, avec les dépendances verrouillées de l’éditeur, puis le transfère par SSH.
-Après correction des sources, reconstruisez le backend par la procédure normale de mise à
-jour avant de réessayer ; ne complétez pas manuellement les bundles sur la machine distante.
-Les accès Console, le port, les credentials et les profils existants restent conservés.
+Si `make update` échoue à l’étape `editors`, consultez le diagnostic privé indiqué dans
+`/data/update-diagnostics/`. Il conserve l’étape et les causes reconnues ainsi que les
+sorties techniques masquées. Pour `sessions_active`, fermez les sessions de toutes les
+connexions du même compte Unix, y compris les éditeurs masqués. Pour un échec systemd,
+consultez le journal du service utilisateur sur la cible. Une fois la cause corrigée,
+relancez la mise à jour.
 
 Le backend réconcilie les sessions toutes les dix secondes. Les flux revérifient les droits
 et la connexion à la même fréquence. Les profils IDE sont conservés après expiration ou
@@ -206,9 +149,6 @@ L'outil ne fait aucun appel réseau. Pour les commandes suivantes, reprenez la c
 
 Conservez ces archives privées sur un stockage sauvegardé. Relancez ensuite
 `docker compose start code-executor` et rouvrez le dépôt avec l'utilisateur autorisé.
-Pour une Console externe, utilisez sur la cible son fichier Compose déployé et le service
-`runtime` à la place de `code-executor`, avec le même volume `profiles`. Une restauration
-n'accorde aucun accès et ne peut pas rediriger le profil vers un checkout différent.
 
 `make tests-code` vérifie les montages, la consultation, les worktrees et le cycle Git sur
 une forge SSH synthétique. Les tests backend Code utilisent la base PostgreSQL éphémère

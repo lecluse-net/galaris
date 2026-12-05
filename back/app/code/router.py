@@ -11,7 +11,7 @@ from core.authorize import authorize
 from core.database import get_db
 from core.user import current_web_session_family, require_web_session
 
-from .contracts import CodeRuntimeNotConfiguredError, CodeSessionUnavailableError, Mode, runtime
+from .contracts import CodeEditorError, CodeSessionUnavailableError, Mode, runtime
 from .gateway import COOKIE, router as gateway_router
 from .models import CodeConversationLink, CodeSession
 from .schemas import HeartbeatInfo, RecoveryInfo, SessionInfo, SessionRequest, WorkspaceInfo
@@ -28,12 +28,12 @@ async def open_agent_repository(agent_id: int, uri: str = Query(max_length=4096)
         return await human_directory_repository(uri, agent_id, await current_user_id())
     except (PermissionError, FileNotFoundError):
         raise HTTPException(403, "Repository unavailable") from None
-    except CodeRuntimeNotConfiguredError:
-        raise HTTPException(503, "code_runtime_not_configured") from None
+    except CodeEditorError as exc:
+        raise HTTPException(503, exc.reason) from None
     except ValueError:
         raise HTTPException(422, "code_directory_not_repository") from None
     except (RuntimeError, OSError):
-        raise HTTPException(503, "Code editor unavailable") from None
+        raise HTTPException(503, "code_editor_unavailable") from None
 
 
 @router.get("/workspaces/{identifier}", response_model=WorkspaceInfo)
@@ -74,10 +74,10 @@ async def create_session(identifier: UUID, body: SessionRequest) -> SessionInfo:
         return result
     except (PermissionError, FileNotFoundError) as exc:
         raise HTTPException(403, "Repository unavailable or target changed") from exc
-    except CodeRuntimeNotConfiguredError:
-        raise HTTPException(503, "code_runtime_not_configured") from None
+    except CodeEditorError as exc:
+        raise HTTPException(503, exc.reason) from None
     except (RuntimeError, ValueError, OSError):
-        raise HTTPException(503, "The prepared editor runtime is unavailable") from None
+        raise HTTPException(503, "code_editor_unavailable") from None
 
 
 @router.post("/sessions/{identifier}/navigate")
@@ -89,6 +89,8 @@ async def navigate_session(identifier: UUID, body: SessionRequest) -> dict[str, 
         await runtime().navigate(config, identifier, body.file, body.view or "changes")
     except (PermissionError, FileNotFoundError, ValueError):
         raise HTTPException(410, "Editor access or target changed") from None
+    except CodeEditorError as exc:
+        raise HTTPException(503, exc.reason) from None
     except (RuntimeError, OSError):
         raise HTTPException(503, "Editor runtime unavailable; keep this tab for recovery") from None
     return {"state": "requested"}
@@ -112,6 +114,8 @@ async def heartbeat(identifier: UUID) -> HeartbeatInfo:
         session.state = "failed"
         await get_db().commit()
         raise HTTPException(410, "Editor access or target changed") from None
+    except CodeEditorError as exc:
+        raise HTTPException(503, exc.reason) from None
     except Exception:
         raise HTTPException(503, "Editor runtime unavailable; keep this tab for recovery") from None
 
@@ -120,13 +124,16 @@ async def heartbeat(identifier: UUID) -> HeartbeatInfo:
 @authorize("CODE_ACCESS")
 async def resume(identifier: UUID, response: Response) -> RecoveryInfo:
     try:
+        origin = editor_origin()
         session, workspace, cookie, restarted = await resume_session(identifier)
     except (PermissionError, ValueError, FileNotFoundError):
         raise HTTPException(403, "Editor access or target changed") from None
+    except CodeEditorError as exc:
+        raise HTTPException(503, exc.reason) from None
     except (RuntimeError, OSError):
         raise HTTPException(503, "Editor recovery unavailable; keep this tab for recovery") from None
     response.set_cookie(COOKIE, cookie, path=f"/api/code/gateway/{identifier}/", httponly=True,
-        secure=editor_origin().startswith("https://"), samesite="strict", max_age=86400)
+        secure=origin.startswith("https://"), samesite="strict", max_age=86400)
     response.headers["Cache-Control"] = "no-store"
     return RecoveryInfo(workspace=info(workspace, cast(Mode, session.mode)), restart_required=restarted,
-        url=f"{editor_origin()}/api/code/gateway/{identifier}/editor/" if restarted else None)
+        url=f"{origin}/api/code/gateway/{identifier}/editor/" if restarted else None)

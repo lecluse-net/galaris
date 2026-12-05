@@ -7,6 +7,7 @@ are never mounted in an editor. It does not have a Docker socket or host devices
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 import hmac
 import json
@@ -26,6 +27,9 @@ HOME_ROOT = Path(os.environ.get("CODE_HOME_ROOT", "/data/ssh-executor/home")).re
 STATE_ROOT = Path(os.environ.get("CODE_STATE_ROOT", "/var/lib/galaris-code"))
 TOKEN_PATH = Path(os.environ.get("CODE_TOKEN_FILE", "/run/galaris-code/token"))
 UPGRADE_LOCK_PATH = os.environ.get("CODE_UPGRADE_LOCK_FILE")
+ACCOUNT_HOME = Path(os.environ["CODE_ACCOUNT_HOME"]).resolve() if "CODE_ACCOUNT_HOME" in os.environ else None
+EDITOR_DISTRIBUTION = os.environ.get("CODE_EDITOR_DISTRIBUTION")
+EDITOR_VERSION = os.environ.get("CODE_EDITOR_VERSION", "4.141.0")
 # The default 8 GiB broker cannot accommodate 64 full IDE processes. Retained
 # profiles have a separate bound and never consume an active slot while stopped.
 MAX_SESSIONS = 8
@@ -100,7 +104,8 @@ def sandbox_command(
             arguments += ["--ro-bind", str(source), str(source)]
     profile.mkdir(mode=0o700, parents=True, exist_ok=True)
     profile.parent.chmod(0o711)
-    os.chown(profile, uid, gid)
+    if ACCOUNT_HOME is None:
+        os.chown(profile, uid, gid)
     passwd = profile.parent / "passwd"
     passwd.write_text(f"{home.name}:x:{uid}:{gid}:Editor:{home}:/bin/bash\n")
 
@@ -117,6 +122,10 @@ def sandbox_command(
     try:
         mount(passwd, Path("/etc/passwd"), False)
         mount(profile, Path("/profile"), True)
+        executable = "/usr/bin/code-server"
+        if EDITOR_DISTRIBUTION:
+            mount(Path(EDITOR_DISTRIBUTION), Path("/opt/galaris-vscode"), False)
+            executable = "/opt/galaris-vscode/bin/code-server"
         # Create the home as an empty skeleton: other repositories are not exposed.
         arguments += ["--dir", str(home)]
         for source in sorted({repository, *git_paths}, key=lambda value: len(value.parts)):
@@ -133,7 +142,7 @@ def sandbox_command(
         else:
             arguments += ["--unshare-net"]
         arguments += ["--proc", "/proc", "--chdir", str(repository),
-                      "--", "/usr/bin/code-server", "--auth", "none",
+                      "--", executable, "--auth", "none",
                       "--socket", "/profile/editor.sock", "--socket-mode", "0600",
                       "--user-data-dir", "/profile/user-data",
                       "--extensions-dir", "/profile/extensions", "--disable-telemetry",
@@ -142,8 +151,10 @@ def sandbox_command(
         for descriptor in descriptors:
             os.close(descriptor)
         raise
-    return ["/usr/bin/setpriv", "--reuid", str(uid), "--regid", str(gid),
-            "--clear-groups", "--bounding-set=-all", "--no-new-privs", *arguments], descriptors
+    if ACCOUNT_HOME is None:
+        arguments = ["/usr/bin/setpriv", "--reuid", str(uid), "--regid", str(gid),
+                     "--clear-groups", "--bounding-set=-all", "--no-new-privs", *arguments]
+    return arguments, descriptors
 
 
 async def stop_editor(editor: Editor) -> None:
@@ -174,6 +185,18 @@ async def bounded_log(stream: asyncio.StreamReader, output: BinaryIO) -> None:
         output.flush()
 
 
+@asynccontextmanager
+async def editor_client(profile: Path, **options):
+    # Keep sockaddr_un short even when a native account has a long home path.
+    descriptor = os.open(profile, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        connector = UnixConnector(path=f"/proc/self/fd/{descriptor}/editor.sock")
+        async with ClientSession(connector=connector, **options) as client:
+            yield client
+    finally:
+        os.close(descriptor)
+
+
 async def open_editor(request: web.Request) -> web.Response:
     if UPGRADE_LOCK_PATH and Path(UPGRADE_LOCK_PATH).exists():
         raise web.HTTPServiceUnavailable(text="Editor update in progress")
@@ -182,12 +205,17 @@ async def open_editor(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="Invalid session request")
     identifier = str(UUID(str(data.get("session"))))
     home = Path(str(data.get("home"))).resolve(strict=True)
-    if not home.is_relative_to(HOME_ROOT) or home == HOME_ROOT:
+    if (ACCOUNT_HOME is not None and home != ACCOUNT_HOME
+            or ACCOUNT_HOME is None and (not home.is_relative_to(HOME_ROOT) or home == HOME_ROOT)):
         raise web.HTTPForbidden(text="Home outside the configured root")
     info = home.stat()
     uid, gid = info.st_uid, info.st_gid
     if uid < 1000:
         raise web.HTTPForbidden(text="A non-system account is required")
+    if ACCOUNT_HOME is not None:
+        if uid != os.geteuid():
+            raise web.HTTPForbidden(text="The editor must run as the Console account")
+        gid = os.getegid()
     repository = confined_path(data.get("root"), home)
     if repository == home:
         raise web.HTTPForbidden(text="The complete account home is not a workspace")
@@ -195,6 +223,11 @@ async def open_editor(request: web.Request) -> web.Response:
     if not isinstance(git_raw, list) or len(git_raw) > 4:
         raise web.HTTPBadRequest(text="Invalid Git metadata")
     git_paths = [confined_path(value, home) for value in git_raw]
+    if ACCOUNT_HOME is not None:
+        protected = [home / ".galaris", home / ".config/systemd"]
+        if any(path.is_relative_to(private) or private.is_relative_to(path)
+               for path in [repository, *git_paths] for private in protected):
+            raise web.HTTPForbidden(text="The checkout overlaps the Console software state")
     identity = data.get("root_identity")
     git_identities = data.get("git_identities")
     if not isinstance(identity, str) or not isinstance(git_identities, list) or len(git_identities) != len(git_paths) or not all(isinstance(value, str) for value in git_identities):
@@ -208,6 +241,8 @@ async def open_editor(request: web.Request) -> web.Response:
                               "identities": [identity, *git_identities]},
                              sort_keys=True)
     async with launch_lock:
+        if UPGRADE_LOCK_PATH and Path(UPGRADE_LOCK_PATH).exists():
+            raise web.HTTPServiceUnavailable(text="Editor update in progress")
         existing = editors.get(identifier)
         if existing is not None:
             if existing.fingerprint != fingerprint:
@@ -261,7 +296,7 @@ async def open_editor(request: web.Request) -> web.Response:
                         raise RuntimeError("Editor process exited")
                     try:
                         if stat.S_ISSOCK(socket_path.lstat().st_mode):
-                            async with ClientSession(connector=UnixConnector(path=str(socket_path))) as client:
+                            async with editor_client(profile) as client:
                                 async with client.get("http://localhost/healthz") as response:
                                     if response.status == 200:
                                         break
@@ -313,8 +348,7 @@ async def proxy(request: web.Request) -> web.StreamResponse:
     for name in list(headers):
         if name.lower().startswith("sec-websocket-"):
             headers.pop(name)
-    connector = UnixConnector(path=str(editor.profile / "editor.sock"))
-    async with ClientSession(connector=connector, auto_decompress=False, timeout=ClientTimeout(total=None, sock_connect=10)) as client:
+    async with editor_client(editor.profile, auto_decompress=False, timeout=ClientTimeout(total=None, sock_connect=10)) as client:
         if request.headers.get("Upgrade", "").lower() == "websocket":
             protocols = tuple(part.strip() for part in request.headers.get("Sec-WebSocket-Protocol", "").split(",") if part.strip())
             async with client.ws_connect("http://localhost" + path, headers=headers, protocols=protocols, max_msg_size=16 * 1024 * 1024) as upstream:
@@ -383,7 +417,8 @@ def write_profile_request(profile: Path, uid: int, gid: int, name: str, data: di
     try:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
         try:
-            os.fchown(descriptor, uid, gid)
+            if ACCOUNT_HOME is None:
+                os.fchown(descriptor, uid, gid)
             os.write(descriptor, json.dumps({**data, "sequence": str(time.time_ns())}).encode())
         finally:
             os.close(descriptor)
@@ -440,13 +475,20 @@ async def supervised_lifetime(app: web.Application):
 
 
 async def health(request: web.Request) -> web.Response:
-    return web.json_response({"ready": True, "protocol": 1, "version": "4.141.0"})
+    return web.json_response({"ready": True, "protocol": 1, "version": EDITOR_VERSION})
+
+
+async def deployment_status(request: web.Request) -> web.Response:
+    async with launch_lock:
+        return web.json_response({"sessions": sum(editor.process.returncode is None for editor in editors.values())})
 
 
 def main() -> None:
     app = web.Application(middlewares=[authenticate], client_max_size=8 * 1024 * 1024)
     app.cleanup_ctx.append(lifetime)
     app.router.add_get("/health", health)
+    if ACCOUNT_HOME is not None:
+        app.router.add_get("/deployment-status", deployment_status)
     app.router.add_post("/sessions", open_editor)
     app.router.add_delete("/sessions/{session}", close_editor)
     app.router.add_post("/sessions/{session}/touch", touch_editor)

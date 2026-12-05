@@ -94,12 +94,11 @@ confirms them. Viewing a diff does not approve a commit or push.
 Availability depends on [administrator configuration](../admin/code-editor.md), including
 for external Consoles.
 If opening reports that the editor is not configured for this external Console, a connection
-manager can click **Deploy code editor** directly in the agent’s Console connection and save
-that connection. Deployment checks SSH automatically. The conversation remains usable, and you can reopen the
-repository after configuration.
+manager can select **Install or update galaris-exec** in the agent’s Console connection.
+Reopen the repository in Chat after SSH verification completes.
 
 If `chat_repository_show` reports a permission refusal, also check that the agent’s Console
-connection is active. Testing or deploying the editor preserves its saved activation state.
+connection is active. Testing or updating `galaris-exec` preserves its saved activation state.
 
 After initial deployment, managed editors on active SSH connections are checked and upgraded
 when necessary during every Galaris update. No update button is needed. Save files and end

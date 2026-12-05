@@ -11,6 +11,19 @@ from core.database import get_db_session, load_models
 from core.update_diagnostics import record_update_failure
 
 
+_RECOVERY_INSTRUCTIONS = {
+    "editor_missing": "On the Console SSH target, check the galaris-exec user service. "
+        "Open the Console in Connections and choose Install or update galaris-exec "
+        "to reuse its original port, credential and profiles.",
+    "credential_missing": "Restore the managed editor credential on the Console SSH target from the existing installation's backup.",
+    "sessions_active": "Save files and close all editor sessions for this SSH account, including hidden sessions.",
+    "docker_missing": "Make Docker available on the configured SSH account's command PATH.",
+    "docker_access": "Check that the configured SSH account can access its Docker daemon on the Console target.",
+    "compose_unavailable": "Make Docker Compose available to the configured SSH account on the Console target.",
+    "user_namespaces": "Check that the Console target allows Bubblewrap to create user namespaces.",
+}
+
+
 async def update_editors() -> bool:
     # Bootstrap mappers before importing composed application services, as in DbAdmin.
     load_models()
@@ -25,7 +38,7 @@ async def update_editors() -> bool:
             async with get_db_session():
                 result = await update_connection_code_editor(connection_id)
             if result is None:
-                sys.stdout.write(f"Code editor for Console connection {connection_id}: manually administered, left unchanged.\n")
+                sys.stdout.write(f"Code editor for Console connection {connection_id}: no managed galaris-exec editor service.\n")
                 continue
             action = "verified" if result.already_installed else "updated"
             sys.stdout.write(f"Code editor for Console connection {connection_id}: {action} ({result.version}).\n")
@@ -35,12 +48,12 @@ async def update_editors() -> bool:
             succeeded = False
             diagnostic = record_update_failure(error, connection_id=connection_id,
                 details=error.diagnostic if isinstance(error, EditorDeploymentError) else None)
-            detail = f" {error}." if isinstance(error, EditorDeploymentError) else ""
+            detail, reason = (f" {error}.", error.reason) if isinstance(error, EditorDeploymentError) else ("", "unknown")
+            recovery = _RECOVERY_INSTRUCTIONS.get(reason, "Use the diagnostic to correct the failure on this Console target.")
             sys.stderr.write(
                 f"Code editor for Console connection {connection_id}: update failed.{detail} "
                 f"Diagnostic: {diagnostic or 'storage unavailable; see diagnostic above'}. "
-                "Save files and close editor sessions, verify SSH/Docker access and the "
-                "configured managed editor, then rerun make update.\n"
+                f"{recovery} Then rerun make update.\n"
             )
     return succeeded
 

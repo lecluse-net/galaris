@@ -1,3 +1,25 @@
+FROM --platform=linux/amd64 ghcr.io/coder/code-server:4.144.0@sha256:b9e8056bb74bd0c4f90284c7559eddeccd38400cfedc28e64c9d3ca50fef1f83 AS vscode-amd64
+FROM --platform=linux/arm64 ghcr.io/coder/code-server:4.144.0@sha256:b9e8056bb74bd0c4f90284c7559eddeccd38400cfedc28e64c9d3ca50fef1f83 AS vscode-arm64
+FROM --platform=linux/amd64 node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS vscode-node-amd64
+FROM --platform=linux/arm64 node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS vscode-node-arm64
+FROM node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS vscode-deps
+WORKDIR /deps
+COPY --from=code_executor security-deps/package*.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+
+FROM ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c AS vscode-pack
+COPY --from=vscode-amd64 /usr/lib/code-server/ /vscode/amd64/
+COPY --from=vscode-arm64 /usr/lib/code-server/ /vscode/arm64/
+COPY --from=vscode-node-amd64 /usr/local/bin/node /vscode/amd64/lib/node
+COPY --from=vscode-node-arm64 /usr/local/bin/node /vscode/arm64/lib/node
+COPY --from=vscode-deps /deps/node_modules/undici /vscode/amd64/lib/vscode/node_modules/undici
+COPY --from=vscode-deps /deps/node_modules/undici /vscode/arm64/lib/vscode/node_modules/undici
+COPY --from=code_executor extension/ /vscode/amd64/lib/vscode/extensions/galaris.galaris-repository/
+COPY --from=code_executor extension/ /vscode/arm64/lib/vscode/extensions/galaris.galaris-repository/
+RUN mkdir /vscode-archives && for architecture in amd64 arm64; do \
+      tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf "/vscode-archives/$architecture.tar.gz" -C "/vscode/$architecture" . || exit; \
+    done
+
 FROM ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c AS base
 
 # Reserve the development UID for the existing app user contract.
@@ -100,9 +122,8 @@ RUN uv sync --frozen --no-cache
 
 # Keep manager-only changes outside the dependency installation layers.
 COPY --from=harness_manager main.py update.py Makefile pyproject.toml uv.lock README.md .env.example /opt/galaris-harness-manager/
-COPY --from=code_executor Dockerfile runtime.py profiles.py provision-credential.py deploy.py /opt/galaris-code-deployment/
-COPY --from=code_executor extension/ /opt/galaris-code-deployment/extension/
-COPY --from=code_executor security-deps/ /opt/galaris-code-deployment/security-deps/
+COPY --from=code_executor runtime.py profiles.py editor_native.py editor_support.py /opt/galaris-code-deployment/
+COPY --from=vscode-pack /vscode-archives/ /opt/galaris-editor-runtime/
 COPY --from=product_docs . /opt/galaris-documentation/docs/
 COPY --from=project_docs decisions/ /opt/galaris-documentation/project/decisions/
 COPY --from=project_docs plans/ /opt/galaris-documentation/project/plans/
@@ -145,9 +166,8 @@ COPY --from=bpmn-schemas /opt/galaris-bpmn /opt/galaris-bpmn
 COPY --chown=app:app . /app/
 # Only distributable files, never host .env, instances or local environments.
 COPY --from=harness_manager main.py update.py Makefile pyproject.toml uv.lock README.md .env.example /opt/galaris-harness-manager/
-COPY --from=code_executor Dockerfile runtime.py profiles.py provision-credential.py deploy.py /opt/galaris-code-deployment/
-COPY --from=code_executor extension/ /opt/galaris-code-deployment/extension/
-COPY --from=code_executor security-deps/ /opt/galaris-code-deployment/security-deps/
+COPY --from=code_executor runtime.py profiles.py editor_native.py editor_support.py /opt/galaris-code-deployment/
+COPY --from=vscode-pack /vscode-archives/ /opt/galaris-editor-runtime/
 COPY --from=product_docs . /opt/galaris-documentation/docs/
 COPY --from=project_docs decisions/ /opt/galaris-documentation/project/decisions/
 COPY --from=project_docs plans/ /opt/galaris-documentation/project/plans/

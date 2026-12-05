@@ -9,8 +9,35 @@ Mode = Literal["read", "edit"]
 RUNTIME_CONFIGURATION_LOCK_OFFSET = 8100000000
 
 
-class CodeRuntimeNotConfiguredError(RuntimeError):
+CodeEditorFailure = Literal[
+    "code_console_unreachable",
+    "code_editor_busy",
+    "code_editor_credentials_rejected",
+    "code_editor_embedded_unreachable",
+    "code_editor_external_unreachable",
+    "code_editor_origin_invalid",
+    "code_editor_profile_conflict",
+    "code_editor_profile_limit",
+    "code_editor_start_failed",
+    "code_editor_unavailable",
+    "code_editor_updating",
+    "code_runtime_not_configured",
+]
+
+
+class CodeEditorError(RuntimeError):
+    """An editor failure whose reason can be shown without exposing runtime output."""
+
+    def __init__(self, reason: CodeEditorFailure, message: str | None = None) -> None:
+        super().__init__(message or reason)
+        self.reason = reason
+
+
+class CodeRuntimeNotConfiguredError(CodeEditorError):
     """The Console requires administrator preparation before opening its IDE."""
+
+    def __init__(self, message: str = "The external Console has no prepared code runtime") -> None:
+        super().__init__("code_runtime_not_configured", message)
 
 
 class CodeSessionUnavailableError(RuntimeError):

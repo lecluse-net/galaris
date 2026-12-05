@@ -3,7 +3,10 @@
 import asyncio
 import os
 from pathlib import Path
+import shutil
+import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -65,6 +68,69 @@ class SandboxTests(unittest.TestCase):
 
 
 class EditorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_broker_as_the_ssh_user_opens_the_real_editor_without_docker(self):
+        from aiohttp import ClientSession
+
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            base.chmod(0o755)
+            home = base / "developer"
+            source = home / "project"
+            private = home / ".galaris/code-editor"
+            source.mkdir(parents=True)
+            private.mkdir(parents=True)
+            runtime_source = Path(runtime.__file__)
+            for name in ("runtime.py", "profiles.py"):
+                shutil.copyfile(runtime_source.with_name(name), private / name)
+            token = "synthetic-native-editor-credential-0001"
+            (private / "credential").write_text(token)
+            for path in (home, source, private.parent, private, *private.iterdir()):
+                os.chown(path, 20000, 20000)
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                port = listener.getsockname()[1]
+            env = dict(os.environ, PATH="/usr/bin:/bin", CODE_ACCOUNT_HOME=str(home),
+                       CODE_BIND_HOST="127.0.0.1", CODE_BIND_PORT=str(port), CODE_STATE_ROOT=str(private / "state"),
+                       CODE_TOKEN_FILE=str(private / "credential"), CODE_EDITOR_DISTRIBUTION="/usr/lib/code-server")
+            broker = await asyncio.create_subprocess_exec(
+                "/usr/bin/setpriv", "--reuid", "20000", "--regid", "20000", "--clear-groups", "--no-new-privs",
+                sys.executable, str(private / "runtime.py"), env=env,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            )
+            endpoint = f"http://127.0.0.1:{port}"
+            identifier = str(uuid4())
+            checkout = {"session": identifier, "home": str(home), "root": str(source), "git_paths": [],
+                        "root_identity": f"{source.stat().st_dev}:{source.stat().st_ino}", "git_identities": [], "mode": "read"}
+            try:
+                async with ClientSession(headers={"Authorization": "Bearer " + token}) as http:
+                    async with asyncio.timeout(12):
+                        while True:
+                            if broker.returncode is not None:
+                                self.fail((await broker.stdout.read()).decode())
+                            try:
+                                async with http.get(endpoint + "/health") as response:
+                                    if response.status == 200:
+                                        break
+                            except OSError:
+                                pass
+                            await asyncio.sleep(0.1)
+                    async with http.post(endpoint + "/sessions", json={**checkout, "root": str(private)}) as response:
+                        self.assertEqual(response.status, 403)
+                    async with http.post(endpoint + "/sessions", json=checkout) as response:
+                        if response.status != 200:
+                            log = private / "state/sessions" / identifier / "runtime.log"
+                            self.fail(log.read_text() if log.exists() else await response.text())
+                    async with http.get(endpoint + "/deployment-status") as response:
+                        self.assertEqual(await response.json(), {"sessions": 1})
+                    async with http.get(endpoint + f"/sessions/{identifier}/editor/healthz") as response:
+                        self.assertEqual(response.status, 200)
+                    async with http.delete(endpoint + f"/sessions/{identifier}") as response:
+                        self.assertEqual(await response.json(), {"session": identifier, "state": "closed"})
+            finally:
+                if broker.returncode is None:
+                    broker.terminate()
+                    await broker.wait()
+
     async def test_broker_reuses_profiles_refuses_eviction_and_discards_only_explicitly(self):
         from aiohttp import web
         from aiohttp.test_utils import TestClient, TestServer

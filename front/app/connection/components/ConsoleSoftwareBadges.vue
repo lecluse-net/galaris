@@ -6,8 +6,6 @@
       <StatusBadge v-else-if="software.helper !== 'current'" class="console-software-badge q-mt-xs"
         :tone="software.helper === 'unknown' ? 'neutral' : 'warning'"
         :label="t(`connection.console.helperStatus.${software.helper}`)" />
-      <StatusBadge v-if="software?.editor_configured === false" class="console-software-badge q-mt-xs"
-        tone="warning" :label="t('connection.console.editorNotDeployed')" />
     </div>
   </q-intersection>
 </template>

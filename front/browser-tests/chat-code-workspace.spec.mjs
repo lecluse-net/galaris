@@ -163,14 +163,19 @@ test('a directory without editor access stays a readable reference without openi
   expect(state.opens).toEqual([])
 })
 
-for (const [status, detail, message] of [
-  [503, 'code_runtime_not_configured', 'The editor is not configured for this external Console'],
-  [422, 'code_directory_not_repository', 'This folder must belong to a Git repository'],
-  [403, 'Repository unavailable', 'Code editor unavailable'],
+for (const [session, status, detail, message] of [
+  [true, 503, 'code_runtime_not_configured', 'The editor is not configured for this external Console'],
+  [false, 422, 'code_directory_not_repository', 'This folder must belong to a Git repository'],
+  [false, 403, 'Repository unavailable', 'Check that you have access to this repository'],
+  [true, 503, 'code_editor_origin_invalid', 'APP_HOST is set to the public HTTPS address'],
+  [true, 503, 'code_editor_updating', 'The editor is being updated. Try again when the update finishes.'],
+  [true, 503, 'code_editor_start_failed', 'The editor service could not start VS Code'],
+  [true, 503, 'code_editor_external_unreachable', 'Check the galaris-exec service on the Console SSH target'],
+  [true, 503, 'code_editor_unavailable', 'Give the time of the error to your administrator'],
 ]) {
-test(`a directory open failure (${status}) keeps the conversation usable without an empty preview`, async ({ page }) => {
+test(`a directory open failure (${detail}) explains the problem and keeps the conversation usable`, async ({ page }) => {
   const state = await setup(page, { directory: true })
-  await page.route(status === 503 ? '**/api/code/workspaces/code-a/sessions'
+  await page.route(session ? '**/api/code/workspaces/code-a/sessions'
     : '**/api/chat/rooms/room-a/messages/message-a/previews/repository?*', route =>
     route.fulfill({ status, json: { detail } }))
   await page.getByRole('button', { name: 'Open Synthetic project in the code editor' }).first().click()
@@ -225,7 +230,7 @@ test('failed discovery preserves linked repositories and refresh recovers a part
       : { json: { paths: ['work/project'], truncated: true } })
   })
   await page.getByText('Source code', { exact: true }).click()
-  await expect(page.getByRole('alert')).toContainText('Unable to discover repositories')
+  await expect(page.getByRole('alert')).toContainText('Check the agent’s Console connection')
   await expect(page.getByText('Synthetic repository', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Refresh repositories', exact: true }).click()
   await expect(page.getByText('work/project', { exact: true })).toBeVisible()

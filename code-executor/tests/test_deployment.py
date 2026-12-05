@@ -5,15 +5,78 @@ import io
 import os
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from contextlib import redirect_stdout, redirect_stderr
+from zipfile import ZipFile
 
 import deploy
+import editor_native
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_native_helper_installs_and_repairs_the_same_user_service(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary) / "developer"
+            root = home / ".galaris/code-editor"
+            root.mkdir(parents=True)
+            helper = home / "galaris-exec"
+            runtime = io.BytesIO()
+            with tarfile.open(fileobj=runtime, mode="w:gz") as packed:
+                script = b"#!/bin/sh\nprintf '4.144.0\\n'\n"
+                entry = tarfile.TarInfo("bin/code-server")
+                entry.size = len(script)
+                entry.mode = 0o755
+                packed.addfile(entry, io.BytesIO(script))
+            with ZipFile(helper, "w") as archive:
+                archive.writestr("editor-version", "4.144.0")
+                archive.writestr("editor-runtime.tar.gz", runtime.getvalue())
+            unit = editor_native.unit_path(root)
+            running = False
+            commands = []
+
+            def systemctl(*arguments, **_options):
+                nonlocal running
+                commands.append(arguments)
+                if arguments[0] == "restart":
+                    running = True
+                return subprocess.CompletedProcess(arguments, 0, "loaded\n" if unit.exists() else "not-found\n", "")
+
+            def arguments(**changes):
+                return SimpleNamespace(**{"check": False, "require_existing": False, "upgrade": False,
+                                          "restore_port": None, **changes})
+
+            with patch.object(editor_native.sys, "argv", [str(helper)]), \
+                 patch.object(editor_native, "preflight"), \
+                 patch.object(editor_native, "systemctl", side_effect=systemctl), \
+                 patch.object(editor_native, "available", side_effect=lambda *_args: running), \
+                 patch.object(editor_native, "local_request", return_value={"sessions": 1}):
+                installed = editor_native.deploy(root, arguments())
+                port = installed["port"]
+                self.assertIn(f"editor serve --port={port}", unit.read_text())
+                self.assertEqual(editor_native.saved_installation(root)["port"], port)
+                token = (root / "credential").read_bytes()
+                state = root / "state"
+                state.mkdir()
+                draft = state / "synthetic-draft"
+                draft.write_text("saved draft")
+                with ZipFile(helper, "a") as archive:
+                    archive.writestr("synthetic-new-release", b"new helper")
+                with self.assertRaisesRegex(editor_native.EditorFailure, "sessions_active"):
+                    editor_native.deploy(root, arguments(upgrade=True))
+                self.assertEqual(sum(call[0] == "restart" for call in commands), 1)
+                running = False
+                unit.unlink()
+                restored = editor_native.deploy(root, arguments(restore_port=port))
+                self.assertEqual(restored["port"], port)
+                self.assertEqual((root / "credential").read_bytes(), token)
+                self.assertEqual(draft.read_text(), "saved draft")
+                self.assertEqual(editor_native.saved_installation(root)["port"], port)
+                self.assertTrue(editor_native.deploy(root, arguments())["already_installed"])
+
     def test_docker_failures_do_not_expose_subprocess_output(self):
         for arguments, reason in [
             (("info",), "docker_access"),

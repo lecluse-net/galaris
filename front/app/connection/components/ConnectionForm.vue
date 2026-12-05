@@ -89,12 +89,15 @@
         </div>
         <div v-for="param in connectionParameters" :key="param.name" class="schema-params-row row items-center">
           <div class="col-param">
-            <div class="param-name">{{ localizedParamLabel(param) }} <span v-if="param.required" aria-hidden="true">*</span></div>
+            <div class="param-name row items-center q-gutter-x-xs">
+              <span>{{ localizedParamLabel(param) }} <span v-if="param.required" aria-hidden="true">*</span></span>
+              <StatusBadge v-if="inheritsGlobalValue(param.name)" tone="neutral" :label="t('connection.inheritedFromService')" />
+            </div>
             <code v-if="localizedParamLabel(param) !== param.name" class="text-caption">{{ param.name }}</code>
             <div v-if="param.description" class="param-desc text-grey-7">{{ localizedParamDescription(param) }}</div>
-            <q-btn outline
-              v-if="hasGlobalValue(param.name) && !isGloballyForced(param.name)"
-               color="secondary" icon="undo"
+            <q-btn
+              v-if="canEdit && hasGlobalValue(param.name) && paramOverrides[param.name]"
+              color="secondary" icon="undo" size="sm" class="q-mt-xs"
               :label="t('connection.useGlobalValue')"
               @click="disableParamOverride(param.name)"
             />
@@ -102,59 +105,30 @@
           <div class="col-value">
             <MailFolderAccess
               v-if="param.widget === 'mail_folder_tree'"
-              :model-value="paramValues[param.name] ?? ''"
+              :model-value="effectiveParamValue(param.name)"
               :connection-id="form.id"
               :disable="!canEdit"
-              @update:model-value="paramValues[param.name] = $event"
+              @update:model-value="updateParamValue(param.name, $event)"
             />
             <ConnectionParamInput
               v-else
-              :model-value="paramValues[param.name]"
+              :model-value="effectiveParamValue(param.name)"
               :name="param.name"
               :definition="param"
               :tool-code="selectedTool?.code"
               :user-options="approverOptions"
               :loading-users="approversLoading"
-              :disable="param.name === 'services.management_scope' && !canDelegateScope"
-              @update:model-value="paramValues[param.name] = $event ?? ''"
+              :placeholder="inheritsGlobalValue(param.name) && (param.type === 'password' || globalParam(param.name)?.secret)
+                ? t('connection.globalSecretConfigured') : undefined"
+              :disable="!canEdit || (param.name === 'services.management_scope' && !canDelegateScope)"
+              @update:model-value="updateParamValue(param.name, $event)"
             />
           </div>
         </div>
       </div>
     </div>
 
-    <q-expansion-item
-      v-if="inheritedParameters.length"
-      dense
-      icon="public"
-      :label="t('connection.inheritedParams', { count: inheritedParameters.length })"
-      class="q-mt-md"
-    >
-      <q-card flat bordered>
-        <q-list separator>
-          <q-item v-for="param in inheritedParameters" :key="param.name">
-            <q-item-section>
-              <q-item-label>{{ localizedParamLabel(param) }}</q-item-label>
-              <q-item-label v-if="localizedParamLabel(param) !== param.name" caption><code>{{ param.name }}</code></q-item-label>
-              <q-item-label caption>{{ inheritedValueLabel(param) }}</q-item-label>
-            </q-item-section>
-            <q-item-section side>
-              <q-chip v-if="isGloballyForced(param.name)" dense color="negative" text-color="white">
-                {{ t('connection.globalForced') }}
-              </q-chip>
-              <q-btn outline
-                v-else-if="canEdit"
-                 color="primary" icon="edit"
-                :label="t('connection.customizeGlobal')"
-                @click="enableParamOverride(param)"
-              />
-            </q-item-section>
-          </q-item>
-        </q-list>
-      </q-card>
-    </q-expansion-item>
-
-    <q-banner v-else-if="form.service_id && selectedTool?.code !== 'console' && !showSchemaParameters" class="bg-grey-2 text-grey-8" dense>
+    <q-banner v-else-if="form.service_id && selectedTool?.code !== 'console'" class="bg-grey-2 text-grey-8" dense>
       <template v-slot:avatar>
         <q-icon name="info" color="grey-6" />
       </template>
@@ -186,25 +160,8 @@
             :disable="consoleAction !== null || !canPersistConsoleDraft"
             @click="generateKey"
           />
-          <q-btn
-            v-if="canTest"
-            outline
-            color="positive"
-            icon="lan"
-            :label="t('connection.console.test')"
-            :loading="consoleAction === 'test'"
-            :disable="consoleAction !== null || !canPersistConsoleDraft || (!isEdit && !canEdit)"
-            @click="testConsole"
-          />
-          <q-btn v-if="canEdit && canInstallHelper" outline color="primary" icon="system_update_alt" :label="t('connection.console.installHelper')" :loading="consoleAction === 'install'" :disable="consoleAction !== null" @click="installHelper" />
-          <q-btn v-if="canEdit && !editorRuntimeConfigured" outline color="primary" icon="code" :label="t('connection.console.installEditor')"
-            :loading="consoleAction === 'editor'" :disable="consoleAction !== null" @click="installEditor">
-            <q-tooltip>{{ t('connection.console.editorDeploymentTooltip') }}</q-tooltip>
-          </q-btn>
+          <q-btn v-if="canEdit && canInstallHelper" color="primary" icon="system_update_alt" :label="t('connection.console.installHelper')" :loading="consoleAction === 'install'" :disable="consoleAction !== null" @click="installHelper" />
         </div>
-        <div class="text-caption q-mt-sm">{{ t('connection.console.editorDeploymentHint') }}</div>
-        <div v-if="editorRuntimeConfigured" class="text-caption q-mt-sm">{{ t('connection.console.editorAutomaticUpdates') }}</div>
-        <q-banner v-if="editorDeployed" dense class="q-mt-sm" role="status">{{ t('connection.console.editorReady') }}</q-banner>
         <q-banner v-if="generatedPublicKey" dense rounded class="bg-solaire-blue-light text-solaire-blue q-mt-md">
           <div>{{ t('connection.console.installPublicKey') }}</div>
           <pre class="deployment-commands"><code>{{ deploymentCommands }}</code></pre>
@@ -326,45 +283,6 @@
     </q-card>
   </q-dialog>
 
-  <q-dialog v-model="showConsoleTestResult">
-    <q-card class="console-test-result-dialog galaris-dialog-card">
-      <q-card-section class="galaris-dialog-title row items-center no-wrap">
-        <q-icon name="lan" size="sm" class="q-mr-sm" />
-        <div class="text-h6">{{ t('connection.console.testResult') }}</div>
-        <q-space />
-        <q-btn
-          v-close-popup
-          flat
-          round
-          dense
-          icon="close"
-          :aria-label="t('common.close')"
-        />
-      </q-card-section>
-      <q-separator />
-      <q-card-section class="console-test-result-content scroll galaris-dialog-body">
-        <pre class="console-test-result-json"><code>{{ consoleTestResult }}</code></pre>
-      </q-card-section>
-      <q-separator />
-      <q-card-actions class="galaris-dialog-actions" align="right">
-        <q-btn
-          v-if="canEdit && canInstallHelper"
-          outline
-          color="primary"
-          icon="system_update_alt"
-          :label="t('connection.console.installHelper')"
-          :loading="consoleAction === 'install'"
-          @click="installHelper"
-        />
-        <q-btn v-if="canEdit && consoleTarget === 'external' && !editorRuntimeConfigured" outline color="primary" icon="code" :label="t('connection.console.installEditor')"
-          :loading="consoleAction === 'editor'" :disable="consoleAction !== null" @click="installEditor">
-          <q-tooltip>{{ t('connection.console.editorDeploymentTooltip') }}</q-tooltip>
-        </q-btn>
-        <q-btn outline v-close-popup  color="primary" :label="t('common.close')" />
-      </q-card-actions>
-    </q-card>
-  </q-dialog>
-
   <q-dialog v-model="showMailTestResult">
     <q-card class="console-test-result-dialog galaris-dialog-card">
       <q-card-section class="galaris-dialog-title row items-center no-wrap">
@@ -389,17 +307,17 @@
 import { ref, computed, onBeforeUnmount, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
-import { connectionParamLabel, connectionParamMessageKey, connectionParamOptions, sortedConnectionParamEntries } from '@/app/services/facade'
+import { connectionParamLabel, connectionParamMessageKey, sortedConnectionParamEntries } from '@/app/services/facade'
 import { ConnectionParamInput, ServiceFilterSelect, type ConnectionParamDef, type ServiceIcon } from '@/app/services'
 import { AgentSelect } from '@/app/agent'
-import { consoleService, type ConsoleConnectionStatus } from '@/app/console/facade'
+import { consoleService } from '@/app/console/facade'
 import { mailService, type MailApproverOption } from '@/app/connection/services/mailService'
 import connectionService, { type ConnectionActionResult } from '../services/connectionService'
 import MailFolderAccess from './MailFolderAccess.vue'
 import McpOAuthConnection from './McpOAuthConnection.vue'
 import { authorizedKeysDeploymentCommands } from '@/app/console/facade'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
-import { CodeEditor } from '@/core/util'
+import { CodeEditor, StatusBadge } from '@/core/util'
 
 const { t, te } = useI18n()
 const $q = useQuasar()
@@ -511,8 +429,7 @@ const paramValues = ref<Record<string, string>>({})
 const paramOverrides = ref<Record<string, boolean>>({})
 type ConsoleTarget = 'embedded' | 'external'
 
-const consoleAction = ref<'embedded' | 'scan' | 'key' | 'install' | 'editor' | 'test' | null>(null)
-const editorDeployed = ref(false)
+const consoleAction = ref<'embedded' | 'scan' | 'key' | 'install' | null>(null)
 let consoleContext = 0
 const consoleTarget = ref<ConsoleTarget>('embedded')
 const generatedPublicKey = ref('')
@@ -520,9 +437,6 @@ const newlyConfiguredParams = ref(new Set<string>())
 const showHostKeyConfirmation = ref(false)
 const pendingHostKey = ref<PendingHostKey | null>(null)
 const deploymentCommands = computed(() => authorizedKeysDeploymentCommands(generatedPublicKey.value))
-const showConsoleTestResult = ref(false)
-const consoleTestResult = ref('')
-const consoleTestStatus = ref<ConsoleConnectionStatus | null>(null)
 const mailAction = ref<'test' | null>(null)
 const showMailTestResult = ref(false)
 const mailTestResult = ref('')
@@ -586,7 +500,7 @@ const schemaParameters = computed((): SchemaParam[] => {
   const tool = selectedTool.value
   if (!tool?.connection_schema?.params) return []
   return sortedConnectionParamEntries(tool.connection_schema.params)
-    .filter(([name]) => tool.code !== 'console' || name !== 'mode')
+    .filter(([name]) => tool.code !== 'console' || !['mode', 'code_runtime_port', 'code_runtime_token'].includes(name))
     .map(([name, config]) => ({
       name,
       label: config.label,
@@ -608,48 +522,25 @@ function hasGlobalValue(name: string): boolean {
   return globalParam(name)?.configured === true
 }
 
-function hasConsoleCredential(name: string): boolean {
-  return Boolean(effectiveParamValue(name))
-    || newlyConfiguredParams.value.has(name)
-    || props.configuredParams?.includes(name) === true
-    || hasGlobalValue(name)
-}
-
 function isGloballyForced(name: string): boolean {
   return hasGlobalValue(name) && globalParam(name)?.forced === true
+}
+
+function inheritsGlobalValue(name: string): boolean {
+  return hasGlobalValue(name) && paramOverrides.value[name] !== true
 }
 
 const connectionParameters = computed(() => schemaParameters.value.filter(param => (
   !isConsoleManagedParam(param.name)
   && !isGloballyForced(param.name)
-  && (!hasGlobalValue(param.name) || paramOverrides.value[param.name] === true)
-)))
-
-const inheritedParameters = computed(() => schemaParameters.value.filter(param => (
-  !isConsoleManagedParam(param.name)
-  && (
-    isGloballyForced(param.name)
-    || (hasGlobalValue(param.name) && paramOverrides.value[param.name] !== true)
-  )
 )))
 
 const canInstallHelper = computed(() => Boolean(
   isEdit.value
   && selectedTool.value?.code === 'console'
   && consoleTarget.value === 'external'
-  && consoleTestStatus.value?.reachable
-  && consoleTestStatus.value.authenticated
-  && consoleTestStatus.value.host_key_verified
-  && consoleTestStatus.value.home_writable
-  && consoleTestStatus.value.sftp_available
-  && !consoleTestStatus.value.operation_recovery_available,
 ))
 
-const editorDeploymentBlocker = computed(() => {
-  if (!canPersistConsoleDraft.value || !props.persistForAction) return 'connection.console.editorConnectionRequired'
-  if (isGloballyForced('code_runtime_port') || isGloballyForced('code_runtime_token')) return 'connection.console.editorGlobalConfiguration'
-  return null
-})
 
 const showSchemaParameters = computed(() => (
   connectionParameters.value.length > 0
@@ -665,22 +556,9 @@ function localizedParamLabel(param: SchemaParam): string {
   return connectionParamLabel(selectedTool.value?.code, param.name, param, t, te)
 }
 
-function inheritedValueLabel(param: SchemaParam): string {
-  const global = globalParam(param.name)
-  if (global?.secret) return t('connection.globalSecretConfigured')
-  const options = connectionParamOptions(selectedTool.value?.code, param.name, param, t, te)
-  const value = options.find(option => option.value === global?.value)?.label ?? global?.value ?? ''
-  return t('connection.globalValueUsed', { value })
-}
-
-function enableParamOverride(param: SchemaParam): void {
-  paramOverrides.value[param.name] = true
-  const global = globalParam(param.name)
-  if (!global?.secret && global?.value !== null && global?.value !== undefined) {
-    paramValues.value[param.name] = String(global.value)
-  } else {
-    paramValues.value[param.name] = ''
-  }
+function updateParamValue(name: string, value: string | null | undefined): void {
+  if (hasGlobalValue(name)) paramOverrides.value[name] = true
+  paramValues.value[name] = value ?? ''
 }
 
 function disableParamOverride(name: string): void {
@@ -689,10 +567,11 @@ function disableParamOverride(name: string): void {
 }
 
 function effectiveParamValue(name: string): string {
-  if (paramOverrides.value[name] || !hasGlobalValue(name)) {
+  if (!inheritsGlobalValue(name)) {
     return paramValues.value[name] ?? ''
   }
-  return String(globalParam(name)?.value ?? '')
+  const global = globalParam(name)
+  return global?.secret ? '' : String(global?.value ?? '')
 }
 
 const isValidForm = computed(() => {
@@ -740,10 +619,6 @@ function resetForm() {
   consoleContext += 1
   consoleAction.value = null
   generatedPublicKey.value = ''
-  editorDeployed.value = false
-  consoleTestStatus.value = null
-  consoleTestResult.value = ''
-  showConsoleTestResult.value = false
   showMailTestResult.value = false
   mailTestResult.value = ''
   mailAction.value = null
@@ -768,10 +643,6 @@ function initForm(connection?: Connection, params?: Record<string, unknown> | nu
   consoleContext += 1
   consoleAction.value = null
   generatedPublicKey.value = ''
-  editorDeployed.value = false
-  consoleTestStatus.value = null
-  consoleTestResult.value = ''
-  showConsoleTestResult.value = false
   showMailTestResult.value = false
   mailTestResult.value = ''
   mailAction.value = null
@@ -979,29 +850,6 @@ async function generateKey(): Promise<void> {
   } finally { if (context === consoleContext) consoleAction.value = null }
 }
 
-async function testConsole(): Promise<void> {
-  if (canEdit.value && !hasConsoleCredential('private_key')) {
-    $q.notify({ type: 'warning', message: t('connection.console.generateKeyBeforeTest') })
-    return
-  }
-  if (canEdit.value && !hasConsoleCredential('known_host_key')) {
-    $q.notify({ type: 'warning', message: t('connection.console.confirmHostKeyBeforeTest') })
-    return
-  }
-  const context = consoleContext
-  consoleAction.value = 'test'
-  try {
-    const connection = await persistConsoleDraft()
-    const { data } = await consoleService.testConnection(connection.id)
-    if (context !== consoleContext || form.value.id !== data.connection_id) return
-    consoleTestStatus.value = data.status
-    consoleTestResult.value = JSON.stringify(data, null, 2)
-    showConsoleTestResult.value = true
-  } catch (error) {
-    if (context === consoleContext) $q.notify({ type: 'negative', message: `${t('connection.console.actionError')}: ${consoleErrorMessage(error)}` })
-  } finally { if (context === consoleContext) consoleAction.value = null }
-}
-
 async function testMail(): Promise<void> {
   if (!form.value.id) return
   mailAction.value = 'test'
@@ -1027,9 +875,6 @@ async function installHelper(): Promise<void> {
     const { data } = await consoleService.installHelper(form.value.id)
     props.onConsoleSoftwareChanged?.(data.connection_id)
     if (context !== consoleContext || form.value.id !== data.connection_id) return
-    consoleTestStatus.value = data.status
-    consoleTestResult.value = JSON.stringify(data, null, 2)
-    showConsoleTestResult.value = true
     $q.notify({
       type: 'positive',
       message: t('connection.console.helperInstalled', { version: data.version }),
@@ -1039,34 +884,6 @@ async function installHelper(): Promise<void> {
       type: 'negative',
       message: `${t('connection.console.helperInstallError')}: ${consoleErrorMessage(error)}`,
     })
-  } finally { if (context === consoleContext) consoleAction.value = null }
-}
-
-const editorRuntimeConfigured = computed(() => Boolean(effectiveParamValue('code_runtime_port'))
-  && hasConsoleCredential('code_runtime_token'))
-
-async function installEditor(): Promise<void> {
-  if (!canEdit.value || consoleAction.value !== null) return
-  if (editorDeploymentBlocker.value) {
-    $q.notify({ type: 'negative', message: t(editorDeploymentBlocker.value) })
-    return
-  }
-  const context = consoleContext
-  consoleAction.value = 'editor'
-  try {
-    const connection = await persistConsoleDraft()
-    const { data } = await consoleService.installEditor(connection.id)
-    props.onConsoleSoftwareChanged?.(data.connection_id)
-    if (context !== consoleContext || form.value.id !== data.connection_id) return
-    paramValues.value.code_runtime_port = String(data.port)
-    paramValues.value.code_runtime_token = ''
-    paramOverrides.value.code_runtime_port = paramOverrides.value.code_runtime_token = true
-    newlyConfiguredParams.value = new Set(newlyConfiguredParams.value).add('code_runtime_port').add('code_runtime_token')
-    editorDeployed.value = data.ready
-    showConsoleTestResult.value = false
-    $q.notify({ type: 'positive', message: t('connection.console.editorInstalled', { version: data.version }) })
-  } catch (error) {
-    if (context === consoleContext) $q.notify({ type: 'negative', message: `${t('connection.console.editorInstallError')}: ${consoleErrorMessage(error)}` })
   } finally { if (context === consoleContext) consoleAction.value = null }
 }
 

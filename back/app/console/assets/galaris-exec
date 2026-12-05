@@ -209,7 +209,7 @@ def start(args: argparse.Namespace) -> dict[str, Any]:
 def _launch_supervisor(run_id: str) -> None:
     # Multiple launches are harmless: the durable claim below permits only one execution.
     subprocess.Popen(
-        [sys.executable, str(Path(__file__).resolve()), "supervise", "--run-id", run_id],
+        [sys.executable, str(Path(sys.argv[0]).resolve()), "supervise", "--run-id", run_id],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -358,6 +358,13 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["editor"]:
+        try:
+            from editor_native import main as editor_main
+        except ModuleNotFoundError:
+            print("Install the current galaris-exec to manage the code editor", file=sys.stderr)
+            return 2
+        return editor_main(sys.argv[2:])
     args = parser().parse_args()
     try:
         result = globals()[str(args.operation)](args)

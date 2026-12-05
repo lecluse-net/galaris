@@ -250,6 +250,13 @@ class SshExecutionTransport:
     async def supports_recovery(self) -> bool:
         return await self.helper_version() == "2"
 
+    async def editor_architecture(self) -> str:
+        result = await self._simple("uname -m")
+        architecture = {"x86_64": "amd64", "aarch64": "arm64"}.get(str(result.stdout or "").strip())
+        if result.exit_status != 0 or architecture is None:
+            raise ValueError("The bundled VS Code runtime requires a Linux amd64 or arm64 Console")
+        return architecture
+
     async def install_helper(self, payload: bytes, *, expected_version: str) -> str:
         """Atomically install and verify the user-scoped enhanced-console helper."""
         if not payload:

@@ -166,7 +166,7 @@ async def install_connection_code_editor(connection_id: int, upgrade: bool = Fal
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except (RuntimeError, OSError, asyncssh.Error):
         # Transport exceptions can contain command output: never publish credentials.
-        raise HTTPException(status_code=502, detail="Code editor deployment failed; check Docker access and SSH forwarding on the Console target") from None
+        raise HTTPException(status_code=502, detail="Code editor setup failed; check galaris-exec and SSH forwarding on the Console target") from None
 
 
 _READ_OPERATIONS = frozenset({"health", "status", "list_users", "user_usage", "list_sessions"})

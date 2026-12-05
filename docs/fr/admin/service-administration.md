@@ -504,11 +504,12 @@ et signale une découverte partielle sans supprimer leur index existant.
 
 ## Paramètres, droits et commandes
 
-Les formulaires de connexion affichent les paramètres globaux hérités et les valeurs imposées
-si vous disposez aussi des droits de consultation ou d’édition des Services. Un droit limité aux
-Connexions n’ouvre pas ces valeurs globales ; les secrets restent masqués et la configuration
-de transport n’est pas exposée par ce catalogue. Après un échec de rafraîchissement, la liste
-des connexions et le diagnostic restent consultables ; réessayez sans recréer la connexion.
+Avec les droits de consultation ou d’édition des Services, les champs personnalisables de la
+connexion affichent par défaut la valeur du Service et le badge **Hérité du service**. Modifiez
+directement le champ pour définir une valeur locale. **Utiliser la valeur globale** rétablit
+l’héritage à l’enregistrement. Les valeurs imposées se consultent dans les paramètres globaux du
+Service. Les secrets restent masqués et la configuration de transport reste privée. Après un
+échec de rafraîchissement, la liste des connexions et le diagnostic restent consultables.
 
 Dans le formulaire d'un Service personnalisé, chaque liste de paramètres des drivers propose
 **Nouveau paramètre…** en dernière position. Cette action ajoute un paramètre au bloc de droite,

@@ -358,9 +358,9 @@ l’agent, le service et l’état. Les paramètres et les actions de gestion so
 périmètre de gestion.
 
 Les connexions Console que vous gérez signalent dans la liste un `galaris-exec` absent
-ou à mettre à jour, ainsi qu’un éditeur de code distant dont l’accès n’a pas été configuré.
-Si la vérification SSH échoue, `galaris-exec` apparaît comme non vérifié. Ouvrez la
-connexion pour tester SSH, installer ou mettre à jour `galaris-exec`, ou déployer l’éditeur.
+ou à mettre à jour. Si la vérification SSH échoue, `galaris-exec` apparaît comme non vérifié.
+**Installer ou mettre à jour galaris-exec** est disponible directement dans la configuration SSH.
+Le paquet inclut VS Code pour ouvrir les dépôts de l’agent dans la discussion.
 
 Dans **Services**, **Services internes à Galaris** regroupe les définitions intégrées protégées par le
 logiciel. Les Services créés ou importés restent dans **Services personnalisés**, y compris

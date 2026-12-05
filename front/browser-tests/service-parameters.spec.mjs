@@ -69,12 +69,31 @@ for (const mobile of [false, true]) {
     await mount(page, 'app/connection/components/ConnectionForm.vue', { privileges, dark: true, props: {
       connection: { id: 42, agent_id: 7, service_id: 81, active: false }, connectionParams: {},
       agentOptions: [{ value: 7, label: 'Synthetic Agent', agentDriver: 'internal' }], serviceOptions: [{ id: 81, label: tool.label }],
-      tools: [{ ...tool, global_params: { region: { configured: true, value: 'us', forced: false } } }],
+      tools: [{ ...tool, connection_schema: { params: {
+        ...tool.connection_schema.params, token: { type: 'password', label: 'API token', required: false },
+      } }, global_params: {
+        region: { configured: true, value: 'us', forced: false },
+        note: { configured: true, value: 'Shared note', forced: true },
+        token: { configured: true, value: null, secret: true, forced: false },
+      } }],
     } })
-    await page.getByText('Inherited global parameters (1)', { exact: true }).click()
-    await expect(page.getByText('United States', { exact: false })).toBeVisible()
-    await page.getByRole('button', { name: 'Customize', exact: false }).click()
-    await expect(page.getByRole('combobox', { name: 'Service region *', exact: true })).toHaveValue('United States')
+    const inherited = page.getByRole('combobox', { name: 'Service region *', exact: true })
+    await expect(inherited).toHaveValue('United States')
+    await expect(page.getByText('Notes', { exact: true })).toHaveCount(0)
+    await expect(page.getByLabel('API token', { exact: true })).toHaveValue('')
+    await page.screenshot({ path: testInfo.outputPath('connection-inherited-parameters.png'), animations: 'disabled' })
+    await page.getByRole('button', { name: 'Edit', exact: true }).click()
+    const submitted = () => page.evaluate(() => window.testApp.events.filter(event => event.name === 'submit').at(-1)?.value.params)
+    await expect.poll(submitted).toEqual({})
+    await inherited.press('ArrowDown')
+    await page.getByRole('option', { name: 'Europe', exact: true }).click()
+    await page.getByRole('button', { name: 'Edit', exact: true }).click()
+    await expect.poll(submitted).toEqual({ region: 'eu' })
+    await page.evaluate(() => window.testApp.setProps({ connectionParams: { region: 'eu' } }))
+    await page.getByRole('button', { name: 'Use global value', exact: true }).click()
+    await expect(inherited).toHaveValue('United States')
+    await page.getByRole('button', { name: 'Edit', exact: true }).click()
+    await expect.poll(submitted).toEqual({ region: null })
   })
 
   test(`Service editor saves labels and fixed choices and reopens without losing them (${mobile ? 'mobile' : 'desktop'})`, async ({ page }) => {
@@ -197,10 +216,8 @@ for (const mobile of [false, true]) {
       tools: [{ ...tool, code: 'console', connection_schema: { params: { host: { type: 'string' }, [indexingName]: indexing } },
         global_params: { [indexingName]: { configured: true, value: 'known_uris', forced: false } } }],
     } })
-    await page.getByText('Inherited global parameters (1)', { exact: true }).click()
-    await expect(page.getByText('Only files already known', { exact: false })).toBeVisible()
-    await page.getByRole('button', { name: 'Customize', exact: false }).click()
     const select = page.getByRole('combobox', { name: 'File indexing', exact: true })
+    await expect(select).toHaveValue('Only files already known')
     await select.press('ArrowDown')
     await page.getByRole('option', { name: 'Disabled', exact: true }).click()
     await page.getByRole('button', { name: 'Use local console', exact: true }).click()

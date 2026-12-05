@@ -58,6 +58,15 @@ an unconfigured target. Manually administered brokers are reported without modif
 Independent targets continue after a failure, but the update command fails until all managed
 targets pass. No remote software is installed by `chat_repository_show` or by an agent tool.
 
+As amended on 2026-12-05, the external Console deploys one `galaris-exec` executable for
+durable SSH commands and the code editor. Its editor commands manage a systemd user service
+that runs as the SSH account and listens on loopback. The executable includes the versioned
+VS Code runtime. The target supplies Python with aiohttp and Bubblewrap. The sandbox mounts the approved checkout and Git metadata,
+and limits each native supervisor to its own account home. Read-only sessions have no network
+access. The embedded Console continues to use its existing `code-executor` service.
+Maintenance preserves the recorded port, credential and profiles. The Console connection exposes
+one deployment action for `galaris-exec` and its editor runtime.
+
 As amended on 2026-10-12 at the user's request, the gateway uses the application's single
 public origin under `/api/code/gateway/`. Vite forwards HTTP and WebSockets in development;
 Nginx does so in production, with a dedicated location that preserves IDE response headers

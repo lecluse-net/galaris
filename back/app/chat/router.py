@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse, StreamingResponse
-from app.code import workspace_context, human_repository_info, human_directory_repository, human_repository_candidates, RepositoryCandidates, CodeRuntimeNotConfiguredError, WorkspaceInfo
+from app.code import workspace_context, human_repository_info, human_directory_repository, human_repository_candidates, RepositoryCandidates, CodeEditorError, WorkspaceInfo
 from pydantic import Field, Json
 from starlette.background import BackgroundTask
 
@@ -1033,6 +1033,8 @@ async def discover_room_repositories(room_id: UUID) -> RepositoryCandidates:
         return await human_repository_candidates(room.agent_id, user_id)
     except (PermissionError, FileNotFoundError):
         raise HTTPException(403, "code_discovery_forbidden") from None
+    except CodeEditorError as exc:
+        raise HTTPException(503, exc.reason) from None
     except (RuntimeError, OSError):
         raise HTTPException(503, "code_discovery_unavailable") from None
 
@@ -1049,12 +1051,12 @@ async def open_room_repository(room_id: UUID, uri: str = Query(max_length=4096))
         return await human_directory_repository(uri, room.agent_id, user_id, room_id)
     except (PermissionError, FileNotFoundError):
         raise HTTPException(403, "Repository unavailable") from None
-    except CodeRuntimeNotConfiguredError:
-        raise HTTPException(503, "code_runtime_not_configured") from None
+    except CodeEditorError as exc:
+        raise HTTPException(503, exc.reason) from None
     except ValueError:
         raise HTTPException(422, "code_directory_not_repository") from None
     except (RuntimeError, OSError):
-        raise HTTPException(503, "Code editor unavailable") from None
+        raise HTTPException(503, "code_editor_unavailable") from None
 
 
 @router.post(
@@ -1081,12 +1083,12 @@ async def open_message_directory_repository(
         return await human_directory_repository(uri, room.agent_id, user_id, room_id)
     except (PermissionError, FileNotFoundError):
         raise HTTPException(403, "Repository unavailable") from None
-    except CodeRuntimeNotConfiguredError:
-        raise HTTPException(503, "code_runtime_not_configured") from None
+    except CodeEditorError as exc:
+        raise HTTPException(503, exc.reason) from None
     except ValueError:
         raise HTTPException(422, "code_directory_not_repository") from None
     except (RuntimeError, OSError):
-        raise HTTPException(503, "Code editor unavailable") from None
+        raise HTTPException(503, "code_editor_unavailable") from None
 
 
 @router.get(

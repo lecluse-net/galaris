@@ -516,10 +516,11 @@ A secret can be preserved, removed, or replaced through a `secret_reference` bou
 code and endpoint. A mask never replaces a secret. Entire batches validate before writing
 and persist in one transaction.
 
-Connection forms display inherited global parameters and enforced values when you also have
-Service viewing or editing rights. Connection-only rights do not expose these globals; secrets
-remain masked and this catalogue does not expose transport configuration. A failed catalogue
-refresh preserves the connection list and diagnostic; retry without recreating the connection.
+With Service viewing or editing rights, customizable connection fields show the Service value by
+default with an **Inherited from service** badge. Edit the field directly to set a local value.
+**Use global value** restores inheritance when you save. Enforced values appear in the Service’s
+global settings. Secrets stay masked and transport configuration stays private. A failed catalogue
+refresh preserves the connection list and diagnostic.
 
 Functions resolve **connection override → global state → software default**. Modes are
 **Enabled**, **Disabled**, and **Ask**; **Inherit** (`default`) removes an override.

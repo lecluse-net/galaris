@@ -23,6 +23,12 @@ for (const mobile of [false, true]) {
     const session = await (await login).json()
     await expect(page.locator('input[type=password]')).toHaveCount(0)
     const headers = { Authorization: `Bearer ${session.access_token}` }
+    // The connection modal loads the avatar for the selected agent.
+    const avatar = await request.post(`/api/agents/${fixture.agent_id}/avatar`, { headers, multipart: {
+      file: { name: 'synthetic-avatar.png', mimeType: 'image/png', buffer: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP8/x8AAwMCAHwG0LwAAAAASUVORK5CYII=', 'base64') },
+    } })
+    expect(avatar.status(), await avatar.text()).toBe(204)
     const errors = []
     page.on('response', response => {
       const path = new URL(response.url()).pathname
@@ -136,11 +142,9 @@ for (const mobile of [false, true]) {
     await page.getByRole('button', { name: 'Inactives', exact: true }).click()
     const connectionRow = page.locator(mobile ? '.connection-mobile-card' : 'tbody tr').filter({ hasText: created.label })
     await connectionRow.getByRole('button', { name: 'Modifier', exact: true }).click()
-    await editor.getByText(/Paramètres globaux hérités/).click()
-    const inheritedIndexing = editor.locator('.q-item').filter({ hasText: 'Indexation des fichiers' })
-    await expect(inheritedIndexing).toContainText('Uniquement les fichiers déjà connus')
-    await inheritedIndexing.getByRole('button', { name: 'Personnaliser', exact: true }).click()
-    await selectOption(page, editor.getByRole('combobox', { name: 'Indexation des fichiers', exact: true }), 'Désactivée')
+    const indexing = editor.getByRole('combobox', { name: 'Indexation des fichiers', exact: true })
+    await expect(indexing).toHaveValue('Uniquement les fichiers déjà connus')
+    await selectOption(page, indexing, 'Désactivée')
     const savedLocal = page.waitForResponse(response => response.url().endsWith(`/api/connections/${connection.id}/params/bulk`) && response.request().method() === 'POST')
     await editor.getByRole('button', { name: 'Modifier', exact: true }).click()
     expect((await savedLocal).ok()).toBe(true)
@@ -188,11 +192,9 @@ for (const mobile of [false, true]) {
         await page.getByRole('button', { name: 'Inactives', exact: true }).click()
         const browserConnectionRow = page.locator('tbody tr').filter({ has: page.getByRole('cell', { name: /^Navigateur\b/ }) })
         await browserConnectionRow.getByRole('button', { name: 'Modifier', exact: true }).click()
-        await editor.getByText(/Paramètres globaux hérités/).click()
-        const publicSetting = editor.locator('.q-item').filter({ hasText: 'Accès aux sites publics' })
-        await expect(publicSetting).toContainText('Sites publics autorisés')
-        await publicSetting.getByRole('button', { name: 'Personnaliser', exact: true }).click()
-        await selectOption(page, editor.getByRole('combobox', { name: 'Accès aux sites publics', exact: true }), 'Autorisation par site')
+        const publicSetting = editor.getByRole('combobox', { name: 'Accès aux sites publics', exact: true })
+        await expect(publicSetting).toHaveValue('Sites publics autorisés')
+        await selectOption(page, publicSetting, 'Autorisation par site')
         const saveBrowserLocal = page.waitForResponse(response => response.url().endsWith(`/api/connections/${browserConnection.id}/params/bulk`) && response.request().method() === 'POST')
         await editor.getByRole('button', { name: 'Modifier', exact: true }).click()
         expect((await saveBrowserLocal).ok()).toBe(true)
@@ -202,8 +204,7 @@ for (const mobile of [false, true]) {
         const browserParams = await (await request.get(`/api/connections/${browserConnection.id}/params`, { headers })).json()
         expect(browserParams.params.public_access_mode).toBe('ask')
         expect(browserParams.params).not.toHaveProperty('allow_local_network')
-        await editor.getByText(/Paramètres globaux hérités/).click()
-        await expect(editor.locator('.q-item').filter({ hasText: 'Accès au réseau local' })).toContainText('false')
+        await expect(editor.getByRole('switch', { name: 'Accès au réseau local', exact: true })).toHaveAttribute('aria-checked', 'false')
         await page.screenshot({ path: testInfo.outputPath('browser-public-access.png'), animations: 'disabled' })
         await editor.getByRole('button', { name: 'Fermer', exact: true }).click()
       } finally {
