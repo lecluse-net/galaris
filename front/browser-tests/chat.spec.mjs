@@ -7,9 +7,11 @@ const acknowledgeSend = page => page.evaluate(() => window.testApp.events.filter
 for (const width of [390, 1280]) {
   test(`desktop composer keeps Enter to send and Shift+Enter for a newline at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 })
+    if (width === 390) await launchInStandaloneMode(page)
     await jsonRoute(page, '**/api/chat/emojis/frequent', { items: [] })
     await mount(page, 'app/chat/components/Composer.vue', { props: { roomId: 'room-a', sending: false } })
     const input = page.locator('textarea')
+    await expect(page.getByRole('button', { name: 'New line', exact: true })).toHaveCount(0)
     await input.fill('First line')
     await input.press('Shift+Enter')
     await input.pressSequentially('Second line')
@@ -22,6 +24,21 @@ for (const width of [390, 1280]) {
   })
 }
 
+async function launchInStandaloneMode(page, useSafariFlag = false) {
+  await page.addInitScript(useSafariFlag => {
+    if (useSafariFlag) {
+      Object.defineProperty(navigator, 'standalone', { value: true })
+      return
+    }
+    const matchMedia = window.matchMedia.bind(window)
+    window.matchMedia = query => {
+      const media = matchMedia(query)
+      if (query === '(display-mode: standalone)') Object.defineProperty(media, 'matches', { value: true })
+      return media
+    }
+  }, useSafariFlag)
+}
+
 for (const device of [
   { name: 'Android phone', width: 390, userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36' },
   { name: 'iPhone', width: 390, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' },
@@ -29,6 +46,55 @@ for (const device of [
 ]) {
   test.describe(`composer on ${device.name}`, () => {
     test.use({ userAgent: device.userAgent, isMobile: true, hasTouch: true, viewport: { width: device.width, height: 900 } })
+
+    if (device.width < 1024) {
+      test('in the installed mobile app the button inserts a newline and Return sends', async ({ page }) => {
+        await launchInStandaloneMode(page, device.name === 'iPhone')
+        await jsonRoute(page, '**/api/chat/emojis/frequent', { items: [] })
+        await mount(page, 'app/chat/components/Composer.vue', { props: { roomId: 'room-a', sending: false } })
+        const input = page.locator('textarea')
+        const newline = page.getByRole('button', { name: 'New line', exact: true })
+        const post = page.getByRole('button', { name: 'Post', exact: true })
+
+        await expect(post).toHaveCount(0)
+        await expect(input).toHaveAttribute('enterkeyhint', 'send')
+        await input.fill('First lineSecond line')
+        await input.evaluate(element => {
+          element.setSelectionRange(10, 10)
+          document.addEventListener('touchstart', event => { window.lastComposerTouchStart = event }, true)
+        })
+        await newline.tap()
+        expect(await page.evaluate(() => window.lastComposerTouchStart.defaultPrevented)).toBe(true)
+        await expect(input).toBeFocused()
+        await expect(input).toHaveValue('First line\nSecond line')
+        expect(await input.evaluate(element => element.selectionStart)).toBe(11)
+        expect(await events(page, 'send')).toEqual([])
+
+        await input.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+        expect(await events(page, 'send')).toEqual([])
+        await input.press('Enter')
+        await expect.poll(() => events(page, 'send')).toEqual([['First line\nSecond line', undefined, undefined, false]])
+        await acknowledgeSend(page)
+        await expect(input).toHaveValue('')
+        await expect(input).toBeFocused()
+
+        await input.fill('Sent by the input method')
+        const allowed = await input.evaluate(element => element.dispatchEvent(new InputEvent('beforeinput', {
+          inputType: 'insertLineBreak', bubbles: true, cancelable: true,
+        })))
+        expect(allowed).toBe(false)
+        await expect.poll(() => events(page, 'send')).toEqual([
+          ['First line\nSecond line', undefined, undefined, false],
+          ['Sent by the input method', undefined, undefined, false],
+        ])
+        await acknowledgeSend(page)
+        await expect(input).toHaveValue('')
+
+        await page.setViewportSize({ width: 1024, height: 900 })
+        await expect(newline).toHaveCount(0)
+        await expect(post).toBeVisible()
+      })
+    }
 
     test('Return inserts a newline and tapping Post keeps input focus throughout preparation and sending', async ({ page }) => {
       await jsonRoute(page, '**/api/chat/emojis/frequent', { items: [] })

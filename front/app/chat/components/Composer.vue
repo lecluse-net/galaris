@@ -116,15 +116,16 @@
             outlined
             autogrow
             :placeholder="t('chat.write')"
-            :enterkeyhint="isMobileDevice ? 'enter' : undefined"
+            :enterkeyhint="mobileAppMode ? 'send' : isMobileDevice ? 'enter' : undefined"
             @paste="pasteAttachments"
+            @beforeinput="handleBeforeInput"
             @keydown="handleCommandHelpKeydown"
             @keydown.enter="handleEnter"
             @keydown.esc="commandHelpOpen = false"
             @keydown.f2="openEmojiPicker"
           >
             <template #prepend>
-              <EmojiPicker v-model="emojiPickerOpen" @select="insertEmoji" @error="$emit('error', $event)" />
+              <EmojiPicker v-model="emojiPickerOpen" @select="insertTextAtSelection" @error="$emit('error', $event)" />
             </template>
             <template #append>
               <div
@@ -160,19 +161,19 @@
                   unelevated
                   dense
                   color="primary"
-                  icon="send"
-                  class="composer-send-button"
-                  :aria-label="t('chat.post')"
-                  :loading="sending || submitting"
-                  :disable="!canSubmit"
+                  :icon="mobileAppMode ? 'keyboard_return' : 'send'"
+                  class="composer-action-button"
+                  :aria-label="t(mobileAppMode ? 'chat.newLine' : 'chat.post')"
+                  :loading="!mobileAppMode && (sending || submitting)"
+                  :disable="mobileAppMode ? preparingSend : !canSubmit"
                   @pointerdown="preserveInputFocus"
                   @mousedown="preserveInputFocus"
                   @touchstart.capture="preserveInputFocus"
-                  @touchend.capture="handlePostTouchEnd"
-                  @touchcancel.capture="postTouch = null"
-                  @click="handlePostClick"
+                  @touchend.capture="handleActionTouchEnd"
+                  @touchcancel.capture="actionTouch = null"
+                  @click="handleActionClick"
                 >
-                  <q-tooltip>{{ t('chat.post') }}</q-tooltip>
+                  <q-tooltip v-if="!mobileAppMode">{{ t('chat.post') }}</q-tooltip>
                 </q-btn>
               </div>
             </template>
@@ -332,7 +333,11 @@ defineExpose({ pasteAttachments })
 const text = ref('')
 const emojiPickerOpen = ref(false)
 const { locale, t } = useI18n()
-const isMobileDevice = Boolean(useQuasar().platform.is.mobile)
+const $q = useQuasar()
+const isMobileDevice = Boolean($q.platform.is.mobile)
+const standalone = window.matchMedia('(display-mode: standalone)').matches
+  || ('standalone' in navigator && navigator.standalone === true)
+const mobileAppMode = computed(() => isMobileDevice && standalone && $q.screen.lt.md)
 const resourcePickerOpen = ref(false)
 const resources = ref<{ uri: string; name: string }[]>([])
 function addResources(selected: { uri: string; name: string }[]): void {
@@ -806,34 +811,45 @@ function toggleDictation(): void {
 }
 
 function handleEnter(event: KeyboardEvent): void {
-  if (isMobileDevice || event.shiftKey || event.isComposing) return
+  if (event.isComposing || event.defaultPrevented) return
+  if (!mobileAppMode.value && (isMobileDevice || event.shiftKey)) return
+  if (mobileAppMode.value && event.keyCode === 229) return
+  event.preventDefault()
+  if (mobileAppMode.value && (event.shiftKey || event.repeat)) return
+  void submit()
+}
+
+function handleBeforeInput(event: InputEvent): void {
+  // Some virtual keyboards request a newline without emitting a usable Enter keydown.
+  if (!mobileAppMode.value || event.isComposing || event.defaultPrevented || !event.cancelable) return
+  if (event.inputType !== 'insertLineBreak' && event.inputType !== 'insertParagraph') return
   event.preventDefault()
   void submit()
 }
 
-let postedByTouch = false
-let postTouch: { identifier: number; x: number; y: number } | null = null
+let actionHandledByTouch = false
+let actionTouch: { identifier: number; x: number; y: number } | null = null
 
 function preserveInputFocus(event: Event): void {
-  if (event.type === 'pointerdown') postedByTouch = false
+  if (event.type === 'pointerdown') actionHandledByTouch = false
   if (document.activeElement !== messageInput.value?.getNativeElement()) return
   // Android can dismiss the IME on a native touch even while DOM focus survives.
-  // Cancel the touch itself and send explicitly on release instead of relying on
+  // Cancel the touch itself and run the action on release instead of relying on
   // its compatibility click. Do not gate focus preservation on the user agent.
   if (event.type === 'touchstart') {
-    postedByTouch = false
+    actionHandledByTouch = false
     const touches = (event as TouchEvent).touches
     const touch = touches.length === 1 ? touches[0] : undefined
-    postTouch = touch ? { identifier: touch.identifier, x: touch.clientX, y: touch.clientY } : null
+    actionTouch = touch ? { identifier: touch.identifier, x: touch.clientX, y: touch.clientY } : null
   }
   // Stop QBtn's listener on this same element from installing its blur helper.
   event.preventDefault()
   event.stopImmediatePropagation()
 }
 
-function handlePostTouchEnd(event: TouchEvent): void {
-  const started = postTouch
-  postTouch = null
+function handleActionTouchEnd(event: TouchEvent): void {
+  const started = actionTouch
+  actionTouch = null
   if (!started) return
   event.preventDefault()
   event.stopImmediatePropagation()
@@ -841,15 +857,24 @@ function handlePostTouchEnd(event: TouchEvent): void {
   if (!touch || Math.hypot(touch.clientX - started.x, touch.clientY - started.y) > 10) return
   const input = messageInput.value?.getNativeElement()
   if (document.activeElement !== input) return
-  postedByTouch = true
+  actionHandledByTouch = true
   // Keep this in the user gesture, before preparation or network awaits.
   input?.focus({ preventScroll: true })
-  void submit()
+  runComposerAction()
 }
 
-function handlePostClick(event: Event): void {
-  if (postedByTouch && event instanceof MouseEvent && event.detail !== 0) return
-  void submit()
+function handleActionClick(event: Event): void {
+  if (actionHandledByTouch && event instanceof MouseEvent && event.detail !== 0) return
+  runComposerAction()
+}
+
+function runComposerAction(): void {
+  if (mobileAppMode.value) {
+    messageInput.value?.getNativeElement().focus({ preventScroll: true })
+    insertTextAtSelection('\n')
+  } else {
+    void submit()
+  }
 }
 
 function blockPreparingInteraction(event: Event): void {
@@ -964,12 +989,12 @@ function openEmojiPicker(event: KeyboardEvent): void {
   emojiPickerOpen.value = true
 }
 
-function insertEmoji(emoji: string): void {
+function insertTextAtSelection(value: string): void {
   const input = messageInput.value?.getNativeElement()
   const start = input?.selectionStart ?? text.value.length
   const end = input?.selectionEnd ?? start
-  text.value = `${text.value.slice(0, start)}${emoji}${text.value.slice(end)}`
-  const cursor = start + emoji.length
+  text.value = `${text.value.slice(0, start)}${value}${text.value.slice(end)}`
+  const cursor = start + value.length
   void nextTick(() => {
     const updatedInput = messageInput.value?.getNativeElement()
     updatedInput?.focus({ preventScroll: true })
@@ -1220,7 +1245,7 @@ watch(() => props.roomId, () => {
   flex-direction: column;
 }
 
-.composer-send-button {
+.composer-action-button {
   width: 36px;
   height: 36px;
   min-height: 36px;

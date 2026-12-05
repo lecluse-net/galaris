@@ -282,6 +282,7 @@ export default {
       createTopic: "Créer un sujet",
       write: "Écrire un message…",
       post: "Poster",
+      newLine: "Nouvelle ligne",
       reasoningEffort: "Effort de raisonnement de la tâche",
       reasoningEffortHint: "Cette valeur surcharge la configuration LLM générale pour cette tâche et ses sous-tâches.",
       reasoningEfforts: {
@@ -715,6 +716,7 @@ export default {
       createTopic: "Create a thematic dossier",
       write: "Write a message…",
       post: "Post",
+      newLine: "New line",
       reasoningEffort: "Task reasoning effort",
       reasoningEffortHint: "This value overrides the general LLM configuration for this Task and its subtasks.",
       reasoningEfforts: {
@@ -987,7 +989,7 @@ export default {
         metadata: { status: "状态", agent_id: "智能体", requester_agent_id: "请求智能体", goal_id: "目标", task_id: "任务", service_code: "工具", label: "标签", folder: "文件夹", node_kind: "类型" },
       },
       message: "消息", reply: "回复", readMessage: "朗读消息", stopReadingMessage: "停止朗读", readMessageError: "无法朗读此消息。", replyTo: "回复 {name}",
-      mention: "提及智能体", currentTopic: "此消息的主题（覆盖对话设置）", createTopic: "创建主题档案", write: "输入消息…", post: "发送", reasoningEffort: "任务推理强度",
+      mention: "提及智能体", currentTopic: "此消息的主题（覆盖对话设置）", createTopic: "创建主题档案", write: "输入消息…", post: "发送", newLine: "换行", reasoningEffort: "任务推理强度",
       reasoningEffortHint: "此值会覆盖此任务及其子任务的常规 LLM 配置。",
       reasoningEfforts: { none: "无", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" },
       commandHelp: {
