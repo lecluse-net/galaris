@@ -238,7 +238,10 @@ for (const attachment of [false, true]) {
       const clientId = multipart
         ? body.match(/name="client_message_id"\r\n\r\n([^\r]+)/)[1]
         : JSON.parse(body).client_message_id
-      if (attachment && !multipart) expect(JSON.parse(body).draft_file_keys).toHaveLength(1)
+      if (attachment) {
+        if (multipart) expect([...body.matchAll(/name="(?:files|draft_file_keys)"/g)]).toHaveLength(2)
+        else expect(JSON.parse(body).draft_file_keys).toHaveLength(2)
+      }
       attempts.push(clientId)
       if (attempts.length === 1) return route.abort('connectionreset')
       return route.fulfill({ status: 201, json: { ...messages['room-a'], id: 'saved-message',
@@ -246,23 +249,52 @@ for (const attachment of [false, true]) {
     })
     const draft = page.getByPlaceholder('Write a message…')
     await draft.fill('Synthetic recoverable message')
-    if (attachment) await draft.evaluate(element => {
-      const clipboardData = new DataTransfer()
-      clipboardData.items.add(new File(['Synthetic attachment'], 'synthetic-notes.txt', { type: 'text/plain' }))
-      element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
-    })
+    const notes = page.getByRole('button', { name: 'Remove synthetic-notes.txt', exact: true })
+    const capture = page.getByRole('button', { name: /^Remove .+\.png$/ })
+    if (attachment) {
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+      await page.evaluate(async () => {
+        const canvas = document.createElement('canvas')
+        canvas.width = canvas.height = 1
+        const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+      })
+      await page.getByRole('button', { name: 'Edit conversation', exact: true }).click()
+      const settings = page.getByRole('dialog')
+      await settings.getByRole('textbox', { name: 'Conversation name' }).press('Control+v')
+      await settings.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await expect(capture).toHaveCount(0)
+
+      await page.getByText('Content room-a', { exact: true }).click()
+      await expect(draft).not.toBeFocused()
+      await page.keyboard.press('Control+v')
+      await expect(capture).toBeVisible()
+
+      const handled = await page.evaluate(() => {
+        const clipboardData = new DataTransfer()
+        clipboardData.items.add(new File(['Synthetic attachment'], 'synthetic-notes.txt', { type: 'text/plain' }))
+        return !document.activeElement.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
+      })
+      expect(handled).toBe(true)
+      await expect(notes).toBeVisible()
+      expect(attempts).toEqual([])
+    }
     const post = page.getByRole('button', { name: 'Post', exact: true })
     await post.click()
     await expect(page.locator('.q-notification')).toBeVisible()
     await expect(draft).toHaveValue('Synthetic recoverable message')
     await expect(post).toBeEnabled()
-    if (attachment) await expect(page.getByRole('button', { name: 'Remove synthetic-notes.txt', exact: true })).toBeVisible()
+    if (attachment) {
+      await expect(notes).toBeVisible()
+      await expect(capture).toBeVisible()
+    }
     await expect(page.locator('input[type=file]')).toBeEnabled()
     await post.click()
     await expect(draft).toHaveValue('')
     await expect.poll(() => attempts.length).toBe(2)
     expect(attempts[1]).toBe(attempts[0])
-    await expect(page.getByRole('button', { name: 'Remove synthetic-notes.txt', exact: true })).toHaveCount(0)
+    await expect(notes).toHaveCount(0)
+    await expect(capture).toHaveCount(0)
   })
 }
 

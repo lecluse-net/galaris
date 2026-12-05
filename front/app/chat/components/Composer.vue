@@ -117,7 +117,7 @@
             autogrow
             :placeholder="t('chat.write')"
             :enterkeyhint="isMobileDevice ? 'enter' : undefined"
-            @paste="handlePaste"
+            @paste="pasteAttachments"
             @keydown="handleCommandHelpKeydown"
             @keydown.enter="handleEnter"
             @keydown.esc="commandHelpOpen = false"
@@ -328,6 +328,7 @@ const emit = defineEmits<{
   'cancel-reply': []
   'update:topicId': [value: string | null]
 }>()
+defineExpose({ pasteAttachments })
 const text = ref('')
 const emojiPickerOpen = ref(false)
 const { locale, t } = useI18n()
@@ -522,11 +523,12 @@ function handleDrop(event: DragEvent): void {
   if (!props.sending) addFiles(event.dataTransfer?.files ?? [])
 }
 
-function handlePaste(event: ClipboardEvent): void {
+function pasteAttachments(event: ClipboardEvent): void {
+  if (event.defaultPrevented) return
   const pastedFiles = event.clipboardData?.files
   if (!pastedFiles?.length) return
   event.preventDefault()
-  if (!props.sending && !preparingSend.value) addFiles(pastedFiles)
+  if (!props.sending && !submitting.value) addFiles(pastedFiles)
 }
 
 function removeFile(index: number): void {

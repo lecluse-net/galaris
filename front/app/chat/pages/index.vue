@@ -32,7 +32,7 @@
       </main>
       <section v-if="store.selectedRoom" class="chat-workspace" :class="{ 'mobile-hidden': $q.screen.lt.md && mobileView !== 'conversation' }">
         <div ref="documentWorkspace" class="chat-workspace-content" :class="{ 'chat-workspace-content--document': integratedWorkspace, 'chat-workspace-content--rows': effectiveDocumentLayout === 'rows', 'chat-workspace-content--resizing': resizingDocument }" :style="documentWorkspaceStyle">
-      <main class="conversation-pane">
+      <main ref="conversationPane" class="conversation-pane">
         <template v-if="store.selectedRoom">
           <q-toolbar class="conversation-toolbar">
             <q-btn v-if="!integratedWorkspace && $q.screen.lt.md" flat round dense icon="arrow_back" :aria-label="t('chat.details')" @click="mobileView = 'details'" />
@@ -62,7 +62,7 @@
             <q-scroll-area ref="messageScrollArea" class="message-scroll" @scroll="onMessageScroll" @wheel.passive="beginConversationHistoryNavigation" @touchstart.passive="beginConversationHistoryNavigation"><div v-if="store.loadingOlderMessages" class="history-loader"><q-spinner color="primary" size="20px" /></div><MessageTimeline ref="messageTimeline" :room-id="store.selectedRoom.id" :messages="store.messages" :activity="store.activity" :live-round="store.liveRound" :pending-transcriptions="store.pendingVoiceTranscriptions" :deep-submissions="deepRoom?.submissions" :deep-events="deepEvents" @deep-stop="stopDeep" @deep-inspect="deep.openActivity" :agent-id="store.selectedRoom.agent_id" :agent-name="store.selectedRoom.agent_name" :loading="store.loadingSelectedRoom" :viewer-agent-id="store.viewerAgentId" :show-agent-avatars="!store.selectedRoom.source" :allow-reply="canWriteSelectedRoom" @controlled="store.refreshSelected" :can-insert-mcp-table="canInsertMcpTable" @insert-mcp-table="insertMcpTable" :can-read-documents="canReadDocuments" :can-edit-documents="canEditDocuments" @open-document="openConversationDocument" @open-repository="openRepository" @open-directory="openDirectory" @reply="message => replyingTo = message" @topic-changed="refreshMessageTopics" @history-navigation="beginConversationHistoryNavigation" @block-rendered="scrollRenderedConversationToBottom" @layout-changed="keepConversationAtBottom" @message-visible="markVisibleMessageRead" /></q-scroll-area>
             <ScrollToBottomButton :visible="showScrollToBottom" @click="scrollConversationToBottom" />
           </div>
-          <template v-if="canWriteSelectedRoom"><q-separator /><Composer :before-send="prepareMessage" :room-id="store.selectedRoom.id" :agent-id="store.selectedRoom.agent_id" :sending="store.sending" :commands="store.commands" :deep-mode="deepRoom?.enabled" :reply-to="replyingTo" :topic-id="selectedTopicId" :can-select-topic="canSelectTopic" :max-attachment-bytes="store.status?.max_attachment_bytes ?? 0" @send="sendMessage" @cancel-reply="replyingTo=null" @update:topic-id="selectedTopicId=$event" @error="reportError" /></template>
+          <template v-if="canWriteSelectedRoom"><q-separator /><Composer ref="composer" :before-send="prepareMessage" :room-id="store.selectedRoom.id" :agent-id="store.selectedRoom.agent_id" :sending="store.sending" :commands="store.commands" :deep-mode="deepRoom?.enabled" :reply-to="replyingTo" :topic-id="selectedTopicId" :can-select-topic="canSelectTopic" :max-attachment-bytes="store.status?.max_attachment_bytes ?? 0" @send="sendMessage" @cancel-reply="replyingTo=null" @update:topic-id="selectedTopicId=$event" @error="reportError" /></template>
         </template>
       </main>
           <div v-if="integratedWorkspace" class="document-resizer" :class="{ 'document-resizer--rows': effectiveDocumentLayout === 'rows' }"
@@ -203,7 +203,7 @@
 <script setup lang="ts">
 import { ContextHelp, PageHeader, StatusBadge } from '@/core/util'
 import { navigationIcon } from '@/core/navigation'
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -594,6 +594,19 @@ onBeforeUnmount(() => {
   websocket.offEvent('chat', 'document_show', onObservedEvent)
 })
 const conversationSurfaceVisible=computed(() => !$q.screen.lt.md || mobileView.value === 'conversation' || integratedDocument.value !== null)
+const conversationPane = useTemplateRef<HTMLElement>('conversationPane')
+const composer = useTemplateRef('composer')
+
+function pasteIntoConversation(event: ClipboardEvent): void {
+  if (event.defaultPrevented || !event.clipboardData?.files.length || !conversationSurfaceVisible.value) return
+  const target = event.target
+  if (!(target instanceof Element) || target.closest('input, textarea, select, [contenteditable], [role="textbox"]')) return
+  // The browser targets the body when the user clicks a message without focusing a control.
+  if (target !== document.body && !conversationPane.value?.contains(target)) return
+  if (document.querySelector('[aria-modal="true"]')) return
+  composer.value?.pasteAttachments(event)
+}
+
 const { markVisibleMessageRead } = useConversationVisibility({
   roomId: () => store.selectedRoom?.id ?? null,
   visible: () => conversationSurfaceVisible.value,
@@ -794,6 +807,7 @@ watch(
   },
 )
 onMounted(() => {
+  document.addEventListener('paste', pasteIntoConversation)
   void report(async () => {
     await store.initialize()
     if (documentPageDisposed) return
@@ -814,6 +828,7 @@ onMounted(() => {
   }).finally(() => { initializingChat.value = false })
 })
 onBeforeUnmount(() => {
+  document.removeEventListener('paste', pasteIntoConversation)
   chatReady = false
   ++roomSelectionRequest
   ++roomNavigationRequest
