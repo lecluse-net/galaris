@@ -55,6 +55,30 @@ attachments, restoring the transcript on disk, and starting the CLI. Cancelling 
 queued run skips attachment materialization. Resolving an approval that needs no
 further inference requires no slot.
 
+### Memory and Console
+
+With an active SSH Console, Tasks and Deep restore Claude's notes from an
+encrypted snapshot under `console://.claude/memory/`. The feature uses the
+agent's existing Console connection. The same requester can recover the notes
+in a new session. Working notes are private to the agent and requester or contact.
+
+Galaris Memory also supplies relevant facts for Tasks and Deep turns. Claude
+can search authorized memories and record a preference or decision using
+`memory_remember`. Claude can use Galaris Memory when the Console is unavailable.
+
+### Continuity in Deep conversations
+
+Deep reads the linked Console checkout's root UTF-8 `CLAUDE.md` through File Sharing,
+up to 32,000 bytes. Galaris checks access to the checkout before reading the file.
+Repository instructions remain subject to the agent's permissions.
+
+`@steer` followed by an instruction asks the SDK to interrupt the active turn.
+The next turn handles the instruction in the same session. A branch from a
+completed response starts an independent SDK session at that point when a native
+transcript is available. Older responses without a native transcript use the copied
+conversation history, bounded to the last 50 terminal submissions up to and
+including the fork point.
+
 ### Qualifying the backend image
 
 `make tests-embedded-harness-image` exercises the local image selected by

@@ -133,6 +133,8 @@ async def configure_provider(db, monkeypatch, responses_sse):
             yield b"data: [DONE]\n\n"
 
     async def respond(request):
+        if response_mode.get("embedding_unavailable") and request.url.path.endswith("/embeddings"):
+            return httpx.Response(503, json={"error": {"message": "Synthetic embedding provider unavailable"}})
         body = json.loads(request.content)
         requests.append(body)
         # Entry and its native input must be committed before the provider is contacted.

@@ -656,6 +656,16 @@ En cas d’échec, le motif disponible apparaît sous cette barre. Le Chat repre
 l’affichage après reconnexion. Consultez [les conversations Deep dans le catalogue](../reference/functional-catalogue.md#deep-conversations)
 pour suivre les outils et retrouver les appels LLM.
 
+Avec **Claude Agent**, Deep utilise la Mémoire Galaris pour retrouver vos préférences et
+décisions. Si l’agent dispose d’une Console SSH active, Claude retrouve aussi ses notes
+de travail dans une nouvelle session avec le même demandeur. Vous pouvez lui demander
+explicitement de retenir un fait durable dans la Mémoire Galaris.
+Voir le [guide Claude Agent](../components/claude-agent.md).
+
+- Quand vous liez un checkout Console à la conversation, Claude lit le `CLAUDE.md` à sa racine à chaque nouveau tour Deep.
+- Pendant un tour, envoyez `@steer` suivi de la nouvelle consigne. Claude attend le résultat de l’action engagée, interrompt le tour si possible, puis traite votre consigne dans la même session. Les approbations en cours suivent leur circuit habituel.
+- Sur une réponse terminée, choisissez **Créer une branche depuis cette réponse**. Une nouvelle conversation Deep reprend l’historique jusqu’à ce point. Elle réutilise le checkout si vous et l’agent avez toujours le droit de le modifier.
+
 Avant de sélectionner une conversation, l’accueil de **Discussion** affiche d’abord les
 **Conversations**, avec la même liste que la rubrique **Conversations** de la fenêtre de chat,
 y compris les anciennes et celles sans message, avec la pagination habituelle.

@@ -548,6 +548,7 @@ async def create_internal_room(
     label: str | None = None,
     topic_id: UUID | None = None,
     show_last_message: bool = True,
+    commit: bool = True,
 ) -> NativeMessengerRoom | None:
     tool = await _internal_tool()
     if tool is None:
@@ -608,8 +609,52 @@ async def create_internal_room(
         )
         .values(show_last_message=show_last_message)
     )
-    await get_db().commit()
+    if commit:
+        await get_db().commit()
     return await get_internal_room(actor_user_id, room.id)
+
+
+async def copy_internal_history(
+    actor_user_id: int, source_room_id: UUID, target_room_id: UUID, message_ids: Collection[UUID],
+) -> dict[UUID, Message]:
+    """Clone selected journal messages without firing admission or delivery hooks."""
+    db = get_db()
+    source = await get_internal_room(actor_user_id, source_room_id)
+    target = await get_internal_room(actor_user_id, target_room_id)
+    if source is None or target is None or source.connection_id != target.connection_id:
+        raise PermissionError("The rooms must use the same accessible Chat connection.")
+    messages = (await db.scalars(select(Message).where(
+        Message.id.in_(message_ids), Message.messenger_room_id == source_room_id,
+    ).order_by(Message.journal_position))).all()
+    if len(messages) != len(message_ids):
+        raise LookupError("Part of the conversation history is unavailable.")
+    copies = {message.id: uuid4() for message in messages}
+    external_ids = {message.remote_message_id: str(copies[message.id]) for message in messages}
+    from .resource_reference import attachment_resource_uri
+
+    assets: dict[UUID, list[UUID]] = {}
+    for message_id, file_id in (await db.execute(select(Attachment.message_id, Attachment.file_id)
+        .where(Attachment.message_id.in_(message_ids)).order_by(Attachment.position))).all():
+        assets.setdefault(message_id, []).append(file_id)
+    clones: dict[UUID, Message] = {}
+    for message in messages:
+        resources = [*message.resource_uris, *(attachment_resource_uri("chat", source.external_id, file_id)
+                                               for file_id in assets.get(message.id, []))]
+        clone = Message(
+            id=copies[message.id], connection_id=target.connection_id, service_id=message.service_id,
+            platform="internal", remote_message_id=str(copies[message.id]), direction=message.direction,
+            messenger_room_id=target_room_id, room_id=target.external_id, messenger_user_id=message.messenger_user_id,
+            sender_messenger_user_id=message.sender_messenger_user_id, user_id=message.user_id,
+            requester_user_id=message.requester_user_id, text=message.text, status=message.status,
+            topic_id=message.topic_id, contact_memory_item_id=message.contact_memory_item_id,
+            reply_to=external_ids.get(message.reply_to) if message.reply_to is not None else None,
+            counts_as_unread=False, created_at=message.created_at,
+            metadata_={"resource_uris": list(dict.fromkeys(resources))},
+        )
+        db.add(clone)
+        clones[message.id] = clone
+    await db.flush()
+    return clones
 
 
 async def _upsert_membership(room_id: UUID, user_id: UUID, *, role: str) -> None:

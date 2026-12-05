@@ -119,13 +119,25 @@
               v-if="entry.deep"
               :submission="entry.deep" :events="deepEvents[entry.deep.id] ?? []"
               :show-response="!entry.message" :controllable="allowReply && viewerAgentId === null"
+              :can-fork="canForkDeep" :forking="forkingDeep === entry.deep.id"
               @stop="emit('deepStop', entry.deep.id)" @inspect="emit('deepInspect', entry.deep.id)"
+              @fork="emit('deepFork', entry.deep.id)"
             />
             <ChatExecutionDetails
               v-else-if="entry.message?.deep_submission_id"
               :label="t('chat.executionDetail')" :badge-label="t('chat.deep.mode')"
               icon="settings_suggest" :tools="[]" :expandable="false"
-            />
+            >
+              <template v-if="canForkDeep && entry.message.deep_can_fork" #controls>
+                <q-btn
+                  flat round dense size="sm" icon="call_split" :aria-label="t('chat.deep.fork')"
+                  :loading="forkingDeep === entry.message.deep_submission_id"
+                  @click="emit('deepFork', entry.message.deep_submission_id)"
+                >
+                  <q-tooltip>{{ t('chat.deep.fork') }}</q-tooltip>
+                </q-btn>
+              </template>
+            </ChatExecutionDetails>
             <AgentExecutionTrace
               v-else-if="entry.activity || entry.liveRound"
               :room-id="roomId"
@@ -377,10 +389,12 @@ import { visibleMessageText } from '../messageDirectives'
 import { displayMessageText } from '../messagePresentation'
 import { conversationTimelineEntries, conversationTimelineEntryText, conversationTimelineRenderKey, shouldShowLiveConversationRound, withDeepTimelineReplies } from '../liveState'
 
-const props = withDefaults(defineProps<{ roomId: string; messages: MessengerMessage[]; activity: ConversationActivity[]; liveRound: LiveAgentRound | null; pendingTranscriptions?: PendingVoiceTranscription[]; deepSubmissions?: readonly DeepSubmission[]; deepEvents?: Record<string, DeepEvent[]>; agentId: number; agentName: string; loading?: boolean; viewerAgentId?: number | null; showAgentAvatars?: boolean; allowReply?: boolean; canReadDocuments?: boolean; canEditDocuments?: boolean; canInsertMcpTable?: boolean }>(), {
+const props = withDefaults(defineProps<{ roomId: string; messages: MessengerMessage[]; activity: ConversationActivity[]; liveRound: LiveAgentRound | null; pendingTranscriptions?: PendingVoiceTranscription[]; deepSubmissions?: readonly DeepSubmission[]; deepEvents?: Record<string, DeepEvent[]>; canForkDeep?: boolean; forkingDeep?: string | null; agentId: number; agentName: string; loading?: boolean; viewerAgentId?: number | null; showAgentAvatars?: boolean; allowReply?: boolean; canReadDocuments?: boolean; canEditDocuments?: boolean; canInsertMcpTable?: boolean }>(), {
   pendingTranscriptions: () => [],
   deepSubmissions: () => [],
   deepEvents: () => ({}),
+  canForkDeep: false,
+  forkingDeep: null,
   loading: false,
   viewerAgentId: null,
   showAgentAvatars: true,
@@ -403,6 +417,7 @@ const emit = defineEmits<{
   historyNavigation: []
   deepInspect: [submissionId: string]
   deepStop: [submissionId: string]
+  deepFork: [submissionId: string]
 }>()
 const { t, locale } = useI18n()
 const timestampFormatter = computed(() => new Intl.DateTimeFormat(locale.value, {

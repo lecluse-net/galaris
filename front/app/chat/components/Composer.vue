@@ -959,6 +959,19 @@ function insertDirective(command: ChatCommandCode | 'topic'): void {
 }
 
 function insertCommand(command: ChatCommandCode): void {
+  if (command === 'steer') {
+    const draft = text.value.trimStart()
+    if (!/^@steer(?:\s|$)/i.test(draft)) {
+      text.value = `@steer ${draft.startsWith('@') && draft.length === 1 ? '' : draft}`
+    }
+    commandHelpOpen.value = false
+    void nextTick(() => {
+      const input = messageInput.value?.getNativeElement()
+      input?.focus({ preventScroll: true })
+      input?.setSelectionRange(text.value.length, text.value.length)
+    })
+    return
+  }
   insertDirective(command)
 }
 

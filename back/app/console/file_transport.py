@@ -150,13 +150,13 @@ class SshAgentFileTransport:
     async def download_to(self, remote: str, dest: Path, *, target: str = "", max_bytes: int = DEFAULT_DOWNLOAD_BYTES) -> int:
         return await copy_download(self.iter_bytes(remote, target=target), dest, max_bytes=max_bytes)
 
-    async def upload_from(self, src: Path, filename: str, *, target: str = "") -> str:
+    async def upload_from(self, src: Path, filename: str, *, target: str = "", atomic_replace: bool = False) -> str:
         async def chunks() -> AsyncIterator[bytes]:
             with src.open("rb") as source:
                 while chunk := source.read(CHUNK_SIZE):
                     yield chunk
 
-        location, _size = await self.upload_stream(chunks(), filename, target=target)
+        location, _size = await self.upload_stream(chunks(), filename, target=target, atomic_replace=atomic_replace)
         return location
 
     async def iter_range(self, remote: str, *, offset: int, length: int,
@@ -179,9 +179,12 @@ class SshAgentFileTransport:
         *,
         target: str = "",
         offset: int = 0,
-    ) -> AsyncIterator[bytes]:
+        require_exact_path: bool = False,
+    ) -> AsyncGenerator[bytes]:
         async with self._client() as sftp:
-            source, _relative = await self._resolve_existing(sftp, remote, target)
+            source, relative = await self._resolve_existing(sftp, remote, target)
+            if require_exact_path and relative != remote:
+                raise PermissionError("The Console file must resolve to its requested path")
             async with sftp.open(source, "rb", encoding=None) as input_file:
                 position = max(0, offset)
                 while True:
@@ -198,6 +201,7 @@ class SshAgentFileTransport:
         filename: str,
         *,
         target: str = "",
+        atomic_replace: bool = False,
     ) -> tuple[str, int]:
         temporary = ""
         publishing = False
@@ -215,6 +219,9 @@ class SshAgentFileTransport:
                 try:
                     await sftp.posix_rename(temporary, destination)
                 except asyncssh.SFTPOpUnsupported:
+                    if atomic_replace:
+                        publishing = False
+                        raise
                     try:
                         await sftp.remove(destination)
                     except asyncssh.SFTPNoSuchFile:

@@ -421,6 +421,25 @@ async def _console_reference(
     return transport, path
 
 
+async def read_bound_console_text(ctx: ResourceContext, uri: str, *, max_bytes: int) -> str:
+    """Read a small UTF-8 file at its exact path in an already bound Console."""
+    from app.console import ConsoleRunResource
+
+    console = ctx.console_resource
+    if not isinstance(console, ConsoleRunResource):
+        raise PermissionError("A bound Console is required")
+    _, path = await _console_reference(ctx, parse_resource_uri(uri))
+    content = bytearray()
+    async with aclosing(console.files.iter_bytes(path, require_exact_path=True)) as chunks:
+        async for chunk in chunks:
+            if len(content) + len(chunk) > max_bytes:
+                raise ValueError("The Console text exceeds the byte limit")
+            content.extend(chunk)
+    if b"\x00" in content:
+        raise ValueError("The Console file must contain text")
+    return content.decode("utf-8")
+
+
 async def _connected_transport(
     ctx: ResourceContext,
     reference: ResourceUri,
@@ -791,7 +810,8 @@ async def resource_info(
             data = await describe_document(UUID(reference.locator), agent_id=ctx.agent_id, expected_kind="document")
         else:
             from app.memory import describe_file_resource
-            data = await describe_file_resource(UUID(reference.locator), agent_id=ctx.agent_id, expected_kind="memory")
+            data = await describe_file_resource(UUID(reference.locator), agent_id=ctx.agent_id, expected_kind="memory",
+                                                conversation_turn=ctx.conversation_turn)
         capabilities = (
             list(_DOCUMENT_CAPABILITIES)
             if reference.scheme == "document" and bool(data["can_write"])
@@ -1343,7 +1363,8 @@ async def resource_read(
         else:
             from app.memory import read_file_resource_text
             data = await read_file_resource_text(UUID(reference.locator), agent_id=ctx.agent_id,
-                task_id=ctx.task_id, expected_kind="memory", offset=start, max_chars=limit)
+                task_id=ctx.task_id, expected_kind="memory", offset=start, max_chars=limit,
+                conversation_turn=ctx.conversation_turn)
         values = dict(
             uri=str(reference), content=str(data.get("content") or ""),
             encoding=str(data.get("encoding") or "utf-8"),
@@ -1786,22 +1807,27 @@ async def resource_write(
     expected_revision: int | None = None,
     expected_etag: str | None = None,
     selector: str | None = None,
+    atomic_console_replace: bool = False,
 ) -> ResourceMutation:
     """Replace one existing complete resource from bounded bytes."""
     require_complete_content(content)
     return await _write_complete_resource(ctx, uri, content,
-        expected_revision=expected_revision, expected_etag=expected_etag, selector=selector)
+        expected_revision=expected_revision, expected_etag=expected_etag, selector=selector,
+        atomic_console_replace=atomic_console_replace)
 
 
 async def _write_complete_resource(
     ctx: ResourceContext, uri: object, content: bytes, *,
     expected_revision: int | None = None, expected_etag: str | None = None,
     selector: str | None = None, edit_selection: bool = False,
+    atomic_console_replace: bool = False,
 ) -> ResourceMutation:
     """Replace from complete bytes while retaining provider and revision checks."""
     if len(content) > _FILE_WRITE_LIMIT:
         raise ValueError(f"File content exceeds {_FILE_WRITE_LIMIT} bytes.")
     reference = await resolve_native_alias(ctx, parse_resource_uri(uri))
+    if atomic_console_replace and reference.scheme != "console":
+        raise ResourceValidationError("Atomic Console replacement requires a console:// file.")
     if reference.is_collection:
         raise ResourceUriError("file_write requires an exact destination file URI.")
     if selector is not None and (reference.scheme != "document" or len(reference.segments) != 1):
@@ -1897,12 +1923,15 @@ async def _write_complete_resource(
     temporary = Path(temporary_name)
     try:
         temporary.write_bytes(content)
-        location = await upload_file(destination_transport,
-            temporary,
-            destination_filename,
-            target=destination_target,
-            expected_etag=expected_etag,
-        )
+        if atomic_console_replace:
+            from app.console import ConsoleRunResource
+
+            if not isinstance(ctx.console_resource, ConsoleRunResource):
+                raise PermissionError("Atomic Console replacement requires the admitted Console binding.")
+            location = await ctx.console_resource.files.upload_from(temporary, destination_filename, atomic_replace=True)
+        else:
+            location = await upload_file(destination_transport, temporary, destination_filename,
+                                         target=destination_target, expected_etag=expected_etag)
     finally:
         temporary.unlink(missing_ok=True)
 

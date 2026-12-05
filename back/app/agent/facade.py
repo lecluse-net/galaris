@@ -41,6 +41,7 @@ from .contracts import (
     DriverPipelinePolicy,
     DriverStatus,
     DriverConfigurationProvider,
+    DeepMemoryScope,
     DeepSteeringControl,
     AgentEvent,
     ExecutionResult,
@@ -941,6 +942,7 @@ async def build_run_request(task: AgentTask) -> AgentRunRequest:
         consecutive_failures=int(getattr(task, "consecutive_failures", 0) or 0),
         approval_action=approval,
         executor_system_prompt=executor_system_prompt,
+        contact_memory_item_id=getattr(task, "contact_memory_item_id", None),
         system_instructions=contributed_context.system_instructions,
         shared_context=shared_context,
         memory_context=contributed_context.memory_context,
@@ -1321,6 +1323,11 @@ async def stream_deep_submission(
     save_checkpoint: Callable[[AgentRunCheckpoint], Awaitable[None]] | None = None,
     tool_lock: asyncio.Lock | None = None,
     wait_for_runtime_capacity: Callable[[], AbstractContextManager[None]] | None = None,
+    topic_id: UUID | None = None,
+    contact_memory_item_id: UUID | None = None,
+    redirect: asyncio.Event | None = None,
+    fork_from: UUID | None = None,
+    checkout_generation: str | None = None,
 ) -> AsyncGenerator[AgentEvent, None]:
     """Send an input directly to the session's harness with its normal tools and skills."""
     from .agent_service import get
@@ -1348,6 +1355,27 @@ async def stream_deep_submission(
         personality=agent.personality, job_description=agent.job_description, job_title=agent.job_title,
         driver_config=await _execution_driver_configuration(agent, driver_code) if spec.manages_runtime else {},
     )
+    system_instructions = "\n\n".join(filter(None, (snapshot.personality, snapshot.job_description)))
+    memory_scope = None
+    memory_metadata: dict[str, Any] = {}
+    if admitted_claude:
+        from .context import build_agent_run_context
+        from core.database import release_db_transaction
+
+        memory_scope = DeepMemoryScope(agent_id, submission_id, objective, topic_id, contact_memory_item_id)
+        context = await build_agent_run_context(AgentContextRequest(
+            task_id=None, agent=snapshot, objective=objective, messenger_connection_id=connection_id,
+            message_platform="internal", message_group_id=str(room_id), topic_id=topic_id,
+            contact_memory_item_id=contact_memory_item_id,
+            task_data=message_data, fallback_history=history,
+            include_historical_context=contact_memory_item_id is not None,
+        ))
+        system_instructions = "\n\n".join(filter(None, (
+            system_instructions, context.system_instructions,
+            f"<galaris_memory_context>\n{context.memory_context}\n</galaris_memory_context>" if context.memory_context else "",
+        )))
+        memory_metadata = dict(context.metadata)
+        await release_db_transaction()
     request = AgentRunRequest(
         run_id=submission_id, task_id=None, attempt_id=admission.attempt_id if admission else None,
         limits=AgentRunLimitsV1(request_limit=admission.request_limit if admission else None,
@@ -1356,15 +1384,18 @@ async def stream_deep_submission(
         deep_credential=credential,
         deep_control_credential=control_credential,
         deep_native_history=native_history, resume_checkpoint=resume_checkpoint,
+        deep_memory_scope=memory_scope, contact_memory_item_id=contact_memory_item_id,
+        deep_fork_from=fork_from,
         control=AgentRunControl(save_native_history=save_native_history, save_checkpoint=save_checkpoint,
                                 conversation_tool_lock=tool_lock,
                                 reserve_conversation_tool=admission.reserve_tool if admission else None,
-                                wait_for_runtime_capacity=wait_for_runtime_capacity),
+                                wait_for_runtime_capacity=wait_for_runtime_capacity, deep_redirect=redirect,
+                                deep_checkout_generation=checkout_generation),
         agent=snapshot, model=model, effort="standard", objective=objective, driver_code=driver_code,
         target=target, message_group_id=str(room_id), message_platform="internal",
         messenger_connection_id=connection_id, conversation_history=history, attachments=attachments,
         task_data={**message_data, "language": language, "conversation_id": str(room_id), "connection_id": connection_id},
-        system_instructions="\n\n".join(filter(None, (snapshot.personality, snapshot.job_description))),
+        system_instructions=system_instructions, metadata=memory_metadata,
     )
     with deep_inference_scope(session_id), llm_execution_scope(requester_user_id=requester_user_id):
         async with aclosing(cast(AsyncGenerator[AgentEvent, None], stream(request))) as events:

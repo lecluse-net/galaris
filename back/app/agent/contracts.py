@@ -6,7 +6,7 @@ drivers. It must never import Pydantic AI, Hermes, or the ``Task`` ORM model.
 
 from __future__ import annotations
 
-from asyncio import Lock
+from asyncio import Event, Lock
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
@@ -1519,6 +1519,19 @@ class AgentRunControl:
     admit_conversation_inference: Callable[[ResolvedModel], Awaitable[ScopedInferenceAdmission]] | None = None
     reserve_conversation_tool: Callable[[int], Awaitable[bool]] | None = None
     wait_for_runtime_capacity: Callable[[], AbstractContextManager[None]] | None = None
+    deep_redirect: Event | None = None
+    deep_checkout_generation: str | None = None
+
+
+@dataclass(frozen=True)
+class DeepMemoryScope:
+    """Trusted interlocutor and source for a direct harness submission."""
+
+    agent_id: int
+    submission_id: UUID
+    objective: str
+    topic_id: UUID | None
+    contact_memory_item_id: UUID | None
 
 
 @dataclass(frozen=True)
@@ -1657,6 +1670,9 @@ class AgentRunRequest:
     deep_native_history: str | None = field(default=None, repr=False)
     deep_credential: str | None = field(default=None, repr=False)
     deep_control_credential: str | None = field(default=None, repr=False)
+    deep_memory_scope: DeepMemoryScope | None = None
+    deep_fork_from: UUID | None = None
+    contact_memory_item_id: UUID | None = None
 
     @property
     def id(self) -> UUID:

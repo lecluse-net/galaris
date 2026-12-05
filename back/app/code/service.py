@@ -351,4 +351,5 @@ async def deep_workspace_context(identifier: UUID, user_id: int, room_id: UUID, 
     ))
     if human_access != "edit" or agent_access != "edit":
         raise PermissionError("A Deep development checkout requires edit access for the user and agent.")
-    return {**context, "console_cwd": PurePosixPath(workspace.root).relative_to(workspace.home).as_posix()}
+    return {**context, "console_cwd": PurePosixPath(workspace.root).relative_to(workspace.home).as_posix(),
+            "console_checkout_generation": workspace.connection_fingerprint}

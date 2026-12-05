@@ -9,7 +9,7 @@ from uuid import UUID
 
 from . import facade, service
 from .schemas import MemorySearchRequest
-from .recall_scope import resolve_recall_scope
+from .recall_scope import require_deep_memory_scope, resolve_recall_scope
 from .source_chronology import hit_chronology
 
 
@@ -30,9 +30,11 @@ async def describe_file_resource(
     *,
     agent_id: int,
     expected_kind: Literal["memory", "document"],
+    conversation_turn: object | None = None,
 ) -> dict[str, object]:
     """Describe an authorized item without leaking its storage locator."""
 
+    await require_deep_memory_scope(agent_id, conversation_turn, item_id)
     item, content, access, _content_type, media_type = await service.get_item(
         item_id,
         agent_id=agent_id,
@@ -72,9 +74,11 @@ async def read_file_resource_text(
     expected_kind: Literal["memory", "document"],
     offset: int,
     max_chars: int,
+    conversation_turn: object | None = None,
 ) -> dict[str, object]:
     """Read one bounded UTF-8 slice through Memory ACLs."""
 
+    await require_deep_memory_scope(agent_id, conversation_turn, item_id)
     item, content, _access, content_type, media_type = await service.get_item(
         item_id,
         agent_id=agent_id,
@@ -121,6 +125,7 @@ async def search_file_resources(
 ) -> dict[str, object]:
     """Search authorized memories and return stable identifiers and excerpts."""
 
+    await require_deep_memory_scope(agent_id, conversation_turn)
     name_only = expected_kind == "document" and mode == "name"
     topic_item_id, contact_item_id = (None, None) if name_only else recall_scope or await resolve_recall_scope(
         agent_id=agent_id, task_id=task_id, conversation_turn=conversation_turn,

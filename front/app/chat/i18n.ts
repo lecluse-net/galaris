@@ -299,6 +299,7 @@ export default {
         hint: "Placez les tags n’importe où dans le message. {'@'}effort crée directement une tâche avec le niveau choisi.",
         commands: {
           deep: "Mode communication directe avec le Harnais, sans conversations & tâches",
+          steer: "Placez cette commande au début de la nouvelle consigne pour réorienter Claude pendant son exécution.",
           task: "Crée une tâche avec l’effort de raisonnement configuré par défaut.",
           exec: "Force l’exécution directe de la tâche.",
           plan: "Crée une tâche et force sa planification.",
@@ -317,6 +318,7 @@ export default {
         approval: "Autorisation en attente",
         detail: "Détails d’exécution",
         stop: "Arrêter cette exécution",
+        fork: "Créer une branche depuis cette réponse",
         stopping: "Arrêt demandé",
         queued: "En attente",
         steering: "Transmission au tour en cours",
@@ -734,6 +736,7 @@ export default {
         commands: {
           task: "Creates a Task using the default configured reasoning effort.",
           deep: "Direct communication with the harness, without conversations or tasks",
+          steer: "Start your new instruction with this command to redirect Claude during its turn.",
           exec: "Forces direct Task execution.",
           plan: "Creates a Task and forces its planning route.",
           standard: "Uses standard effort.",
@@ -751,6 +754,7 @@ export default {
         approval: "Approval requested",
         detail: "Execution details",
         stop: "Stop this execution",
+        fork: "Branch from this response",
         stopping: "Stop requested",
         queued: "Queued",
         steering: "Sending to the active turn",
@@ -997,6 +1001,7 @@ export default {
         commands: {
           task: "使用默认推理强度创建任务。", exec: "强制直接执行任务。", plan: "创建任务并强制使用规划路径。", standard: "使用标准强度。", high: "使用高强度。", effort: "创建任务并显示强制设置的推理强度。", approve: "自动批准任务请求的确认。", topic: "为下一条消息显示手动主题档案选择。",
           deep: "与执行环境直接通信的模式，无需对话或任务",
+          steer: "在新指令开头使用此命令，可在 Claude 执行期间调整方向。",
         },
       },
       deep: {
@@ -1007,6 +1012,7 @@ export default {
         approval: "等待授权",
         detail: "执行详情",
         stop: "停止本次执行",
+        fork: "从此回复创建分支",
         stopping: "已请求停止",
         queued: "排队中",
         steering: "正在发送到当前轮次",

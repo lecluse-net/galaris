@@ -2,7 +2,13 @@
 
 from uuid import UUID
 
+from sqlalchemy import select
+
+from app.agent.contracts import DeepMemoryScope
 from app.task.facade import memory_scope_for_task
+from core.database import get_db
+
+from .models import MemoryContactItem, MemoryTopicContactItem, MemoryTopicContactScope
 from .service import projected_topic_item_id
 
 
@@ -30,3 +36,20 @@ async def resolve_recall_scope(
             topic_id = raw_topic if isinstance(raw_topic, UUID) else None
             contact_item_id = raw_contact if isinstance(raw_contact, UUID) else None
     return await projected_topic_item_id(topic_id), contact_item_id
+
+
+async def require_deep_memory_scope(agent_id: int, turn: object | None, item_id: UUID | None = None) -> None:
+    """Keep direct Deep lookups within the same contact scope as ranked recall."""
+    if not isinstance(turn, DeepMemoryScope):
+        return
+    if turn.agent_id != agent_id or turn.contact_memory_item_id is None:
+        raise PermissionError("This Deep submission has no authorized Memory contact.")
+    if item_id is None:
+        return
+    current = select(MemoryContactItem.contact_item_id).where(MemoryContactItem.item_id == item_id)
+    legacy = (select(MemoryTopicContactScope.contact_item_id)
+              .join(MemoryTopicContactItem, MemoryTopicContactItem.scope_id == MemoryTopicContactScope.id)
+              .where(MemoryTopicContactItem.item_id == item_id))
+    scopes = set(await get_db().scalars(current.union(legacy)))
+    if scopes - {turn.contact_memory_item_id}:
+        raise PermissionError("This memory is unavailable in the current Deep contact scope.")

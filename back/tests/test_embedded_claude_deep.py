@@ -2,10 +2,13 @@
 
 import asyncio
 import json
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
+import asyncssh
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
@@ -36,6 +39,226 @@ from core.params import runtime_settings
 from core.util import get_encryption_service
 from tests.test_embedded_claude_chat_effects import _gateway
 from tests.test_inference_lifecycle import runtime  # noqa: F401 - shared provider fixture
+
+
+@pytest.mark.asyncio
+async def test_claude_deep_recalls_native_console_notes_and_governed_memory_in_a_new_session(
+    attachment_context, runtime, monkeypatch, tmp_path,
+):
+    from app.code import CodeConnection, WorkspaceTarget, link_repository, register_repository
+    from app.code import service as code_service
+    from app.code.models import CodeConversationLink, CodeGrant
+    from app.connection import connection_service
+    from app.console import connection_generation, resolve_ssh_connection
+    from app.memory import MemoryItem
+    from app.services import sync_integrated_service_connections
+    from core.authorize.models import Assignment
+    from core.user import UserModel
+    from core.user.auth_service import create_access_token
+
+    db, model, _, mode = runtime
+    context = attachment_context
+    first_agent = context["agent_id"]
+    second_agent = context["other_agent_id"]
+    workspace = tmp_path / "claude"
+    monkeypatch.setattr(claude_driver, "CLAUDE_WORKSPACE_ROOT", workspace)
+    mode.update(concurrent=True, embedding_unavailable=True)
+    profile = LlmProfile(label="Synthetic two-memory profile", text_standard_llm_id=model.id)
+    db.add(profile)
+    await db.flush()
+    console = await db.scalar(select(ServiceModel).where(ServiceModel.code == "console"))
+    assert console is not None
+    homes = {}
+    for agent_id in (first_agent, second_agent):
+        agent = await db.get(Agent, agent_id)
+        assert agent is not None
+        agent.agent_driver, agent.profile_id = "claude_embedded", profile.id
+        homes[agent.code] = tmp_path / agent.code
+        homes[agent.code].mkdir()
+        await sync_integrated_service_connections(agent_id)
+
+    class SyntheticServer(asyncssh.SSHServer):
+        def begin_auth(self, username):
+            return False
+
+    async def process(session):
+        assert session.command == "printf '%s' \"$HOME\""
+        session.stdout.write(str(homes[session.get_extra_info("username")]))
+        session.exit(0)
+
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    server = await asyncssh.create_server(SyntheticServer, "127.0.0.1", 0,
+        server_host_keys=[key], process_factory=process, sftp_factory=asyncssh.SFTPServer)
+    first_text = "Synthetic start of the console memory test"
+    next_text = "What is my weekly report day and our working convention?"
+    other_text = "Check your weekly report and working convention"
+    contact_text = "Check my weekly report and our working convention"
+    native_marker = "Synthetic convention: use copper headings."
+    project_marker = "Synthetic project convention: prefix report filenames with solar."
+    outside_marker = "Synthetic unrelated file that must not enter Claude's prompt."
+    revised_note = "Synthetic convention: use copper headings with sentence case."
+    memory_value = "synthetic Thursday"
+    submitted = {}
+    first_receipts = []
+    memory_uri = None
+
+    def choose_tools(body):
+        messages = body["messages"]
+        newest = max(index for index, message in enumerate(messages) if message["role"] == "user")
+        systems = "\n".join(str(message["content"]) for message in messages if message["role"] == "system")
+        if first_text in str(messages[newest]["content"]) and not any(
+                message["role"] == "tool" for message in messages[newest + 1:]):
+            assert project_marker in systems and outside_marker not in systems
+            directory = re.search(r"Your Claude memory directory is (\S+)\.", systems)
+            assert directory is not None
+            return [
+                ("synthetic-native-note", "Write", {
+                    "file_path": directory.group(1) + "/MEMORY.md",
+                    "content": native_marker + "\n",
+                }),
+                ("synthetic-outside-note", "Write", {
+                    "file_path": str(tmp_path / "outside-memory.md"),
+                    "content": "Synthetic write outside the native notes.",
+                }),
+                ("synthetic-governed-fact", "mcp__galaris__memory_remember", {
+                    "fact": {"predicate": "weekly_report_day", "value": memory_value},
+                    "keywords": ["weekly report"],
+                }),
+            ]
+        if first_text in str(messages[newest]["content"]):
+            first_receipts.extend(message["content"] for message in messages[newest + 1:] if message["role"] == "tool")
+        tool_receipts = [message["content"] for message in messages[newest + 1:] if message["role"] == "tool"]
+        wire = json.dumps(messages)
+        if next_text in str(messages[newest]["content"]):
+            submitted["next"] = wire
+            if not tool_receipts:
+                directory = re.search(r"Your Claude memory directory is (\S+)\.", systems)
+                assert directory is not None
+                return [
+                    ("synthetic-governed-recall", "mcp__galaris__file_search", {
+                        "uri": "memory://", "query": "weekly report day", "mode": "semantic",
+                    }),
+                    ("synthetic-note-correction", "Edit", {"file_path": directory.group(1) + "/MEMORY.md",
+                        "old_string": native_marker, "new_string": revised_note}),
+                ]
+            assert memory_value in json.dumps(tool_receipts)
+        if other_text in str(messages[newest]["content"]):
+            submitted["other"] = wire
+        if contact_text in str(messages[newest]["content"]):
+            submitted["contact"] = wire
+            if not tool_receipts:
+                return [("synthetic-other-contact-read", "mcp__galaris__file_read", {"uri": memory_uri})]
+        return []
+
+    mode["tool_calls_for"] = choose_tools
+    try:
+        connections = {}
+        for agent_id in (first_agent, second_agent):
+            agent = await db.get(Agent, agent_id)
+            connection = await connection_service.get_or_create_connection(console.id, agent_id)
+            await connection_service.set_params_bulk(connection.id, {
+                "host": "127.0.0.1", "port": str(server.get_port()), "username": agent.code,
+                "private_key": key.export_private_key().decode(),
+                "known_host_key": key.export_public_key().decode().strip(),
+            })
+            connections[agent_id] = connection.id
+        next_room = (await create_internal_room(actor_user_id=context["user_id"], agent_id=first_agent)).id
+        other_room = (await create_internal_room(actor_user_id=context["user_id"], agent_id=second_agent)).id
+        owner_agent = await db.get(Agent, first_agent)
+        home = homes[owner_agent.code]
+        checkout = home / "synthetic checkout"
+        checkout.mkdir()
+        note = checkout / "CLAUDE.md"
+        note.write_text(project_marker, encoding="utf-8")
+        outside = home / "unrelated.md"
+        outside.write_text(outside_marker, encoding="utf-8")
+        code_runtime = AsyncMock()
+        console_config = await resolve_ssh_connection(first_agent)
+        assert console_config is not None and console_config.connection_id == connections[first_agent]
+        code_connection = CodeConnection(connection_id=connections[first_agent], fingerprint=connection_generation(console_config),
+                                         owner_user_id=context["user_id"])
+        code_runtime.connection.return_value = code_connection
+        code_runtime.connection_for_agent.return_value = code_connection
+        code_runtime.discover.return_value = WorkspaceTarget(home=str(home), root=str(checkout),
+            git_paths=(str(checkout / ".git"),), generation="a" * 64, branch="main", head="b" * 40)
+        monkeypatch.setattr(code_service, "runtime", lambda: code_runtime)
+        repository = await register_repository("console://synthetic%20checkout/", first_agent)
+        await link_repository(repository, context["room_id"], None)
+        await link_repository(repository, next_room, None)
+        visitor = UserModel(email=f"visitor-{uuid4().hex}@example.test", display_name="Synthetic Visitor",
+                            hashed_password="unused", is_active=True)
+        db.add(visitor)
+        await db.flush()
+        db.add(Assignment(user_id=visitor.id, role_id=context["role_id"]))
+        visitor_room = (await create_internal_room(actor_user_id=visitor.id, agent_id=first_agent)).id
+        token = create_access_token({"sub": visitor.email, "user_id": visitor.id, "role_id": context["role_id"]})
+        visitor_context = {**context, "headers": {"Authorization": f"Bearer {token}"}}
+        await db.commit()
+        async with _gateway(monkeypatch), asyncio.timeout(90):
+            snapshots = []
+            turns = ((context, context["room_id"], first_text), (context, next_room, next_text),
+                     (context, other_room, other_text), (visitor_context, visitor_room, contact_text))
+            await deep.start_deep()
+            try:
+                for actor_context, room, prompt in turns:
+                    options = {"displayed_repository_id": str(repository.id)} if room in {context["room_id"], next_room} else {}
+                    await send(actor_context, room, f"@deep {prompt}", **options)
+                    while True:
+                        [submission] = (await room_info(actor_context, room))["submissions"]
+                        if submission["state"] == "completed":
+                            break
+                        assert submission["state"] in {"queued", "running"}, submission
+                        await asyncio.sleep(0.025)
+                    snapshots.append(submission["session_id"])
+                    if prompt == first_text:
+                        result = await context["client"].post(
+                            f"/api/chat/rooms/{room}/deep/{submission['id']}/fork", headers=context["headers"],
+                        )
+                        assert result.status_code == 201, result.text
+                        assert await db.scalar(select(CodeConversationLink.id).where(
+                            CodeConversationLink.room_id == UUID(result.json()["id"]),
+                            CodeConversationLink.workspace_id == repository.id,
+                        ))
+                        note.unlink()
+                        note.symlink_to(outside)
+                        memory_id = await db.scalar(select(MemoryItem.id).where(MemoryItem.owner_agent_id == first_agent,
+                            MemoryItem.metadata_["atomic_fact"]["predicate"].astext == "weekly_report_day"))
+                        assert memory_id is not None, first_receipts
+                        memory_uri = f"memory://{memory_id}"
+                        # The next room starts a fresh SDK session after worker restart.
+                        await deep.stop_deep()
+                        await deep.start_deep()
+            finally:
+                await deep.stop_deep()
+            assert len(set(snapshots)) == 4
+            grant = await db.scalar(select(CodeGrant).where(
+                CodeGrant.workspace_id == repository.id, CodeGrant.agent_id == first_agent,
+            ))
+            assert grant is not None
+            grant.mode = "read"
+            await db.commit()
+            source = (await room_info(context, context["room_id"]))["submissions"][0]
+            denied = await context["client"].post(
+                f"/api/chat/rooms/{context['room_id']}/deep/{source['id']}/fork", headers=context["headers"],
+            )
+            assert denied.status_code == 403, denied.text
+        snapshots = list(tmp_path.glob("*/.claude/memory/*.snapshot"))
+        assert len(snapshots) == 1, first_receipts
+        encrypted = snapshots[0].read_text(encoding="ascii")
+        assert revised_note not in encrypted
+        assert revised_note in get_encryption_service().decrypt(encrypted)
+        assert native_marker in submitted["next"]
+        assert outside_marker not in submitted["next"]
+        assert memory_value in submitted["next"], first_receipts
+        for scope in ("other", "contact"):
+            assert native_marker not in submitted[scope]
+            assert memory_value not in submitted[scope]
+        assert memory_uri in submitted["contact"]
+        assert not (tmp_path / "outside-memory.md").exists()
+        assert not list(workspace.iterdir())
+    finally:
+        server.close()
+        await server.wait_closed()
 
 
 @pytest.mark.asyncio
@@ -496,6 +719,128 @@ async def test_embedded_claude_deep_continues_history_and_fences_each_submission
                 get_encryption_service().decrypt(session.native_history), session.id,
             ) == tape
             assert list(workspace.iterdir()) == []
+
+            mode["gate"].set()
+            response = await context["client"].post(
+                f"/api/chat/rooms/{first_room}/deep/{first['id']}/fork", headers=context["headers"],
+            )
+            assert response.status_code == 201, response.text
+            branch_room = UUID(response.json()["id"])
+            assert branch_room not in {first_room, other_room}
+            branch = await room_info(context, branch_room)
+            assert branch["enabled"]
+            [copied] = branch["submissions"]
+            assert copied["state"] == "completed" and copied["response_message_id"] != first["response_message_id"]
+            copied_messages = await context["client"].get(f"/api/chat/rooms/{branch_room}/messages", headers=context["headers"])
+            assert copied_messages.status_code == 200
+            [copied_reply] = [message for message in copied_messages.json()["items"] if message["direction"] == "outbound"]
+            assert copied_reply["deep_submission_id"] == copied["id"] and copied_reply["deep_can_fork"]
+            denied = await context["client"].post(
+                f"/api/chat/rooms/{other_room}/deep/{first['id']}/fork", headers=context["headers"],
+            )
+            assert denied.status_code == 404, denied.text
+
+            branch_text = "Synthetic follow-up only in the fork"
+            await send(context, branch_room, branch_text)
+            while True:
+                following = (await room_info(context, branch_room))["submissions"][-1]
+                if following["state"] == "completed":
+                    break
+                assert following["state"] in {"running", "queued"}, following
+                await asyncio.sleep(0.025)
+            branch_wire = json.dumps(requests[-1])
+            assert branch_text in branch_wire and first_text in branch_wire
+            assert next_text not in branch_wire and interrupted_text not in branch_wire
+            branch_session = await db.get(DeepSession, UUID(copied["session_id"]))
+            assert branch_session is not None and branch_session.native_history is not None
+            branch_tape = ClaudeSession.from_deep_history(
+                get_encryption_service().decrypt(branch_session.native_history), branch_session.id,
+            )
+            assert branch_tape.id != tape.id
+            await db.refresh(session)
+            assert ClaudeSession.from_deep_history(
+                get_encryption_service().decrypt(session.native_history), session.id,
+            ) == tape
+
+            # A copied reply without its own native checkpoint remains a valid fork point.
+            legacy = await context["client"].post(
+                f"/api/chat/rooms/{branch_room}/deep/{copied['id']}/fork", headers=context["headers"],
+            )
+            assert legacy.status_code == 201, legacy.text
+            legacy_room = UUID(legacy.json()["id"])
+            legacy_text = "Synthetic follow-up using copied Chat history"
+            await send(context, legacy_room, legacy_text)
+            while True:
+                following = (await room_info(context, legacy_room))["submissions"][-1]
+                if following["state"] == "completed":
+                    break
+                assert following["state"] in {"running", "queued"}, following
+                await asyncio.sleep(0.025)
+            legacy_wire = json.dumps(requests[-1])
+            assert legacy_text in legacy_wire and first_text in legacy_wire
+            assert branch_text not in legacy_wire and next_text not in legacy_wire
         finally:
             mode["gate"].set()
+            await deep.stop_deep()
+
+
+@pytest.mark.asyncio
+async def test_claude_deep_redirects_an_active_turn(attachment_context, runtime, monkeypatch, tmp_path):
+    db, model, requests, mode = runtime
+    context = attachment_context
+    room = context["room_id"]
+    agent = await db.get(Agent, context["agent_id"])
+    assert agent is not None
+    profile = LlmProfile(label="Synthetic redirect profile", text_standard_llm_id=model.id)
+    db.add(profile)
+    await db.flush()
+    agent.agent_driver, agent.profile_id = "claude_embedded", profile.id
+    await db.commit()
+    monkeypatch.setattr(claude_driver, "CLAUDE_WORKSPACE_ROOT", tmp_path / "claude")
+    monkeypatch.setattr(deep, "_HEARTBEAT_SECONDS", 0.05)
+    gate = asyncio.Event()
+    mode.update(concurrent=True, partial_gate=gate)
+    first_text = "Synthetic instruction that Claude is already processing"
+    redirected_text = "Synthetic replacement instruction"
+    queued_text = "Synthetic queued input sent before the redirect"
+
+    async with _gateway(monkeypatch), asyncio.timeout(35):
+        await deep.start_deep()
+        try:
+            await send(context, room, f"@deep {first_text}")
+            while not requests:
+                await asyncio.sleep(0.015)
+            [active] = (await room_info(context, room))["submissions"]
+            assert active["can_steer"]
+            await send(context, room, queued_text)
+            mode.pop("partial_gate")
+            await send(context, room, f"@steer {redirected_text}")
+            while True:
+                original, queued, redirect = (await room_info(context, room))["submissions"]
+                if redirect["state"] == queued["state"] == "completed":
+                    break
+                assert original["state"] in {"running", "interrupted"}, original
+                assert redirect["state"] in {"queued", "running", "completed"}, redirect
+                assert queued["state"] in {"queued", "running", "completed"}, queued
+                await asyncio.sleep(0.025)
+            assert original["state"] == "interrupted" and not original["response_message_id"]
+            assert original["session_id"] == redirect["session_id"]
+            assert redirect["response_message_id"] and not redirect["can_steer"]
+            assert len(requests) == 3
+            wire = json.dumps(requests[1])
+            assert redirected_text in wire and "@steer" not in wire
+            assert first_text in wire and queued_text not in wire
+            assert queued_text in json.dumps(requests[-1])
+            fork = await context["client"].post(
+                f"/api/chat/rooms/{room}/deep/{redirect['id']}/fork", headers=context["headers"],
+            )
+            assert fork.status_code == 201, fork.text
+            history = await context["client"].get(
+                f"/api/chat/rooms/{fork.json()['id']}/messages", headers=context["headers"],
+            )
+            assert history.status_code == 200
+            texts = [message["text"] for message in history.json()["items"]]
+            assert first_text in " ".join(texts) and redirected_text in " ".join(texts) and queued_text not in texts
+        finally:
+            gate.set()
             await deep.stop_deep()

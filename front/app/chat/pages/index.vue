@@ -59,10 +59,10 @@
               </q-menu>
             </q-btn><q-btn v-if="canCustomizeSelectedRoom" flat round icon="settings" :aria-label="t('chat.roomPreferences.open')" @click="preferencesDialog=true" /><VoiceCallPanel v-if="store.viewerAgentId === null && store.selectedRoom.agent_active && canCall && store.callAvailable" :room-id="store.selectedRoom.id" :language="locale" :active-call-id="store.activeCall?.call_id" :stopping-call-id="store.stoppingCallId" :ended-call-id="store.endedCallId" :mobile="$q.screen.lt.md" @error="reportError" @starting="store.prepareCallStart" @stopping="store.markCallStopping" @ended="refreshAfterCallEnded" /></q-toolbar>
           <div class="message-scroll-zone">
-            <q-scroll-area ref="messageScrollArea" class="message-scroll" @scroll="onMessageScroll" @wheel.passive="beginConversationHistoryNavigation" @touchstart.passive="beginConversationHistoryNavigation"><div v-if="store.loadingOlderMessages" class="history-loader"><q-spinner color="primary" size="20px" /></div><MessageTimeline ref="messageTimeline" :room-id="store.selectedRoom.id" :messages="store.messages" :activity="store.activity" :live-round="store.liveRound" :pending-transcriptions="store.pendingVoiceTranscriptions" :deep-submissions="deepRoom?.submissions" :deep-events="deepEvents" @deep-stop="stopDeep" @deep-inspect="deep.openActivity" :agent-id="store.selectedRoom.agent_id" :agent-name="store.selectedRoom.agent_name" :loading="store.loadingSelectedRoom" :viewer-agent-id="store.viewerAgentId" :show-agent-avatars="!store.selectedRoom.source" :allow-reply="canWriteSelectedRoom" @controlled="store.refreshSelected" :can-insert-mcp-table="canInsertMcpTable" @insert-mcp-table="insertMcpTable" :can-read-documents="canReadDocuments" :can-edit-documents="canEditDocuments" @open-document="openConversationDocument" @open-repository="openRepository" @open-directory="openDirectory" @reply="message => replyingTo = message" @topic-changed="refreshMessageTopics" @history-navigation="beginConversationHistoryNavigation" @block-rendered="scrollRenderedConversationToBottom" @layout-changed="keepConversationAtBottom" @message-visible="markVisibleMessageRead" /></q-scroll-area>
+            <q-scroll-area ref="messageScrollArea" class="message-scroll" @scroll="onMessageScroll" @wheel.passive="beginConversationHistoryNavigation" @touchstart.passive="beginConversationHistoryNavigation"><div v-if="store.loadingOlderMessages" class="history-loader"><q-spinner color="primary" size="20px" /></div><MessageTimeline ref="messageTimeline" :room-id="store.selectedRoom.id" :messages="store.messages" :activity="store.activity" :live-round="store.liveRound" :pending-transcriptions="store.pendingVoiceTranscriptions" :deep-submissions="deepRoom?.submissions" :deep-events="deepEvents" :can-fork-deep="canCreateRoom" :forking-deep="forkingDeep" @deep-fork="forkDeep" @deep-stop="stopDeep" @deep-inspect="deep.openActivity" :agent-id="store.selectedRoom.agent_id" :agent-name="store.selectedRoom.agent_name" :loading="store.loadingSelectedRoom" :viewer-agent-id="store.viewerAgentId" :show-agent-avatars="!store.selectedRoom.source" :allow-reply="canWriteSelectedRoom" @controlled="store.refreshSelected" :can-insert-mcp-table="canInsertMcpTable" @insert-mcp-table="insertMcpTable" :can-read-documents="canReadDocuments" :can-edit-documents="canEditDocuments" @open-document="openConversationDocument" @open-repository="openRepository" @open-directory="openDirectory" @reply="message => replyingTo = message" @topic-changed="refreshMessageTopics" @history-navigation="beginConversationHistoryNavigation" @block-rendered="scrollRenderedConversationToBottom" @layout-changed="keepConversationAtBottom" @message-visible="markVisibleMessageRead" /></q-scroll-area>
             <ScrollToBottomButton :visible="showScrollToBottom" @click="scrollConversationToBottom" />
           </div>
-          <template v-if="canWriteSelectedRoom"><q-separator /><Composer ref="composer" :before-send="prepareMessage" :room-id="store.selectedRoom.id" :agent-id="store.selectedRoom.agent_id" :sending="store.sending" :commands="store.commands" :deep-mode="deepRoom?.enabled" :reply-to="replyingTo" :topic-id="selectedTopicId" :can-select-topic="canSelectTopic" :max-attachment-bytes="store.status?.max_attachment_bytes ?? 0" @send="sendMessage" @cancel-reply="replyingTo=null" @update:topic-id="selectedTopicId=$event" @error="reportError" /></template>
+          <template v-if="canWriteSelectedRoom"><q-separator /><Composer ref="composer" :before-send="prepareMessage" :room-id="store.selectedRoom.id" :agent-id="store.selectedRoom.agent_id" :sending="store.sending" :commands="composerCommands" :deep-mode="deepRoom?.enabled" :reply-to="replyingTo" :topic-id="selectedTopicId" :can-select-topic="canSelectTopic" :max-attachment-bytes="store.status?.max_attachment_bytes ?? 0" @send="sendMessage" @cancel-reply="replyingTo=null" @update:topic-id="selectedTopicId=$event" @error="reportError" /></template>
         </template>
       </main>
           <div v-if="integratedWorkspace" class="document-resizer" :class="{ 'document-resizer--rows': effectiveDocumentLayout === 'rows' }"
@@ -238,6 +238,10 @@ const deep = useDeepConversation(() => {
   return room && room.source === null && room.kind === 'direct' && store.viewerAgentId === null ? room.id : null
 })
 const { room: deepRoom, events: deepEvents, error: deepError } = deep
+const forkingDeep = ref<string | null>(null)
+const composerCommands = computed(() => deepRoom.value?.enabled
+  && deepRoom.value.submissions.some(submission => submission.can_steer)
+  ? [...store.commands, 'steer' as const] : store.commands)
 const deepFilter = ref('all')
 const messageTimeline = ref<InstanceType<typeof MessageTimeline> | null>(null)
 const deepInputLabels = computed(() => Object.fromEntries(store.messages.map(item => [item.id, item.text])))
@@ -274,6 +278,23 @@ async function stopDeep(submissionId: string): Promise<void> {
     await service.stopDeep(roomId, submissionId)
     if (store.selectedRoom?.id === roomId) deep.scheduleRefresh()
   })
+}
+async function forkDeep(submissionId: string): Promise<void> {
+  const roomId = store.selectedRoom?.id
+  if (!roomId || !canCreateRoom.value || forkingDeep.value) return
+  forkingDeep.value = submissionId
+  try {
+    const branch = await service.forkDeep(roomId, submissionId)
+    if (requestedRoomId(route.query.room) === roomId && store.viewerAgentId === null) {
+      await selectRoom(branch)
+    }
+    homeRoomsRevision.value++
+    await store.loadRooms()
+  } catch (error) {
+    reportError(error)
+  } finally {
+    forkingDeep.value = null
+  }
 }
 const router = useRouter()
 let chatReady = false

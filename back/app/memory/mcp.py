@@ -8,6 +8,7 @@ from typing import Any, cast
 from uuid import UUID
 
 from loguru import logger
+from app.agent.contracts import DeepMemoryScope
 from app.task.facade import memory_scope_for_task
 from app.services.mcp_loader import McpToolContext, context_language, mcp_tool
 from core.i18n import t
@@ -16,7 +17,7 @@ from . import acquisition_service, service
 from .contact_policy import CONTACT_COORDINATE_MESSAGE
 from .contact_policy import contains_contact_coordinates
 from .facts import AtomicMemoryFact
-from .recall_scope import resolve_recall_scope
+from .recall_scope import require_deep_memory_scope, resolve_recall_scope
 from .schemas import (
     MemoryTemporalAnchor,
     MemoryAcquisitionCreate,
@@ -87,14 +88,18 @@ async def _recall_scope(
 ) -> tuple[UUID | None, UUID | None]:
     """Resolve the server-owned Topic/contact scope for the current run."""
 
-    return await resolve_recall_scope(
-        agent_id=ctx.agent_id, task_id=ctx.task_id, conversation_turn=ctx.resource("conversation_turn"),
-    )
+    deep = ctx.resource("deep_memory_scope")
+    await require_deep_memory_scope(ctx.agent_id, deep)
+    return await resolve_recall_scope(agent_id=ctx.agent_id, task_id=ctx.task_id,
+                                      conversation_turn=deep or ctx.resource("conversation_turn"))
 
 
 def _current_source(ctx: McpToolContext) -> _CurrentSource:
     if ctx.task_id is not None:
         return _CurrentSource("task", f"task:{ctx.task_id}")
+    deep = ctx.resource("deep_memory_scope")
+    if isinstance(deep, DeepMemoryScope) and deep.agent_id == ctx.agent_id:
+        return _CurrentSource("deep_submission", f"deep_submission:{deep.submission_id}")
     turn = ctx.resource("conversation_turn")
     if turn is None or getattr(turn, "agent_id", None) != ctx.agent_id:
         return _CurrentSource("agent", "agent:manual")
@@ -223,6 +228,7 @@ async def memory_remember(
         topic_item_id, contact_item_id = await _recall_scope(ctx)
         target_id = UUID(contradicts_memory_id) if contradicts_memory_id else None
         if target_id is not None:
+            await require_deep_memory_scope(ctx.agent_id, ctx.resource("deep_memory_scope"), target_id)
             target = await service.item_record(target_id, revisions=False, contents=False)
             if target is None or target.owner_agent_id != ctx.agent_id or target.node_kind != "memory" or target.source_managed:
                 raise ValueError("A contradiction requires this agent's personal memory")
@@ -323,8 +329,10 @@ async def memory_upcoming(ctx: McpToolContext, limit: int = 50, offset: int = 0)
 )
 async def memory_forget(ctx: McpToolContext, memory_id: str) -> str:
     try:
+        identity = UUID(memory_id)
+        await require_deep_memory_scope(ctx.agent_id, ctx.resource("deep_memory_scope"), identity)
         result = await service.forget_item(
-            UUID(memory_id), actor_agent_id=ctx.agent_id
+            identity, actor_agent_id=ctx.agent_id
         )
         return result.model_dump_json()
     except Exception as exc:

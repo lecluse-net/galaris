@@ -61,6 +61,33 @@ sur disque et de démarrer le CLI. Un tour annulé dans la file ne matérialise 
 pièce jointe. La résolution d’une autorisation qui ne requiert plus d’inférence
 reste possible sans obtenir une place.
 
+### Mémoire et Console
+
+Avec une Console SSH active, les tâches et Deep restaurent les notes Claude
+depuis un instantané chiffré sous `console://.claude/memory/`. Ce stockage
+utilise la connexion Console existante de l'agent. Le même demandeur retrouve
+les notes dans une nouvelle session. Les notes destinées aux méthodes de
+travail ont une portée privée par agent et demandeur ou contact.
+
+La Mémoire Galaris fournit également un rappel des faits pertinents pour les
+tâches et les tours Deep. Claude peut rechercher ses souvenirs autorisés et
+enregistrer une préférence ou une décision avec `memory_remember`. La Console
+peut être indisponible pendant que Claude utilise la Mémoire Galaris.
+
+### Continuité des conversations Deep
+
+Deep lit le `CLAUDE.md` UTF-8 situé à la racine du checkout Console lié, jusqu’à
+32 000 octets, via Partage de fichiers. Galaris vérifie les droits sur le checkout
+avant de lire le fichier. Les instructions du dépôt restent soumises aux autorisations
+de l’agent.
+
+`@steer` suivi d’une consigne demande au SDK d’interrompre le tour actif. La
+consigne est traitée au prochain tour de la même session. Une branche ouverte depuis
+une réponse terminée démarre une session SDK indépendante au point choisi lorsque la
+transcription native est disponible. Les réponses plus anciennes sans transcription
+utilisent l’historique des échanges recopiés, limité aux 50 dernières soumissions
+terminées avant le point de branchement, point choisi inclus.
+
 ### Qualification de l’image backend
 
 `make tests-embedded-harness-image` exerce l’image locale désignée par

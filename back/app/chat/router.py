@@ -83,7 +83,8 @@ from app.messenger.contracts import ComposerTextFormat, DocumentFocus, ProcessEd
 from app.services.contracts import EditorToolSurface
 from app.services.facade import connected_external_services
 from app.conversation import (
-    ChatModeConflict, DeepActivityEvent, DeepRoomInfo, deep_events, deep_room_info, stop_deep_submission,
+    ChatModeConflict, DeepActivityEvent, DeepRoomInfo, deep_events, deep_room_info, fork_deep_submission,
+    forkable_deep_replies, stop_deep_submission,
     control_round, ConversationControlConflict, ConversationControlResult,
     ConversationActivityDetail,
     ConversationActivityPage,
@@ -772,6 +773,24 @@ async def stop_deep_room_submission(room_id: UUID, submission_id: UUID) -> None:
         raise _not_found()
 
 
+@router.post("/rooms/{room_id}/deep/{submission_id}/fork", response_model=NativeMessengerRoom, status_code=201)
+@authorize(privileges=MANAGE, assertion=InternalRoomAccessAssertion)
+async def fork_deep_room_submission(room_id: UUID, submission_id: UUID) -> NativeMessengerRoom:
+    _require_enabled()
+    scope = await current_dialogue_scope()
+    actor = await _user_id()
+    source = await get_internal_room(actor, room_id)
+    if source is None or not scope.allows(source.agent_id):
+        raise _not_found()
+    try:
+        room = await fork_deep_submission(room_id, submission_id, actor)
+    except LookupError:
+        raise _not_found() from None
+    except PermissionError:
+        raise HTTPException(status_code=403) from None
+    return _room_for_scope(room, scope)
+
+
 @router.get("/rooms/{room_id}/messages", response_model=NativeMessengerMessagePage)
 @authorize(privileges=ACCESS, assertion=ChatRoomAccessAssertion)
 async def read_messages(
@@ -781,8 +800,9 @@ async def read_messages(
     page_size: int = Query(default=50, ge=1, le=500),
     history_cursor: str | None = Query(default=None, max_length=512),
 ) -> NativeMessengerMessagePage:
+    actor = await _user_id()
     result = await list_chat_messages(
-        await _user_id(),
+        actor,
         room_id,
         agent_id=agent_id,
         page=page,
@@ -791,6 +811,12 @@ async def read_messages(
     )
     if result is None:
         raise _not_found()
+    if agent_id is None:
+        forkable = await forkable_deep_replies(
+            room_id, actor, {message.deep_submission_id for message in result.items if message.deep_submission_id is not None},
+        )
+        for message in result.items:
+            message.deep_can_fork = message.deep_submission_id in forkable
     return result
 
 

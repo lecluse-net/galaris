@@ -15,7 +15,7 @@ from app.conversation import (
     register_document_display_publisher,
     register_repository_display_publisher,
 )
-from app.code import deep_workspace_context
+from app.code import deep_workspace_context, link_repository, workspace_for_agent
 from app.messenger import (
     Interaction,
     interaction_changed,
@@ -149,10 +149,14 @@ async def _publish_deep(room_id: UUID) -> None:
     await websocket.emit("chat", "deep", {"room_id": str(room_id)}, room=ChatRoom(room_id))
 
 
+async def _link_deep_checkout(workspace_id: UUID, room_id: UUID, agent_id: int) -> None:
+    await link_repository(await workspace_for_agent(workspace_id, agent_id), room_id, None)
+
+
 def register_events() -> None:
     personal_scope_changed.connect(_publish_personal_scope, required=False)
     register_deep_listener(_publish_deep)
-    register_deep_workspace_access(deep_workspace_context)
+    register_deep_workspace_access(deep_workspace_context, _link_deep_checkout)
     register_repository_display_publisher(_publish_repository_display)
     register_document_display_publisher(_publish_document_display)
     message_journaled.connect(_publish)

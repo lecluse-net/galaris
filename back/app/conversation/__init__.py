@@ -89,7 +89,7 @@ from .service import (
 from .contact_authorization import pause_for_contact_authorization as pause_for_contact_authorization
 from .deep import (
     ChatModeConflict, DeepActivityEvent, DeepRoomInfo, admit_deep_input, authorize_deep_runtime, authorize_embedded_deep_inference,
-    deep_events, deep_room_info, deep_session_agent,
+    deep_events, deep_room_info, deep_session_agent, fork_deep_submission, forkable_deep_replies,
     deep_running, register_deep_listener, register_deep_workspace_access, start_deep, stop_deep, verify_chat_input_mode,
     stop_deep_submission, terminal_deep_submission_ids,
 )
@@ -107,7 +107,7 @@ __all__ = [
     "RoundCheckpointWriter",
     "DeepSession",
     "ChatModeConflict", "DeepActivityEvent", "DeepRoomInfo", "admit_deep_input", "authorize_deep_runtime", "authorize_embedded_deep_inference", "verify_chat_input_mode",
-    "deep_events", "deep_room_info",
+    "deep_events", "deep_room_info", "fork_deep_submission", "forkable_deep_replies",
     "deep_session_agent", "deep_running", "register_deep_listener", "register_deep_workspace_access",
     "start_deep", "stop_deep", "stop_deep_submission", "terminal_deep_submission_ids",
     "delete_round",

@@ -414,6 +414,21 @@ Task PostgreSQL ── app.task scheduler/agent_adapter ──► AgentTaskPort
                 application then durable persistence
 ```
 
+## Embedded Claude memory
+
+Tasks and Deep sessions use the agent's active SSH Console to retain Claude's
+native Markdown notes. File Sharing restores the encrypted snapshot from
+`console://.claude/memory/` into the SDK's temporary directory. The snapshot
+is scoped to the agent and the authenticated requester or resolved contact.
+Claude uses these notes for working methods and technical conventions. Its native
+file tools can access only Markdown notes in that directory.
+
+Claude also receives Galaris Memory recall before inference. In Deep, the server
+resolves the requester's contact, puts authorized excerpts in the system prompt,
+and sends the user's message verbatim. Searches on `memory://` and explicit
+memory writes use the same contact scope. Each Deep session retains its own
+encrypted transcript. See [decision 0332](../../../../project/decisions/0332-embedded-claude-console-memory.md).
+
 ## Decision Owners
 
 | Decision | Owner |

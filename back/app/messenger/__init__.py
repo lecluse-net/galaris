@@ -162,6 +162,7 @@ from .native_interactions import chat_pending_question_summary as chat_pending_q
 from .native_facade import (
     CHAT_TOOL_CODE,
     count_chat_unread,
+    copy_internal_history as copy_internal_history,
     create_internal_room,
     clear_chat_identity_mapping,
     chat_file_access,

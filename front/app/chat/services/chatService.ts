@@ -50,6 +50,9 @@ export const chatService = {
   async stopDeep(roomId: string, submissionId: string): Promise<void> {
     await api.post(`${base}/rooms/${roomId}/deep/${submissionId}/stop`)
   },
+  async forkDeep(roomId: string, submissionId: string): Promise<MessengerRoom> {
+    return (await api.post<MessengerRoom>(`${base}/rooms/${roomId}/deep/${submissionId}/fork`)).data
+  },
   async openMcpApp(roomId: string, messageId: string, id: string, signal: AbortSignal): Promise<string> {
     return (await api.get<{ html: string }>(
       base + '/rooms/' + roomId + '/messages/' + messageId + '/mcp-apps/' + id, { signal },

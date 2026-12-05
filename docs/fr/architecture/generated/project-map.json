@@ -113,6 +113,7 @@
           "back/app/agent/avatars.py",
           "back/app/agent/defaults.py",
           "back/app/agent/dialogue_service.py",
+          "back/app/agent/facade.py",
           "back/app/agent/janus.py",
           "back/app/agent/management_scope.py",
           "back/app/agent/mcp.py",
@@ -2577,6 +2578,7 @@
       {
         "files": [
           "back/app/harness/claude_driver.py",
+          "back/app/harness/claude_memory.py",
           "back/app/harness/executor.py",
           "back/app/harness/task_tool_scope.py"
         ],
@@ -2594,6 +2596,7 @@
         "files": [
           "back/app/harness/claude_driver.py",
           "back/app/harness/claude_media.py",
+          "back/app/harness/claude_memory.py",
           "back/app/harness/executor.py",
           "back/app/harness/media.py",
           "back/app/harness/runtime.py",
@@ -2666,6 +2669,7 @@
       {
         "files": [
           "back/app/harness/claude_driver.py",
+          "back/app/harness/claude_memory.py",
           "back/app/harness/claude_skills.py",
           "back/app/harness/claude_tool_discovery.py",
           "back/app/harness/conversation.py",
@@ -2717,6 +2721,7 @@
         "files": [
           "back/app/harness/claude_checkpoint.py",
           "back/app/harness/claude_mcp.py",
+          "back/app/harness/claude_memory.py",
           "back/app/harness/claude_runtime.py",
           "back/app/harness/tool_results.py"
         ],
@@ -3495,6 +3500,8 @@
           "back/app/memory/dream_actions.py",
           "back/app/memory/events.py",
           "back/app/memory/graph_state.py",
+          "back/app/memory/mcp.py",
+          "back/app/memory/recall_scope.py",
           "back/app/memory/router.py",
           "back/app/memory/service.py",
           "back/app/memory/source_projection.py"
@@ -3631,6 +3638,7 @@
           "back/app/memory/native_content.py",
           "back/app/memory/process_projection.py",
           "back/app/memory/query_policy.py",
+          "back/app/memory/recall_scope.py",
           "back/app/memory/retrieval.py",
           "back/app/memory/semantic_index.py",
           "back/app/memory/service.py",
@@ -9980,7 +9988,7 @@
       {
         "file": "back/app/memory/mcp.py",
         "handler": "memory_forget",
-        "line": 324,
+        "line": 330,
         "module": "app.memory",
         "name": "memory_forget",
         "namespace": "memory"
@@ -9988,7 +9996,7 @@
       {
         "file": "back/app/memory/mcp.py",
         "handler": "memory_remember",
-        "line": 208,
+        "line": 213,
         "module": "app.memory",
         "name": "memory_remember",
         "namespace": "memory"
@@ -9996,7 +10004,7 @@
       {
         "file": "back/app/memory/mcp.py",
         "handler": "memory_summarize",
-        "line": 345,
+        "line": 353,
         "module": "app.memory",
         "name": "memory_summarize",
         "namespace": "memory"
@@ -10004,7 +10012,7 @@
       {
         "file": "back/app/memory/mcp.py",
         "handler": "memory_upcoming",
-        "line": 301,
+        "line": 307,
         "module": "app.memory",
         "name": "memory_upcoming",
         "namespace": "memory"
@@ -11209,7 +11217,7 @@
           "users.id"
         ],
         "history_mixin": false,
-        "line": 93,
+        "line": 100,
         "module": "app.conversation",
         "table": "conversation_delivery_resolutions"
       },
@@ -11222,7 +11230,7 @@
           "users.id"
         ],
         "history_mixin": false,
-        "line": 105,
+        "line": 112,
         "module": "app.conversation",
         "table": "conversation_notification_resolutions"
       },
@@ -11235,7 +11243,7 @@
           "process_runs.id"
         ],
         "history_mixin": false,
-        "line": 391,
+        "line": 398,
         "module": "app.conversation",
         "table": "conversation_process_links"
       },
@@ -11246,7 +11254,7 @@
           "conversation_rounds.id"
         ],
         "history_mixin": false,
-        "line": 312,
+        "line": 319,
         "module": "app.conversation",
         "table": "conversation_round_attempts"
       },
@@ -11258,7 +11266,7 @@
           "messenger_messages.id"
         ],
         "history_mixin": false,
-        "line": 252,
+        "line": 259,
         "module": "app.conversation",
         "table": "conversation_round_messages"
       },
@@ -11274,7 +11282,7 @@
           "voice_sessions.id"
         ],
         "history_mixin": false,
-        "line": 124,
+        "line": 131,
         "module": "app.conversation",
         "table": "conversation_rounds"
       },
@@ -11287,7 +11295,7 @@
           "tasks.id"
         ],
         "history_mixin": false,
-        "line": 343,
+        "line": 350,
         "module": "app.conversation",
         "table": "conversation_task_links"
       },
@@ -11485,7 +11493,7 @@
           "deep_submissions.id"
         ],
         "history_mixin": false,
-        "line": 81,
+        "line": 88,
         "module": "app.conversation",
         "table": "deep_events"
       },
@@ -11519,10 +11527,11 @@
         "file": "back/app/conversation/models.py",
         "foreign_keys": [
           "deep_sessions.id",
+          "deep_submissions.id",
           "messenger_messages.id"
         ],
         "history_mixin": false,
-        "line": 58,
+        "line": 61,
         "module": "app.conversation",
         "table": "deep_submissions"
       },
@@ -16677,7 +16686,7 @@
         "declared_path": "/chat/agents/{agent_id}/avatar",
         "file": "back/app/chat/router.py",
         "handler": "read_agent_avatar",
-        "line": 562,
+        "line": 563,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16686,7 +16695,7 @@
         "declared_path": "/chat/agents/{agent_id}/profile",
         "file": "back/app/chat/router.py",
         "handler": "read_agent_profile",
-        "line": 582,
+        "line": 583,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16695,7 +16704,7 @@
         "declared_path": "/chat/desktop-screen",
         "file": "back/app/chat/router.py",
         "handler": "disconnect_desktop_screen",
-        "line": 241,
+        "line": 242,
         "method": "DELETE",
         "module": "app.chat"
       },
@@ -16704,7 +16713,7 @@
         "declared_path": "/chat/desktop-screen/poll",
         "file": "back/app/chat/router.py",
         "handler": "poll_desktop_screen",
-        "line": 225,
+        "line": 226,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16713,7 +16722,7 @@
         "declared_path": "/chat/desktop-screen/{identifier}/complete",
         "file": "back/app/chat/router.py",
         "handler": "complete_desktop_screen",
-        "line": 250,
+        "line": 251,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16722,7 +16731,7 @@
         "declared_path": "/chat/documents/{document_id}/conversation",
         "file": "back/app/chat/router.py",
         "handler": "read_document_conversation_preference",
-        "line": 270,
+        "line": 271,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16731,7 +16740,7 @@
         "declared_path": "/chat/documents/{document_id}/conversation",
         "file": "back/app/chat/router.py",
         "handler": "update_document_conversation_preference",
-        "line": 283,
+        "line": 284,
         "method": "PUT",
         "module": "app.chat"
       },
@@ -16740,7 +16749,7 @@
         "declared_path": "/chat/emojis/frequent",
         "file": "back/app/chat/router.py",
         "handler": "read_frequent_emojis",
-        "line": 481,
+        "line": 482,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16749,7 +16758,7 @@
         "declared_path": "/chat/emojis/usage",
         "file": "back/app/chat/router.py",
         "handler": "create_emoji_usage",
-        "line": 490,
+        "line": 491,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16758,7 +16767,7 @@
         "declared_path": "/chat/identities",
         "file": "back/app/chat/router.py",
         "handler": "read_identity_mappings",
-        "line": 500,
+        "line": 501,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16767,7 +16776,7 @@
         "declared_path": "/chat/identities/{service_id}",
         "file": "back/app/chat/router.py",
         "handler": "delete_identity_mapping",
-        "line": 530,
+        "line": 531,
         "method": "DELETE",
         "module": "app.chat"
       },
@@ -16776,7 +16785,7 @@
         "declared_path": "/chat/identities/{service_id}",
         "file": "back/app/chat/router.py",
         "handler": "update_identity_mapping",
-        "line": 509,
+        "line": 510,
         "method": "PUT",
         "module": "app.chat"
       },
@@ -16785,7 +16794,7 @@
         "declared_path": "/chat/inbox",
         "file": "back/app/chat/router.py",
         "handler": "read_inbox",
-        "line": 436,
+        "line": 437,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16794,7 +16803,7 @@
         "declared_path": "/chat/push/configuration",
         "file": "back/app/chat/router.py",
         "handler": "read_push_configuration",
-        "line": 448,
+        "line": 449,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16803,7 +16812,7 @@
         "declared_path": "/chat/push/subscriptions",
         "file": "back/app/chat/router.py",
         "handler": "remove_push_subscription",
-        "line": 471,
+        "line": 472,
         "method": "DELETE",
         "module": "app.chat"
       },
@@ -16812,7 +16821,7 @@
         "declared_path": "/chat/push/subscriptions",
         "file": "back/app/chat/router.py",
         "handler": "create_push_subscription",
-        "line": 458,
+        "line": 459,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16821,7 +16830,7 @@
         "declared_path": "/chat/recipients",
         "file": "back/app/chat/router.py",
         "handler": "read_recipients",
-        "line": 537,
+        "line": 538,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16830,7 +16839,7 @@
         "declared_path": "/chat/rooms",
         "file": "back/app/chat/router.py",
         "handler": "read_rooms",
-        "line": 597,
+        "line": 598,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16839,7 +16848,7 @@
         "declared_path": "/chat/rooms",
         "file": "back/app/chat/router.py",
         "handler": "create_room",
-        "line": 629,
+        "line": 630,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16848,7 +16857,7 @@
         "declared_path": "/chat/rooms/{room_id}",
         "file": "back/app/chat/router.py",
         "handler": "read_room",
-        "line": 659,
+        "line": 660,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16857,7 +16866,7 @@
         "declared_path": "/chat/rooms/{room_id}",
         "file": "back/app/chat/router.py",
         "handler": "update_room_preferences",
-        "line": 679,
+        "line": 680,
         "method": "PATCH",
         "module": "app.chat"
       },
@@ -16866,7 +16875,7 @@
         "declared_path": "/chat/rooms/{room_id}/activity",
         "file": "back/app/chat/router.py",
         "handler": "read_activity",
-        "line": 1170,
+        "line": 1196,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16875,7 +16884,7 @@
         "declared_path": "/chat/rooms/{room_id}/activity/{round_id}",
         "file": "back/app/chat/router.py",
         "handler": "read_activity_detail",
-        "line": 1185,
+        "line": 1211,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16884,7 +16893,7 @@
         "declared_path": "/chat/rooms/{room_id}/activity/{round_id}/control",
         "file": "back/app/chat/router.py",
         "handler": "control_response",
-        "line": 1199,
+        "line": 1225,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16893,7 +16902,7 @@
         "declared_path": "/chat/rooms/{room_id}/archive",
         "file": "back/app/chat/router.py",
         "handler": "update_room_archive",
-        "line": 697,
+        "line": 698,
         "method": "PATCH",
         "module": "app.chat"
       },
@@ -16902,7 +16911,7 @@
         "declared_path": "/chat/rooms/{room_id}/attachments",
         "file": "back/app/chat/router.py",
         "handler": "create_attachment_message",
-        "line": 1462,
+        "line": 1488,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16911,7 +16920,7 @@
         "declared_path": "/chat/rooms/{room_id}/calls",
         "file": "back/app/chat/router.py",
         "handler": "start_call",
-        "line": 1683,
+        "line": 1709,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16920,7 +16929,7 @@
         "declared_path": "/chat/rooms/{room_id}/calls/active",
         "file": "back/app/chat/router.py",
         "handler": "read_active_call",
-        "line": 1742,
+        "line": 1768,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16929,7 +16938,7 @@
         "declared_path": "/chat/rooms/{room_id}/calls/status",
         "file": "back/app/chat/router.py",
         "handler": "read_voice_call_status",
-        "line": 1656,
+        "line": 1682,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16938,7 +16947,7 @@
         "declared_path": "/chat/rooms/{room_id}/calls/{call_id}",
         "file": "back/app/chat/router.py",
         "handler": "stop_call",
-        "line": 1801,
+        "line": 1827,
         "method": "DELETE",
         "module": "app.chat"
       },
@@ -16947,7 +16956,7 @@
         "declared_path": "/chat/rooms/{room_id}/calls/{call_id}/candidates",
         "file": "back/app/chat/router.py",
         "handler": "add_call_candidate",
-        "line": 1766,
+        "line": 1792,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16956,7 +16965,7 @@
         "declared_path": "/chat/rooms/{room_id}/commands",
         "file": "back/app/chat/router.py",
         "handler": "read_room_commands",
-        "line": 738,
+        "line": 739,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16965,7 +16974,7 @@
         "declared_path": "/chat/rooms/{room_id}/deep",
         "file": "back/app/chat/router.py",
         "handler": "read_deep_room",
-        "line": 752,
+        "line": 753,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16974,8 +16983,17 @@
         "declared_path": "/chat/rooms/{room_id}/deep/{submission_id}/events",
         "file": "back/app/chat/router.py",
         "handler": "read_deep_events",
-        "line": 758,
+        "line": 759,
         "method": "GET",
+        "module": "app.chat"
+      },
+      {
+        "authorized": true,
+        "declared_path": "/chat/rooms/{room_id}/deep/{submission_id}/fork",
+        "file": "back/app/chat/router.py",
+        "handler": "fork_deep_room_submission",
+        "line": 778,
+        "method": "POST",
         "module": "app.chat"
       },
       {
@@ -16983,7 +17001,7 @@
         "declared_path": "/chat/rooms/{room_id}/deep/{submission_id}/stop",
         "file": "back/app/chat/router.py",
         "handler": "stop_deep_room_submission",
-        "line": 769,
+        "line": 770,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16992,7 +17010,7 @@
         "declared_path": "/chat/rooms/{room_id}/dictation",
         "file": "back/app/chat/router.py",
         "handler": "transcribe_dictation",
-        "line": 1411,
+        "line": 1437,
         "method": "POST",
         "module": "app.chat"
       },
@@ -17001,7 +17019,7 @@
         "declared_path": "/chat/rooms/{room_id}/documents",
         "file": "back/app/chat/router.py",
         "handler": "read_room_documents",
-        "line": 1237,
+        "line": 1263,
         "method": "GET",
         "module": "app.chat"
       },
@@ -17010,7 +17028,7 @@
         "declared_path": "/chat/rooms/{room_id}/documents",
         "file": "back/app/chat/router.py",
         "handler": "create_room_document",
-        "line": 1267,
+        "line": 1293,
         "method": "POST",
         "module": "app.chat"
       },
@@ -17019,7 +17037,7 @@
         "declared_path": "/chat/rooms/{room_id}/draft",
         "file": "back/app/chat/router.py",
         "handler": "get_private_draft",
-        "line": 1833,
+        "line": 1859,
         "method": "GET",
         "module": "app.chat"
       },
@@ -17028,7 +17046,7 @@
         "declared_path": "/chat/rooms/{room_id}/draft",
         "file": "back/app/chat/router.py",
         "handler": "save_private_draft",
-        "line": 1840,
+        "line": 1866,
         "method": "PUT",
         "module": "app.chat"
       },
@@ -17037,7 +17055,7 @@
         "declared_path": "/chat/rooms/{room_id}/draft/files/{key}",
         "file": "back/app/chat/router.py",
         "handler": "discard_private_draft_file",
-        "line": 1862,
+        "line": 1888,
         "method": "DELETE",
         "module": "app.chat"
       },
@@ -17046,7 +17064,7 @@
         "declared_path": "/chat/rooms/{room_id}/draft/files/{key}",
         "file": "back/app/chat/router.py",
         "handler": "upload_private_draft_file",
-        "line": 1850,
+        "line": 1876,
         "method": "POST",
         "module": "app.chat"
       },
@@ -17055,7 +17073,7 @@
         "declared_path": "/chat/rooms/{room_id}/files/{file_id}",
         "file": "back/app/chat/router.py",
         "handler": "download_file",
-        "line": 1611,
+        "line": 1637,
         "method": "GET",
         "module": "app.chat"
       },
@@ -17064,7 +17082,7 @@
         "declared_path": "/chat/rooms/{room_id}/files/{file_id}",
         "file": "back/app/chat/router.py",
         "handler": "rename_chat_attachment",
-        "line": 1601,
+        "line": 1627,
         "method": "PATCH",
         "module": "app.chat"
       },
@@ -17073,7 +17091,7 @@
         "declared_path": "/chat/rooms/{room_id}/interactions/{interaction_id}",
         "file": "back/app/chat/router.py",
         "handler": "read_interaction",
-        "line": 1313,
+        "line": 1339,
         "method": "GET",
         "module": "app.chat"
       },
@@ -17082,7 +17100,7 @@
         "declared_path": "/chat/rooms/{room_id}/interactions/{interaction_id}/answer",
         "file": "back/app/chat/router.py",
         "handler": "answer_interaction",
-        "line": 1322,
+        "line": 1348,
         "method": "POST",
         "module": "app.chat"
       },
@@ -17091,7 +17109,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages",
         "file": "back/app/chat/router.py",
         "handler": "read_messages",
-        "line": 777,
+        "line": 796,
         "method": "GET",
         "module": "app.chat"
       },
@@ -17100,7 +17118,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages",
         "file": "back/app/chat/router.py",
         "handler": "create_message",
-        "line": 1342,
+        "line": 1368,
         "method": "POST",
         "module": "app.chat"
       },
@@ -17109,7 +17127,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages/{message_id}/mcp-apps/{presentation_id}",
         "file": "back/app/chat/router.py",
         "handler": "open_message_mcp_app",
-        "line": 799,
+        "line": 825,
         "method": "GET",
         "module": "app.chat"
       },
@@ -17118,7 +17136,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages/{message_id}/mcp-apps/{presentation_id}",
         "file": "back/app/chat/router.py",
         "handler": "filter_message_mcp_app",
-        "line": 807,
+        "line": 833,
         "method": "POST",
         "module": "app.chat"
       },
@@ -17127,7 +17145,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages/{message_id}/previews",
         "file": "back/app/chat/router.py",
         "handler": "read_message_previews",
-        "line": 945,
+        "line": 971,
         "method": "GET",
         "module": "app.chat"
       },
@@ -17136,7 +17154,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages/{message_id}/previews/content",
         "file": "back/app/chat/router.py",
         "handler": "read_message_preview_content",
-        "line": 1124,
+        "line": 1150,
         "method": "GET",
         "module": "app.chat"
       },
@@ -17145,7 +17163,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages/{message_id}/previews/image",
         "file": "back/app/chat/router.py",
         "handler": "read_message_preview_image",
-        "line": 1071,
+        "line": 1097,
         "method": "GET",
         "module": "app.chat"
       },
@@ -17154,7 +17172,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages/{message_id}/previews/repository",
         "file": "back/app/chat/router.py",
         "handler": "open_message_directory_repository",
-        "line": 1040,
+        "line": 1066,
         "method": "POST",
         "module": "app.chat"
       },
@@ -17163,7 +17181,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages/{message_id}/speech",
         "file": "back/app/chat/router.py",
         "handler": "read_message_speech",
-        "line": 846,
+        "line": 872,
         "method": "POST",
         "module": "app.chat"
       },
@@ -17172,7 +17190,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages/{message_id}/topic",
         "file": "back/app/chat/router.py",
         "handler": "update_message_topic",
-        "line": 914,
+        "line": 940,
         "method": "PATCH",
         "module": "app.chat"
       },
@@ -17181,7 +17199,7 @@
         "declared_path": "/chat/rooms/{room_id}/mute",
         "file": "back/app/chat/router.py",
         "handler": "set_muted",
-        "line": 1593,
+        "line": 1619,
         "method": "POST",
         "module": "app.chat"
       },
@@ -17190,7 +17208,7 @@
         "declared_path": "/chat/rooms/{room_id}/processes",
         "file": "back/app/chat/router.py",
         "handler": "read_room_processes",
-        "line": 1295,
+        "line": 1321,
         "method": "GET",
         "module": "app.chat"
       },
@@ -17199,7 +17217,7 @@
         "declared_path": "/chat/rooms/{room_id}/read",
         "file": "back/app/chat/router.py",
         "handler": "mark_read",
-        "line": 1585,
+        "line": 1611,
         "method": "POST",
         "module": "app.chat"
       },
@@ -17208,7 +17226,7 @@
         "declared_path": "/chat/rooms/{room_id}/repositories",
         "file": "back/app/chat/router.py",
         "handler": "discover_room_repositories",
-        "line": 1001,
+        "line": 1027,
         "method": "GET",
         "module": "app.chat"
       },
@@ -17217,7 +17235,7 @@
         "declared_path": "/chat/rooms/{room_id}/repositories",
         "file": "back/app/chat/router.py",
         "handler": "open_room_repository",
-        "line": 1017,
+        "line": 1043,
         "method": "POST",
         "module": "app.chat"
       },
@@ -17226,7 +17244,7 @@
         "declared_path": "/chat/rooms/{room_id}/speech/status",
         "file": "back/app/chat/router.py",
         "handler": "read_message_speech_status",
-        "line": 820,
+        "line": 846,
         "method": "GET",
         "module": "app.chat"
       },
@@ -17235,7 +17253,7 @@
         "declared_path": "/chat/rooms/{room_id}/tasks",
         "file": "back/app/chat/router.py",
         "handler": "read_room_tasks",
-        "line": 1216,
+        "line": 1242,
         "method": "GET",
         "module": "app.chat"
       },
@@ -17244,7 +17262,7 @@
         "declared_path": "/chat/rooms/{room_id}/topic",
         "file": "back/app/chat/router.py",
         "handler": "update_room_topic",
-        "line": 714,
+        "line": 715,
         "method": "PATCH",
         "module": "app.chat"
       },
@@ -17253,7 +17271,7 @@
         "declared_path": "/chat/status",
         "file": "back/app/chat/router.py",
         "handler": "read_status",
-        "line": 426,
+        "line": 427,
         "method": "GET",
         "module": "app.chat"
       },
@@ -17262,7 +17280,7 @@
         "declared_path": "/chat/viewer-agents",
         "file": "back/app/chat/router.py",
         "handler": "read_viewer_agents",
-        "line": 555,
+        "line": 556,
         "method": "GET",
         "module": "app.chat"
       },

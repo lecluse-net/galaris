@@ -44,6 +44,9 @@ class DeepSession(Base):
     target: Mapped[dict[str, object]] = mapped_column(JSONB)
     native_session: Mapped[str | None] = mapped_column(String(512))
     native_history: Mapped[str | None] = mapped_column(Text)
+    # Provenance of the encrypted SDK transcript, independent of source-room retention.
+    fork_native_source: Mapped[UUID | None] = mapped_column()
+    fork_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     inference_credential: Mapped[str | None] = mapped_column(Text)
     control_credential: Mapped[str | None] = mapped_column(Text)
     control_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -71,6 +74,10 @@ class DeepSubmission(Base):
     lease_token: Mapped[UUID | None] = mapped_column(nullable=True)
     inference_admission: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
     encrypted_checkpoint: Mapped[str | None] = mapped_column(Text, nullable=True)
+    encrypted_native_history: Mapped[str | None] = mapped_column(Text)
+    redirects_submission_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("deep_submissions.id", ondelete="SET NULL"), index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (

@@ -437,6 +437,21 @@ Task PostgreSQL ── app.task scheduler/agent_adapter ──► AgentTaskPort
                application puis persistance durable
 ```
 
+## Mémoire du harnais Claude embarqué
+
+Une tâche ou une session Deep utilise la Console SSH active de son agent pour conserver
+les notes Markdown natives de Claude. File Sharing restaure l'instantané chiffré de
+`console://.claude/memory/` dans le répertoire temporaire du SDK. La portée du fichier
+associe l'agent et le demandeur authentifié ou le contact connu. Claude utilise ces
+notes pour ses méthodes de travail et conventions techniques. Les outils de fichiers
+natifs accèdent uniquement aux notes Markdown de ce répertoire.
+
+Claude reçoit aussi un rappel Galaris avant l'inférence. En Deep, le serveur résout le
+contact du demandeur, injecte les extraits autorisés dans le prompt système et envoie
+le message tel quel. Les recherches sur `memory://` et les enregistrements explicites
+utilisent la même portée de contact. Le transcript chiffré reste propre à chaque session
+Deep. Voir la [décision 0332](../../../../project/decisions/0332-embedded-claude-console-memory.md).
+
 ## Propriétaires des décisions
 
 | Décision | Propriétaire |

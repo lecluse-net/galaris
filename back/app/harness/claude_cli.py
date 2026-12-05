@@ -39,6 +39,8 @@ def main() -> None:
         "ANTHROPIC_BASE_URL": os.environ["GALARIS_CLAUDE_GATEWAY"],
         "ANTHROPIC_API_KEY": os.environ["GALARIS_CLAUDE_CREDENTIAL"],
     }
+    if os.environ.get("GALARIS_CLAUDE_NATIVE_MEMORY") != "1":
+        environment["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     os.execve(binary, [binary, *sys.argv[1:]], environment)
 
 

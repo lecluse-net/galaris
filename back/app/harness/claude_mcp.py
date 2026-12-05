@@ -76,6 +76,7 @@ class ClaudeMcp:
         }
         self._journal = journal
         self._effect_lock = tool_lock if tool_lock is not None else asyncio.Lock()
+        self._redirected = False
         self._turn_boundary = _ClaudeTurnBoundary() if conversation else None
         self._proposals: dict[str, tuple[str, str]] = {}
         self._dispatched: set[str] = set()
@@ -88,12 +89,16 @@ class ClaudeMcp:
     def allowed_tools(self) -> list[str]:
         return [f"{_PREFIX}{name}" for name in self.definitions]
 
+    def stop_after_redirect(self) -> None:
+        """Close dispatch after interruption while the caller owns the effect lock."""
+        self._redirected = True
+
     def server_config(self) -> dict[str, McpServerConfig]:
         server = Server[dict[str, Any]](_SERVER, on_list_tools=self._list_tools, on_call_tool=self._call_tool)
         return {_SERVER: McpSdkServerConfig(type="sdk", name=_SERVER, instance=server)}
 
-    def hook(self) -> HookMatcher:
-        return HookMatcher(hooks=[self._pre_tool], on_failure="block")
+    def hook(self, *, native_memory: bool = False) -> HookMatcher:
+        return HookMatcher(matcher=f"{_PREFIX}.*" if native_memory else None, hooks=[self._pre_tool], on_failure="block")
 
     def failure_hook(self, interrupt: Callable[[], Awaitable[None]]) -> HookMatcher:
         return HookMatcher(hooks=[partial(self._after_tool_failure, interrupt=interrupt)], on_failure="block")
@@ -260,6 +265,8 @@ class ClaudeMcp:
         return {"tool_call_id": tool_id, "tool_name": execution.tool_name, "status": status, "receipt": receipt}
 
     async def _dispatch(self, call_id: str, execution: ToolExecutionContext, arguments: dict[str, Any]) -> CallToolResult:
+        if self._redirected:
+            return _tool_error("The user redirected this Claude turn.")
         try:
             await self.authorize()
         except PermissionError:
