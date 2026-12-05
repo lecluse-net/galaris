@@ -161,11 +161,11 @@
                   unelevated
                   dense
                   color="primary"
-                  :icon="mobileAppMode ? 'keyboard_return' : 'send'"
+                  :icon="showNewLineAction ? 'keyboard_return' : 'send'"
                   class="composer-action-button"
-                  :aria-label="t(mobileAppMode ? 'chat.newLine' : 'chat.post')"
-                  :loading="!mobileAppMode && (sending || submitting)"
-                  :disable="mobileAppMode ? preparingSend : !canSubmit"
+                  :aria-label="t(showNewLineAction ? 'chat.newLine' : 'chat.post')"
+                  :loading="!showNewLineAction && (sending || submitting)"
+                  :disable="showNewLineAction ? preparingSend : !canSubmit"
                   @pointerdown="preserveInputFocus"
                   @mousedown="preserveInputFocus"
                   @touchstart.capture="preserveInputFocus"
@@ -173,7 +173,7 @@
                   @touchcancel.capture="actionTouch = null"
                   @click="handleActionClick"
                 >
-                  <q-tooltip v-if="!mobileAppMode">{{ t('chat.post') }}</q-tooltip>
+                  <q-tooltip v-if="!showNewLineAction">{{ t('chat.post') }}</q-tooltip>
                 </q-btn>
               </div>
             </template>
@@ -291,6 +291,7 @@ import { useComposerDraft } from '../useComposerDraft'
 import type { DraftSend } from '../drafts'
 
 const MAX_ATTACHMENTS = 20
+const MIN_KEYBOARD_HEIGHT = 100
 const DICTATION_SEGMENT_MILLISECONDS = 3_000
 const REASONING_LEVELS = [
   { value: 0, effort: 'none' },
@@ -338,6 +339,16 @@ const isMobileDevice = Boolean($q.platform.is.mobile)
 const standalone = window.matchMedia('(display-mode: standalone)').matches
   || ('standalone' in navigator && navigator.standalone === true)
 const mobileAppMode = computed(() => isMobileDevice && standalone && $q.screen.lt.md)
+const visualViewport = window.visualViewport
+const keyboardVisible = ref(false)
+const showNewLineAction = computed(() => $q.screen.lt.md && keyboardVisible.value)
+
+function updateKeyboardVisibility(): void {
+  // Normalize pinch zoom and allow space for the browser's own controls.
+  keyboardVisible.value = visualViewport !== null && visualViewport.scale > 0
+    && window.innerHeight - visualViewport.height * visualViewport.scale >= MIN_KEYBOARD_HEIGHT
+}
+
 const resourcePickerOpen = ref(false)
 const resources = ref<{ uri: string; name: string }[]>([])
 function addResources(selected: { uri: string; name: string }[]): void {
@@ -475,6 +486,9 @@ function scheduleComposerLayout(): void {
 }
 
 onMounted(() => {
+  visualViewport?.addEventListener('resize', updateKeyboardVisibility)
+  window.addEventListener('resize', updateKeyboardVisibility)
+  updateKeyboardVisibility()
   composerResizeObserver = new ResizeObserver(scheduleComposerLayout)
   const input = messageInput.value?.getNativeElement()
   if (input) composerResizeObserver.observe(input)
@@ -828,7 +842,7 @@ function handleBeforeInput(event: InputEvent): void {
 }
 
 let actionHandledByTouch = false
-let actionTouch: { identifier: number; x: number; y: number } | null = null
+let actionTouch: { identifier: number; x: number; y: number; newLine: boolean } | null = null
 
 function preserveInputFocus(event: Event): void {
   if (event.type === 'pointerdown') actionHandledByTouch = false
@@ -840,7 +854,9 @@ function preserveInputFocus(event: Event): void {
     actionHandledByTouch = false
     const touches = (event as TouchEvent).touches
     const touch = touches.length === 1 ? touches[0] : undefined
-    actionTouch = touch ? { identifier: touch.identifier, x: touch.clientX, y: touch.clientY } : null
+    actionTouch = touch
+      ? { identifier: touch.identifier, x: touch.clientX, y: touch.clientY, newLine: showNewLineAction.value }
+      : null
   }
   // Stop QBtn's listener on this same element from installing its blur helper.
   event.preventDefault()
@@ -853,6 +869,8 @@ function handleActionTouchEnd(event: TouchEvent): void {
   if (!started) return
   event.preventDefault()
   event.stopImmediatePropagation()
+  // A keyboard transition during a tap must never turn a newline into a send.
+  if (started.newLine !== showNewLineAction.value) return
   const touch = Array.from(event.changedTouches).find(touch => touch.identifier === started.identifier)
   if (!touch || Math.hypot(touch.clientX - started.x, touch.clientY - started.y) > 10) return
   const input = messageInput.value?.getNativeElement()
@@ -869,7 +887,7 @@ function handleActionClick(event: Event): void {
 }
 
 function runComposerAction(): void {
-  if (mobileAppMode.value) {
+  if (showNewLineAction.value) {
     messageInput.value?.getNativeElement().focus({ preventScroll: true })
     insertTextAtSelection('\n')
   } else {
@@ -1062,6 +1080,8 @@ async function submit(): Promise<void> {
 }
 
 onBeforeUnmount(() => {
+  visualViewport?.removeEventListener('resize', updateKeyboardVisibility)
+  window.removeEventListener('resize', updateKeyboardVisibility)
   composerResizeObserver?.disconnect()
   if (composerLayoutFrame !== null) cancelAnimationFrame(composerLayoutFrame)
   cancelDictation()

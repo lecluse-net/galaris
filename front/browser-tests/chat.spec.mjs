@@ -39,6 +39,18 @@ async function launchInStandaloneMode(page, useSafariFlag = false) {
   }, useSafariFlag)
 }
 
+async function setVisualViewport(page, obscuredHeight, scale = 1) {
+  await page.evaluate(({ obscuredHeight, scale }) => {
+    // Desktop Playwright engines do not open a native software keyboard.
+    const viewport = window.visualViewport
+    Object.defineProperties(viewport, {
+      height: { configurable: true, get: () => (window.innerHeight - obscuredHeight) / scale },
+      scale: { configurable: true, value: scale },
+    })
+    viewport.dispatchEvent(new Event('resize'))
+  }, { obscuredHeight, scale })
+}
+
 for (const device of [
   { name: 'Android phone', width: 390, userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36' },
   { name: 'iPhone', width: 390, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' },
@@ -48,7 +60,7 @@ for (const device of [
     test.use({ userAgent: device.userAgent, isMobile: true, hasTouch: true, viewport: { width: device.width, height: 900 } })
 
     if (device.width < 1024) {
-      test('in the installed mobile app the button inserts a newline and Return sends', async ({ page }) => {
+      test('the installed mobile composer switches between Post and newline as the keyboard opens and closes', async ({ page }) => {
         await launchInStandaloneMode(page, device.name === 'iPhone')
         await jsonRoute(page, '**/api/chat/emojis/frequent', { items: [] })
         await mount(page, 'app/chat/components/Composer.vue', { props: { roomId: 'room-a', sending: false } })
@@ -56,9 +68,13 @@ for (const device of [
         const newline = page.getByRole('button', { name: 'New line', exact: true })
         const post = page.getByRole('button', { name: 'Post', exact: true })
 
-        await expect(post).toHaveCount(0)
+        await expect(post).toBeDisabled()
         await expect(input).toHaveAttribute('enterkeyhint', 'send')
         await input.fill('First lineSecond line')
+        await setVisualViewport(page, 60, 1.5)
+        await expect(post).toBeEnabled()
+        await setVisualViewport(page, 300)
+        await expect(post).toHaveCount(0)
         await input.evaluate(element => {
           element.setSelectionRange(10, 10)
           document.addEventListener('touchstart', event => { window.lastComposerTouchStart = event }, true)
@@ -90,6 +106,18 @@ for (const device of [
         await acknowledgeSend(page)
         await expect(input).toHaveValue('')
 
+        await input.fill('Sent after dismissing the keyboard')
+        await setVisualViewport(page, 0)
+        await expect(input).toBeFocused()
+        await expect(newline).toHaveCount(0)
+        await post.tap()
+        await expect.poll(() => events(page, 'send')).toHaveLength(3)
+        expect((await events(page, 'send'))[2][0]).toBe('Sent after dismissing the keyboard')
+        await acknowledgeSend(page)
+        await expect(input).toHaveValue('')
+
+        await setVisualViewport(page, 300)
+        await expect(newline).toBeVisible()
         await page.setViewportSize({ width: 1024, height: 900 })
         await expect(newline).toHaveCount(0)
         await expect(post).toBeVisible()
@@ -107,11 +135,16 @@ for (const device of [
       })
       const input = page.locator('textarea')
       const post = page.getByRole('button', { name: 'Post', exact: true })
+      const newline = page.getByRole('button', { name: 'New line', exact: true })
       await input.fill('First line')
+      await setVisualViewport(page, 300)
+      if (device.width < 1024) await expect(newline).toBeVisible()
+      else await expect(post).toBeVisible()
       await input.press('Enter')
       await input.pressSequentially('Second line')
       await expect(input).toHaveValue('First line\nSecond line')
       expect(await events(page, 'send')).toEqual([])
+      await setVisualViewport(page, 0)
 
       await post.evaluate(button => {
         const dispatchTouch = (type, x) => {
