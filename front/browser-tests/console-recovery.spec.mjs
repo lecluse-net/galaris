@@ -108,15 +108,22 @@ for (const active of [true, false]) {
   })
 }
 
-test('the console helper can be updated and retried directly from the connection form', async ({ page }) => {
+test('the console helper can be updated and removed directly from the connection form', async ({ page }) => {
   await jsonRoute(page, '**/api/agents?*', [{ id: 7, first_name: 'Alice', last_name: 'Example', agent_driver: 'internal' }])
   const status = { reachable: true, authenticated: true, host_key_verified: true, home_writable: true, sftp_available: true, galaris_exec_available: true, operation_recovery_available: false, mode: 'enhanced' }
   let installs = 0
+  let removals = 0
   await page.route('**/api/console/connections/42/install-helper', route => {
     installs++
     if (installs === 1) return route.fulfill({ status: 502, json: { detail: 'Upload interrupted' } })
     status.operation_recovery_available = true
     return route.fulfill({ json: { connection_id: 42, version: '2', path: '/home/agent/.galaris/bin/galaris-exec', status } })
+  })
+  await page.route('**/api/console/connections/42/helper', route => {
+    expect(route.request().method()).toBe('DELETE')
+    removals++
+    if (removals === 1) return route.fulfill({ status: 409, json: { detail: 'Close open editor sessions' } })
+    return route.fulfill({ status: 204 })
   })
   await mount(page, 'app/connection/components/ConnectionForm.vue', {
     privileges: ['CONNECTION_ACCESS', 'CONNECTION_EDIT'],
@@ -140,7 +147,24 @@ test('the console helper can be updated and retried directly from the connection
   await install.click()
   await expect(page.getByRole('alert').filter({ hasText: 'operation recovery is verified' })).toBeVisible()
   await expect(page.getByRole('dialog')).toHaveCount(0)
+  const uninstallLabel = 'Uninstall galaris-exec'
+  const uninstall = page.locator('#app').getByRole('button', { name: uninstallLabel, exact: true })
+  const confirmation = page.getByRole('dialog').getByRole('button', { name: uninstallLabel, exact: true })
+  await uninstall.click()
+  await expect(confirmation).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(confirmation).toBeHidden()
+  expect(removals).toBe(0)
+  await uninstall.click()
+  await confirmation.press('Enter')
+  await expect(page.getByRole('alert').filter({ hasText: 'Close open editor sessions' })).toBeVisible()
+  await expect(confirmation).toBeHidden()
+  await uninstall.click()
+  await confirmation.press('Enter')
+  await expect(page.getByRole('alert').filter({ hasText: 'galaris-exec uninstalled' })).toBeVisible()
   await setPrivileges(page, ['CONNECTION_ACCESS'])
   await expect(install).toHaveCount(0)
+  await expect(uninstall).toHaveCount(0)
   expect(installs).toBe(2)
+  expect(removals).toBe(2)
 })

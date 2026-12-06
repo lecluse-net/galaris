@@ -56,12 +56,15 @@ if [[ -n "$previous_source" ]]; then
   # Historical code must run with its own lockfile, Python and bundled sources.
   # Mounting it into the candidate image breaks whenever a dependency is removed.
   previous_image_tag="galaris-upgrade-previous:$$"
-  jq -n --arg source "$previous_source" --arg image "$previous_image_tag" '{
+  previous_helper="$previous_source/galaris-exec"
+  [[ -d "$previous_helper" ]] || previous_helper="$PWD/galaris-exec"
+  jq -n --arg source "$previous_source" --arg image "$previous_image_tag" --arg helper "$previous_helper" '{
     services: {backend: {image: $image, build: {
       context: ($source + "/back"),
       additional_contexts: {
         harness_manager: ($source + "/harness_manager"),
         code_executor: ($source + "/code-executor"),
+        galaris_exec_source: $helper,
         product_docs: ($source + "/docs"),
         project_docs: ($source + "/project")
       }

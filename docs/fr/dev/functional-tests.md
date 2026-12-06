@@ -2127,7 +2127,9 @@ message de l’agent, au clavier et sur mobile, le retry, les résultats partiel
 les tickets expirés, la révocation et le refus de changer de cible avec PostgreSQL réel.
 Le déploiement Console couvre les droits de gestion, la vérification du tunnel avant publication
 des paramètres chiffrés, les changements de droits pendant l’installation et la conservation
-des URI des seuls checkouts inchangés. Une session ouverte empêche de changer son runtime.
+des URI des seuls checkouts inchangés. La mise à jour manuelle arrête les sessions après
+avoir vérifié la nouvelle version. Le test Console vérifie la conservation des profils et
+la révocation des tickets et cookies de ces sessions.
 `front/browser-tests/console-recovery.spec.mjs` protège le déploiement direct sans test SSH
 préalable dans la fenêtre, les blocages globaux explicitement expliqués au clic, le retry,
 les réponses tardives et la sauvegarde qui conserve le credential sans le renvoyer au navigateur.

@@ -695,6 +695,21 @@ def test_console_helper_and_editor_are_delivered_as_one_executable(tmp_path):
         assert archive.getinfo("editor-runtime.tar.gz").file_size > 1_000_000
     assert subprocess.check_output([sys.executable, helper, "--version"], text=True).strip() == f"galaris-exec {HELPER_VERSION}"
     assert "serve" in subprocess.check_output([sys.executable, helper, "editor", "--help"], text=True)
+    subprocess.run(
+        [sys.executable, "-I", "-S", "-c",
+         "import sys; sys.path.insert(0, sys.argv[1]); import runtime",
+         str(helper)],
+        check=True,
+    )
+
+
+def test_missing_editor_archive_identifies_the_backend_image(monkeypatch, tmp_path):
+    from bridge.code_server import deployment
+
+    monkeypatch.setattr(deployment, "_EDITOR_RUNTIME_DIR", tmp_path)
+    with pytest.raises(RuntimeError, match=r"backend image is missing .* amd64.*Rebuild and recreate") as error:
+        deployment.editor_assets("amd64")
+    assert isinstance(error.value.__cause__, FileNotFoundError)
 
 
 @pytest.mark.asyncio
@@ -756,6 +771,7 @@ async def test_console_editor_deployment_only_publishes_verified_credentials_and
         host_key_verified=True, home_writable=True, sftp_available=True)),
         connection=AsyncMock(return_value=SimpleNamespace(start_sftp_client=AsyncMock(return_value=Sftp()))),
         home=AsyncMock(return_value=target.home), close=AsyncMock(),
+        has_managed_legacy_editor=AsyncMock(return_value=False),
         editor_architecture=AsyncMock(return_value="amd64"),
         install_helper=AsyncMock(return_value=target.home + "/.galaris/bin/galaris-exec"),
         exec=AsyncMock(return_value=ConsoleResult(status="completed", exit_code=0,
@@ -897,9 +913,8 @@ async def test_editor_update_reports_failures_without_secrets_and_continues_othe
     if reason:
         assert reason in output.err
     if reason == "editor_missing":
-        assert "check the galaris-exec user service" in output.err
         assert "Install or update galaris-exec" in output.err
-        assert "original port, credential and profiles" in output.err
+        assert "preserve existing editor profiles" in output.err
     assert "synthetic-private-editor-credential-00001" not in output.err + output.out
     diagnostics = list(tmp_path.glob("update-*.json"))
     assert len(diagnostics) == 1
@@ -922,13 +937,14 @@ async def test_editor_update_cli_boots_without_an_authenticated_request(db):
 
 
 @pytest.mark.asyncio
-async def test_an_open_websocket_is_closed_after_editing_is_revoked(repository_scope, db, monkeypatch):
+@pytest.mark.parametrize("native_transport", [False, True])
+async def test_an_open_websocket_is_closed_after_editing_is_revoked(repository_scope, db, monkeypatch, tmp_path, native_transport):
     import asyncio
     from contextlib import asynccontextmanager
     from main import app
     from core.database import database, middleware
     from app.code import contracts, gateway, RuntimeEndpoint
-    from websockets.asyncio.server import serve
+    from websockets.asyncio.server import serve, unix_serve
 
     users, agent, _, _, runtime = repository_scope
     workspace = await service.register_repository("console://project/", agent.id)
@@ -942,15 +958,24 @@ async def test_an_open_websocket_is_closed_after_editing_is_revoked(repository_s
     monkeypatch.setattr(gateway, "REVOCATION_CHECK_SECONDS", 0.02)
 
     async def echo(connection):
-        assert connection.request.headers["Authorization"] == "Bearer synthetic-broker-credential"
+        if native_transport:
+            assert "Authorization" not in connection.request.headers
+            assert connection.request.path == "/"
+        else:
+            assert connection.request.headers["Authorization"] == "Bearer synthetic-broker-credential"
         async for payload in connection:
             await connection.send(payload)
 
-    async with serve(echo, "127.0.0.1", 0) as server:
-        port = server.sockets[0].getsockname()[1]
+    socket = str(tmp_path / "ide.sock")
+    listener = unix_serve(echo, socket) if native_transport else serve(echo, "127.0.0.1", 0)
+    async with listener as server:
         @asynccontextmanager
-        async def endpoint(config):
-            yield RuntimeEndpoint(url=f"http://127.0.0.1:{port}", credential="synthetic-broker-credential")
+        async def endpoint(config, identifier=None):
+            if native_transport:
+                yield RuntimeEndpoint(url="http://localhost", credential="", unix_socket=socket)
+            else:
+                port = server.sockets[0].getsockname()[1]
+                yield RuntimeEndpoint(url=f"http://127.0.0.1:{port}", credential="synthetic-broker-credential")
         runtime.endpoint = endpoint
         incoming, outgoing = asyncio.Queue(), asyncio.Queue()
         scope = {"type": "websocket", "asgi": {"version": "3.0"}, "scheme": "wss",

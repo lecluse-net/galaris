@@ -34,6 +34,8 @@ class SshConnectionConfig(BaseModel):
     command_timeout_s: float = 300.0
     code_runtime_port: int | None = Field(default=None, ge=1, le=65535)
     code_runtime_token: SecretStr | None = None
+    exec_installation: UUID | None = Field(default=None, exclude=True, repr=False)
+    exec_signing_key: SecretStr | None = Field(default=None, exclude=True, repr=False)
     model_config = ConfigDict(frozen=True)
 
     @property

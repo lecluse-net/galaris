@@ -6,7 +6,8 @@ from collections.abc import Awaitable, Callable
 from sqlalchemy import select, text
 
 from core.database import get_db
-from .contracts import CodeConnection, WorkspaceTarget, RUNTIME_CONFIGURATION_LOCK_OFFSET
+from .contracts import (CodeConnection, CodeRuntimeNotConfiguredError, CodeSessionUnavailableError,
+                        WorkspaceTarget, RUNTIME_CONFIGURATION_LOCK_OFFSET)
 from .models import CodeSession, CodeWorkspace
 
 
@@ -26,11 +27,13 @@ async def prepare_runtime_configuration(reference: CodeConnection, discover: Cal
     return verified
 
 
-async def lock_runtime_upgrade(reference: CodeConnection) -> None:
+async def lock_runtime_upgrade(reference: CodeConnection, *, require_idle: bool = True) -> None:
     # Session creation uses this lock, so none can open during the build.
     await get_db().execute(text("SELECT pg_advisory_xact_lock(:key)"), {
         "key": RUNTIME_CONFIGURATION_LOCK_OFFSET + reference.connection_id,
     })
+    if not require_idle:
+        return
     live = await get_db().scalar(select(CodeSession.id).join(CodeWorkspace,
         CodeWorkspace.id == CodeSession.workspace_id).where(
         CodeWorkspace.connection_id == reference.connection_id,
@@ -38,6 +41,21 @@ async def lock_runtime_upgrade(reference: CodeConnection) -> None:
     ).limit(1))
     if live is not None:
         raise ValueError("Close editor browser tabs and wait for sessions to expire before updating the editor")
+
+
+async def stop_sessions_for_runtime_upgrade(reference: CodeConnection, close: Callable[[CodeConnection, UUID], Awaitable[None]]) -> None:
+    """Stop sessions under the upgrade lock while retaining their recovery profiles."""
+    sessions = (await get_db().scalars(select(CodeSession).join(CodeWorkspace).where(
+        CodeWorkspace.connection_id == reference.connection_id,
+        CodeWorkspace.connection_fingerprint == reference.fingerprint,
+        CodeSession.state.in_(["opening", "ready", "closing", "failed"]),
+    ).order_by(CodeSession.id).with_for_update(of=CodeSession).execution_options(populate_existing=True))).all()
+    for session in sessions:
+        try:
+            await close(reference, session.id)
+        except (CodeRuntimeNotConfiguredError, CodeSessionUnavailableError):
+            pass
+        session.state, session.cookie_digest, session.ticket_digest = "closed", None, None
 
 
 async def finish_runtime_configuration(reference: CodeConnection, verified: dict[UUID, WorkspaceTarget],

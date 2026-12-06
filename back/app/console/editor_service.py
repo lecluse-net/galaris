@@ -12,6 +12,7 @@ from core.database import get_db
 
 from .connection_service import resolve_connection
 from .contracts import SshConnectionConfig
+from .models import ConsoleExecCredential
 from .schemas import ConsoleEditorInstallResult
 
 EditorInstaller = Callable[[int, bool], Awaitable[ConsoleEditorInstallResult]]
@@ -26,10 +27,15 @@ async def configured_external_editor_connections() -> list[int]:
     connections = (await get_db().scalars(select(Connection).where(
         Connection.service_id == tool.id, Connection.active.is_(True),
     ).order_by(Connection.id))).all()
+    native_ids = set(await get_db().scalars(select(ConsoleExecCredential.connection_id).where(
+        ConsoleExecCredential.phase == "active",
+    )))
     identifiers: list[int] = []
     for connection in connections:
         _, params = await get_params_as_dict(connection, decrypt_passwords=False)
-        if params.get("host") != "ssh-executor" and (params.get("code_runtime_port") or params.get("code_runtime_token")):
+        if params.get("host") != "ssh-executor" and (
+            connection.id in native_ids or params.get("code_runtime_port") or params.get("code_runtime_token")
+        ):
             identifiers.append(connection.id)
     return identifiers
 

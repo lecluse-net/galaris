@@ -12,15 +12,18 @@ from core.update_diagnostics import record_update_failure
 
 
 _RECOVERY_INSTRUCTIONS = {
-    "editor_missing": "On the Console SSH target, check the galaris-exec user service. "
-        "Open the Console in Connections and choose Install or update galaris-exec "
-        "to reuse its original port, credential and profiles.",
+    "editor_missing": "Open the SSH Console in Connections and choose Install or update galaris-exec "
+        "to deploy the new version and preserve existing editor profiles.",
     "credential_missing": "Restore the managed editor credential on the Console SSH target from the existing installation's backup.",
     "sessions_active": "Save files and close all editor sessions for this SSH account, including hidden sessions.",
     "docker_missing": "Make Docker available on the configured SSH account's command PATH.",
     "docker_access": "Check that the configured SSH account can access its Docker daemon on the Console target.",
     "compose_unavailable": "Make Docker Compose available to the configured SSH account on the Console target.",
     "user_namespaces": "Check that the Console target allows Bubblewrap to create user namespaces.",
+    "native_namespaces": "Correct the isolation failure reported for the Console SSH account.",
+    "native_busy": "Close the editor sessions and let Console operations finish or recover them before activating the new release.",
+    "legacy_python_missing": "Make the old uninstaller available to finish removing the previous deployment. "
+        "The new galaris-exec runs independently.",
 }
 
 

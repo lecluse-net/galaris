@@ -9,8 +9,15 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from loguru import logger
+from sqlalchemy import select
+
+from app.connection import Connection
+from app.connection.facade import delete_param, get_connection, get_params_as_dict, validate_params
+from core.database import get_db
 
 from .connection_service import resolve_connection
+from .contracts import SshConnectionConfig
+from .exec_credentials import forget_removed_exec_authorizations, lock_exec_authorizations_for_removal
 from .schemas import ConsoleHelperInstallResult
 from .ssh_client import SshExecutionTransport
 
@@ -19,13 +26,16 @@ HELPER_VERSION = "2"
 _HELPER_ASSET = Path(__file__).with_name("assets") / "galaris-exec"
 _editor_assets: Callable[[str | None], Mapping[str, bytes]] | None = None
 _editor_setup: Callable[[int, str], Awaitable[None]] | None = None
+_native_installer: Callable[[int], Awaitable[ConsoleHelperInstallResult]] | None = None
 
 
 def register_helper_editor(assets: Callable[[str | None], Mapping[str, bytes]],
-                           setup: Callable[[int, str], Awaitable[None]]) -> None:
-    global _editor_assets, _editor_setup
+                           setup: Callable[[int, str], Awaitable[None]],
+                           native_installer: Callable[[int], Awaitable[ConsoleHelperInstallResult]] | None = None) -> None:
+    global _editor_assets, _editor_setup, _native_installer
     _editor_assets = assets
     _editor_setup = setup
+    _native_installer = native_installer
     helper_payload.cache_clear()
 
 
@@ -47,7 +57,10 @@ def helper_payload(architecture: str | None = None) -> bytes:
 async def install_connection_helper(
     connection_id: int,
 ) -> ConsoleHelperInstallResult:
-    transport = SshExecutionTransport(await resolve_connection(connection_id))
+    config = await resolve_connection(connection_id)
+    if _native_installer is not None and config.host != "ssh-executor":
+        return await _native_installer(connection_id)
+    transport = SshExecutionTransport(config)
     try:
         initial = await transport.status()
         if not (
@@ -90,3 +103,60 @@ async def install_connection_helper(
         version=HELPER_VERSION,
         status=result,
     )
+
+
+async def uninstall_connection_helper(connection_id: int) -> None:
+    config = await resolve_connection(connection_id)
+    if config.host == "ssh-executor":
+        raise ValueError("The embedded galaris-exec is managed by Galaris")
+    authorizations = await lock_exec_authorizations_for_removal(config)
+    transport = SshExecutionTransport(config)
+    try:
+        if authorizations:
+            for authorization in authorizations:
+                await transport.uninstall_native_exec(authorization)
+            await forget_removed_exec_authorizations(config)
+            await get_db().commit()
+            return
+
+        connection = await get_connection(connection_id)
+        if connection is None or await resolve_connection(connection_id) != config:
+            raise ValueError("The Console configuration changed before uninstallation")
+        if await shared_legacy_helper(config):
+            raise ValueError("Another Console connection shares this legacy installation and its SSH account")
+        if config.code_runtime_token is not None:
+            await validate_params(connection.service_id, {
+                "code_runtime_port": str(config.code_runtime_port or 8766),
+                "code_runtime_token": "uninstall-preflight",
+            })
+        _, removed_editor = await transport.uninstall_legacy_exec(helper_payload())
+        if removed_editor:
+            await delete_param(connection_id, "code_runtime_port", commit=False)
+            await delete_param(connection_id, "code_runtime_token", commit=False)
+        await get_db().commit()
+    finally:
+        await transport.close()
+
+
+async def shared_legacy_helper(config: SshConnectionConfig) -> bool:
+    """Keep a per-account legacy helper while another Console still uses it."""
+    connection = await get_connection(config.connection_id)
+    if connection is None:
+        raise ValueError("Console unavailable")
+    peers = await get_db().scalars(select(Connection).where(
+        Connection.service_id == connection.service_id, Connection.id != connection.id,
+    ))
+    for peer in peers:
+        _, params = await get_params_as_dict(peer, decrypt_passwords=False)
+        if (
+            str(params.get("host") or "").casefold() == config.host.casefold()
+            and str(params.get("port") or 22) == str(config.port)
+            and params.get("username") == config.username
+        ):
+            try:
+                configured_peer = await resolve_connection(peer.id)
+            except ValueError:
+                return True
+            if configured_peer.exec_installation is None:
+                return True
+    return False

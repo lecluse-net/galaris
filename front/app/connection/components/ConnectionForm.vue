@@ -161,6 +161,7 @@
             @click="generateKey"
           />
           <q-btn v-if="canEdit && canInstallHelper" color="primary" icon="system_update_alt" :label="t('connection.console.installHelper')" :loading="consoleAction === 'install'" :disable="consoleAction !== null" @click="installHelper" />
+          <q-btn v-if="canEdit && canInstallHelper" color="negative" icon="delete_outline" :label="t('connection.console.uninstallHelper')" :loading="consoleAction === 'uninstall'" :disable="consoleAction !== null" @click="confirmUninstallHelper" />
         </div>
         <q-banner v-if="generatedPublicKey" dense rounded class="bg-solaire-blue-light text-solaire-blue q-mt-md">
           <div>{{ t('connection.console.installPublicKey') }}</div>
@@ -317,7 +318,7 @@ import MailFolderAccess from './MailFolderAccess.vue'
 import McpOAuthConnection from './McpOAuthConnection.vue'
 import { authorizedKeysDeploymentCommands } from '@/app/console/facade'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
-import { CodeEditor, StatusBadge } from '@/core/util'
+import { CodeEditor, showConfirmationDialog, StatusBadge } from '@/core/util'
 
 const { t, te } = useI18n()
 const $q = useQuasar()
@@ -429,7 +430,7 @@ const paramValues = ref<Record<string, string>>({})
 const paramOverrides = ref<Record<string, boolean>>({})
 type ConsoleTarget = 'embedded' | 'external'
 
-const consoleAction = ref<'embedded' | 'scan' | 'key' | 'install' | null>(null)
+const consoleAction = ref<'embedded' | 'scan' | 'key' | 'install' | 'uninstall' | null>(null)
 let consoleContext = 0
 const consoleTarget = ref<ConsoleTarget>('embedded')
 const generatedPublicKey = ref('')
@@ -885,6 +886,32 @@ async function installHelper(): Promise<void> {
       message: `${t('connection.console.helperInstallError')}: ${consoleErrorMessage(error)}`,
     })
   } finally { if (context === consoleContext) consoleAction.value = null }
+}
+
+function confirmUninstallHelper(): void {
+  const connectionId = form.value.id
+  const context = consoleContext
+  if (!connectionId || !canEdit.value || !canInstallHelper.value || consoleAction.value !== null) return
+  showConfirmationDialog({
+    title: t('connection.console.uninstallHelper'),
+    message: t('connection.console.confirmUninstallHelper'),
+    ok: t('connection.console.uninstallHelper'),
+    cancel: t('common.cancel'),
+    color: 'negative',
+  }).onOk(async () => {
+    if (context !== consoleContext || form.value.id !== connectionId || consoleAction.value !== null) return
+    consoleAction.value = 'uninstall'
+    try {
+      await consoleService.uninstallHelper(connectionId)
+      props.onConsoleSoftwareChanged?.(connectionId)
+      if (context === consoleContext) $q.notify({ type: 'positive', message: t('connection.console.helperUninstalled') })
+    } catch (error) {
+      if (context === consoleContext) $q.notify({
+        type: 'negative',
+        message: `${t('connection.console.helperUninstallError')}: ${consoleErrorMessage(error)}`,
+      })
+    } finally { if (context === consoleContext) consoleAction.value = null }
+  })
 }
 
 async function copyPublicKey(): Promise<void> {

@@ -170,7 +170,7 @@ for (const [session, status, detail, message] of [
   [true, 503, 'code_editor_origin_invalid', 'APP_HOST is set to the public HTTPS address'],
   [true, 503, 'code_editor_updating', 'The editor is being updated. Try again when the update finishes.'],
   [true, 503, 'code_editor_start_failed', 'The editor service could not start VS Code'],
-  [true, 503, 'code_editor_external_unreachable', 'Check the galaris-exec service on the Console SSH target'],
+  [true, 503, 'code_editor_external_unreachable', 'In Connections, check the Console’s SSH access'],
   [true, 503, 'code_editor_unavailable', 'Give the time of the error to your administrator'],
 ]) {
 test(`a directory open failure (${detail}) explains the problem and keeps the conversation usable`, async ({ page }) => {

@@ -56,23 +56,32 @@ connexion modifiée ou un dépôt remplacé ne redirige pas silencieusement un a
 
 ## Console SSH externe
 
-Sur la cible Linux amd64 ou arm64, préparez **Python 3.11 ou ultérieur**, le module `aiohttp`
-pour `/usr/bin/python3`, Bubblewrap avec les montages par descripteur et le gestionnaire
-systemd utilisateur. Le compte SSH doit
-pouvoir créer des namespaces utilisateur. Activez le maintien de son service hors session
-avec `loginctl enable-linger <compte>` sur la cible si nécessaire. Autorisez le transfert
-SSH local vers le port de l’éditeur sur `127.0.0.1` selon la politique OpenSSH de la machine.
-Ce déploiement n’utilise ni Docker ni réseau Compose sur la cible.
+La Console externe utilise le compte SSH déjà configuré sur une cible Linux amd64 ou
+arm64. Le noyau doit autoriser à ce compte les espaces de noms utilisateur et les
+montages isolés. Le mode édition applique les restrictions Landlock sur les sockets
+abstraits et les signaux lorsque le noyau les fournit. Le binaire Rust embarque VS Code et communique par
+un canal SSH signé vers un socket Unix privé. Le déploiement ne requiert ni Python,
+ni Bubblewrap, ni Docker, ni service systemd utilisateur sur la cible.
 
 Dans **Connexions**, ouvrez la Console de l’agent et cliquez sur **Installer ou mettre à jour
-galaris-exec** dans la configuration SSH. Le fichier livré inclut VS Code. L’action démarre
-le service utilisateur `galaris-exec.service` sur loopback. Galaris le vérifie via le tunnel
-SSH et chiffre son jeton dans la connexion. Une mise à jour conserve le port, le jeton et
-les profils dans `~/.galaris/code-editor/state`, ainsi que l’activation enregistrée de la connexion.
+galaris-exec**. Galaris chiffre en base la clé privée propre à cette installation et
+place sa clé publique dans le binaire. Chaque demande signée répond à un défi émis
+par le binaire et expire rapidement.
+Une mise à jour manuelle vérifie la nouvelle version, puis ferme les sessions d’éditeur
+de la connexion avant de basculer. Les profils de récupération restent disponibles.
 
-Chaque `make update` vérifie les éditeurs natifs gérés des connexions actives. Une nouvelle
-version de `galaris-exec` est mise en service après vérification de l’absence de sessions
-actives. Un échec de démarrage ou de vérification restaure le service précédent.
+`make update` maintient les installations gérées des connexions actives. Galaris
+vérifie l’archive et l’isolation avant de sélectionner la nouvelle version et sa clé,
+puis retire les versions obsolètes. Les sessions d’éditeur ouvertes bloquent la maintenance
+automatique. Les opérations Console en cours protègent leurs reçus jusqu’à leur terme.
+Le retrait d’une ancienne installation gérée vérifie
+son appartenance au compte et l’identité de ses éventuelles ressources Docker.
+Cette migration utilise `/usr/bin/python3` pour exécuter l’ancien désinstallateur
+si des composants de cette version sont encore présents.
+
+Pour retirer une installation, fermez les sessions ouvertes puis utilisez
+**Désinstaller galaris-exec** dans la configuration SSH de la connexion. L’action
+conserve les dépôts, les profils d’éditeur et les reçus de la Console.
 
 L’éditeur continue de monter seulement les dépôts autorisés, leurs métadonnées et les
 éléments Git et SSH nécessaires. En consultation, les montages restent en lecture seule

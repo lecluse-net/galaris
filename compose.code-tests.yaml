@@ -28,6 +28,7 @@ services:
       additional_contexts:
         harness_manager: ${CODE_TEST_SOURCE_DIR:-.}/harness_manager
         code_executor: ${CODE_TEST_SOURCE_DIR:-.}/code-executor
+        galaris_exec_source: ${CODE_TEST_SOURCE_DIR:-.}/galaris-exec
         product_docs: ${CODE_TEST_SOURCE_DIR:-.}/docs
         project_docs: ${CODE_TEST_SOURCE_DIR:-.}/project
     environment:

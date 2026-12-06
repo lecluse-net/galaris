@@ -12,7 +12,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, SecretStr
-from websockets.asyncio.client import connect
+from websockets.asyncio.client import connect, unix_connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 from websockets.typing import Origin, Subprotocol
 
@@ -128,18 +128,23 @@ async def editor_http(identifier: UUID, path: str, request: Request) -> Streamin
     except (PermissionError, FileNotFoundError, ValueError):
         raise HTTPException(403, "Editor access unavailable") from None
     await get_db().commit()
-    endpoint_context = runtime().endpoint(config)
+    endpoint_context = runtime().endpoint(config, identifier)
     try:
         endpoint = await endpoint_context.__aenter__()
     except (RuntimeError, OSError):
         raise HTTPException(503, "Editor transport unavailable") from None
-    client = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10), trust_env=False)
+    transport = httpx.AsyncHTTPTransport(uds=endpoint.unix_socket) if endpoint.unix_socket else None
+    client = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10), trust_env=False, transport=transport)
     headers = {key: value for key, value in request.headers.items() if key.lower() not in FILTER}
-    headers["Authorization"] = f"Bearer {endpoint.credential}"
+    if endpoint.credential:
+        headers["Authorization"] = f"Bearer {endpoint.credential}"
     headers["X-Forwarded-Host"] = urlsplit(editor_origin()).netloc
     headers["X-Forwarded-Proto"] = urlsplit(editor_origin()).scheme
     headers["X-Galaris-Application-Origin"] = settings.APP_HOST.rstrip("/")
-    url = endpoint.url + f"/sessions/{identifier}/editor/" + quote(path, safe="/._-")
+    prefix = "/" if endpoint.unix_socket else f"/sessions/{identifier}/editor/"
+    if endpoint.unix_socket and not path:
+        headers["accept-encoding"] = "identity"
+    url = endpoint.url + prefix + quote(path, safe="/._-")
     if request.url.query:
         url += "?" + request.url.query
     try:
@@ -154,9 +159,13 @@ async def editor_http(identifier: UUID, path: str, request: Request) -> Streamin
         await endpoint_context.__aexit__(None, None, None)
         raise
 
+    bootstrap = bool(endpoint.unix_socket and not path and upstream.status_code == 200
+                     and "text/html" in upstream.headers.get("content-type", ""))
+
     async def body() -> AsyncGenerator[bytes]:
         watcher = asyncio.create_task(_watch(identifier, cookie))
-        iterator = upstream.aiter_raw(65536).__aiter__()
+        iterator = (upstream.aiter_bytes(65536) if bootstrap else upstream.aiter_raw(65536)).__aiter__()
+        html = bytearray() if bootstrap else None
         pending: asyncio.Task[bytes] | None = None
         async def next_chunk() -> bytes:
             return await anext(iterator)
@@ -167,11 +176,26 @@ async def editor_http(identifier: UUID, path: str, request: Request) -> Streamin
                 if watcher in done:
                     with suppress(PermissionError, FileNotFoundError, ValueError):
                         watcher.result()
-                    break
+                    return
                 try:
-                    yield pending.result()
+                    chunk = pending.result()
                 except StopAsyncIteration:
                     break
+                if html is None:
+                    yield chunk
+                else:
+                    html.extend(chunk)
+                    if len(html) > 2 * 1024 * 1024:
+                        raise RuntimeError("Editor bootstrap too large")
+            if html is not None:
+                ready = json.dumps({"type": "galaris.code.ready", "session": str(identifier)})
+                origin = json.dumps(settings.APP_HOST.rstrip("/")).replace("<", "\\u003c")
+                script = (
+                    f"<script>(()=>{{const ready=()=>{{if(!document.querySelector('.monaco-workbench'))return false;"
+                    f"parent.postMessage({ready},{origin});return true}};if(!ready()){{const observer=new MutationObserver("
+                    "()=>{if(ready())observer.disconnect()});observer.observe(document.documentElement,{childList:true,subtree:true})}})();</script>"
+                )
+                yield bytes(html).replace(b"</body>", script.encode() + b"</body>")
         finally:
             watcher.cancel()
             if pending is not None:
@@ -180,8 +204,10 @@ async def editor_http(identifier: UUID, path: str, request: Request) -> Streamin
             await upstream.aclose()
             await client.aclose()
             await endpoint_context.__aexit__(None, None, None)
-    return StreamingResponse(body(), status_code=upstream.status_code,
-        headers=response_headers(upstream.headers, f"/api/code/gateway/{identifier}/editor/"))
+    headers_out = response_headers(upstream.headers, f"/api/code/gateway/{identifier}/editor/")
+    if bootstrap:
+        headers_out.pop("content-encoding", None)
+    return StreamingResponse(body(), status_code=upstream.status_code, headers=headers_out)
 
 
 @router.websocket("/{identifier}/editor/{path:path}")
@@ -193,14 +219,23 @@ async def editor_ws(identifier: UUID, path: str, websocket: WebSocket) -> None:
         async with get_db_session():
             _, workspace = await authorize_session(identifier, cookie)
             config = await session_config(workspace)
-        async with runtime().endpoint(config) as endpoint:
-            url = endpoint.url.replace("http://", "ws://", 1).replace("https://", "wss://", 1) + f"/sessions/{identifier}/editor/" + quote(path, safe="/._-")
+        async with runtime().endpoint(config, identifier) as endpoint:
+            prefix = "/" if endpoint.unix_socket else f"/sessions/{identifier}/editor/"
+            url = endpoint.url.replace("http://", "ws://", 1).replace("https://", "wss://", 1) + prefix + quote(path, safe="/._-")
             if websocket.url.query:
                 url += "?" + websocket.url.query
             protocols = [Subprotocol(value.strip()) for value in websocket.headers.get("sec-websocket-protocol", "").split(",") if value.strip()]
-            async with connect(url, origin=Origin(editor_origin()), additional_headers={"Authorization": f"Bearer {endpoint.credential}",
-                    "X-Forwarded-Host": urlsplit(editor_origin()).netloc, "X-Forwarded-Proto": urlsplit(editor_origin()).scheme},
-                    subprotocols=protocols or None, max_size=16 * 1024 * 1024, open_timeout=10) as upstream:
+            headers = {"X-Forwarded-Host": urlsplit(editor_origin()).netloc, "X-Forwarded-Proto": urlsplit(editor_origin()).scheme}
+            if endpoint.credential:
+                headers["Authorization"] = f"Bearer {endpoint.credential}"
+            upstream_connection = (
+                unix_connect(endpoint.unix_socket, url, origin=Origin(editor_origin()), additional_headers=headers,
+                             subprotocols=protocols or None, max_size=16 * 1024 * 1024, open_timeout=10)
+                if endpoint.unix_socket else
+                connect(url, origin=Origin(editor_origin()), additional_headers=headers,
+                        subprotocols=protocols or None, max_size=16 * 1024 * 1024, open_timeout=10)
+            )
+            async with upstream_connection as upstream:
                 await websocket.accept(subprotocol=upstream.subprotocol)
 
                 async def incoming() -> None:

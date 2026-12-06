@@ -52,23 +52,30 @@ a connection or replacing a checkout cannot silently retarget an old workspace.
 
 ## External SSH Console
 
-On the Linux amd64 or arm64 target, prepare **Python 3.11 or later**, `aiohttp` for
-`/usr/bin/python3`, Bubblewrap with file-descriptor mount support, and the systemd user
-manager. The SSH account needs access to user
-namespaces. Enable persistent user services with `loginctl enable-linger <account>`
-on the target if needed. Allow local SSH forwarding to the editor port on
-`127.0.0.1` within the host's OpenSSH policy. This deployment creates no Docker
-containers or Compose networks on the target.
+The external Console uses its configured SSH account on a Linux amd64 or arm64 host.
+The kernel must allow the account to create user namespaces and isolated mounts.
+Edit mode applies Landlock scoping for abstract sockets and signals where available. The Rust
+executable bundles VS Code and reaches it over signed SSH channels to a private Unix
+socket. The SSH target requires no Python, Bubblewrap, Docker, or systemd user service.
 
-In **Connections**, open the agent's Console and select **Install or update galaris-exec**
-in SSH settings. The executable includes VS Code. The action starts the `galaris-exec.service`
-user service on loopback. Galaris verifies it through the SSH tunnel and encrypts the credential
-in the connection. Updates retain the port, credential and profiles in `~/.galaris/code-editor/state`
-and preserve the connection's saved activation state.
+In **Connections**, open the agent's Console and select **Install or update galaris-exec**.
+Galaris encrypts the private key for that installation in its database and places the
+public key in the executable. Each signed request answers a challenge from the
+executable and expires shortly afterward.
+A manual update checks the new release, then closes the connection's editor sessions
+before switching. Recovery profiles remain available.
 
-Every `make update` checks managed native editors on active SSH connections. A new
-`galaris-exec` version starts after checking for active IDE sessions. A failed start
-or health check restores the previous service.
+`make update` maintains managed installations on active connections. Galaris verifies
+the archive and sandbox before selecting the new release and its key, then removes
+obsolete releases. Open editor sessions block automatic maintenance. Running Console
+operations protect their receipts until they finish.
+Removing a legacy managed installation verifies that it belongs to the account and
+identifies any remaining Docker resources. If components from that version are still
+present, migration uses `/usr/bin/python3` to run the legacy uninstaller.
+
+To remove an installation, close open editor sessions and select **Uninstall
+galaris-exec** in the connection's SSH settings. Repositories, editor profiles,
+and Console operation receipts are retained.
 
 Editor processes continue to mount approved repositories, their Git metadata and the
 selected Git and SSH configuration. Read-only sessions have read-only repository mounts

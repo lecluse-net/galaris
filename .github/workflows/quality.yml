@@ -57,6 +57,7 @@ jobs:
           docker build
           --build-context harness_manager=./harness_manager
           --build-context code_executor=./code-executor
+          --build-context galaris_exec_source=./galaris-exec
           --build-context product_docs=./docs
           --build-context project_docs=./project
           --target builder --tag galaris-back-quality back

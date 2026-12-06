@@ -121,6 +121,9 @@ export const consoleService = {
   installHelper(connectionId: number): Promise<AxiosResponse<ConsoleHelperInstallResult>> {
     return api.post(`/console/connections/${connectionId}/install-helper`)
   },
+  uninstallHelper(connectionId: number): Promise<AxiosResponse<void>> {
+    return api.delete(`/console/connections/${connectionId}/helper`)
+  },
   scanHostKey(host: string, port: number): Promise<AxiosResponse<{ host: string; port: number; key: string; fingerprint: string }>> {
     return api.post('/console/host-key/scan', { host, port })
   },

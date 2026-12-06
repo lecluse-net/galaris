@@ -1941,7 +1941,9 @@ an agent message, keyboard and mobile use, retry, partial results and late respo
 deduplication, ticket expiry, revocation and changed-target refusal.
 Console deployment covers management permissions, tunnel verification before publishing
 encrypted parameters, rights changing during installation and URI preservation for unchanged
-checkouts. A live session prevents changing its runtime. `front/browser-tests/console-recovery.spec.mjs`
+checkouts. A manual update stops editor sessions after verifying the new release. The Console
+test checks profile preservation and revocation of those sessions' tickets and cookies.
+`front/browser-tests/console-recovery.spec.mjs`
 covers direct deployment without a prior SSH test in the dialog, explained global configuration
 blocks, retry, late responses and saving without returning or clearing the credential.
 The journey through `ConnectionList` and its real form checks that Test and Deploy preserve

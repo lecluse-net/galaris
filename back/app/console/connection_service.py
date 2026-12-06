@@ -18,7 +18,8 @@ from core.i18n import render_prompt, tr
 
 from .contracts import SshConnectionConfig
 from .schemas import ConsoleSoftwareStatus
-from .ssh_client import SshExecutionTransport
+from .exec_credentials import active_exec_authorization
+from .ssh_client import NATIVE_HELPER_VERSION, SshExecutionTransport
 
 
 _software_probes = asyncio.Semaphore(4)
@@ -68,7 +69,7 @@ async def _config_from_connection(connection: Connection) -> SshConnectionConfig
 
 async def _config_from_params(connection_id: int, params: dict[str, Any]) -> SshConnectionConfig:
     try:
-        return SshConnectionConfig(
+        config = SshConnectionConfig(
             connection_id=connection_id,
             host=_required(params, "host"),
             port=int(_bounded_number(params, "port", 22, 1, 65535)),
@@ -97,6 +98,12 @@ async def _config_from_params(connection_id: int, params: dict[str, Any]) -> Ssh
         raise ValueError(
             await _message("invalid_parameter", parameter="configuration", value=exc)
         ) from exc
+    if config.host != "ssh-executor" and (authorization := await active_exec_authorization(config)) is not None:
+        return config.model_copy(update={
+            "exec_installation": authorization.installation,
+            "exec_signing_key": authorization.encrypted_signing_key,
+        })
+    return config
 
 
 async def read_console_software(connection: Connection) -> ConsoleSoftwareStatus:
@@ -110,13 +117,16 @@ async def read_console_software(connection: Connection) -> ConsoleSoftwareStatus
         )
     try:
         config = await _config_from_params(connection.id, params)
+        if config.exec_installation is not None:
+            result.editor_configured = True
         await release_db_transaction()
         async with asyncio.timeout(12), _software_probes:
             transport = SshExecutionTransport(config)
             try:
-                if await transport.supports_recovery():
+                version = await transport.helper_version()
+                if version == NATIVE_HELPER_VERSION or (host == "ssh-executor" and version == "2"):
                     result.helper = "current"
-                elif await transport.helper_version():
+                elif version:
                     result.helper = "outdated"
                 else:
                     result.helper = "missing"

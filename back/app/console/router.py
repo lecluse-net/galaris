@@ -5,15 +5,20 @@ from __future__ import annotations
 import asyncssh
 from fastapi import APIRouter, HTTPException, status
 from loguru import logger
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.agent import AgentOwnerAssertion, agent_service, current_management_scope, resolve_tool_profile
 from app.connection import connection_service
 from app.services import service
 from core.authorize import Privileges, authorize
+from core.database import get_db
+from core.i18n import render_prompt, tr
+from core.settings import settings
 
 from .connection_service import is_embedded_executor_in_use, read_console_software, resolve_connection
-from .helper_service import install_connection_helper
+from .helper_service import install_connection_helper, uninstall_connection_helper
 from .editor_service import install_connection_editor
+from .exec_credentials import ExecCredentialSchemaUnavailable
 from .keys import generate_ed25519_keypair
 from .manager import embedded_executor_manager
 from .provisioning import provision_embedded_console
@@ -61,6 +66,13 @@ async def _console_service_id() -> int:
             detail="The built-in console tool has not been synchronized yet",
         )
     return record.id
+
+
+async def _credential_schema_unavailable() -> HTTPException:
+    await get_db().rollback()
+    command = "make sync-db" if settings.is_dev else "make update"
+    detail = render_prompt(await tr("console.errors.credential_schema_unavailable"), command=command)
+    return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail)
 
 
 @router.post("/host-key/scan", response_model=HostKeyScanResult)
@@ -129,14 +141,36 @@ async def install_connection_galaris_exec(
     try:
         await _managed_connection(connection_id)
         return await install_connection_helper(connection_id)
+    except ExecCredentialSchemaUnavailable:
+        raise await _credential_schema_unavailable() from None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except SQLAlchemyError as exc:
+        await get_db().rollback()
+        logger.error("Database error installing galaris-exec for connection {}: {}", connection_id, type(exc).__name__)
+        raise HTTPException(status_code=503, detail=await tr("console.errors.credential_database_error")) from None
     except Exception as exc:
         logger.exception(
             "galaris-exec installation failed for connection {}",
             connection_id,
         )
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.delete("/connections/{connection_id}/helper", status_code=204)
+@authorize(privileges=Privileges.CONNECTION_EDIT)
+async def uninstall_connection_galaris_exec(connection_id: int) -> None:
+    await _managed_connection(connection_id)
+    try:
+        await uninstall_connection_helper(connection_id)
+    except ExecCredentialSchemaUnavailable:
+        raise await _credential_schema_unavailable() from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except (OSError, asyncssh.Error):
+        raise HTTPException(status_code=502, detail="Unable to reach the managed installation on the SSH Console") from None
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
 
 
 @router.post("/embedded/provision", response_model=EmbeddedProvisionResult)
@@ -162,6 +196,8 @@ async def install_connection_code_editor(connection_id: int, upgrade: bool = Fal
     await _managed_connection(connection_id)
     try:
         return await install_connection_editor(connection_id, upgrade)
+    except ExecCredentialSchemaUnavailable:
+        raise await _credential_schema_unavailable() from None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except (RuntimeError, OSError, asyncssh.Error):

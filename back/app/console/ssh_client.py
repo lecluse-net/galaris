@@ -4,19 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import shlex
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import asynccontextmanager
-from pathlib import PurePosixPath
+from hashlib import sha256
+from hmac import compare_digest
+from pathlib import Path, PurePosixPath
 from typing import Any, cast
 from uuid import UUID, uuid4
 
 import asyncssh
+from asyncssh.constants import FILEXFER_TYPE_DIRECTORY, FILEXFER_TYPE_REGULAR
 from loguru import logger
 from app.services.contracts import ToolCallRejectedError
 
 from .contracts import ConsoleResult, ConsoleStatus, SshConnectionConfig
+
+from .exec_credentials import ExecAuthorization
 
 _OUTPUT_LIMIT = 512 * 1024
 _READ_CHUNK = 64 * 1024
@@ -24,6 +30,41 @@ _IDLE_CLOSE_SECONDS = 60.0
 _DETECTED_COMMANDS = ("git", "python3", "bash", "rsync", "curl", "jq")
 _DEPLOYED_HELPER_RELATIVE = PurePosixPath(".galaris/bin/galaris-exec")
 _HELPER_VERSION_PREFIX = "galaris-exec "
+_AUTHORIZATION_CHALLENGE_BYTES = 44
+NATIVE_HELPER_VERSION = "3"
+_BUNDLE_CHUNK = 4 * 1024 * 1024
+_EDITOR_ARCHIVE_MAX_BYTES = 512 * 1024 * 1024
+
+
+class NativeExecBundleMismatch(ValueError):
+    """The staged release contains a different image from the one requested."""
+
+
+class NativeEditorChannelError(RuntimeError):
+    def __init__(self, stderr: str, *, message: str = "The Console helper rejected the editor channel") -> None:
+        super().__init__(message)
+        self.stderr = stderr
+
+
+class NativeExecPreparationError(RuntimeError):
+    def __init__(self, result: ConsoleResult) -> None:
+        detail = f"exit status {result.exit_code}" if result.exit_code is not None else result.status
+        super().__init__(f"The bundled VS Code could not be prepared on the SSH Console ({detail})")
+        # Preserve evidence for the deployment diagnostic, which is responsible for redaction.
+        self.result = result
+
+
+class NativeExecActivationError(NativeExecPreparationError):
+    def __init__(self, result: ConsoleResult) -> None:
+        super().__init__(result)
+        self.args = ("Could not activate galaris-exec. Close any running Console commands and editor sessions before retrying.",)
+
+
+class LegacyExecCleanupError(RuntimeError):
+    def __init__(self, reason: str, message: str, result: ConsoleResult) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.result = result
 
 
 def _known_hosts_data(config: SshConnectionConfig) -> bytes:
@@ -52,6 +93,17 @@ async def _read_bounded(stream: Any, limit: int) -> tuple[bytes, bool]:
         if len(raw) > max(remaining, 0):
             truncated = True
     return b"".join(chunks), truncated
+
+
+async def _reply_to_exec_challenge(process: Any, respond: Callable[[str], bytes]) -> None:
+    try:
+        challenge = cast(bytes, await process.stdout.readexactly(_AUTHORIZATION_CHALLENGE_BYTES))
+        if not challenge.endswith(b"\n"):
+            raise ValueError("Invalid challenge framing")
+        response = respond(challenge[:-1].decode("ascii"))
+    except (asyncio.IncompleteReadError, ValueError):
+        raise RuntimeError("The Console helper did not issue a valid authorization challenge") from None
+    process.stdin.write(response)
 
 
 class SshExecutionTransport:
@@ -206,6 +258,24 @@ class SshExecutionTransport:
         if self._helper_checked:
             return self._helper_path
 
+        if (authorization := self.native_authorization) is not None:
+            path = await self.native_path(authorization)
+            if (await self._simple(f"test -x {shlex.quote(path)}")).exit_status != 0:
+                self._helper_checked = True
+                self._helper_path = None
+                self._helper_version = None
+                return None
+            status = await self.native_command(authorization, ["status"], timeout_s=self.config.connect_timeout_s)
+            try:
+                ready = json.loads(status.stdout) == {"installation": str(authorization.installation), "console": "ready"}
+            except ValueError:
+                ready = False
+            if status.exit_code != 0 or status.stdout_truncated or not ready:
+                raise RuntimeError("The installed Rust galaris-exec release is not active on the SSH Console")
+            self._helper_path = path
+            self._helper_version = NATIVE_HELPER_VERSION
+            self._helper_checked = True
+            return path
         home = await self.home()
         deployed = str(PurePosixPath(home) / _DEPLOYED_HELPER_RELATIVE)
         candidates: list[str] = []
@@ -248,7 +318,7 @@ class SshExecutionTransport:
         return self._helper_version
 
     async def supports_recovery(self) -> bool:
-        return await self.helper_version() == "2"
+        return await self.helper_version() in ("2", NATIVE_HELPER_VERSION)
 
     async def editor_architecture(self) -> str:
         result = await self._simple("uname -m")
@@ -361,7 +431,7 @@ class SshExecutionTransport:
                 home_writable=writable,
                 sftp_available=True,
                 galaris_exec_available=enhanced,
-                operation_recovery_available=self._helper_version == "2",
+                operation_recovery_available=self._helper_version in ("2", NATIVE_HELPER_VERSION),
                 mode=mode,
                 detected_commands=detected,
             )
@@ -393,6 +463,7 @@ class SshExecutionTransport:
 
     async def _exec(
         self, command: str, cwd: str, timeout_s: float | None, *, stdin: bytes | None,
+        respond_to_challenge: Callable[[str], bytes] | None = None,
     ) -> ConsoleResult:
         absolute_cwd, relative_cwd = await self.resolve_path(cwd)
         shell_command = (
@@ -402,16 +473,19 @@ class SshExecutionTransport:
         connection = await self.connection()
         started = time.perf_counter()
         process = await connection.create_process(shell_command, encoding=None)
-        if stdin is not None:
-            process.stdin.write(stdin)
-        process.stdin.write_eof()
-        stdout_task = asyncio.create_task(_read_bounded(process.stdout, _OUTPUT_LIMIT))
         stderr_task = asyncio.create_task(_read_bounded(process.stderr, _OUTPUT_LIMIT))
+        stdout_task: asyncio.Task[tuple[bytes, bool]] | None = None
         timed_out = False
         limit = timeout_s if timeout_s is not None else self.config.command_timeout_s
         limit = max(1.0, min(float(limit), 86400.0))
         try:
             async with asyncio.timeout(limit):
+                if respond_to_challenge is not None:
+                    await _reply_to_exec_challenge(process, respond_to_challenge)
+                if stdin is not None:
+                    process.stdin.write(stdin)
+                process.stdin.write_eof()
+                stdout_task = asyncio.create_task(_read_bounded(process.stdout, _OUTPUT_LIMIT))
                 await process.wait_closed()
         except TimeoutError:
             timed_out = True
@@ -419,11 +493,15 @@ class SshExecutionTransport:
             await process.wait_closed()
         except BaseException:
             process.close()
-            stdout_task.cancel()
+            if stdout_task is not None:
+                stdout_task.cancel()
             stderr_task.cancel()
-            await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
+            await asyncio.gather(
+                *(task for task in (stdout_task, stderr_task) if task is not None),
+                return_exceptions=True,
+            )
             raise
-        stdout_data, stdout_truncated = await stdout_task
+        stdout_data, stdout_truncated = await stdout_task if stdout_task is not None else (b"", False)
         stderr_data, stderr_truncated = await stderr_task
         exit_code = process.exit_status
         status = (
@@ -453,6 +531,417 @@ class SshExecutionTransport:
             cwd=relative_cwd,
         )
 
+    async def verify_exec_installation(self, path: str, authorization: ExecAuthorization) -> None:
+        """Verify that the staged helper accepts a request signed by its own installation key."""
+        if authorization.connection_scope != self.config.recovery_scope:
+            raise ValueError("The galaris-exec installation key does not match the Console connection")
+
+        def signed_reply(challenge: str) -> bytes:
+            return (authorization.sign_command(challenge, ["prove"]).get_secret_value() + "\n").encode("ascii")
+
+        async with self.active_connection():
+            result = await self._exec(
+                f"{shlex.quote(path)} authorize", ".", self.config.connect_timeout_s,
+                stdin=None, respond_to_challenge=signed_reply,
+            )
+        try:
+            expected = {"installation": str(authorization.installation)}
+            if result.exit_code == 0 and not result.stdout_truncated and json.loads(result.stdout) == expected:
+                return
+        except ValueError:
+            pass
+        raise RuntimeError("The Console helper did not verify its installation key")
+
+    @property
+    def native_authorization(self) -> ExecAuthorization | None:
+        if self.config.exec_installation is None or self.config.exec_signing_key is None:
+            return None
+        return ExecAuthorization(self.config.exec_installation, self.config.recovery_scope, self.config.exec_signing_key)
+
+    async def native_path(self, authorization: ExecAuthorization) -> str:
+        if authorization.connection_scope != self.config.recovery_scope:
+            raise ValueError("The galaris-exec installation key does not match the Console connection")
+        home, _ = await self.resolve_path(".")
+        return str(PurePosixPath(home) / ".galaris" / "exec" / authorization.connection_directory
+                   / "releases" / str(authorization.installation) / "galaris-exec")
+
+    async def native_command(
+        self, authorization: ExecAuthorization, arguments: list[str], data: bytes = b"", *,
+        timeout_s: float | None = None,
+    ) -> ConsoleResult:
+        def signed_reply(challenge: str) -> bytes:
+            token = authorization.sign_command(challenge, arguments, data)
+            return (token.get_secret_value() + "\n").encode("ascii")
+
+        async with self.active_connection():
+            path = await self.native_path(authorization)
+            return await self._exec(
+                f"{shlex.quote(path)} authorize", ".", timeout_s,
+                stdin=None, respond_to_challenge=signed_reply,
+            )
+
+    async def activate_native_exec(self, authorization: ExecAuthorization) -> None:
+        async with self.active_connection() as connection:
+            path = PurePosixPath(await self.native_path(authorization))
+            root = path.parents[2]
+            marker = str(root / "pending-release")
+            temporary = str(root / f".activation-{uuid4().hex}")
+            sftp: asyncssh.SFTPClient = await connection.start_sftp_client()
+            opened = False
+            try:
+                declaration = (str(authorization.installation) + "\n").encode()
+                async with sftp.open(temporary, "xb", asyncssh.SFTPAttrs(permissions=0o600), encoding=None) as output:
+                    opened = True
+                    await output.write(declaration)
+                try:
+                    await sftp.posix_rename(temporary, marker)
+                except asyncssh.SFTPOpUnsupported:
+                    try:
+                        async with sftp.open(marker, "rb", encoding=None) as incoming:
+                            if await incoming.read(38) != declaration:
+                                raise RuntimeError("The SSH Console has a pending activation for a different release")
+                    except asyncssh.SFTPNoSuchFile:
+                        await sftp.rename(temporary, marker)
+                result = await self.native_command(authorization, ["activate"], timeout_s=15)
+                if result.exit_code == 0 and not result.stdout_truncated:
+                    try:
+                        if json.loads(result.stdout) == {"installation": str(authorization.installation)}:
+                            return
+                    except ValueError:
+                        pass
+                raise NativeExecActivationError(result)
+            finally:
+                if opened:
+                    try:
+                        await sftp.remove(temporary)
+                    except asyncssh.SFTPNoSuchFile:
+                        pass
+                    except (asyncssh.Error, OSError):
+                        logger.warning("Could not remove a temporary activation file for Console {}", self.config.connection_id)
+                sftp.exit()
+
+    async def stage_native_exec(
+        self, binary: bytes, authorization: ExecAuthorization, *, editor_archive: Path | None = None,
+    ) -> str:
+        """Publish a verified candidate without replacing the active executable."""
+        if not binary.startswith(b"\x7fELF") or authorization.connection_scope != self.config.recovery_scope:
+            raise ValueError("The native galaris-exec candidate does not match the Console connection")
+        identity = authorization.public_identity()
+        archive_size = editor_archive.stat().st_size if editor_archive is not None else 0
+        if editor_archive is not None and not 0 < archive_size <= _EDITOR_ARCHIVE_MAX_BYTES:
+            raise ValueError("The bundled VS Code archive is empty or exceeds its size limit")
+        archive_trailer = archive_size.to_bytes(8, "big") + b"GALXVS01" if editor_archive is not None else b""
+        image_size = len(binary) + archive_size + len(archive_trailer) + len(identity)
+        archive_hash = sha256()
+        image_hash = sha256(binary)
+
+        def editor_chunks() -> Iterator[bytes]:
+            if editor_archive is not None:
+                with editor_archive.open("rb") as source:
+                    remaining = archive_size
+                    while remaining:
+                        chunk = source.read(min(remaining, _BUNDLE_CHUNK))
+                        if not chunk:
+                            raise ValueError("The bundled VS Code archive changed while it was being read")
+                        archive_hash.update(chunk)
+                        image_hash.update(chunk)
+                        remaining -= len(chunk)
+                        yield chunk
+
+        def expected_image_digest() -> bytes:
+            for _ in editor_chunks():
+                pass
+            image_hash.update(archive_trailer)
+            image_hash.update(identity)
+            return image_hash.digest()
+
+        async with self.active_connection() as connection:
+            sftp: asyncssh.SFTPClient = await connection.start_sftp_client(sftp_version=3)
+            temporary: str | None = None
+            try:
+                home = str(await sftp.realpath(await self.home()))
+                home_info = await sftp.stat(home)
+                directory = PurePosixPath(home)
+                if (
+                    not directory.is_absolute() or directory == PurePosixPath("/")
+                    or home_info.type != FILEXFER_TYPE_DIRECTORY or home_info.uid is None
+                    or home_info.permissions is None or home_info.permissions & 0o022
+                ):
+                    raise ValueError("The SSH home must have a known owner and disallow writes by other accounts")
+                for part in (".galaris", "exec", authorization.connection_directory, "releases", str(authorization.installation)):
+                    directory /= part
+                    try:
+                        info = await sftp.lstat(str(directory))
+                    except asyncssh.SFTPNoSuchFile:
+                        try:
+                            await sftp.mkdir(str(directory), asyncssh.SFTPAttrs(permissions=0o700))
+                        except asyncssh.SFTPFileAlreadyExists:
+                            pass
+                        info = await sftp.lstat(str(directory))
+                    if (
+                        info.type != FILEXFER_TYPE_DIRECTORY or info.permissions is None
+                        # The legacy helper may have created this ancestor with mode 0755.
+                        or info.permissions & (0o022 if part == ".galaris" else 0o077)
+                        or info.uid != home_info.uid
+                        or str(await sftp.realpath(str(directory))) != str(directory)
+                    ):
+                        raise ValueError("The native galaris-exec directory must be private and belong to the SSH account")
+
+                destination = str(directory / "galaris-exec")
+                try:
+                    info = await sftp.lstat(destination)
+                except asyncssh.SFTPNoSuchFile:
+                    pending_file = str(directory / f".galaris-exec.part-{uuid4().hex}")
+                    async with sftp.open(pending_file, "xb", asyncssh.SFTPAttrs(permissions=0o600), encoding=None) as output:
+                        temporary = pending_file
+                        await output.write(binary)
+                        for chunk in editor_chunks():
+                            await output.write(chunk)
+                        await output.write(archive_trailer)
+                        await output.write(identity)
+                    await sftp.chmod(temporary, 0o700)
+                    await self.verify_exec_installation(temporary, authorization)
+                    await sftp.rename(temporary, destination)
+                    temporary = None
+                else:
+                    if (
+                        info.type != FILEXFER_TYPE_REGULAR or info.permissions is None
+                        or info.permissions & 0o7777 != 0o700
+                        or info.uid != home_info.uid
+                    ):
+                        raise ValueError("The staged galaris-exec must be a private regular file")
+                    if info.size != image_size:
+                        raise NativeExecBundleMismatch("The staged galaris-exec does not match the selected release")
+                    expected = await asyncio.to_thread(expected_image_digest)
+                    actual = sha256()
+                    async with sftp.open(destination, "rb", encoding=None) as source:
+                        remaining = image_size
+                        while remaining:
+                            data = cast(bytes, await source.read(min(remaining, _BUNDLE_CHUNK)))
+                            if not data:
+                                raise ValueError("The staged galaris-exec could not be read completely")
+                            actual.update(data)
+                            remaining -= len(data)
+                    if actual.digest() != expected:
+                        raise NativeExecBundleMismatch("The staged galaris-exec does not match the selected release")
+                    await self.verify_exec_installation(destination, authorization)
+                if editor_archive is not None:
+                    def signed_reply(challenge: str) -> bytes:
+                        token = authorization.sign_command(challenge, ["editor", "prepare"], archive_hash.digest())
+                        return (token.get_secret_value() + "\n").encode("ascii")
+
+                    prepared = await self._exec(
+                        f"{shlex.quote(destination)} authorize", ".", 960,
+                        stdin=None, respond_to_challenge=signed_reply,
+                    )
+                    if prepared.exit_code != 0 or prepared.stdout_truncated or prepared.stdout.strip() != '{"editor":"prepared"}':
+                        raise NativeExecPreparationError(prepared)
+                return destination
+            finally:
+                if temporary is not None:
+                    try:
+                        await sftp.remove(temporary)
+                    except (asyncssh.SFTPError, OSError):
+                        logger.warning("Could not remove a staged native helper for connection {}", self.config.connection_id)
+                sftp.exit()
+
+    @asynccontextmanager
+    async def open_authenticated_editor(
+        self, authorization: ExecAuthorization, *, session: UUID | None = None,
+    ) -> AsyncGenerator[tuple[Any, Any]]:
+        """Open an authenticated byte stream to this installation's private editor socket."""
+        if authorization.connection_scope != self.config.recovery_scope:
+            raise ValueError("The galaris-exec installation key does not match the Console connection")
+
+        def signed_reply(challenge: str) -> bytes:
+            arguments = ["editor", "proxy"] if session is None else ["editor", "proxy", str(session)]
+            return (authorization.sign_command(challenge, arguments).get_secret_value() + "\n").encode("ascii")
+
+        async with self.active_connection() as connection:
+            async with asyncio.timeout(self.config.connect_timeout_s):
+                home, _ = await self.resolve_path(".")
+                path = str(
+                    PurePosixPath(home) / ".galaris" / "exec" / authorization.connection_directory
+                    / "releases" / str(authorization.installation) / "galaris-exec"
+                )
+                process = await connection.create_process(f"{shlex.quote(path)} authorize", encoding=None)
+            stderr = asyncio.create_task(_read_bounded(process.stderr, _OUTPUT_LIMIT))
+            try:
+                try:
+                    async with asyncio.timeout(self.config.connect_timeout_s):
+                        await _reply_to_exec_challenge(process, signed_reply)
+                        if await process.stdout.readexactly(3) != b"OK\n":
+                            raise RuntimeError("The Console helper rejected the editor channel")
+                except (asyncio.IncompleteReadError, RuntimeError) as exc:
+                    try:
+                        detail, _ = await asyncio.wait_for(asyncio.shield(stderr), timeout=0.25)
+                    except (TimeoutError, OSError, asyncssh.Error):
+                        detail = b""
+                    message = str(exc) if isinstance(exc, RuntimeError) else "The Console helper rejected the editor channel"
+                    raise NativeEditorChannelError(detail.decode("utf-8", errors="replace"), message=message) from None
+                yield process.stdout, process.stdin
+            finally:
+                process.close()
+                stderr.cancel()
+                await asyncio.gather(stderr, return_exceptions=True)
+                await process.wait_closed()
+
+    async def uninstall_native_exec(self, authorization: ExecAuthorization) -> bool:
+        """Remove the authenticated release and earlier releases of the same connection."""
+        if authorization.connection_scope != self.config.recovery_scope:
+            raise ValueError("The galaris-exec installation key does not match the Console connection")
+
+        def signed_reply(challenge: str) -> bytes:
+            token = authorization.sign_command(challenge, ["uninstall"])
+            return (token.get_secret_value() + "\n").encode("ascii")
+
+        async with self.active_connection() as connection:
+            home, _ = await self.resolve_path(".")
+            path = PurePosixPath(home) / ".galaris" / "exec" / authorization.connection_directory / "releases" / str(authorization.installation) / "galaris-exec"
+            sftp: asyncssh.SFTPClient = await connection.start_sftp_client()
+            try:
+                try:
+                    info = await sftp.lstat(str(path))
+                except asyncssh.SFTPNoSuchFile:
+                    return False
+                if info.type != FILEXFER_TYPE_REGULAR or str(await sftp.realpath(str(path))) != str(path):
+                    raise ValueError("The managed galaris-exec path does not refer to a regular installation")
+            finally:
+                sftp.exit()
+            result = await self._exec(
+                f"{shlex.quote(str(path))} authorize", ".", self.config.command_timeout_s,
+                stdin=None, respond_to_challenge=signed_reply,
+            )
+        try:
+            removed = json.loads(result.stdout)["removed"]
+            if result.exit_code == 0 and not result.stdout_truncated and type(removed) is int and removed > 0:
+                return True
+        except (ValueError, KeyError, TypeError):
+            pass
+        raise RuntimeError("The native galaris-exec could not be removed. Close any open Console editor sessions and retry.")
+
+    async def _managed_legacy_editor(self, sftp: asyncssh.SFTPClient, directory: PurePosixPath) -> bool:
+        try:
+            async for entry in sftp.scandir(str(directory)):
+                if entry.filename in ("native.json", "native.pending.json") or re.fullmatch(r"bundle-[a-f0-9]{64}", str(entry.filename)):
+                    return True
+        except asyncssh.SFTPNoSuchFile:
+            pass
+        return False
+
+    async def has_managed_legacy_editor(self) -> bool:
+        token = self.config.code_runtime_token
+        if token is None:
+            return False
+        async with self.active_connection() as connection:
+            home, _ = await self.resolve_path(".")
+            sftp: asyncssh.SFTPClient = await connection.start_sftp_client()
+            try:
+                path = PurePosixPath(home) / ".galaris/code-editor"
+                try:
+                    info = await sftp.lstat(str(path))
+                except asyncssh.SFTPNoSuchFile:
+                    return False
+                if info.type != FILEXFER_TYPE_DIRECTORY or str(await sftp.realpath(str(path))) != str(path):
+                    raise ValueError("The legacy editor directory is outside its managed SSH home")
+                if not await self._managed_legacy_editor(sftp, path):
+                    return False
+                credential = str(path / "credential")
+                try:
+                    info = await sftp.lstat(credential)
+                    if info.type != FILEXFER_TYPE_REGULAR:
+                        return False
+                    async with sftp.open(credential, "rb", encoding=None) as incoming:
+                        retained = cast(bytes, await incoming.read(1024))
+                except asyncssh.SFTPNoSuchFile:
+                    return False
+                return compare_digest(retained.strip(), token.get_secret_value().encode())
+            finally:
+                sftp.exit()
+
+    async def uninstall_legacy_exec(self, payload: bytes, *, installed_only: bool = False) -> tuple[bool, bool]:
+        """Stop the managed per-account editor before removing its installed launcher."""
+        async with self.active_connection() as connection:
+            home, _ = await self.resolve_path(".")
+            directory = PurePosixPath(home) / ".galaris"
+            helper = directory / "bin/galaris-exec"
+            sftp: asyncssh.SFTPClient = await connection.start_sftp_client()
+            temporary: str | None = None
+            try:
+                try:
+                    root = await sftp.lstat(str(directory))
+                except asyncssh.SFTPNoSuchFile:
+                    return False, False
+                owner = (await sftp.stat(home)).uid
+                if (
+                    root.type != FILEXFER_TYPE_DIRECTORY or root.uid != owner or owner is None
+                    or root.permissions is None or root.permissions & 0o022
+                    or str(await sftp.realpath(str(directory))) != str(directory)
+                ):
+                    raise ValueError("The managed galaris-exec directory is not owned by the SSH account")
+                try:
+                    info = await sftp.lstat(str(helper))
+                except asyncssh.SFTPNoSuchFile:
+                    info = None
+                if info is not None and (
+                    info.type != FILEXFER_TYPE_REGULAR or info.uid != owner
+                    or str(await sftp.realpath(str(helper))) != str(helper)
+                ):
+                    raise ValueError("The managed galaris-exec launcher is not a regular file in the SSH home")
+                if info is None:
+                    if installed_only and not await self._managed_legacy_editor(sftp, directory / "code-editor"):
+                        return False, False
+                    try:
+                        await sftp.lstat(str(directory / "code-editor"))
+                    except asyncssh.SFTPNoSuchFile:
+                        return False, False
+                candidate = str(directory / f".galaris-exec-uninstall-{uuid4().hex}")
+                async with sftp.open(candidate, "xb", asyncssh.SFTPAttrs(permissions=0o600), encoding=None) as output:
+                    temporary = candidate
+                    await output.write(payload)
+                token = self.config.code_runtime_token
+                result = await self._exec(
+                    f"/usr/bin/python3 {shlex.quote(candidate)} editor uninstall", ".", 90,
+                    stdin=((token.get_secret_value() if token else "") + "\n").encode(),
+                )
+                try:
+                    receipt = cast(dict[str, object], json.loads(result.stdout))
+                    editor_removed = receipt.get("removed")
+                except (ValueError, AttributeError):
+                    receipt = {}
+                    editor_removed = None
+                if result.exit_code != 0 or result.stdout_truncated or not isinstance(editor_removed, bool):
+                    reason = receipt.get("error")
+                    messages = {
+                        "legacy_python_missing": "The old galaris-exec installation could not be removed because /usr/bin/python3 is unavailable on the SSH Console.",
+                        "sessions_active": "Save your files and close the open code editor sessions before uninstalling galaris-exec.",
+                        "deployment_path": "The editor files differ from the managed installation on the SSH Console.",
+                        "credential_invalid": "The saved editor credential does not match the managed installation on the SSH Console.",
+                        "credential_missing": "The managed editor credential is missing on the SSH Console.",
+                        "systemd_user": "The SSH account's galaris-exec service could not be stopped through systemd.",
+                        "release_cleanup": "The editor service was stopped, but an installed release could not be deleted.",
+                        "legacy_network_in_use": "The legacy editor network is still in use or its ownership could not be verified.",
+                        "docker_access": "The old deployment could not be inspected with the SSH account's Docker permissions.",
+                        "docker_command_failed": "Docker could not remove a resource from the old managed editor deployment.",
+                        "home_mismatch": "The detected Docker editor belongs to another SSH home.",
+                    }
+                    if result.exit_code == 127:
+                        reason = "legacy_python_missing"
+                    if not isinstance(reason, str) or reason not in messages:
+                        raise LegacyExecCleanupError("release_cleanup", "The legacy galaris-exec uninstaller failed on the SSH Console.", result)
+                    raise LegacyExecCleanupError(reason, messages[reason], result)
+                if info is not None:
+                    await sftp.remove(str(helper))
+                self._helper_checked = False
+                return info is not None, editor_removed
+            finally:
+                if temporary is not None:
+                    try:
+                        await sftp.remove(temporary)
+                    except (asyncssh.SFTPError, OSError):
+                        logger.warning("Could not remove the temporary uninstaller for connection {}", self.config.connection_id)
+                sftp.exit()
+
     async def _require_helper(self) -> str:
         helper = await self._working_helper()
         if helper is None:
@@ -481,6 +970,16 @@ class SshExecutionTransport:
         operation_id: UUID | None = None,
     ) -> ConsoleResult:
         helper_path = await self._require_helper()
+        if (authorization := self.native_authorization) is not None:
+            run = operation_id or uuid4()
+            absolute_cwd, _ = await self.resolve_path(cwd)
+            payload = json.dumps({
+                "cwd": absolute_cwd, "command": command, "task": str(task_id) if task_id is not None else None,
+            }).encode()
+            result = self._session_result(await self.native_command(authorization, ["console", "start", str(run)], payload), run)
+            if result.status == "running":
+                self._active_runs.add(run)
+            return result
         if operation_id is not None and not await self.supports_recovery():
             raise ToolCallRejectedError("Install galaris-exec version 2 to use recoverable console operations")
         absolute_cwd, _relative = await self.resolve_path(cwd)
@@ -530,6 +1029,13 @@ class SshExecutionTransport:
         return result
 
     async def poll(self, run_id: UUID, cursor: int = 0) -> ConsoleResult:
+        if (authorization := self.native_authorization) is not None:
+            receipt = self._session_result(await self.native_command(
+                authorization, ["console", "poll", str(run_id)], str(min(max(0, cursor), (1 << 64) - 1)).encode(),
+            ), run_id)
+            if receipt.status != "running":
+                self._active_runs.discard(run_id)
+            return receipt
         helper_path = await self._require_helper()
         helper = (
             f"{shlex.quote(helper_path)} poll --run-id {run_id} "
@@ -541,6 +1047,10 @@ class SshExecutionTransport:
         return result
 
     async def write(self, run_id: UUID, data: str) -> ConsoleResult:
+        if (authorization := self.native_authorization) is not None:
+            return self._session_result(await self.native_command(
+                authorization, ["console", "write", str(run_id)], data.encode(),
+            ), run_id)
         helper_path = await self._require_helper()
         helper = f"{shlex.quote(helper_path)} write --run-id {run_id}"
         return self._session_result(
@@ -548,6 +1058,11 @@ class SshExecutionTransport:
         )
 
     async def stop(self, run_id: UUID) -> ConsoleResult:
+        if (authorization := self.native_authorization) is not None:
+            try:
+                return self._session_result(await self.native_command(authorization, ["console", "stop", str(run_id)]), run_id)
+            finally:
+                self._active_runs.discard(run_id)
         helper_path = await self._require_helper()
         helper = f"{shlex.quote(helper_path)} stop --run-id {run_id}"
         try:

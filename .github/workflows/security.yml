@@ -42,6 +42,7 @@ jobs:
           if [[ "$BUILD_CONTEXT" == back ]]; then
             extra+=(--build-context harness_manager=./harness_manager)
             extra+=(--build-context code_executor=./code-executor)
+            extra+=(--build-context galaris_exec_source=./galaris-exec)
             extra+=(--build-context product_docs=./docs --build-context project_docs=./project)
           fi
           if [[ "$BUILD_CONTEXT" == ssh-executor ]]; then

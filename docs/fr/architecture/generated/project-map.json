@@ -858,6 +858,8 @@
         "files": [
           "back/app/console/connection_service.py",
           "back/app/console/editor_service.py",
+          "back/app/console/exec_credentials.py",
+          "back/app/console/helper_service.py",
           "back/app/console/provisioning.py",
           "back/app/console/router.py"
         ],
@@ -895,20 +897,33 @@
       {
         "files": [
           "back/app/console/connection_service.py",
-          "back/app/console/editor_service.py"
+          "back/app/console/editor_service.py",
+          "back/app/console/exec_credentials.py",
+          "back/app/console/helper_service.py",
+          "back/app/console/models.py",
+          "back/app/console/router.py"
         ],
         "source": "app.console",
         "target": "core.database"
       },
       {
         "files": [
-          "back/app/console/connection_service.py"
+          "back/app/console/connection_service.py",
+          "back/app/console/router.py"
         ],
         "source": "app.console",
         "target": "core.i18n"
       },
       {
         "files": [
+          "back/app/console/router.py"
+        ],
+        "source": "app.console",
+        "target": "core.settings"
+      },
+      {
+        "files": [
+          "back/app/console/exec_credentials.py",
           "back/app/console/file_transport.py"
         ],
         "source": "app.console",
@@ -5475,7 +5490,8 @@
         "files": [
           "back/bridge/code_server/__init__.py",
           "back/bridge/code_server/adapter.py",
-          "back/bridge/code_server/deployment.py"
+          "back/bridge/code_server/deployment.py",
+          "back/bridge/code_server/native.py"
         ],
         "source": "bridge.code_server",
         "target": "app.code"
@@ -5484,7 +5500,8 @@
         "files": [
           "back/bridge/code_server/__init__.py",
           "back/bridge/code_server/adapter.py",
-          "back/bridge/code_server/deployment.py"
+          "back/bridge/code_server/deployment.py",
+          "back/bridge/code_server/native.py"
         ],
         "source": "bridge.code_server",
         "target": "app.console"
@@ -5503,6 +5520,21 @@
         ],
         "source": "bridge.code_server",
         "target": "core.database"
+      },
+      {
+        "files": [
+          "back/bridge/code_server/deployment.py"
+        ],
+        "source": "bridge.code_server",
+        "target": "core.i18n"
+      },
+      {
+        "files": [
+          "back/bridge/code_server/deployment.py",
+          "back/bridge/code_server/native.py"
+        ],
+        "source": "bridge.code_server",
+        "target": "core.update_diagnostics"
       },
       {
         "files": [
@@ -11198,6 +11230,17 @@
         "table": "connections"
       },
       {
+        "class_name": "ConsoleExecCredential",
+        "file": "back/app/console/models.py",
+        "foreign_keys": [
+          "connections.id"
+        ],
+        "history_mixin": false,
+        "line": 11,
+        "module": "app.console",
+        "table": "console_exec_credentials"
+      },
+      {
         "class_name": "ContactDiscoveryJob",
         "file": "back/app/contact/models.py",
         "foreign_keys": [
@@ -14022,6 +14065,7 @@
           "contracts.py",
           "i18n/",
           "mcp.py",
+          "models.py",
           "privileges.py",
           "router.py",
           "schemas.py",
@@ -17658,8 +17702,17 @@
         "declared_path": "/console/connections/{connection_id}/generate-key",
         "file": "back/app/console/router.py",
         "handler": "generate_connection_key",
-        "line": 87,
+        "line": 99,
         "method": "POST",
+        "module": "app.console"
+      },
+      {
+        "authorized": true,
+        "declared_path": "/console/connections/{connection_id}/helper",
+        "file": "back/app/console/router.py",
+        "handler": "uninstall_connection_galaris_exec",
+        "line": 162,
+        "method": "DELETE",
         "module": "app.console"
       },
       {
@@ -17667,7 +17720,7 @@
         "declared_path": "/console/connections/{connection_id}/install-editor",
         "file": "back/app/console/router.py",
         "handler": "install_connection_code_editor",
-        "line": 161,
+        "line": 195,
         "method": "POST",
         "module": "app.console"
       },
@@ -17676,7 +17729,7 @@
         "declared_path": "/console/connections/{connection_id}/install-helper",
         "file": "back/app/console/router.py",
         "handler": "install_connection_galaris_exec",
-        "line": 126,
+        "line": 138,
         "method": "POST",
         "module": "app.console"
       },
@@ -17685,7 +17738,7 @@
         "declared_path": "/console/connections/{connection_id}/software",
         "file": "back/app/console/router.py",
         "handler": "connection_software",
-        "line": 113,
+        "line": 125,
         "method": "GET",
         "module": "app.console"
       },
@@ -17694,7 +17747,7 @@
         "declared_path": "/console/connections/{connection_id}/test",
         "file": "back/app/console/router.py",
         "handler": "test_connection",
-        "line": 98,
+        "line": 110,
         "method": "POST",
         "module": "app.console"
       },
@@ -17703,7 +17756,7 @@
         "declared_path": "/console/embedded/provision",
         "file": "back/app/console/router.py",
         "handler": "provision_embedded",
-        "line": 144,
+        "line": 178,
         "method": "POST",
         "module": "app.console"
       },
@@ -17712,7 +17765,7 @@
         "declared_path": "/console/executor/action",
         "file": "back/app/console/router.py",
         "handler": "executor_action",
-        "line": 203,
+        "line": 239,
         "method": "POST",
         "module": "app.console"
       },
@@ -17721,7 +17774,7 @@
         "declared_path": "/console/executor/availability",
         "file": "back/app/console/router.py",
         "handler": "executor_availability",
-        "line": 186,
+        "line": 222,
         "method": "GET",
         "module": "app.console"
       },
@@ -17730,7 +17783,7 @@
         "declared_path": "/console/executor/status",
         "file": "back/app/console/router.py",
         "handler": "executor_status",
-        "line": 192,
+        "line": 228,
         "method": "GET",
         "module": "app.console"
       },
@@ -17739,7 +17792,7 @@
         "declared_path": "/console/host-key/scan",
         "file": "back/app/console/router.py",
         "handler": "scan_host_key",
-        "line": 68,
+        "line": 80,
         "method": "POST",
         "module": "app.console"
       },
@@ -19638,7 +19691,7 @@
         "declared_path": "/gateway/{identifier}/editor/{path:path}",
         "file": "back/app/code/gateway.py",
         "handler": "editor_ws",
-        "line": 188,
+        "line": 214,
         "method": "WEBSOCKET",
         "module": "app.code"
       },

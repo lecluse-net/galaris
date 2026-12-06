@@ -7,6 +7,7 @@ cleanup() { docker image rm "$tag-back" "$tag-front" "$tag-browser" >/dev/null 2
 trap cleanup EXIT
 docker build --build-context harness_manager=./harness_manager \
   --build-context code_executor=./code-executor \
+  --build-context galaris_exec_source=./galaris-exec \
   --build-context product_docs=./docs --build-context project_docs=./project \
   --target builder -t "$tag-back" back
 docker run --rm --network none -e APP_ENV=test -e AUTH_SECRET_KEY=ci-auth-secret-ci-auth-secret-0001 \

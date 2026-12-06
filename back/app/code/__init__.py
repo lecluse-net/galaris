@@ -6,7 +6,7 @@ from .contracts import CodeEditorError, CodeEditorFailure, RepositoryCandidates,
 from .resource_facade import read_code_resource, list_code_resources
 from .schemas import WorkspaceInfo
 from .lifecycle import reconcile_sessions
-from .runtime_configuration import prepare_runtime_configuration, finish_runtime_configuration, lock_runtime_upgrade
+from .runtime_configuration import prepare_runtime_configuration, finish_runtime_configuration, lock_runtime_upgrade, stop_sessions_for_runtime_upgrade
 
 __all__ = ["CodeConnection", "WorkspaceTarget", "CodeRuntime", "CodeRuntimeNotConfiguredError", "Mode", "RuntimeEndpoint", "register_runtime", "runtime",
            "CodeEditorError", "CodeEditorFailure",
@@ -14,4 +14,4 @@ __all__ = ["CodeConnection", "WorkspaceTarget", "CodeRuntime", "CodeRuntimeNotCo
            "deep_workspace_context",
            "read_code_resource", "list_code_resources", "reconcile_sessions", "human_repository_info", "human_directory_repository",
            "RepositoryCandidates", "RepositoryReferenceError", "human_repository_candidates",
-           "prepare_runtime_configuration", "finish_runtime_configuration", "lock_runtime_upgrade", "RUNTIME_CONFIGURATION_LOCK_OFFSET"]
+           "prepare_runtime_configuration", "finish_runtime_configuration", "lock_runtime_upgrade", "stop_sessions_for_runtime_upgrade", "RUNTIME_CONFIGURATION_LOCK_OFFSET"]

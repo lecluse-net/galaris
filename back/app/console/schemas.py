@@ -28,7 +28,7 @@ class ConsoleHelperInstallResult(BaseModel):
 
 class ConsoleEditorInstallResult(BaseModel):
     connection_id: int
-    port: int = Field(ge=1, le=65535)
+    port: int | None = Field(default=None, ge=1, le=65535)
     version: str
     ready: bool
     already_installed: bool

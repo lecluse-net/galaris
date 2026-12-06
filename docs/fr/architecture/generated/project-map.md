@@ -11,14 +11,14 @@ tests restent l’autorité sur le comportement.
 
 - 80 modules backend déclarés ;
 - 41 modules frontend déclarés ;
-- 660 arêtes de dépendance backend ;
+- 663 arêtes de dépendance backend ;
 - 230 arêtes de dépendance frontend ;
 - 311 arêtes entre domaines `app`/`bridge` ;
 - 30 paires de domaines directement bidirectionnelles ;
 - 1 composantes fortement connexes ;
 - 0 paires frontend directement bidirectionnelles ;
-- 871 handlers HTTP/WebSocket détectés ;
-- 223 tables SQLAlchemy détectées ;
+- 872 handlers HTTP/WebSocket détectés ;
+- 224 tables SQLAlchemy détectées ;
 - 290 outils MCP natifs détectés ;
 - 61 pages Vue détectées.
 
@@ -64,7 +64,7 @@ tests restent l’autorité sur le comportement.
 | `app.voice` | app | non | oui | `facade.py`, `i18n/`, `interface.py`, `mcp.py`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
 | `app.file_share` | app | non | oui | `facade.py`, `i18n/`, `interface.py`, `mcp.py`, `models.py`, `privileges.py`, `router.py`, `tests/` |
 | `app.dataset` | app | non | oui | `contracts.py`, `facade.py`, `mcp.py`, `models.py`, `privileges.py`, `router.py`, `tests/` |
-| `app.console` | app | non | oui | `contracts.py`, `i18n/`, `mcp.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
+| `app.console` | app | non | oui | `contracts.py`, `i18n/`, `mcp.py`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
 | `app.code` | app | non | oui | `contracts.py`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
 | `app.process` | app | non | oui | `facade.py`, `i18n/`, `interface.py`, `mcp.py`, `models.py`, `privileges.py`, `router.py`, `schemas.py`, `tests/` |
 | `app.multimedia` | app | non | oui | `mcp.py`, `models.py`, `router.py`, `tests/` |
@@ -240,13 +240,14 @@ tests restent l’autorité sur le comportement.
 | `app.connection` | `core.user` | `back/app/connection/router.py` |
 | `app.connection` | `core.util` | `back/app/connection/connection_service.py`, `back/app/connection/oauth_service.py` |
 | `app.console` | `app.agent` | `back/app/console/__init__.py`, `back/app/console/connection_service.py`, `back/app/console/editor_service.py`, `back/app/console/provisioning.py`, `back/app/console/router.py` |
-| `app.console` | `app.connection` | `back/app/console/connection_service.py`, `back/app/console/editor_service.py`, `back/app/console/provisioning.py`, `back/app/console/router.py` |
+| `app.console` | `app.connection` | `back/app/console/connection_service.py`, `back/app/console/editor_service.py`, `back/app/console/exec_credentials.py`, `back/app/console/helper_service.py`, `back/app/console/provisioning.py`, `back/app/console/router.py` |
 | `app.console` | `app.file_share` | `back/app/console/file_transport.py` |
 | `app.console` | `app.services` | `back/app/console/__init__.py`, `back/app/console/connection_service.py`, `back/app/console/editor_service.py`, `back/app/console/file_transport.py`, `back/app/console/mcp.py`, `back/app/console/provisioning.py`, `back/app/console/router.py`, `back/app/console/ssh_client.py` |
 | `app.console` | `core.authorize` | `back/app/console/router.py` |
-| `app.console` | `core.database` | `back/app/console/connection_service.py`, `back/app/console/editor_service.py` |
-| `app.console` | `core.i18n` | `back/app/console/connection_service.py` |
-| `app.console` | `core.util` | `back/app/console/file_transport.py` |
+| `app.console` | `core.database` | `back/app/console/connection_service.py`, `back/app/console/editor_service.py`, `back/app/console/exec_credentials.py`, `back/app/console/helper_service.py`, `back/app/console/models.py`, `back/app/console/router.py` |
+| `app.console` | `core.i18n` | `back/app/console/connection_service.py`, `back/app/console/router.py` |
+| `app.console` | `core.settings` | `back/app/console/router.py` |
+| `app.console` | `core.util` | `back/app/console/exec_credentials.py`, `back/app/console/file_transport.py` |
 | `app.contact` | `app.agent` | `back/app/contact/discovery.py`, `back/app/contact/mcp.py`, `back/app/contact/router.py` |
 | `app.contact` | `app.conversation` | `back/app/contact/service.py` |
 | `app.contact` | `app.llm` | `back/app/contact/discovery.py`, `back/app/contact/discovery_inference.py` |
@@ -634,10 +635,12 @@ tests restent l’autorité sur le comportement.
 | `bridge.claude_agent` | `bridge.harness` | `back/bridge/claude_agent/harness_provider.py` |
 | `bridge.claude_agent` | `core.params` | `back/bridge/claude_agent/harness_provider.py` |
 | `bridge.code_server` | `app.agent` | `back/bridge/code_server/adapter.py` |
-| `bridge.code_server` | `app.code` | `back/bridge/code_server/__init__.py`, `back/bridge/code_server/adapter.py`, `back/bridge/code_server/deployment.py` |
-| `bridge.code_server` | `app.console` | `back/bridge/code_server/__init__.py`, `back/bridge/code_server/adapter.py`, `back/bridge/code_server/deployment.py` |
+| `bridge.code_server` | `app.code` | `back/bridge/code_server/__init__.py`, `back/bridge/code_server/adapter.py`, `back/bridge/code_server/deployment.py`, `back/bridge/code_server/native.py` |
+| `bridge.code_server` | `app.console` | `back/bridge/code_server/__init__.py`, `back/bridge/code_server/adapter.py`, `back/bridge/code_server/deployment.py`, `back/bridge/code_server/native.py` |
 | `bridge.code_server` | `app.file_share` | `back/bridge/code_server/__init__.py` |
 | `bridge.code_server` | `core.database` | `back/bridge/code_server/adapter.py`, `back/bridge/code_server/deployment.py` |
+| `bridge.code_server` | `core.i18n` | `back/bridge/code_server/deployment.py` |
+| `bridge.code_server` | `core.update_diagnostics` | `back/bridge/code_server/deployment.py`, `back/bridge/code_server/native.py` |
 | `bridge.codex` | `app.agent` | `back/bridge/codex/harness_provider.py`, `back/bridge/codex/runtime_credentials.py` |
 | `bridge.codex` | `app.harnesses` | `back/bridge/codex/harness_provider.py`, `back/bridge/codex/runtime_credentials.py` |
 | `bridge.codex` | `app.llm` | `back/bridge/codex/runtime_credentials.py` |
@@ -1520,16 +1523,17 @@ Aucune composante cyclique détectée.
 | PATCH | `/connections/{connection_id}/params/{param_name}` | `app.connection` | `update_connection_param` | oui | `back/app/connection/router.py:632` |
 | POST | `/connections/{connection_id}/test` | `app.connection` | `test_connection` | oui | `back/app/connection/router.py:746` |
 | PUT | `/connections/{connection_id}/voice-auto-answer` | `app.connection` | `update_voice_auto_answer` | oui | `back/app/connection/router.py:521` |
-| POST | `/console/connections/{connection_id}/generate-key` | `app.console` | `generate_connection_key` | oui | `back/app/console/router.py:87` |
-| POST | `/console/connections/{connection_id}/install-editor` | `app.console` | `install_connection_code_editor` | oui | `back/app/console/router.py:161` |
-| POST | `/console/connections/{connection_id}/install-helper` | `app.console` | `install_connection_galaris_exec` | oui | `back/app/console/router.py:126` |
-| GET | `/console/connections/{connection_id}/software` | `app.console` | `connection_software` | oui | `back/app/console/router.py:113` |
-| POST | `/console/connections/{connection_id}/test` | `app.console` | `test_connection` | oui | `back/app/console/router.py:98` |
-| POST | `/console/embedded/provision` | `app.console` | `provision_embedded` | oui | `back/app/console/router.py:144` |
-| POST | `/console/executor/action` | `app.console` | `executor_action` | oui | `back/app/console/router.py:203` |
-| GET | `/console/executor/availability` | `app.console` | `executor_availability` | oui | `back/app/console/router.py:186` |
-| GET | `/console/executor/status` | `app.console` | `executor_status` | oui | `back/app/console/router.py:192` |
-| POST | `/console/host-key/scan` | `app.console` | `scan_host_key` | oui | `back/app/console/router.py:68` |
+| POST | `/console/connections/{connection_id}/generate-key` | `app.console` | `generate_connection_key` | oui | `back/app/console/router.py:99` |
+| DELETE | `/console/connections/{connection_id}/helper` | `app.console` | `uninstall_connection_galaris_exec` | oui | `back/app/console/router.py:162` |
+| POST | `/console/connections/{connection_id}/install-editor` | `app.console` | `install_connection_code_editor` | oui | `back/app/console/router.py:195` |
+| POST | `/console/connections/{connection_id}/install-helper` | `app.console` | `install_connection_galaris_exec` | oui | `back/app/console/router.py:138` |
+| GET | `/console/connections/{connection_id}/software` | `app.console` | `connection_software` | oui | `back/app/console/router.py:125` |
+| POST | `/console/connections/{connection_id}/test` | `app.console` | `test_connection` | oui | `back/app/console/router.py:110` |
+| POST | `/console/embedded/provision` | `app.console` | `provision_embedded` | oui | `back/app/console/router.py:178` |
+| POST | `/console/executor/action` | `app.console` | `executor_action` | oui | `back/app/console/router.py:239` |
+| GET | `/console/executor/availability` | `app.console` | `executor_availability` | oui | `back/app/console/router.py:222` |
+| GET | `/console/executor/status` | `app.console` | `executor_status` | oui | `back/app/console/router.py:228` |
+| POST | `/console/host-key/scan` | `app.console` | `scan_host_key` | oui | `back/app/console/router.py:80` |
 | GET | `/contacts` | `app.contact` | `read_contacts` | oui | `back/app/contact/router.py:67` |
 | POST | `/contacts` | `app.contact` | `create_contact` | oui | `back/app/contact/router.py:84` |
 | GET | `/contacts/defaults` | `app.contact` | `read_contact_defaults` | oui | `back/app/contact/router.py:36` |
@@ -1740,7 +1744,7 @@ Aucune composante cyclique détectée.
 | GET | `/file-share/items/{item_id}/resources` | `app.file_share` | `read_item_resources` | oui | `back/app/file_share/router.py:104` |
 | GET | `/file-share/items/{item_id}/resources/{entry_id}/content` | `app.file_share` | `read_item_resource_content` | oui | `back/app/file_share/router.py:124` |
 | GET | `/file-share/items/{item_id}/resources/{entry_id}/thumbnail` | `app.file_share` | `read_item_resource_thumbnail` | oui | `back/app/file_share/router.py:111` |
-| WEBSOCKET | `/gateway/{identifier}/editor/{path:path}` | `app.code` | `editor_ws` | non | `back/app/code/gateway.py:188` |
+| WEBSOCKET | `/gateway/{identifier}/editor/{path:path}` | `app.code` | `editor_ws` | non | `back/app/code/gateway.py:214` |
 | GET | `/gateway/{identifier}/launch` | `app.code` | `launch_page` | non | `back/app/code/gateway.py:47` |
 | POST | `/gateway/{identifier}/launch` | `app.code` | `launch` | non | `back/app/code/gateway.py:71` |
 | GET | `/goals` | `app.goal` | `read_goals` | oui | `back/app/goal/router.py:104` |
@@ -2187,6 +2191,7 @@ Aucune composante cyclique détectée.
 | `connection_oauth` | `ConnectionOAuth` | `app.connection` | non | `connections.id` | `back/app/connection/models.py:110` |
 | `connection_params` | `ConnectionParam` | `app.connection` | non | `connections.id` | `back/app/connection/models.py:36` |
 | `connections` | `Connection` | `app.connection` | non | `agents.id`, `services.id` | `back/app/connection/models.py:7` |
+| `console_exec_credentials` | `ConsoleExecCredential` | `app.console` | non | `connections.id` | `back/app/console/models.py:11` |
 | `contact_discovery_jobs` | `ContactDiscoveryJob` | `app.contact` | oui | `agents.id`, `memory_items.id` | `back/app/contact/models.py:15` |
 | `conversation_delivery_resolutions` | `ConversationDeliveryResolution` | `app.conversation` | non | `conversation_rounds.id`, `users.id` | `back/app/conversation/models.py:100` |
 | `conversation_notification_resolutions` | `ConversationNotificationResolution` | `app.conversation` | non | `conversation_process_links.id`, `conversation_task_links.id`, `users.id` | `back/app/conversation/models.py:112` |

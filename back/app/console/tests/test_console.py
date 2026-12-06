@@ -12,13 +12,56 @@ from uuid import uuid4
 import asyncssh
 import pytest
 from pydantic import SecretStr
+from sqlalchemy import text
 
 from app.console import router as console_router
+from app.console import connection_service as ssh_connection_service
 from app.console.contracts import ConsoleResult, ConsoleStatus, SshConnectionConfig
+from app.console.exec_credentials import active_exec_authorization
 from app.console.helper_service import HELPER_VERSION, helper_payload
 from app.console.keys import generate_ed25519_keypair
 from app.console.schemas import ConsoleHelperInstallResult
 from app.console.ssh_client import SshExecutionTransport
+from core.settings import settings
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("native", "installed", "expected"), [
+    (True, False, "missing"),
+    (True, True, "current"),
+    (False, True, "outdated"),
+])
+async def test_external_console_reports_the_managed_helper_version(monkeypatch, native, installed, expected):
+    config = _config("synthetic-key").model_copy(update={
+        "exec_installation": uuid4() if native else None,
+        "exec_signing_key": SecretStr("synthetic-signing-key") if native else None,
+    })
+    transport = SshExecutionTransport(config)
+    monkeypatch.setattr(transport, "home", AsyncMock(return_value="/home/synthetic"))
+    monkeypatch.setattr(transport, "resolve_path", AsyncMock(return_value=("/home/synthetic", ".")))
+    async def remote(command):
+        if command.startswith("test -x "):
+            return SimpleNamespace(exit_status=0 if installed else 1, stdout="")
+        if command.endswith(" --version"):
+            return SimpleNamespace(exit_status=0, stdout="galaris-exec 2\n")
+        return SimpleNamespace(exit_status=1, stdout="")
+
+    async def signed_status(authorization, arguments, *, timeout_s):
+        assert arguments == ["status"] and timeout_s == config.connect_timeout_s
+        if not installed:
+            raise RuntimeError("The Console helper did not issue a valid authorization challenge")
+        return ConsoleResult(status="completed", exit_code=0,
+                             stdout=f'{{"installation":"{authorization.installation}","console":"ready"}}')
+
+    monkeypatch.setattr(transport, "_simple", remote)
+    monkeypatch.setattr(transport, "native_command", signed_status)
+    monkeypatch.setattr(ssh_connection_service, "_console_params", AsyncMock(return_value={"host": config.host}))
+    monkeypatch.setattr(ssh_connection_service, "_config_from_params", AsyncMock(return_value=config))
+    monkeypatch.setattr(ssh_connection_service, "release_db_transaction", AsyncMock())
+    monkeypatch.setattr(ssh_connection_service, "SshExecutionTransport", lambda _config: transport)
+    state = await ssh_connection_service.read_console_software(SimpleNamespace(id=config.connection_id))
+    assert state.helper == expected
+    assert state.editor_configured is native
 
 
 @pytest.mark.asyncio
@@ -427,6 +470,7 @@ async def test_installation_requires_verified_operation_recovery(
     setup_editor = AsyncMock()
     monkeypatch.setattr(helper_service, "_editor_setup", setup_editor)
     monkeypatch.setattr(helper_service, "helper_payload", lambda _arch: b"synthetic helper")
+    monkeypatch.setattr(helper_service, "_native_installer", None)
     monkeypatch.setattr(helper_service, "resolve_connection", AsyncMock(return_value=object()))
     monkeypatch.setattr(helper_service, "SshExecutionTransport", lambda config: transport)
     if recovery_available:
@@ -492,6 +536,35 @@ async def test_install_helper_route_returns_the_verified_result(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("environment", "command"), [("dev", "make sync-db"), ("prod", "make update")])
+async def test_install_helper_explains_a_missing_credentials_table(db, monkeypatch, environment, command):
+    config = _config("synthetic-key").model_copy(update={"connection_id": 42})
+
+    async def install(connection_id):
+        assert connection_id == config.connection_id
+        await active_exec_authorization(config)
+        pytest.fail("Expected PostgreSQL to reject the credentials query")
+
+    monkeypatch.setattr(settings, "APP_ENV", environment)
+    monkeypatch.setattr("core.i18n.i18n_service.current_language", AsyncMock(return_value="fr"))
+    monkeypatch.setattr(console_router, "_managed_connection", AsyncMock())
+    monkeypatch.setattr(console_router, "install_connection_helper", install)
+    # Hide the relation for this transaction in the disposable test database.
+    await db.execute(text("SET LOCAL search_path TO pg_catalog"))
+
+    with pytest.raises(console_router.HTTPException) as unavailable:
+        await console_router.install_connection_galaris_exec(config.connection_id)
+
+    assert unavailable.value.status_code == 503
+    assert "La table des clés d’installation de galaris-exec manque" in unavailable.value.detail
+    assert command in unavailable.value.detail
+    assert "console_exec_credentials" not in unavailable.value.detail
+    assert "SELECT" not in unavailable.value.detail
+    # The handler rolls back the aborted transaction, so the session is reusable.
+    assert await active_exec_authorization(config) is None
+
+
+@pytest.mark.asyncio
 async def test_executor_availability_returns_usage_contract(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -502,6 +575,23 @@ async def test_executor_availability_returns_usage_contract(
 
     assert result.in_use is True
     availability.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_uninstall_requires_management_of_the_console_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    uninstall = AsyncMock()
+    managed = AsyncMock(side_effect=console_router.HTTPException(status_code=404, detail="Connection not found"))
+    monkeypatch.setattr(console_router, "_managed_connection", managed)
+    monkeypatch.setattr(console_router, "uninstall_connection_helper", uninstall)
+
+    with pytest.raises(console_router.HTTPException) as unavailable:
+        await console_router.uninstall_connection_galaris_exec(42)
+    assert unavailable.value.status_code == 404
+    uninstall.assert_not_called()
+
+    managed.side_effect = None
+    await console_router.uninstall_connection_galaris_exec(42)
+    uninstall.assert_awaited_once_with(42)
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
 """The deployed controller preserves credentials, profiles and loopback isolation."""
 
 import json
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -18,6 +19,49 @@ import editor_native
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_only_owned_stopped_docker_deployments_are_purged(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary) / "developer"
+            root = home / ".galaris/code-editor"
+            bundle = root / ("bundle-" + "c" * 64)
+            bundle.mkdir(parents=True)
+            project = f"galaris-code-u{os.getuid()}"
+            container, network = "a" * 64, "b" * 64
+            labels = {"com.docker.compose.project": project,
+                      "galaris.code.home": hashlib.sha256(str(home).encode()).hexdigest()}
+            running = True
+            removed = []
+
+            def command(arguments, _reason):
+                args = arguments[1:]
+                if args[0] == "ps":
+                    output = container
+                elif args[:2] == ["container", "inspect"]:
+                    output = json.dumps([{"Id": container, "Name": f"/{project}-runtime",
+                                          "Config": {"Labels": labels}, "State": {"Running": running}}])
+                elif args[:2] == ["network", "ls"]:
+                    output = network
+                elif args[:2] == ["network", "inspect"]:
+                    output = json.dumps([{"Id": network, "Name": project + "_default",
+                                          "Labels": {"com.docker.compose.project": project,
+                                                     "com.docker.compose.network": "default"},
+                                          "Containers": {}}])
+                else:
+                    removed.append(args)
+                    output = ""
+                return subprocess.CompletedProcess(args, 0, output, "")
+
+            with patch.object(editor_native.shutil, "which", return_value="/usr/bin/docker"), \
+                 patch.object(editor_native, "command", side_effect=command):
+                with self.assertRaisesRegex(editor_native.EditorFailure, "legacy_editor_running"):
+                    editor_native.prune_legacy_docker(root)
+                self.assertTrue(bundle.exists())
+                self.assertEqual(removed, [])
+                running = False
+                self.assertTrue(editor_native.prune_legacy_docker(root))
+                self.assertFalse(bundle.exists())
+                self.assertEqual(removed, [["rm", container], ["network", "rm", network]])
+
     def test_native_helper_installs_and_repairs_the_same_user_service(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary) / "developer"
@@ -43,6 +87,8 @@ class DeploymentTests(unittest.TestCase):
                 commands.append(arguments)
                 if arguments[0] == "restart":
                     running = True
+                if arguments[0] == "disable":
+                    running = False
                 return subprocess.CompletedProcess(arguments, 0, "loaded\n" if unit.exists() else "not-found\n", "")
 
             def arguments(**changes):
@@ -53,8 +99,9 @@ class DeploymentTests(unittest.TestCase):
                  patch.object(editor_native, "preflight"), \
                  patch.object(editor_native, "systemctl", side_effect=systemctl), \
                  patch.object(editor_native, "available", side_effect=lambda *_args: running), \
-                 patch.object(editor_native, "local_request", return_value={"sessions": 1}):
+                 patch.object(editor_native, "local_request", return_value={"sessions": 1}) as sessions:
                 installed = editor_native.deploy(root, arguments())
+                original_release = root / "releases" / editor_native.saved_installation(root)["revision"]
                 port = installed["port"]
                 self.assertIn(f"editor serve --port={port}", unit.read_text())
                 self.assertEqual(editor_native.saved_installation(root)["port"], port)
@@ -67,6 +114,7 @@ class DeploymentTests(unittest.TestCase):
                     archive.writestr("synthetic-new-release", b"new helper")
                 with self.assertRaisesRegex(editor_native.EditorFailure, "sessions_active"):
                     editor_native.deploy(root, arguments(upgrade=True))
+                self.assertTrue(original_release.is_dir())
                 self.assertEqual(sum(call[0] == "restart" for call in commands), 1)
                 running = False
                 unit.unlink()
@@ -76,6 +124,17 @@ class DeploymentTests(unittest.TestCase):
                 self.assertEqual(draft.read_text(), "saved draft")
                 self.assertEqual(editor_native.saved_installation(root)["port"], port)
                 self.assertTrue(editor_native.deploy(root, arguments())["already_installed"])
+                self.assertFalse(original_release.exists())
+                with self.assertRaisesRegex(editor_native.EditorFailure, "sessions_active"):
+                    editor_native.uninstall(root, token.decode().strip())
+                self.assertTrue(unit.exists())
+                sessions.return_value = {"sessions": 0}
+                self.assertEqual(editor_native.uninstall(root, token.decode().strip()), {"removed": True})
+                self.assertFalse(unit.exists())
+                self.assertFalse(any((root / "releases").iterdir()))
+                self.assertEqual(draft.read_text(), "saved draft")
+                self.assertEqual(editor_native.uninstall(root, token.decode().strip()), {"removed": True})
+                self.assertEqual(editor_native.uninstall(root, ""), {"removed": False})
 
     def test_docker_failures_do_not_expose_subprocess_output(self):
         for arguments, reason in [

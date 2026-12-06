@@ -1,3 +1,10 @@
+FROM rust:1.97.1-slim-trixie@sha256:8e8cf8f7fd54a2d23d5a743b3a03f56e26b6c774276c33fa0595111704ebb15c AS console-helper
+WORKDIR /work
+RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+COPY --from=galaris_exec_source Cargo.toml Cargo.lock build-linux.sh ./
+COPY --from=galaris_exec_source src/ src/
+RUN sh build-linux.sh /bundle
+
 FROM --platform=linux/amd64 ghcr.io/coder/code-server:4.144.0@sha256:b9e8056bb74bd0c4f90284c7559eddeccd38400cfedc28e64c9d3ca50fef1f83 AS vscode-amd64
 FROM --platform=linux/arm64 ghcr.io/coder/code-server:4.144.0@sha256:b9e8056bb74bd0c4f90284c7559eddeccd38400cfedc28e64c9d3ca50fef1f83 AS vscode-arm64
 FROM --platform=linux/amd64 node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS vscode-node-amd64
@@ -77,6 +84,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     tesseract-ocr-fra \
     && rm -rf /var/lib/apt/lists/*
 
+FROM base AS editor-python
+COPY uv.lock /lock/uv.lock
+COPY scripts/package_editor_python.py /lock/package_editor_python.py
+RUN python /lock/package_editor_python.py /lock/uv.lock /editor-python.zip
+
 FROM base AS bpmn-schemas
 WORKDIR /opt/galaris-bpmn
 COPY bpmn-schemas.sha256 ./
@@ -124,6 +136,8 @@ RUN uv sync --frozen --no-cache
 COPY --from=harness_manager main.py update.py Makefile pyproject.toml uv.lock README.md .env.example /opt/galaris-harness-manager/
 COPY --from=code_executor runtime.py profiles.py editor_native.py editor_support.py /opt/galaris-code-deployment/
 COPY --from=vscode-pack /vscode-archives/ /opt/galaris-editor-runtime/
+COPY --from=console-helper /bundle/ /opt/galaris-exec/
+COPY --from=editor-python /editor-python.zip /opt/galaris-editor-runtime/python.zip
 COPY --from=product_docs . /opt/galaris-documentation/docs/
 COPY --from=project_docs decisions/ /opt/galaris-documentation/project/decisions/
 COPY --from=project_docs plans/ /opt/galaris-documentation/project/plans/
@@ -168,6 +182,8 @@ COPY --chown=app:app . /app/
 COPY --from=harness_manager main.py update.py Makefile pyproject.toml uv.lock README.md .env.example /opt/galaris-harness-manager/
 COPY --from=code_executor runtime.py profiles.py editor_native.py editor_support.py /opt/galaris-code-deployment/
 COPY --from=vscode-pack /vscode-archives/ /opt/galaris-editor-runtime/
+COPY --from=console-helper /bundle/ /opt/galaris-exec/
+COPY --from=editor-python /editor-python.zip /opt/galaris-editor-runtime/python.zip
 COPY --from=product_docs . /opt/galaris-documentation/docs/
 COPY --from=project_docs decisions/ /opt/galaris-documentation/project/decisions/
 COPY --from=project_docs plans/ /opt/galaris-documentation/project/plans/

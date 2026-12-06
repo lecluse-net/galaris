@@ -1,5 +1,6 @@
 """Repository identity, explicit access and durable, idempotent IDE sessions."""
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -227,19 +228,32 @@ async def open_session(identifier: UUID, requested: Mode | None) -> SessionInfo:
     ticket = secrets.token_urlsafe(32)
     session.ticket_digest, session.ticket_expires_at = digest(ticket), now() + timedelta(seconds=60)
     await get_db().commit()  # Persist the operation identity before calling the external runtime.
-    try:
-        await runtime().open(config, target, session.id, mode)
-    except Exception as exc:
-        session.state = "failed"
-        await get_db().commit()
-        if isinstance(exc, CodeEditorError):
-            raise
-        raise CodeEditorError("code_editor_unavailable") from None
+    await _start_retained_session(config, target, session)
+    session.ticket_digest, session.ticket_expires_at = digest(ticket), now() + timedelta(seconds=60)
     session.state = "ready"
     session.expires_at = now() + timedelta(minutes=10)
     await get_db().commit()
     return SessionInfo(id=session.id, workspace=info(workspace, mode), expires_at=session.expires_at,
         url=f"{origin}/api/code/gateway/{session.id}/launch#ticket={ticket}")
+
+
+async def _start_retained_session(config: CodeConnection, target: WorkspaceTarget, session: CodeSession) -> None:
+    # Reacquire after the durable opening record is committed. A manual upgrade may
+    # have closed it in the gap, and must be able to stop it before rotating the key.
+    await get_db().execute(text("SELECT pg_advisory_xact_lock(:key)"), {
+        "key": RUNTIME_CONFIGURATION_LOCK_OFFSET + config.connection_id,
+    })
+    await get_db().refresh(session, with_for_update=True)
+    if session.state not in ("opening", "ready"):
+        raise CodeEditorError("code_editor_updating")
+    try:
+        await runtime().open(config, target, session.id, cast(Mode, session.mode))
+    except (Exception, asyncio.CancelledError) as exc:
+        session.state = "failed"
+        await get_db().commit()
+        if isinstance(exc, (CodeEditorError, asyncio.CancelledError)):
+            raise
+        raise CodeEditorError("code_editor_unavailable") from None
 
 
 async def authorize_session(identifier: UUID, cookie: str, *, ticket: bool = False) -> tuple[CodeSession, CodeWorkspace]:
@@ -300,14 +314,7 @@ async def resume_session(identifier: UUID) -> tuple[CodeSession, CodeWorkspace, 
     session.state = "opening"
     session.cookie_digest, session.ticket_digest = None, None
     await get_db().commit()
-    try:
-        await runtime().open(config, target, session.id, cast(Mode, session.mode))
-    except Exception as exc:
-        session.state = "failed"
-        await get_db().commit()
-        if isinstance(exc, CodeEditorError):
-            raise
-        raise CodeEditorError("code_editor_unavailable") from None
+    await _start_retained_session(config, target, session)
     # Recheck live rights after starting external work, before granting access.
     session.state = "ready"
     await session_workspace(session, resuming=True)

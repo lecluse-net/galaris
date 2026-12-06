@@ -4,11 +4,12 @@ import argparse
 import errno
 import fcntl
 import hashlib
-import importlib.util
+import hmac
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -47,8 +48,10 @@ def systemctl(*arguments: str, check: bool = True) -> subprocess.CompletedProces
     return command(["systemctl", "--user", *arguments], "systemd_user", check=check)
 
 
-def preflight() -> None:
-    command([SYSTEM_PYTHON, "-c", "import aiohttp"], "aiohttp_missing")
+def preflight(executable: Path) -> None:
+    command([SYSTEM_PYTHON, "-I", "-S", "-c",
+             "import sys; sys.path.insert(0, sys.argv[1]); import runtime",
+             str(executable)], "editor_python_bundle")
     linger = command(["loginctl", "show-user", str(os.getuid()), "-p", "Linger", "--value"], "systemd_user")
     if linger.stdout.strip() != "yes":
         raise EditorFailure("systemd_linger")
@@ -110,6 +113,83 @@ def saved_installation(root: Path, name: str = "native.json") -> dict | None:
             or not re.fullmatch(r"\d+\.\d+\.\d+", value["version"])):
         raise EditorFailure("deployment_path")
     return value
+
+
+def prune_releases(root: Path, *, keep: str | None) -> None:
+    """Keep retained editor profiles and remove only owned deployment release directories."""
+    releases = root / "releases"
+    if not releases.exists() and not releases.is_symlink():
+        return
+    if releases.is_symlink() or not releases.is_dir() or releases.stat().st_uid != os.getuid():
+        raise EditorFailure("deployment_path")
+    for candidate in releases.iterdir():
+        if candidate.name == keep or not re.fullmatch(r"[a-f0-9]{64}", candidate.name):
+            continue
+        if candidate.is_symlink() or not candidate.is_dir() or candidate.stat().st_uid != os.getuid():
+            raise EditorFailure("deployment_path")
+        try:
+            shutil.rmtree(candidate)
+        except OSError as error:
+            raise EditorFailure("release_cleanup", {"error": diagnostic_text(str(error))}) from error
+
+
+def prune_legacy_docker(root: Path, *, allow_running: bool = False) -> bool:
+    bundles = [path for path in root.iterdir() if re.fullmatch(r"bundle-[a-f0-9]{64}", path.name)]
+    if not bundles:
+        return False
+    for path in bundles:
+        if path.is_symlink() or not path.is_dir() or path.stat().st_uid != os.getuid():
+            raise EditorFailure("deployment_path")
+    docker = shutil.which("docker")
+    if docker is not None:
+        project = f"galaris-code-u{os.getuid()}"
+        container = f"{project}-runtime"
+        home_hash = hashlib.sha256(str(root.parents[1]).encode()).hexdigest()
+        found = command([docker, "ps", "-aq", "--no-trunc", "--filter", f"name=^/{container}$"], "docker_access").stdout.split()
+        if found:
+            if len(found) != 1 or not re.fullmatch(r"[a-f0-9]{64}", found[0]):
+                raise EditorFailure("deployment_path")
+            identifier = found[0]
+            inspections = json.loads(command([docker, "container", "inspect", identifier], "docker_command_failed").stdout)
+            if len(inspections) != 1:
+                raise EditorFailure("deployment_path")
+            details = inspections[0]
+            labels = details["Config"].get("Labels") or {}
+            if (
+                details.get("Id") != identifier or details.get("Name") != f"/{container}"
+                or labels.get("galaris.code.home") != home_hash
+                or labels.get("com.docker.compose.project") != project
+            ):
+                raise EditorFailure("home_mismatch")
+            if details["State"]["Running"]:
+                if not allow_running:
+                    raise EditorFailure("legacy_editor_running")
+                command([docker, "stop", identifier], "docker_command_failed")
+            command([docker, "rm", identifier], "docker_command_failed")
+        network = project + "_default"
+        found = command([docker, "network", "ls", "-q", "--no-trunc", "--filter", f"name=^{network}$"], "docker_access").stdout.split()
+        if found:
+            if len(found) != 1 or not re.fullmatch(r"[a-f0-9]{64}", found[0]):
+                raise EditorFailure("deployment_path")
+            inspections = json.loads(command([docker, "network", "inspect", found[0]], "docker_command_failed").stdout)
+            if len(inspections) != 1:
+                raise EditorFailure("deployment_path")
+            details = inspections[0]
+            labels = details.get("Labels") or {}
+            if (
+                details.get("Id") != found[0] or details.get("Name") != network
+                or labels.get("com.docker.compose.project") != project
+                or labels.get("com.docker.compose.network") != "default"
+                or details.get("Containers")
+            ):
+                raise EditorFailure("legacy_network_in_use")
+            command([docker, "network", "rm", found[0]], "docker_command_failed")
+    for path in bundles:
+        try:
+            shutil.rmtree(path)
+        except OSError as error:
+            raise EditorFailure("release_cleanup", {"error": diagnostic_text(str(error))}) from error
+    return True
 
 
 def release(root: Path, executable: Path, revision: str) -> Path:
@@ -186,10 +266,13 @@ def deploy(root: Path, args: argparse.Namespace) -> dict:
     if args.check:
         return {"managed": True, "update_required": not (ready and current), "port": saved["port"]}
     if ready and current:
+        prune_releases(root, keep=revision)
+        prune_legacy_docker(root)
+        (root / "uninstalled").unlink(missing_ok=True)
         return {"port": saved["port"], "version": version, "already_installed": True}
     if saved and ready and not args.upgrade and args.restore_port is None:
         raise EditorFailure("upgrade_required")
-    preflight()
+    preflight(executable)
     port = saved["port"] if saved else args.restore_port
     if not ready:
         try:
@@ -233,9 +316,10 @@ def deploy(root: Path, args: argparse.Namespace) -> dict:
         for _attempt in range(30):
             if available(port, token, version):
                 pending.replace(root / "native.json")
-                return {"port": port, "version": version, "already_installed": False}
+                break
             time.sleep(1)
-        raise EditorFailure("health_timeout")
+        else:
+            raise EditorFailure("health_timeout")
     except Exception as error:
         if changed:
             try:
@@ -253,6 +337,60 @@ def deploy(root: Path, args: argparse.Namespace) -> dict:
         raise
     finally:
         marker.unlink(missing_ok=True)
+    prune_releases(root, keep=revision)
+    prune_legacy_docker(root)
+    (root / "uninstalled").unlink(missing_ok=True)
+    return {"port": port, "version": version, "already_installed": False}
+
+
+def uninstall(root: Path, expected_credential: str) -> dict:
+    unit = unit_path(root)
+    if unit.resolve() != unit or unit.is_symlink():
+        raise EditorFailure("deployment_path")
+    saved = saved_installation(root)
+    pending = saved_installation(root, "native.pending.json")
+    records = [record for record in (saved, pending) if record is not None]
+    releases = root / "releases"
+    if releases.is_symlink():
+        raise EditorFailure("deployment_path")
+    remaining = releases.is_dir() and any(
+        re.fullmatch(r"[a-f0-9]{64}", candidate.name) for candidate in releases.iterdir()
+    )
+    legacy = any(re.fullmatch(r"bundle-[a-f0-9]{64}", path.name) for path in root.iterdir())
+    receipt = root / "uninstalled"
+    if receipt.is_symlink():
+        raise EditorFailure("deployment_path")
+    digest = hashlib.sha256(expected_credential.encode()).hexdigest().encode()
+    if not records and not unit.exists() and not remaining and not legacy:
+        return {"removed": bool(expected_credential and receipt.is_file() and hmac.compare_digest(receipt.read_bytes(), digest))}
+    if not expected_credential or not hmac.compare_digest(editor_credential(root), expected_credential):
+        raise EditorFailure("credential_invalid")
+    if unit.exists() and unit.read_bytes() not in {
+        unit_contents(record["revision"], record["port"], record["version"]) for record in records
+    }:
+        raise EditorFailure("deployment_path")
+    marker = root / "upgrade-in-progress"
+    write_atomic(marker, b"")
+    try:
+        for record in records:
+            if available(record["port"], expected_credential, record["version"]):
+                if not unit.exists():
+                    raise EditorFailure("systemd_user")
+                if local_request(record["port"], expected_credential, "/deployment-status")["sessions"]:
+                    raise EditorFailure("sessions_active")
+        if unit.exists():
+            systemctl("disable", "--now", SERVICE)
+            unit.unlink()
+            systemctl("daemon-reload")
+        prune_releases(root, keep=None)
+        if legacy:
+            prune_legacy_docker(root, allow_running=True)
+        for name in ("native.json", "native.pending.json"):
+            (root / name).unlink(missing_ok=True)
+        write_atomic(receipt, digest)
+    finally:
+        marker.unlink(missing_ok=True)
+    return {"removed": True}
 
 
 def main(argv: list[str]) -> int:
@@ -263,6 +401,7 @@ def main(argv: list[str]) -> int:
     install.add_argument("--check", action="store_true")
     install.add_argument("--require-existing", action="store_true")
     install.add_argument("--restore-port", type=int)
+    subcommands.add_parser("uninstall")
     serve = subcommands.add_parser("serve")
     serve.add_argument("--port", required=True, type=int)
     serve.add_argument("--version", required=True)
@@ -276,22 +415,29 @@ def main(argv: list[str]) -> int:
         if root.resolve() != root:
             raise EditorFailure("deployment_path")
         if args.operation == "serve":
-            if importlib.util.find_spec("aiohttp") is None:
-                raise EditorFailure("aiohttp_missing")
             os.environ.update(CODE_ACCOUNT_HOME=str(home), CODE_STATE_ROOT=str(root / "state"),
                               CODE_TOKEN_FILE=str(root / "credential"), CODE_BIND_HOST="127.0.0.1", CODE_BIND_PORT=str(args.port),
                               CODE_EDITOR_VERSION=args.version, CODE_UPGRADE_LOCK_FILE=str(root / "upgrade-in-progress"),
                               CODE_EDITOR_DISTRIBUTION=str(Path(sys.argv[0]).resolve().parent / "vscode"))
-            from runtime import main as serve_editor
+            try:
+                from runtime import main as serve_editor
+            except ImportError as error:
+                raise EditorFailure("editor_python_bundle") from error
             serve_editor()
         else:
-            if args.check and not root.exists():
+            if args.operation == "install" and args.check and not root.exists():
                 print(json.dumps({"managed": False, "update_required": False, "port": None}))
+                return 0
+            if args.operation == "uninstall" and not root.exists() and not unit_path(root).exists():
+                print(json.dumps({"removed": False}))
                 return 0
             private_directory(root)
             descriptor = os.open(root / "deploy.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
             with os.fdopen(descriptor, "w") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
+                if args.operation == "uninstall":
+                    print(json.dumps(uninstall(root, sys.stdin.readline(1024).strip())))
+                    return 0
                 print(json.dumps(deploy(root, args)))
     except Exception as error:
         reason = error.reason if isinstance(error, EditorFailure) else "unknown"

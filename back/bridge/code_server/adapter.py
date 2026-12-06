@@ -7,12 +7,13 @@ from uuid import UUID
 
 import httpx
 from asyncssh import Error as SshError
-from core.database import get_db
+from core.database import get_db, release_db_transaction
 from app.agent import Agent
 
 from app.code import CodeConnection, CodeEditorError, CodeEditorFailure, CodeRuntimeNotConfiguredError, WorkspaceTarget, Mode, RuntimeEndpoint
 from app.code.contracts import CodeSessionUnavailableError, RepositoryCandidates
 from app.console import SshConnectionConfig, code_runtime_tunnel, connection_generation, discover_repository, list_repositories, resolve_active_connection, resolve_ssh_connection
+from . import native
 
 
 # Recognize the fixed responses of supported brokers, including already deployed versions.
@@ -63,7 +64,7 @@ class CodeServerRuntime:
         return RepositoryCandidates.model_validate(listing.model_dump())
 
     @asynccontextmanager
-    async def endpoint(self, reference: CodeConnection) -> AsyncGenerator[RuntimeEndpoint]:
+    async def endpoint(self, reference: CodeConnection, session: UUID | None = None) -> AsyncGenerator[RuntimeEndpoint]:
         config = await self._config(reference)
         embedded = config.host == "ssh-executor"
         try:
@@ -72,6 +73,10 @@ class CodeServerRuntime:
                 if len(credential) < 32:
                     raise CodeEditorError("code_editor_credentials_rejected", "Missing code runtime credential")
                 yield RuntimeEndpoint(url="http://code-executor:8766", credential=credential)
+            elif config.exec_installation is not None and session is not None:
+                await release_db_transaction()
+                async with native.editor_endpoint(config, session) as editor:
+                    yield editor
             else:
                 if config.code_runtime_port is None or config.code_runtime_token is None:
                     raise CodeRuntimeNotConfiguredError()
@@ -92,6 +97,10 @@ class CodeServerRuntime:
                     raise CodeEditorError(reason)
 
     async def open(self, config: CodeConnection, target: WorkspaceTarget, session: UUID, mode: Mode) -> None:
+        target_config = await self._config(config)
+        if target_config.exec_installation is not None:
+            await native.open_editor(target_config, target, session, mode)
+            return
         await self._request(config, "POST", "/sessions", {
             "session": str(session), "home": target.home, "root": target.root,
             "git_paths": list(target.git_paths), "mode": mode,
@@ -99,10 +108,22 @@ class CodeServerRuntime:
         })
 
     async def close(self, config: CodeConnection, session: UUID, *, discard: bool = False) -> None:
+        target = await self._config(config)
+        if target.exec_installation is not None:
+            await native.request(target, session, "stop", discard)
+            return
         await self._request(config, "DELETE", f"/sessions/{session}" + ("?discard=true" if discard else ""))
 
     async def touch(self, config: CodeConnection, session: UUID) -> None:
+        target = await self._config(config)
+        if target.exec_installation is not None:
+            await native.request(target, session, "touch")
+            return
         await self._request(config, "POST", f"/sessions/{session}/touch")
 
     async def navigate(self, config: CodeConnection, session: UUID, file: str | None, view: str) -> None:
+        target = await self._config(config)
+        if target.exec_installation is not None:
+            await native.request(target, session, "navigate", {"file": file, "view": view})
+            return
         await self._request(config, "POST", f"/sessions/{session}/navigate", {"file": file, "view": view})
