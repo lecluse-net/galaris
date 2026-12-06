@@ -21,7 +21,8 @@ _RECOVERY_INSTRUCTIONS = {
     "compose_unavailable": "Make Docker Compose available to the configured SSH account on the Console target.",
     "user_namespaces": "Check that the Console target allows Bubblewrap to create user namespaces.",
     "native_namespaces": "Correct the isolation failure reported for the Console SSH account.",
-    "native_busy": "Close the editor sessions and let Console operations finish or recover them before activating the new release.",
+    "native_busy": "Let active Console operations finish or recover them before activating the new release.",
+    "editor_shutdown": "Use the diagnostic to investigate the editor process that did not stop on the Console.",
     "legacy_python_missing": "Make the old uninstaller available to finish removing the previous deployment. "
         "The new galaris-exec runs independently.",
 }

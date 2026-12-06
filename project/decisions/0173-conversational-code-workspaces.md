@@ -69,10 +69,10 @@ Each installation has an Ed25519 key. Galaris encrypts the private key in Postgr
 and delivers the public key in the executable. Each SSH command must authenticate a
 fresh challenge. The release selector restricts operational commands and cleanup to
 the active installation. Galaris retains a pending key across retries and verifies
-the bundle and namespaces before switching releases. The manual Console action then
-closes that connection's editor sessions and retains their profiles. Automatic maintenance
-requires idle editor sessions before it switches releases. Cleanup preserves Console
-receipts, checkout content, and authorized editor profiles.
+the bundle and namespaces before switching releases. For manual installation and
+automatic maintenance, the verified candidate closes that connection's editor sessions
+without calling the previous executable. Running Console operations are not interrupted.
+Cleanup preserves Console receipts, checkout content, and authorized editor profiles.
 
 As amended on 2026-10-12 at the user's request, the gateway uses the application's single
 public origin under `/api/code/gateway/`. Vite forwards HTTP and WebSockets in development;

@@ -1,7 +1,7 @@
 default = {
     "console": {
         "errors": {
-            "editor_shutdown": "The new version passed its checks, but galaris-exec could not stop an editor session on this Console. Check the SSH connection and retry the update.",
+            "editor_shutdown": "A managed editor on this Console did not stop after its lease was revoked. The previous version was not replaced. Check the editor processes on the Console and retry the update.",
             "connection_missing": "No active SSH console connection is configured for this agent.",
             "required_parameter": "Required SSH parameter is missing: ${parameter}.",
             "invalid_parameter": "Invalid SSH parameter ${parameter}: ${value}.",

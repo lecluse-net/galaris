@@ -494,17 +494,38 @@ fn release_rotation_revokes_the_old_key_and_cleanup_preserves_profiles() {
     let unrelated = retired.with_file_name(Uuid::from_bytes([4; 16]).to_string());
     std::fs::create_dir(&unrelated).unwrap();
     std::fs::write(unrelated.join("notes"), "Not a managed release").unwrap();
-    std::fs::create_dir(&state).unwrap();
+    std::fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
     std::fs::write(state.join("profile"), "saved profile").unwrap();
+    let session = state.join(Uuid::from_bytes([5; 16]).to_string());
+    std::fs::DirBuilder::new().mode(0o700).create(&session).unwrap();
+    let lease = session.join("lease");
+    std::fs::write(&lease, "").unwrap();
+    std::fs::write(session.join("draft"), "unsaved draft").unwrap();
+    let supervisor = std::fs::File::create(connection.join("installations.lock")).unwrap();
+    let editor = std::fs::File::create(session.join("editor.lock")).unwrap();
+    assert_eq!(unsafe { libc::flock(supervisor.as_raw_fd(), libc::LOCK_SH) }, 0);
+    assert_eq!(unsafe { libc::flock(editor.as_raw_fd(), libc::LOCK_EX) }, 0);
     let active_marker = connection.join("active-release");
     std::fs::write(&active_marker, retired_id.to_string()).unwrap();
-    let (candidate, _stdout) = fixture.signed(&["activate"], &[]);
+    let (candidate, _stdout) = fixture.signed(&["activate", "--stop-editors"], &[]);
     assert!(!candidate.wait_with_output().unwrap().status.success());
+    assert!(lease.exists());
     let pending = connection.join("pending-release");
     std::fs::write(&pending, fixture.installation.to_string()).unwrap();
     std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let observed_lease = lease.clone();
+    let monitor = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while observed_lease.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(editor);
+        std::thread::sleep(Duration::from_millis(120));
+        drop(supervisor);
+        assert!(!observed_lease.exists(), "candidate did not revoke the lease");
+    });
     for _ in 0..2 {
-        let (candidate, _stdout) = fixture.signed(&["activate"], &[]);
+        let (candidate, _stdout) = fixture.signed(&["activate", "--stop-editors"], &[]);
         let result = candidate.wait_with_output().unwrap();
         assert!(result.status.success(), "{result:?}");
         assert!(!pending.exists());
@@ -513,6 +534,11 @@ fn release_rotation_revokes_the_old_key_and_cleanup_preserves_profiles() {
             fixture.installation.to_string()
         );
     }
+    monitor.join().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(session.join("draft")).unwrap(),
+        "unsaved draft"
+    );
 
     for operation in ["status", "prune", "activate"] {
         let (mut outdated, _stdout, challenge) =

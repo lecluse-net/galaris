@@ -126,10 +126,11 @@ fn authorize() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         );
         return Ok(());
     }
-    if command.argv == ["activate"] && command.stdin.is_empty() {
+    let stop_editors = command.argv == ["activate", "--stop-editors"];
+    if command.stdin.is_empty() && (command.argv == ["activate"] || stop_editors) {
         let (home, _, _) = editor_runtime::release(&installation, &identity.connection_directory)?;
         console::require_legacy_idle(&home)?;
-        installations::activate(&installation, &identity.connection_directory)?;
+        installations::activate(&installation, &identity.connection_directory, stop_editors)?;
         println!("{}", serde_json::json!({"installation": installation}));
         return Ok(());
     }

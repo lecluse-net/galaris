@@ -580,7 +580,7 @@ class SshExecutionTransport:
                 stdin=None, respond_to_challenge=signed_reply,
             )
 
-    async def activate_native_exec(self, authorization: ExecAuthorization) -> None:
+    async def activate_native_exec(self, authorization: ExecAuthorization, *, stop_editors: bool = False) -> None:
         async with self.active_connection() as connection:
             path = PurePosixPath(await self.native_path(authorization))
             root = path.parents[2]
@@ -602,7 +602,8 @@ class SshExecutionTransport:
                                 raise RuntimeError("The SSH Console has a pending activation for a different release")
                     except asyncssh.SFTPNoSuchFile:
                         await sftp.rename(temporary, marker)
-                result = await self.native_command(authorization, ["activate"], timeout_s=15)
+                arguments = ["activate", "--stop-editors"] if stop_editors else ["activate"]
+                result = await self.native_command(authorization, arguments, timeout_s=15)
                 if result.exit_code == 0 and not result.stdout_truncated:
                     try:
                         if json.loads(result.stdout) == {"installation": str(authorization.installation)}:
@@ -859,7 +860,8 @@ class SshExecutionTransport:
             finally:
                 sftp.exit()
 
-    async def uninstall_legacy_exec(self, payload: bytes, *, installed_only: bool = False) -> tuple[bool, bool]:
+    async def uninstall_legacy_exec(self, payload: bytes, *, installed_only: bool = False,
+                                    force: bool = False) -> tuple[bool, bool]:
         """Stop the managed per-account editor before removing its installed launcher."""
         async with self.active_connection() as connection:
             home, _ = await self.resolve_path(".")
@@ -901,7 +903,7 @@ class SshExecutionTransport:
                     await output.write(payload)
                 token = self.config.code_runtime_token
                 result = await self._exec(
-                    f"/usr/bin/python3 {shlex.quote(candidate)} editor uninstall", ".", 90,
+                    f"/usr/bin/python3 {shlex.quote(candidate)} editor uninstall" + (" --force" if force else ""), ".", 90,
                     stdin=((token.get_secret_value() if token else "") + "\n").encode(),
                 )
                 try:

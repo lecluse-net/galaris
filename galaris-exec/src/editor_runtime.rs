@@ -361,6 +361,50 @@ fn session_idle(directory: &Path) -> io::Result<bool> {
     }
 }
 
+pub fn stop_editors(connection: &Path) -> io::Result<()> {
+    let sessions = connection.join("sessions");
+    match validate_private_dir(&sessions) {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    let mut managed = Vec::new();
+    for entry in fs::read_dir(sessions)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.to_str().is_some_and(|name| {
+            Uuid::parse_str(name).is_ok_and(|session| session.to_string() == name)
+        }) {
+            let directory = entry.path();
+            validate_private_dir(&directory)?;
+            managed.push(directory);
+        }
+    }
+    for directory in &managed {
+        revoke_lease(&directory.join("lease"))?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(8);
+    for directory in managed {
+        while !session_idle(&directory)? {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "A managed editor did not stop after its lease was revoked",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    Ok(())
+}
+
+fn revoke_lease(lease: &Path) -> io::Result<()> {
+    match fs::remove_file(lease) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Navigation {
@@ -388,11 +432,7 @@ pub fn control(
     let lease = directory.join("lease");
     if action == "stop" {
         let discard = serde_json::from_slice::<bool>(data)?;
-        match fs::remove_file(&lease) {
-            Ok(()) => (),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error),
-        }
+        revoke_lease(&lease)?;
         let deadline = Instant::now() + Duration::from_secs(8);
         while !session_idle(&directory)? {
             if Instant::now() >= deadline {

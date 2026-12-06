@@ -11,7 +11,7 @@ import asyncssh
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 from app.code import (CodeConnection, WorkspaceTarget, RUNTIME_CONFIGURATION_LOCK_OFFSET, prepare_runtime_configuration,
-    finish_runtime_configuration, lock_runtime_upgrade, stop_sessions_for_runtime_upgrade)
+    finish_runtime_configuration, invalidate_sessions_for_runtime_upgrade, lock_runtime_upgrade)
 from app.console import (HELPER_VERSION, ConsoleEditorInstallResult, ConsoleResult, SshConnectionConfig, SshExecutionTransport, code_runtime_tunnel, helper_payload,
     configure_editor_runtime, connection_generation, discover_repository, resolve_connection, resolve_active_connection,
     ConsoleHelperInstallResult, LegacyExecCleanupError, NativeExecActivationError, NativeExecBundleMismatch, NativeExecPreparationError, NATIVE_HELPER_VERSION,
@@ -20,9 +20,6 @@ from core.database import get_db
 from core.i18n import current_language, render_prompt, t
 from core.update_diagnostics import record_update_failure
 from sqlalchemy import text
-
-from .adapter import CodeServerRuntime
-
 
 _EDITOR_RUNTIME_DIR = Path("/opt/galaris-editor-runtime")
 _NATIVE_HELPER_DIR = Path("/opt/galaris-exec")
@@ -64,7 +61,7 @@ _FAILURE_MESSAGES = {
     "native_namespaces": "Linux refused the native editor isolation for this SSH account. Check user namespaces and Landlock",
     "native_installation": "The signed galaris-exec installation could not be verified or activated",
     "native_busy": "An editor session or Console operation is still running or awaiting recovery",
-    "editor_shutdown": "The current galaris-exec could not stop an editor session before switching releases",
+    "editor_shutdown": "A managed editor did not stop after its lease was revoked; the previous release was not replaced",
     "health_verification": "The editor health response does not match the required protocol/version",
     "health_timeout": "The editor did not become ready",
     "release_cleanup": "The new editor is ready, but an older managed release could not be deleted",
@@ -205,13 +202,13 @@ async def install_native_console(connection_id: int, *, require_active: bool = F
     resolver = resolve_active_connection if require_active else resolve_connection
     config = await resolver(connection_id)
     reference = CodeConnection(connection_id=connection_id, fingerprint=connection_generation(config))
-    await lock_runtime_upgrade(reference, require_idle=require_active)
+    await lock_runtime_upgrade(reference, require_idle=False)
     authorization = await pending_exec_authorization(config)
 
     async def retain_pending_key() -> None:
         # A resumed installation must be able to sign the staged release after a process crash.
         await get_db().commit()
-        await lock_runtime_upgrade(reference, require_idle=require_active)
+        await lock_runtime_upgrade(reference, require_idle=False)
         if await resolver(connection_id) != config or await pending_exec_authorization(config) != authorization:
             raise ValueError("The Console configuration or pending release changed during installation")
 
@@ -240,28 +237,24 @@ async def install_native_console(connection_id: int, *, require_active: bool = F
             probe = await transport.native_command(authorization, ["editor", "preflight", mode], timeout_s=30)
             if probe.exit_code != 0 or probe.stdout_truncated or probe.stdout.strip() != '{"sandbox":"ready"}':
                 raise await _native_preflight_error(probe, mode)
-        if not require_active:
-            try:
-                await stop_sessions_for_runtime_upgrade(reference, CodeServerRuntime(resolver).close)
-            except (RuntimeError, ValueError, OSError, asyncssh.Error) as exc:
-                raise EditorDeploymentError("upgrade", "editor_shutdown", [{
-                    "command": ["editor", "stop"], "type": type(exc).__name__, "message": str(exc),
-                }], message=t("console.errors.editor_shutdown", await current_language())) from exc
-        await transport.activate_native_exec(authorization)
+        # The verified candidate can stop editors in its own connection scope
+        # even if the old executable or its HTTP broker is already gone.
+        await transport.activate_native_exec(authorization, stop_editors=True)
+        await invalidate_sessions_for_runtime_upgrade(reference)
         await activate_exec_authorization(config, authorization.installation)
         await get_db().commit()
 
         # Retire prior releases only after the new key and its target have been verified and published.
-        await lock_runtime_upgrade(reference, require_idle=require_active)
+        await lock_runtime_upgrade(reference, require_idle=False)
         pruned = await transport.native_command(authorization, ["prune"], timeout_s=90)
         if pruned.exit_code != 0:
             raise EditorDeploymentError("upgrade", "release_cleanup", [{
                 "exit_code": pruned.exit_code, "stdout": pruned.stdout, "stderr": pruned.stderr,
             }])
         if not await shared_legacy_helper(config):
-            await transport.uninstall_legacy_exec(helper_payload(), installed_only=True)
+            await transport.uninstall_legacy_exec(helper_payload(), installed_only=True, force=True)
     except EditorDeploymentError as exc:
-        if exc.reason in {"native_namespaces", "editor_shutdown"} and not require_active:
+        if exc.reason == "native_namespaces" and not require_active:
             record_update_failure(exc, connection_id=connection_id, details=exc.diagnostic)
         raise
     except LegacyExecCleanupError as exc:
@@ -270,14 +263,25 @@ async def install_native_console(connection_id: int, *, require_active: bool = F
             "stdout": exc.result.stdout, "stderr": exc.result.stderr,
         }]) from exc
     except NativeExecPreparationError as exc:
-        reason = "native_busy" if isinstance(exc, NativeExecActivationError) and exc.result.stderr.strip() in {
-            "Another Console editor operation is still running",
-            "A legacy Console operation is still running or awaiting recovery",
-        } else "native_installation"
-        raise EditorDeploymentError("installation", reason, [{
+        reason = "native_installation"
+        message = None
+        if isinstance(exc, NativeExecActivationError) and not exc.result.stderr_truncated:
+            detail = exc.result.stderr.strip()
+            if detail == "A managed editor did not stop after its lease was revoked":
+                reason = "editor_shutdown"
+                message = t("console.errors.editor_shutdown", await current_language())
+            elif detail in {
+                "Another Console editor operation is still running",
+                "A legacy Console operation is still running or awaiting recovery",
+            }:
+                reason = "native_busy"
+        error = EditorDeploymentError("upgrade" if isinstance(exc, NativeExecActivationError) else "installation", reason, [{
             "message": str(exc), "exit_code": exc.result.exit_code, "status": exc.result.status,
             "stdout": exc.result.stdout, "stderr": exc.result.stderr,
-        }]) from exc
+        }], message=message)
+        if not require_active:
+            record_update_failure(error, connection_id=connection_id, details=error.diagnostic)
+        raise error from exc
     finally:
         await transport.close()
     active = SshExecutionTransport(await resolver(connection_id))

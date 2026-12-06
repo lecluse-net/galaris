@@ -67,13 +67,14 @@ Dans **Connexions**, ouvrez la Console de l’agent et cliquez sur **Installer o
 galaris-exec**. Galaris chiffre en base la clé privée propre à cette installation et
 place sa clé publique dans le binaire. Chaque demande signée répond à un défi émis
 par le binaire et expire rapidement.
-Une mise à jour manuelle vérifie la nouvelle version, puis ferme les sessions d’éditeur
-de la connexion avant de basculer. Les profils de récupération restent disponibles.
+Après avoir vérifié la nouvelle version, la mise à jour ferme les sessions d’éditeur de
+la connexion avant de basculer, même lorsque l’ancien éditeur ne répond plus. Les profils
+de récupération restent disponibles. Enregistrez les fichiers ouverts avant la mise à jour.
 
 `make update` maintient les installations gérées des connexions actives. Galaris
 vérifie l’archive et l’isolation avant de sélectionner la nouvelle version et sa clé,
-puis retire les versions obsolètes. Les sessions d’éditeur ouvertes bloquent la maintenance
-automatique. Les opérations Console en cours protègent leurs reçus jusqu’à leur terme.
+puis retire les versions obsolètes. La maintenance automatique ferme aussi les sessions
+d’éditeur. Les opérations Console en cours ne sont pas interrompues et peuvent retarder la bascule.
 Le retrait d’une ancienne installation gérée vérifie
 son appartenance au compte et l’identité de ses éventuelles ressources Docker.
 Cette migration utilise `/usr/bin/python3` pour exécuter l’ancien désinstallateur

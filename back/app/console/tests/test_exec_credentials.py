@@ -134,12 +134,14 @@ async def test_normal_installation_retries_failed_preflight_then_rotates_and_pur
                 return ConsoleResult(status="failed", exit_code=1, stderr=stderr)
             return ConsoleResult(status="completed", exit_code=0, stdout='{"sandbox":"ready"}')
 
-        async def activate_native_exec(self, authorization):
+        async def activate_native_exec(self, authorization, *, stop_editors):
+            assert stop_editors
             assert await active_exec_authorization(base) != authorization
+            assert (await db.get(CodeSession, session_id)).state == state
             events.append("activate")
 
-        async def uninstall_legacy_exec(self, payload, *, installed_only):
-            assert installed_only
+        async def uninstall_legacy_exec(self, payload, *, installed_only, force):
+            assert installed_only and force
             events.append("retire legacy")
 
         async def uninstall_native_exec(self, authorization):
@@ -153,10 +155,8 @@ async def test_normal_installation_retries_failed_preflight_then_rotates_and_pur
         async def close(self):
             pass
 
-    async def close_editor(config, identifier, action, discard):
-        assert config.exec_installation == previous.installation
-        assert (identifier, action, discard) == (session_id, "stop", False)
-        events.append("stop editor")
+    # Stale session records must not make an upgrade depend on the old broker.
+    close_editor = AsyncMock(side_effect=RuntimeError("code_editor_external_unreachable"))
 
     monkeypatch.setattr(helper_service, "resolve_connection", resolve)
     monkeypatch.setattr(helper_service, "_native_installer", deployment.install_native_console)
@@ -171,10 +171,6 @@ async def test_normal_installation_retries_failed_preflight_then_rotates_and_pur
     monkeypatch.setattr(deployment, "SshExecutionTransport", RemoteConsole)
     monkeypatch.setattr(deployment, "helper_payload", lambda: b"synthetic legacy cleanup")
     monkeypatch.setattr(deployment, "shared_legacy_helper", AsyncMock(return_value=False))
-    with pytest.raises(ValueError, match="wait for sessions to expire"):
-        await deployment.update_connection_code_editor(connection_id)
-    await db.rollback()
-    assert events == []
     with pytest.raises(deployment.EditorDeploymentError, match="native_namespaces") as failure:
         await helper_service.install_connection_helper(connection_id)
     mode_label = "lecture seule" if failed_mode == "read" else "édition"
@@ -197,13 +193,18 @@ async def test_normal_installation_retries_failed_preflight_then_rotates_and_pur
     updated_bundle = step == "landlock_disabled"
     if updated_bundle:
         (tmp_path / "amd64").write_bytes(b"synthetic rebuilt binary at the remote boundary")
-    result = await helper_service.install_connection_helper(connection_id)
-    assert result.version == "3" and result.status.operation_recovery_available
+    if updated_bundle:
+        result = await deployment.update_connection_code_editor(connection_id)
+        assert result is not None and result.version == "3" and result.ready
+    else:
+        result = await helper_service.install_connection_helper(connection_id)
+        assert result.version == "3" and result.status.operation_recovery_available
     assert (attempts[0] != attempts[1]) is updated_bundle
     assert attempts[1].public_identity()[-32:] != previous.public_identity()[-32:]
     assert await active_exec_authorization(base) == attempts[1]
     retries = ["stage", "status"] if updated_bundle else []
-    assert events == [*retries, "stage", "editor/preflight/read", "editor/preflight/edit", "stop editor", "activate", "prune", "retire legacy"]
+    assert events == [*retries, "stage", "editor/preflight/read", "editor/preflight/edit", "activate", "prune", "retire legacy"]
+    close_editor.assert_not_awaited()
     retained = await db.get(CodeSession, session_id)
     assert retained.state == "closed" and retained.cookie_digest is None and retained.ticket_digest is None
     monkeypatch.setattr(helper_service, "SshExecutionTransport", RemoteConsole)

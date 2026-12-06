@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 fn marker(directory: &Path, name: &str) -> io::Result<Option<String>> {
@@ -37,9 +38,40 @@ pub fn require_active(directory: &Path, installation: &str) -> io::Result<()> {
     ))
 }
 
-pub fn activate(installation: &str, connection: &str) -> io::Result<()> {
+pub fn activate(installation: &str, connection: &str, stop_editors: bool) -> io::Result<()> {
     let (_, directory, _) = editor_runtime::release(installation, connection)?;
-    let _lock = editor_runtime::lock(&directory, "installations.lock")?;
+    // Keep new editors and heartbeats out while existing supervisors release
+    // their shared installation locks. Other Console work is never stopped.
+    let _registry = editor_runtime::lock(&directory, "editor-registry.lock")?;
+    if marker(&directory, "active-release")?.as_deref() == Some(installation) {
+        if marker(&directory, "pending-release")?.as_deref() == Some(installation) {
+            fs::remove_file(directory.join("pending-release"))?;
+            File::open(directory)?.sync_all()?;
+        }
+        return Ok(());
+    }
+    if marker(&directory, "pending-release")?.as_deref() != Some(installation) {
+        return require_active(&directory, installation);
+    }
+    if stop_editors {
+        editor_runtime::stop_editors(&directory)?;
+    }
+    // The SSH proxy can still be closing its channel after its editor has
+    // exited. Wait briefly for that lock without interrupting Console jobs.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let _lock = loop {
+        match editor_runtime::lock(&directory, "installations.lock") {
+            Err(error)
+                if stop_editors
+                    && error.kind() == io::ErrorKind::WouldBlock
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            result => break result?,
+        }
+    };
+    editor_runtime::release(installation, connection)?;
     if marker(&directory, "pending-release")?.as_deref() != Some(installation) {
         return require_active(&directory, installation);
     }

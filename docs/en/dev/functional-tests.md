@@ -1941,8 +1941,9 @@ an agent message, keyboard and mobile use, retry, partial results and late respo
 deduplication, ticket expiry, revocation and changed-target refusal.
 Console deployment covers management permissions, tunnel verification before publishing
 encrypted parameters, rights changing during installation and URI preservation for unchanged
-checkouts. A manual update stops editor sessions after verifying the new release. The Console
-test checks profile preservation and revocation of those sessions' tickets and cookies.
+checkouts. Manual and automatic updates stop editor sessions after verifying the new release,
+even if the previous editor does not respond. Tests check profile preservation and
+revocation of those sessions' tickets and cookies.
 `front/browser-tests/console-recovery.spec.mjs`
 covers direct deployment without a prior SSH test in the dialog, explained global configuration
 blocks, retry, late responses and saving without returning or clearing the credential.
@@ -1952,8 +1953,8 @@ intentionally inactive Consoles.
 Pane coverage also checks Galaris theme changes without an IDE synchronization API,
 delayed responses and explicit navigation without replacing buffers. Native qualification
 exercises file diffs and staged/unstaged views. Automatic maintenance selects only active,
-configured external Consoles, verifies a current service even with live sessions, refuses
-replacement with live sessions and preserves access parameters. Recognized remote failures report
+configured external Consoles and preserves access parameters. The legacy fallback retains
+its own session checks when it cannot migrate to the new helper. Recognized remote failures report
 their stage and reason; unknown reasons and private remote output are never echoed. Failures expose no secrets
 and do not prevent checking other targets. `make tests-update` protects execution after
 backend readiness and propagation of maintenance failures to `make update`.

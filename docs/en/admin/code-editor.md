@@ -62,13 +62,14 @@ In **Connections**, open the agent's Console and select **Install or update gala
 Galaris encrypts the private key for that installation in its database and places the
 public key in the executable. Each signed request answers a challenge from the
 executable and expires shortly afterward.
-A manual update checks the new release, then closes the connection's editor sessions
-before switching. Recovery profiles remain available.
+After verifying the new release, an update closes the connection's editor sessions
+before switching, even when the previous editor no longer responds. Recovery profiles
+remain available. Save open files before updating.
 
 `make update` maintains managed installations on active connections. Galaris verifies
 the archive and sandbox before selecting the new release and its key, then removes
-obsolete releases. Open editor sessions block automatic maintenance. Running Console
-operations protect their receipts until they finish.
+obsolete releases. Automatic maintenance also closes the editor sessions. Running Console
+operations are not interrupted and can delay activation.
 Removing a legacy managed installation verifies that it belongs to the account and
 identifies any remaining Docker resources. If components from that version are still
 present, migration uses `/usr/bin/python3` to run the legacy uninstaller.

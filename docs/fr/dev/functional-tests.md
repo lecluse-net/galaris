@@ -2127,9 +2127,9 @@ message de l’agent, au clavier et sur mobile, le retry, les résultats partiel
 les tickets expirés, la révocation et le refus de changer de cible avec PostgreSQL réel.
 Le déploiement Console couvre les droits de gestion, la vérification du tunnel avant publication
 des paramètres chiffrés, les changements de droits pendant l’installation et la conservation
-des URI des seuls checkouts inchangés. La mise à jour manuelle arrête les sessions après
-avoir vérifié la nouvelle version. Le test Console vérifie la conservation des profils et
-la révocation des tickets et cookies de ces sessions.
+des URI des seuls checkouts inchangés. Les mises à jour manuelle et automatique arrêtent
+les sessions après avoir vérifié la nouvelle version, même si l’ancien éditeur ne répond
+pas. Les tests vérifient la conservation des profils et la révocation des tickets et cookies.
 `front/browser-tests/console-recovery.spec.mjs` protège le déploiement direct sans test SSH
 préalable dans la fenêtre, les blocages globaux explicitement expliqués au clic, le retry,
 les réponses tardives et la sauvegarde qui conserve le credential sans le renvoyer au navigateur.
@@ -2139,9 +2139,9 @@ réouverture, pour une Console active comme pour une Console volontairement inac
 Le panneau vérifie aussi les changements de thème Galaris sans API de synchronisation IDE,
 les réponses retardées et la navigation explicite sans remplacer un buffer. La qualification
 native exerce le diff d’un fichier et les vues de changements indexés/non indexés.
-La maintenance automatique sélectionne uniquement les Consoles externes actives déjà configurées,
-vérifie un service à jour même avec des sessions ouvertes, refuse un remplacement avec sessions
-actives et conserve les paramètres d’accès. Les erreurs distantes reconnues indiquent l’étape
+La maintenance automatique sélectionne uniquement les Consoles externes actives déjà configurées
+et conserve les paramètres d’accès. Le parcours historique conserve ses propres contrôles de session
+lorsque le nouveau binaire ne prend pas en charge l’installation. Les erreurs distantes reconnues indiquent l’étape
 et le motif ; un motif inconnu ou une sortie distante privée ne sont jamais réaffichés.
 Une panne ne divulgue pas de secret et n’empêche pas
 les autres cibles d’être vérifiées. `make tests-update` protège l’exécution après disponibilité

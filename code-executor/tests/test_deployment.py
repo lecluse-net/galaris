@@ -128,8 +128,11 @@ class DeploymentTests(unittest.TestCase):
                 with self.assertRaisesRegex(editor_native.EditorFailure, "sessions_active"):
                     editor_native.uninstall(root, token.decode().strip())
                 self.assertTrue(unit.exists())
-                sessions.return_value = {"sessions": 0}
-                self.assertEqual(editor_native.uninstall(root, token.decode().strip()), {"removed": True})
+                with self.assertRaisesRegex(editor_native.EditorFailure, "credential_invalid"):
+                    editor_native.uninstall(root, "wrong-synthetic-credential", force=True)
+                self.assertTrue(unit.exists())
+                sessions.side_effect = AssertionError("The verified unit must stop without an HTTP broker")
+                self.assertEqual(editor_native.uninstall(root, token.decode().strip(), force=True), {"removed": True})
                 self.assertFalse(unit.exists())
                 self.assertFalse(any((root / "releases").iterdir()))
                 self.assertEqual(draft.read_text(), "saved draft")

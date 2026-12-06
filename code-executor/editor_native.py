@@ -343,7 +343,7 @@ def deploy(root: Path, args: argparse.Namespace) -> dict:
     return {"port": port, "version": version, "already_installed": False}
 
 
-def uninstall(root: Path, expected_credential: str) -> dict:
+def uninstall(root: Path, expected_credential: str, *, force: bool = False) -> dict:
     unit = unit_path(root)
     if unit.resolve() != unit or unit.is_symlink():
         raise EditorFailure("deployment_path")
@@ -372,12 +372,15 @@ def uninstall(root: Path, expected_credential: str) -> dict:
     marker = root / "upgrade-in-progress"
     write_atomic(marker, b"")
     try:
-        for record in records:
-            if available(record["port"], expected_credential, record["version"]):
-                if not unit.exists():
-                    raise EditorFailure("systemd_user")
-                if local_request(record["port"], expected_credential, "/deployment-status")["sessions"]:
-                    raise EditorFailure("sessions_active")
+        # A verified systemd unit can be stopped even if its broker no longer
+        # responds. With no unit, an answering broker is still unmanaged.
+        if not (force and unit.exists()):
+            for record in records:
+                if available(record["port"], expected_credential, record["version"]):
+                    if not unit.exists():
+                        raise EditorFailure("systemd_user")
+                    if local_request(record["port"], expected_credential, "/deployment-status")["sessions"]:
+                        raise EditorFailure("sessions_active")
         if unit.exists():
             systemctl("disable", "--now", SERVICE)
             unit.unlink()
@@ -401,7 +404,7 @@ def main(argv: list[str]) -> int:
     install.add_argument("--check", action="store_true")
     install.add_argument("--require-existing", action="store_true")
     install.add_argument("--restore-port", type=int)
-    subcommands.add_parser("uninstall")
+    subcommands.add_parser("uninstall").add_argument("--force", action="store_true")
     serve = subcommands.add_parser("serve")
     serve.add_argument("--port", required=True, type=int)
     serve.add_argument("--version", required=True)
@@ -436,7 +439,7 @@ def main(argv: list[str]) -> int:
             with os.fdopen(descriptor, "w") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 if args.operation == "uninstall":
-                    print(json.dumps(uninstall(root, sys.stdin.readline(1024).strip())))
+                    print(json.dumps(uninstall(root, sys.stdin.readline(1024).strip(), force=args.force)))
                     return 0
                 print(json.dumps(deploy(root, args)))
     except Exception as error:
