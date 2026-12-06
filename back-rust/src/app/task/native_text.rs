@@ -1,0 +1,1118 @@
+//! Native launch of explicitly selected, unstarted text-only Tasks.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::{
+    app::{
+        agent::{
+            contracts::{InferenceError, InferenceRequest, ModelParameters, Output},
+            policy::{
+                DispatchChoice, DispatchChoices, DispatchDecision, DispatchSelection, DriverPolicy,
+                Effort, Language, Organization, Route, TaskConstraints, task_dispatch,
+            },
+        },
+        llm::store::InferenceStore,
+    },
+    core::{authorize, params::crypto::Encryption},
+};
+
+use super::{
+    execution,
+    inference::{TaskClaim, TaskDriver, TaskStep},
+    native_plan::reserve::{PlanningLease, reserve_planning_in},
+};
+
+pub(super) mod catalog;
+pub(crate) mod chat_admission;
+mod runtime;
+pub(crate) use runtime::serve;
+pub(super) use runtime::{execution_result, failure_message};
+
+const NATIVE_OWNER: &str = "rust-task-text";
+pub(super) const WORKER: &str = NATIVE_OWNER;
+pub(super) const LEASE_SECONDS: i32 = 45;
+const AGENT_SLOT_NAMESPACE: i32 = 0x47414C;
+const USER_SLOT_NAMESPACE: i32 = 0x55534552;
+
+type Tx<'a> = Transaction<'a, Postgres>;
+
+#[derive(Debug)]
+pub(crate) enum LaunchError {
+    InvalidInput,
+    Forbidden,
+    NotFound,
+    Conflict,
+    Unsupported,
+    Inference(InferenceError),
+    Storage(sqlx::Error),
+}
+
+impl From<sqlx::Error> for LaunchError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Storage(error)
+    }
+}
+
+impl From<InferenceError> for LaunchError {
+    fn from(error: InferenceError) -> Self {
+        Self::Inference(error)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeRun {
+    inference_id: Uuid,
+    claim: TaskClaim,
+    base_cost: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dispatch: Option<NativeDispatch>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeDispatch {
+    choices: Vec<DispatchChoice>,
+    language: Language,
+    executor: InferenceRequest,
+    executor_claim: TaskClaim,
+    executor_id: Uuid,
+}
+
+#[derive(FromRow)]
+struct TaskDraft {
+    agent_id: i32,
+    owner_id: i32,
+    requester: Option<i32>,
+    status: String,
+    objective: Option<String>,
+    objective_media_type: String,
+    forced_route: Option<String>,
+    forced_effort: Option<String>,
+    reasoning_effort_override: Option<String>,
+    data: Option<Value>,
+    cost: f64,
+    unstarted: bool,
+    text_only: bool,
+    owned_native: bool,
+}
+
+/// Claim and freeze a new, directly authored text Task under its normal identity.
+/// A pre-existing Task attempt is owned by its scheduler and cannot be adopted.
+pub(crate) async fn launch(
+    pool: &PgPool,
+    task_id: Uuid,
+    actor_id: i32,
+    role_id: Option<i32>,
+    encryption: Option<&Encryption>,
+) -> Result<Uuid, LaunchError> {
+    let mut tx = pool.begin().await?;
+    if !authorize::lock_any(&mut tx, actor_id, role_id, &["TASK_EDIT"]).await? {
+        return Err(LaunchError::Forbidden);
+    }
+    let manage_all = authorize::lock_any(&mut tx, actor_id, role_id, &["AGENT_MANAGE_ALL"]).await?;
+    let draft = read_draft(&mut tx, task_id, actor_id, manage_all).await?;
+    let forced_plan = is_explicit_plan(
+        draft.forced_route.as_deref(),
+        draft.forced_effort.as_deref(),
+    );
+    if forced_plan
+        && draft.owned_native
+        && draft.status == "PLAN"
+        && let Some(inference_id) = previous_explicit_plan(&mut tx, task_id).await?
+    {
+        tx.commit().await?;
+        return Ok(inference_id);
+    }
+    if matches!(
+        draft.status.as_str(),
+        "CREATE" | "EXEC" | "SUCCESS" | "ERROR"
+    ) && let Some(run) = previous_launch(&mut tx, task_id).await?
+    {
+        tx.commit().await?;
+        return Ok(run.inference_id);
+    }
+    if draft.status != "CREATE" || !draft.unstarted {
+        return Err(LaunchError::Conflict);
+    }
+    let data = draft.data.unwrap_or_else(|| json!({}));
+    if !draft.text_only || !draft.cost.is_finite() || draft.cost < 0.0 || !text_metadata(&data) {
+        return Err(LaunchError::Unsupported);
+    }
+    let objective = plain_objective(
+        draft.objective.as_deref().unwrap_or_default(),
+        &draft.objective_media_type,
+    )
+    .ok_or(LaunchError::Unsupported)?;
+    let requester = draft.requester.ok_or(LaunchError::Unsupported)?;
+    let active_requester = sqlx::query_scalar::<_, i32>(
+        "SELECT id FROM public.users WHERE id=$1 AND is_active FOR SHARE",
+    )
+    .bind(requester)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if active_requester.is_none() {
+        return Err(LaunchError::Unsupported);
+    }
+    let language = data["language"].as_str().unwrap_or("en");
+    let automatic = draft.forced_route.is_none() && draft.forced_effort.is_none();
+    let forced_exec = explicit_exec_effort(
+        draft.forced_route.as_deref(),
+        draft.forced_effort.as_deref(),
+    );
+    if (automatic || forced_plan) && !draft.owned_native {
+        return Err(LaunchError::Unsupported);
+    }
+    let target = catalog::resolve_execution(
+        &mut tx,
+        draft.agent_id,
+        requester,
+        forced_exec.unwrap_or(Effort::Standard),
+        draft
+            .reasoning_effort_override
+            .as_deref()
+            .filter(|_| !forced_plan),
+        encryption,
+    )
+    .await?;
+    check_capacity(
+        &mut tx,
+        draft.agent_id,
+        draft.owner_id,
+        target.parallel_tasks,
+    )
+    .await?;
+
+    let policy = DriverPolicy::for_driver(Some(target.driver.code()))
+        .map_err(|_| LaunchError::Unsupported)?;
+    let selection = task_dispatch(
+        policy,
+        TaskConstraints {
+            forced_route: draft.forced_route.as_deref(),
+            forced_effort: draft.forced_effort.as_deref(),
+            current_message: &objective,
+            language,
+            ..TaskConstraints::default()
+        },
+    )
+    .map_err(|_| LaunchError::Unsupported)?;
+    let (language, decision, choices) = match selection {
+        DispatchSelection::Deterministic { decision, .. } if !automatic => {
+            (decision.language, Some(decision), None)
+        }
+        DispatchSelection::Infer(choices) if automatic && target.driver == TaskDriver::Internal => {
+            let language = match language.trim().to_ascii_lowercase().as_str() {
+                "fr" => Language::Fr,
+                "zh" => Language::Zh,
+                _ => Language::En,
+            };
+            (language, None, Some(choices))
+        }
+        _ => return Err(LaunchError::Unsupported),
+    };
+    let language_name = match language {
+        Language::En => "en",
+        Language::Fr => "fr",
+        Language::Zh => "zh",
+    };
+    let store = InferenceStore::new(pool.clone());
+    if forced_plan {
+        let decision = decision
+            .filter(|decision| {
+                target.driver == TaskDriver::Internal
+                    && decision.choice.route == Route::Plan
+                    && decision.choice.effort == Effort::High
+                    && decision.organization == Organization::Direct
+                    && decision.clarification_questions.is_empty()
+            })
+            .ok_or(LaunchError::Unsupported)?;
+        let inference_id = launch_explicit_plan_in(
+            &mut tx,
+            &store,
+            task_id,
+            actor_id,
+            deterministic_dispatch(&decision, target.driver, policy),
+            encryption,
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(inference_id);
+    }
+    let lease = Uuid::new_v4();
+    let (run, request) = text_turn(
+        &target,
+        task_id,
+        draft.agent_id,
+        draft.cost,
+        objective,
+        language_name,
+    );
+    if let Some(choices) = choices {
+        let inference_id = reserve_dispatch_in(
+            &store,
+            &mut tx,
+            run,
+            request,
+            DispatchStart {
+                choices,
+                language,
+                requester,
+                actor_id,
+                reasoning_override: draft.reasoning_effort_override,
+                chat_link: None,
+                encryption,
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(inference_id);
+    }
+    let requested = forced_exec.ok_or(LaunchError::Unsupported)?;
+    let decision = decision
+        .filter(|decision| {
+            decision.choice.route == Route::Exec
+                && decision.choice.effort == requested
+                && decision.organization == Organization::Direct
+                && decision.clarification_questions.is_empty()
+        })
+        .ok_or(LaunchError::Unsupported)?;
+    persist_claim(
+        &mut tx,
+        &run,
+        lease,
+        actor_id,
+        ExplicitStart {
+            effort: requested,
+            chat_link: None,
+        },
+        &deterministic_dispatch(&decision, target.driver, policy),
+    )
+    .await?;
+    match target.driver {
+        TaskDriver::Internal => {
+            execution::submit_in(
+                &store,
+                &mut tx,
+                run.inference_id,
+                &request,
+                &run.claim,
+                lease,
+            )
+            .await?
+        }
+        TaskDriver::ClaudeEmbedded => {
+            execution::reserve_operation(
+                &store,
+                &mut tx,
+                run.inference_id,
+                &request,
+                &run.claim,
+                lease,
+            )
+            .await?
+        }
+    };
+    tx.commit().await?;
+    Ok(run.inference_id)
+}
+
+struct DispatchStart<'a> {
+    choices: DispatchChoices,
+    language: Language,
+    requester: i32,
+    actor_id: i32,
+    reasoning_override: Option<String>,
+    chat_link: Option<ChatLink>,
+    encryption: Option<&'a Encryption>,
+}
+
+async fn reserve_dispatch_in(
+    store: &InferenceStore,
+    tx: &mut Tx<'_>,
+    executor_run: NativeRun,
+    executor: InferenceRequest,
+    start: DispatchStart<'_>,
+) -> Result<Uuid, LaunchError> {
+    let model = catalog::resolve_dispatch(
+        tx,
+        executor_run.claim.agent_id,
+        start.requester,
+        start.encryption,
+    )
+    .await?;
+    let mut claim = executor_run.claim.clone();
+    claim.attempt_id = Uuid::new_v4();
+    claim.run_id = Uuid::new_v4();
+    claim.model_id = model.model_id;
+    claim.model_code = model.model_code;
+    claim.reasoning_effort = start.reasoning_override.or(model.reasoning_effort);
+    claim.executor_profile_effort = None;
+    claim.request_limit = Some(3);
+    let language = match start.language {
+        Language::En => "en",
+        Language::Fr => "fr",
+        Language::Zh => "zh",
+    };
+    let request = InferenceRequest {
+        origin: claim.origin(),
+        run_id: claim.run_id,
+        llm_id: claim.model_id,
+        prompt: executor.prompt.clone(),
+        system_prompt: dispatch_prompt(&start.choices, language),
+        history: Vec::new(),
+        parameters: ModelParameters {
+            temperature: Some(0.0),
+            max_output_tokens: Some(256),
+            additional: claim
+                .reasoning_effort
+                .iter()
+                .map(|effort| ("reasoning_effort".into(), json!(effort)))
+                .collect(),
+            ..ModelParameters::default()
+        },
+        output: start.choices.output()?,
+        purpose: "agent.dispatch".into(),
+        deadline_seconds: executor.deadline_seconds,
+    };
+    let run = NativeRun {
+        inference_id: Uuid::new_v4(),
+        claim,
+        base_cost: executor_run.base_cost,
+        dispatch: Some(NativeDispatch {
+            choices: start.choices.choices().to_vec(),
+            language: start.language,
+            executor,
+            executor_claim: executor_run.claim,
+            executor_id: executor_run.inference_id,
+        }),
+    };
+    let lease = Uuid::new_v4();
+    persist_dispatch_attempt(tx, &run, lease, start.actor_id, start.chat_link).await?;
+    execution::submit_dispatch_in(store, tx, run.inference_id, &request, &run.claim, lease).await?;
+    Ok(run.inference_id)
+}
+
+pub(super) fn is_explicit_plan(route: Option<&str>, effort: Option<&str>) -> bool {
+    matches!((route, effort), (Some("PLAN"), None | Some("high")))
+}
+
+pub(super) fn explicit_exec_effort(route: Option<&str>, effort: Option<&str>) -> Option<Effort> {
+    match (route, effort) {
+        (Some("EXEC"), Some("standard")) => Some(Effort::Standard),
+        (Some("EXEC"), Some("high")) => Some(Effort::High),
+        _ => None,
+    }
+}
+
+fn effort_code(effort: Effort) -> &'static str {
+    match effort {
+        Effort::Standard => "standard",
+        Effort::High => "high",
+    }
+}
+
+fn deterministic_dispatch(
+    decision: &DispatchDecision,
+    driver: TaskDriver,
+    policy: DriverPolicy,
+) -> Value {
+    let mut trace = json!(decision);
+    trace["reasoning"] =
+        json!("Only one execution choice remains; no dispatcher inference is needed.");
+    json!({
+        "prompt":"","system_prompt":"","messages":[],
+        "execution_time":0.0,"cost":0.0,"tools_used":[],"success":true,
+        "decision":trace,"driver_code":driver,"allowed_routes":[decision.choice.route],
+        "policy_notes":["Choices derived from the selected harness's declared pipeline capabilities"],
+        "pipeline_policy":{
+            "use_planner":policy.use_planner,
+            "execution_efforts":if policy.supports_high_effort {
+                &["high","standard"][..]
+            } else {
+                &["standard"][..]
+            },
+            "uses_llm_calls":policy.uses_llm_calls,
+            "dispatch_choices":[decision.choice],
+        },
+        "decision_inference":null,"contact_infos":[],"conversation_route_directive":null,
+    })
+}
+
+async fn launch_explicit_plan_in(
+    tx: &mut Tx<'_>,
+    store: &InferenceStore,
+    task_id: Uuid,
+    actor_id: i32,
+    dispatch: Value,
+    encryption: Option<&Encryption>,
+) -> Result<Uuid, LaunchError> {
+    let planning = PlanningLease {
+        task_id,
+        attempt_id: Uuid::new_v4(),
+        lease_token: Uuid::new_v4(),
+    };
+    let changed = sqlx::query(
+        "UPDATE public.tasks SET status='PLAN', effort='high', dispatch_result=$3,
+             attempt_count=2,lease_token=$4,
+             lease_expires_at=clock_timestamp()+make_interval(secs=>$5::integer),
+             updated_by=$6,updated_at=clock_timestamp(),revision=revision+1
+         WHERE id=$1 AND status='CREATE' AND lease_owner=$2 AND attempt_count=0
+           AND lease_token IS NULL AND lease_expires_at IS NULL
+           AND NOT paused AND NOT cancel_requested AND deleted_at IS NULL
+           AND forced_route='PLAN' AND (forced_effort IS NULL OR forced_effort='high')",
+    )
+    .bind(task_id)
+    .bind(WORKER)
+    .bind(dispatch)
+    .bind(planning.lease_token)
+    .bind(LEASE_SECONDS)
+    .bind(actor_id)
+    .execute(&mut **tx)
+    .await?;
+    if changed.rows_affected() != 1 {
+        return Err(LaunchError::Conflict);
+    }
+    record_deterministic_dispatch_in(tx, task_id, json!({"native_plan_forced":true})).await?;
+    sqlx::query(
+        "INSERT INTO public.task_attempts
+           (id,task_id,attempt_number,phase,status,worker_id,lease_token,data)
+         VALUES($1,$2,2,'PLAN','CLAIMED',$3,$4,
+                '{\"native_plan_forced\":true,\"native_plan_workflow\":true}')",
+    )
+    .bind(planning.attempt_id)
+    .bind(task_id)
+    .bind(WORKER)
+    .bind(planning.lease_token)
+    .execute(&mut **tx)
+    .await?;
+    let evidence = reserve_planning_in(store, tx, planning, encryption)
+        .await
+        .map_err(|error| error.inference_error())?;
+    sqlx::query("UPDATE public.tasks SET data=data||'{\"organization\":\"direct\"}' WHERE id=$1")
+        .bind(task_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(evidence.inference_id)
+}
+
+fn dispatch_prompt(choices: &DispatchChoices, language: &str) -> String {
+    let choices = json!(choices.choices());
+    format!(
+        "Classify the Task objective. Choose only an available route and effort: {choices}. \
+         Choose EXEC standard for bounded direct work with straightforward checks, EXEC high for \
+         one cognitively complex outcome, or PLAN high for independently executable outcomes \
+         requiring durable coordination. Choose organization independently: direct for bounded work, \
+         tracked when durable milestones are needed, or clarify when the user's missing intent \
+         prevents choosing scope or depth. Return at most three questions for clarify. \
+         The user's task language is {language}. Return the registered Task dispatch decision."
+    )
+}
+
+fn text_turn(
+    target: &catalog::Target,
+    task_id: Uuid,
+    agent_id: i32,
+    base_cost: f64,
+    objective: String,
+    language: &str,
+) -> (NativeRun, InferenceRequest) {
+    let run = NativeRun {
+        inference_id: Uuid::new_v4(),
+        claim: TaskClaim {
+            task_id,
+            attempt_id: Uuid::new_v4(),
+            run_id: Uuid::new_v4(),
+            agent_id,
+            model_id: target.model_id,
+            model_code: target.model_code.clone(),
+            reasoning_effort: target.reasoning_effort.clone(),
+            executor_profile_effort: Some(effort_code(target.executor_profile_effort).into()),
+            request_limit: Some(target.request_limit),
+            driver: target.driver,
+        },
+        base_cost,
+        dispatch: None,
+    };
+    let request = InferenceRequest {
+        run_id: run.claim.run_id,
+        llm_id: run.claim.model_id,
+        origin: run.claim.origin(),
+        prompt: objective,
+        system_prompt: format!(
+            "{}\nRespond in the task language ({language}) unless asked otherwise.",
+            target.system_prompt
+        ),
+        history: Vec::new(),
+        parameters: ModelParameters {
+            temperature: (target.driver == TaskDriver::Internal).then_some(0.0),
+            additional: run
+                .claim
+                .reasoning_effort
+                .iter()
+                .map(|effort| ("reasoning_effort".into(), json!(effort)))
+                .collect(),
+            ..Default::default()
+        },
+        output: Output::Text,
+        purpose: "agent.exec".into(),
+        deadline_seconds: target.deadline_seconds,
+    };
+    (run, request)
+}
+
+pub(super) struct PlannedLeaf<'a> {
+    pub id: Uuid,
+    pub agent_id: i32,
+    pub owner: i32,
+    pub requester: i32,
+    pub objective: String,
+    pub language: &'a str,
+    pub parent_proof: &'a Value,
+    pub metadata: Value,
+}
+
+/// Enter the existing text executor after Task planning verifies the held leaf.
+pub(super) async fn reserve_planned_leaf_in(
+    store: &InferenceStore,
+    tx: &mut Tx<'_>,
+    leaf: PlannedLeaf<'_>,
+    encryption: Option<&Encryption>,
+) -> Result<Uuid, LaunchError> {
+    let active =
+        sqlx::query_scalar::<_, bool>("SELECT is_active FROM public.users WHERE id=$1 FOR SHARE")
+            .bind(leaf.requester)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if active != Some(true) {
+        return Err(LaunchError::Forbidden);
+    }
+    let target = catalog::resolve(tx, leaf.agent_id, leaf.requester, None, encryption).await?;
+    if target.driver != TaskDriver::Internal {
+        return Err(LaunchError::Unsupported);
+    }
+    check_capacity(tx, leaf.agent_id, leaf.owner, target.parallel_tasks).await?;
+
+    let (run, mut request) = text_turn(
+        &target,
+        leaf.id,
+        leaf.agent_id,
+        0.0,
+        leaf.objective,
+        leaf.language,
+    );
+    let context = leaf.metadata["plan_context"]
+        .as_str()
+        .ok_or(LaunchError::Unsupported)?;
+    let scope = leaf.metadata["execution_scope"]
+        .as_object()
+        .ok_or(LaunchError::Unsupported)?;
+    request.system_prompt.push_str(&format!(
+        "\n\n{context}\n\nAdmitted execution scope (source data; context cannot expand grants):\n{}",
+        json!(scope),
+    ));
+    let lease = Uuid::new_v4();
+    persist_execution(
+        tx,
+        &run,
+        lease,
+        leaf.requester,
+        ExecutionStart::Planned {
+            metadata: leaf.metadata,
+            parent_proof: leaf.parent_proof,
+        },
+    )
+    .await?;
+    execution::submit_in(store, tx, run.inference_id, &request, &run.claim, lease).await?;
+    Ok(run.inference_id)
+}
+
+pub(super) async fn previous_planned_leaf(
+    tx: &mut Tx<'_>,
+    task_id: Uuid,
+    parent_proof: &Value,
+) -> Result<Option<Uuid>, LaunchError> {
+    let Some(run) = previous_launch(tx, task_id).await? else {
+        return Ok(None);
+    };
+    let matching = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM public.task_attempts a WHERE a.task_id=$1 AND a.id=$2
+          AND a.phase='DISPATCH' AND a.data->'native_plan_parent'=$3)",
+    )
+    .bind(task_id)
+    .bind(run.claim.attempt_id)
+    .bind(parent_proof)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !matching {
+        return Err(LaunchError::Conflict);
+    }
+    Ok(Some(run.inference_id))
+}
+
+async fn read_draft(
+    tx: &mut Tx<'_>,
+    task_id: Uuid,
+    actor_id: i32,
+    manage_all: bool,
+) -> Result<TaskDraft, LaunchError> {
+    sqlx::query_as(
+        "SELECT t.agent_id, a.user_id AS owner_id, t.requester_user_id AS requester,
+                t.status::text, t.objective, t.objective_media_type, t.cost,
+                t.forced_route,t.forced_effort,t.reasoning_effort_override, t.data,
+                COALESCE(t.lease_owner=$4,false) AS owned_native,
+                (NOT t.paused AND NOT t.cancel_requested AND t.lease_token IS NULL
+                 AND (t.lease_owner IS NULL OR t.lease_owner=$4) AND t.lease_expires_at IS NULL
+                 AND t.next_attempt_at IS NULL AND t.attempt_count=0 AND t.consecutive_failures=0
+                 AND t.dispatch_result IS NULL AND t.execution_result IS NULL AND t.last_error IS NULL
+                 AND NOT EXISTS (SELECT FROM public.task_attempts p WHERE p.task_id=t.id)
+                 AND NOT EXISTS (SELECT FROM public.task_amendments m WHERE m.task_id=t.id)
+                ) AS unstarted,
+                (NOT t.ai AND NOT t.auto_approve AND t.plan IS NULL
+                 AND (t.messages IS NULL OR t.messages='[]'::jsonb)
+                 AND t.goal_id IS NULL AND t.topic_id IS NULL AND t.contact_memory_item_id IS NULL
+                 AND t.parent_id IS NULL AND t.source_task_id IS NULL AND t.requester_agent_id IS NULL
+                 AND t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
+                 AND t.message_platform IS NULL AND t.message_group_id IS NULL
+                 AND (COALESCE(t.forced_route='EXEC' AND t.forced_effort='standard',false)
+                      OR COALESCE(t.lease_owner=$4 AND t.forced_route='EXEC'
+                          AND t.forced_effort='high',false)
+                      OR COALESCE(t.lease_owner=$4 AND t.forced_route='PLAN'
+                          AND (t.forced_effort IS NULL OR t.forced_effort='high'),false)
+                      OR (t.forced_route IS NULL AND t.forced_effort IS NULL))
+                 AND NOT EXISTS (SELECT FROM public.tasks c WHERE c.parent_id=t.id OR c.source_task_id=t.id)
+                ) AS text_only
+         FROM public.tasks t JOIN public.agents a ON a.id=t.agent_id AND a.deleted_at IS NULL
+         WHERE t.id=$1 AND t.deleted_at IS NULL AND (a.user_id=$2 OR $3)
+         FOR NO KEY UPDATE OF t FOR SHARE OF a",
+    )
+    .bind(task_id)
+    .bind(actor_id)
+    .bind(manage_all)
+    .bind(WORKER)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(LaunchError::NotFound)
+}
+
+async fn previous_explicit_plan(
+    tx: &mut Tx<'_>,
+    task_id: Uuid,
+) -> Result<Option<Uuid>, LaunchError> {
+    Ok(sqlx::query_scalar(
+        "SELECT i.id FROM public.tasks t
+         JOIN public.task_attempts a ON a.task_id=t.id AND a.attempt_number=2
+         JOIN public.llm_inferences i ON i.id=(a.data#>>'{agent_run,planning_inference_id}')::uuid
+         WHERE t.id=$1 AND t.lease_owner=$2 AND t.status='PLAN' AND NOT t.cancel_requested
+           AND a.phase='PLAN' AND a.worker_id=$2 AND a.data->'native_plan_forced'='true'::jsonb
+           AND a.data->'native_plan_workflow'='true'::jsonb
+           AND a.data#>>'{agent_run,task_step}'='planning'
+           AND a.data#>>'{agent_run,task_id}'=t.id::text
+           AND a.data#>>'{agent_run,attempt_id}'=a.id::text
+           AND i.authority->>'source_kind'='task' AND i.authority->>'source_id'=t.id::text
+           AND ((a.status='CLAIMED' AND a.finished_at IS NULL AND t.lease_token=a.lease_token
+                 AND t.data->'_agent_run_identity'=a.data->'agent_run')
+                OR (a.status='SUCCESS' AND a.finished_at IS NOT NULL AND t.plan IS NOT NULL))",
+    )
+    .bind(task_id)
+    .bind(WORKER)
+    .fetch_optional(&mut **tx)
+    .await?)
+}
+
+async fn previous_launch(tx: &mut Tx<'_>, task_id: Uuid) -> Result<Option<NativeRun>, LaunchError> {
+    let previous: Option<sqlx::types::Json<NativeRun>> = sqlx::query_scalar(
+        "SELECT a.data->'native_text' FROM public.tasks t
+         JOIN LATERAL (
+             SELECT data, worker_id, lease_token, phase, status, finished_at
+             FROM public.task_attempts WHERE task_id=t.id
+             ORDER BY attempt_number DESC LIMIT 1
+         ) a ON true
+         WHERE t.id=$1 AND a.worker_id=$2 AND a.data ? 'native_text'
+           AND (
+               ((t.status='EXEC' OR (t.status='CREATE' AND a.phase='CREATE'
+                                    AND jsonb_typeof(a.data#>'{native_text,dispatch}')='object'))
+                AND t.lease_owner=$2 AND t.lease_token=a.lease_token
+                AND a.status='CLAIMED' AND a.finished_at IS NULL)
+               OR (t.status IN ('SUCCESS','ERROR') AND a.status<>'CLAIMED' AND a.finished_at IS NOT NULL)
+           )",
+    )
+    .bind(task_id)
+    .bind(NATIVE_OWNER)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(previous.map(|run| run.0))
+}
+
+pub(super) async fn scheduler_limits(tx: &mut Tx<'_>) -> Result<(i64, i64), LaunchError> {
+    let values: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT name,value FROM public.params WHERE name IN (
+           'TASK_SCHEDULER_MAX_CONCURRENCY', 'TASK_SCHEDULER_MAX_CONCURRENCY_PER_USER', 'TASK_ROOT_MAX_TOKENS',
+           'TASK_ROOT_MAX_COST', 'TASK_ROOT_MAX_SECONDS'
+         ) FOR SHARE",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut concurrency = 8;
+    let mut per_user = 0;
+    for (name, value) in values {
+        let Some(value) = value.as_deref().map(str::trim) else {
+            continue;
+        };
+        match name.as_str() {
+            "TASK_SCHEDULER_MAX_CONCURRENCY" => {
+                concurrency = value
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|n| (1..=10).contains(n))
+                    .ok_or(LaunchError::Unsupported)?;
+            }
+            "TASK_SCHEDULER_MAX_CONCURRENCY_PER_USER" => {
+                per_user = value
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|n| *n >= 0)
+                    .ok_or(LaunchError::Unsupported)?;
+            }
+            _ if value.parse::<f64>() != Ok(0.0) => {
+                // Root accounting needs lineage usage and cost reservations.
+                return Err(LaunchError::Unsupported);
+            }
+            _ => {}
+        }
+    }
+    Ok((concurrency, per_user))
+}
+
+pub(super) async fn check_capacity(
+    tx: &mut Tx<'_>,
+    agent_id: i32,
+    owner_id: i32,
+    agent_limit: Option<i64>,
+) -> Result<(), LaunchError> {
+    let (concurrency, per_user) = scheduler_limits(tx).await?;
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('galaris.native-task-capacity', 0))",
+    )
+    .execute(&mut **tx)
+    .await?;
+    let agent_lock: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1, $2)")
+        .bind(AGENT_SLOT_NAMESPACE)
+        .bind(agent_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    if !agent_lock {
+        return Err(LaunchError::Conflict);
+    }
+    if per_user > 0 {
+        let user_lock: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1, $2)")
+            .bind(USER_SLOT_NAMESPACE)
+            .bind(owner_id)
+            .fetch_one(&mut **tx)
+            .await?;
+        if !user_lock {
+            return Err(LaunchError::Conflict);
+        }
+    }
+    let (active_native, active_agent, active_user): (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE t.lease_owner=$3 AND t.deleted_at IS NULL),
+                count(*) FILTER (WHERE t.agent_id=$1 AND t.deleted_at IS NULL),
+                count(*) FILTER (WHERE a.user_id=$2)
+         FROM public.tasks t JOIN public.agents a ON a.id=t.agent_id
+         WHERE t.lease_token IS NOT NULL AND (t.lease_expires_at IS NULL OR t.lease_expires_at>clock_timestamp())",
+    )
+    .bind(agent_id)
+    .bind(owner_id)
+    .bind(NATIVE_OWNER)
+    .fetch_one(&mut **tx)
+    .await?;
+    if active_native >= concurrency
+        || agent_limit.is_some_and(|limit| active_agent >= limit)
+        || per_user > 0 && active_user >= per_user
+    {
+        return Err(LaunchError::Conflict);
+    }
+    Ok(())
+}
+
+fn run_identity(claim: &TaskClaim, step: TaskStep) -> Value {
+    let mut identity = json!({
+        "schema_version": "galaris.agent-run-identity/v1",
+        "task_id": claim.task_id,
+        "attempt_id": claim.attempt_id,
+        "request_run_id": claim.run_id,
+        "driver_code": claim.driver,
+        "model_id": claim.model_id,
+        "model_code": claim.model_code,
+        "executor_profile_effort": claim.executor_profile_effort,
+        "reasoning_effort": claim.reasoning_effort,
+        "request_limit": claim.request_limit,
+        "effort": "standard",
+    });
+    if step == TaskStep::Dispatch {
+        identity["task_step"] = json!("dispatch");
+    }
+    identity
+}
+
+async fn persist_dispatch_attempt(
+    tx: &mut Tx<'_>,
+    run: &NativeRun,
+    lease: Uuid,
+    actor_id: i32,
+    chat_link: Option<ChatLink>,
+) -> Result<(), LaunchError> {
+    let claim = &run.claim;
+    let mut identity = run_identity(claim, TaskStep::Dispatch);
+    if chat_link.is_some() {
+        identity["dispatch_inference_id"] = json!(run.inference_id);
+    }
+    let mut metadata =
+        json!({"agent_run": identity, "base_cost": run.base_cost, "native_text": run});
+    if let Some(link) = chat_link {
+        link.mark_attempt(&mut metadata);
+    }
+    sqlx::query(
+        "INSERT INTO public.task_attempts
+         (id,task_id,attempt_number,phase,status,worker_id,lease_token,data)
+         VALUES ($1,$2,1,'CREATE','CLAIMED',$3,$4,$5)",
+    )
+    .bind(claim.attempt_id)
+    .bind(claim.task_id)
+    .bind(NATIVE_OWNER)
+    .bind(lease)
+    .bind(metadata)
+    .execute(&mut **tx)
+    .await?;
+    let updated = sqlx::query(
+        "UPDATE public.tasks SET attempt_count=1,lease_token=$2,
+             lease_expires_at=clock_timestamp()+make_interval(secs=>$3::integer),
+             updated_at=clock_timestamp(),updated_by=$4,revision=revision+1,
+             data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('_agent_run_identity',$5::jsonb)
+         WHERE id=$1 AND status='CREATE' AND lease_owner=$6 AND lease_token IS NULL
+           AND NOT paused AND NOT cancel_requested",
+    )
+    .bind(claim.task_id)
+    .bind(lease)
+    .bind(LEASE_SECONDS)
+    .bind(actor_id)
+    .bind(identity)
+    .bind(NATIVE_OWNER)
+    .execute(&mut **tx)
+    .await?;
+    if updated.rows_affected() != 1 {
+        return Err(LaunchError::Conflict);
+    }
+    Ok(())
+}
+
+async fn persist_claim(
+    tx: &mut Tx<'_>,
+    run: &NativeRun,
+    lease: Uuid,
+    actor_id: i32,
+    start: ExplicitStart,
+    dispatch: &Value,
+) -> Result<(), LaunchError> {
+    let task_id = run.claim.task_id;
+    let entered = sqlx::query(
+        "UPDATE public.tasks SET status='DISPATCH', effort=$3, dispatch_result=$2
+         WHERE id=$1 AND status='CREATE' AND attempt_count=0
+           AND lease_token IS NULL AND lease_expires_at IS NULL
+           AND NOT paused AND NOT cancel_requested AND deleted_at IS NULL
+           AND forced_route='EXEC' AND forced_effort=$3",
+    )
+    .bind(task_id)
+    .bind(dispatch)
+    .bind(effort_code(start.effort))
+    .execute(&mut **tx)
+    .await?;
+    if entered.rows_affected() != 1 {
+        return Err(LaunchError::Conflict);
+    }
+    record_deterministic_dispatch_in(tx, task_id, json!({"native_exec_forced":true})).await?;
+    persist_execution(tx, run, lease, actor_id, ExecutionStart::Explicit(start)).await
+}
+
+/// Record the CREATE policy decision without reserving or charging a model call.
+async fn record_deterministic_dispatch_in(
+    tx: &mut Tx<'_>,
+    task_id: Uuid,
+    marker: Value,
+) -> Result<(), LaunchError> {
+    sqlx::query(
+        "INSERT INTO public.task_attempts
+           (id,task_id,attempt_number,phase,status,worker_id,lease_token,cost,retryable,finished_at,data)
+         VALUES($1,$2,1,'CREATE','SUCCESS',$3,$4,0,false,clock_timestamp(),$5)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(task_id)
+    .bind(WORKER)
+    .bind(Uuid::new_v4())
+    .bind(marker)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+struct ExplicitStart {
+    effort: Effort,
+    chat_link: Option<ChatLink>,
+}
+
+#[derive(Clone, Copy)]
+struct ChatLink {
+    id: Uuid,
+    role_id: Option<i32>,
+}
+
+impl ChatLink {
+    fn mark_attempt(self, attempt: &mut Value) {
+        attempt["native_chat_task_link"] = json!(self.id);
+        attempt["native_chat_task_role_id"] = json!(self.role_id);
+    }
+}
+
+enum ExecutionStart<'a> {
+    Explicit(ExplicitStart),
+    Planned {
+        metadata: Value,
+        parent_proof: &'a Value,
+    },
+    #[cfg(test)]
+    Legacy,
+}
+
+async fn persist_execution(
+    tx: &mut Tx<'_>,
+    run: &NativeRun,
+    lease: Uuid,
+    actor_id: i32,
+    start: ExecutionStart<'_>,
+) -> Result<(), LaunchError> {
+    let claim = &run.claim;
+    let mut identity = run_identity(claim, TaskStep::Execute);
+    let mut attempt_metadata = json!({"base_cost":run.base_cost,"native_text":run});
+    let (number, mut metadata) = match start {
+        ExecutionStart::Explicit(start) => {
+            identity["native_exec_forced"] = json!(true);
+            identity["execution_inference_id"] = json!(run.inference_id);
+            identity["effort"] = json!(start.effort);
+            attempt_metadata["native_exec_forced"] = json!(true);
+            if let Some(link) = start.chat_link {
+                link.mark_attempt(&mut attempt_metadata);
+            }
+            (2, json!({"organization":"direct"}))
+        }
+        ExecutionStart::Planned {
+            metadata,
+            parent_proof,
+        } => {
+            attempt_metadata["native_plan_parent"] = parent_proof.clone();
+            (1, metadata)
+        }
+        #[cfg(test)]
+        ExecutionStart::Legacy => (1, json!({})),
+    };
+    attempt_metadata["agent_run"] = identity.clone();
+    sqlx::query(
+        "INSERT INTO public.task_attempts
+         (id,task_id,attempt_number,phase,status,worker_id,lease_token,data)
+         VALUES ($1,$2,$3,'DISPATCH','CLAIMED',$4,$5,$6)",
+    )
+    .bind(claim.attempt_id)
+    .bind(claim.task_id)
+    .bind(number)
+    .bind(NATIVE_OWNER)
+    .bind(lease)
+    .bind(attempt_metadata)
+    .execute(&mut **tx)
+    .await?;
+    metadata["_agent_run_identity"] = identity;
+    let updated = sqlx::query(
+        "UPDATE public.tasks SET status='EXEC', attempt_count=$7, lease_owner=$2, lease_token=$3,
+             lease_expires_at=clock_timestamp()+make_interval(secs=>$4::integer), updated_at=clock_timestamp(),
+             updated_by=$5, revision=revision+1,paused=false,
+             data=(COALESCE(data,'{}'::jsonb)-'pause_reasons') || $6::jsonb
+         WHERE id=$1 AND status='DISPATCH' AND lease_token IS NULL AND NOT cancel_requested",
+    )
+    .bind(claim.task_id)
+    .bind(NATIVE_OWNER)
+    .bind(lease)
+    .bind(LEASE_SECONDS)
+    .bind(actor_id)
+    .bind(metadata)
+    .bind(number)
+    .execute(&mut **tx)
+    .await?;
+    if updated.rows_affected() != 1 {
+        return Err(LaunchError::Conflict);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+async fn seed_legacy_claim(
+    tx: &mut Tx<'_>,
+    run: &NativeRun,
+    lease: Uuid,
+    actor_id: i32,
+) -> Result<(), LaunchError> {
+    sqlx::query("UPDATE public.tasks SET status='DISPATCH' WHERE id=$1")
+        .bind(run.claim.task_id)
+        .execute(&mut **tx)
+        .await?;
+    persist_execution(tx, run, lease, actor_id, ExecutionStart::Legacy).await
+}
+
+pub(super) fn text_metadata(data: &Value) -> bool {
+    data.as_object().is_some_and(|data| {
+        data.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "_original_demand" | "language" | "execution_scope" | "objective_is_standalone"
+            )
+        }) && data
+            .get("execution_scope")
+            .is_none_or(|scope| scope["grants"].as_array().is_some_and(Vec::is_empty))
+    })
+}
+
+/// Editorial paragraphs and line breaks carry text. Other markup can carry
+/// resources or presentation that this execution path cannot preserve.
+pub(super) fn plain_objective(objective: &str, media_type: &str) -> Option<String> {
+    let text = match media_type {
+        "text/html" => objective
+            .replace("<p>", "")
+            .replace("</p>", "\n\n")
+            .replace("<br>", "\n")
+            .replace("<br/>", "\n")
+            .replace("<br />", "\n"),
+        "text/plain" | "text/markdown" => objective.to_owned(),
+        _ => return None,
+    };
+    let text = text.trim();
+    if text.is_empty()
+        || text.chars().count() > 100_000
+        || text.contains(['<', '\0'])
+        || text.contains("![")
+    {
+        return None;
+    }
+    if media_type == "text/html" {
+        return Some(
+            text.replace("&nbsp;", " ")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&amp;", "&"),
+        );
+    }
+    Some(text.to_owned())
+}
+
+#[cfg(test)]
+mod tests;

@@ -2,10 +2,10 @@
 
 import asyncio
 import json
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from contextlib import aclosing
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -83,14 +83,15 @@ def sse(delta, finish=None):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("driver", "status"), [
-    pytest.param("internal", 429, id="pydantic-eligible"),
-    pytest.param("internal", 422, id="pydantic-ineligible"),
-    pytest.param("claude_embedded", 429, id="claude-eligible"),
-    pytest.param("claude_embedded", 422, id="claude-ineligible"),
+@pytest.mark.parametrize(("driver", "status", "request_limit"), [
+    pytest.param("internal", 429, 2, id="pydantic-eligible"),
+    pytest.param("internal", 429, 1, id="pydantic-one-request"),
+    pytest.param("internal", 422, 2, id="pydantic-ineligible"),
+    pytest.param("claude_embedded", 429, 2, id="claude-eligible"),
+    pytest.param("claude_embedded", 422, 2, id="claude-ineligible"),
 ])
 async def test_chat_preserves_call_origin_when_a_profile_can_fail_over(
-    attachment_context, runtime, monkeypatch, tmp_path, driver, status,
+    attachment_context, runtime, monkeypatch, tmp_path, driver, status, request_limit,
 ):
     db, primary, requests, mode = runtime
     context = attachment_context
@@ -111,7 +112,7 @@ async def test_chat_preserves_call_origin_when_a_profile_can_fail_over(
     agent.profile_id = profiles[0].id
     agent.fallback_profile_id = profiles[1].id
     await db.commit()
-    monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_REQUESTS", 2)
+    monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_REQUESTS", request_limit)
     monkeypatch.setattr(claude_driver, "CLAUDE_WORKSPACE_ROOT", tmp_path)
     monkeypatch.setattr(round_controller, "_controller", HarnessConversationController())
     provider_receipts = []
@@ -678,6 +679,89 @@ async def test_text_inference_records_both_calls_and_does_not_loop(failover, mon
     assert calls[1].status == ("error" if secondary_fails else "completed")
     assert (await read_inference_result(calls[0].id)).success is False
     assert (await read_inference_result(calls[1].id)).success is not secondary_fails
+
+
+@pytest.mark.asyncio
+async def test_standalone_failover_keeps_visible_fragments_in_distinct_call_journals(failover, monkeypatch):
+    db, agent, models, profiles = failover
+    partial, recovered = "Synthetic abandoned fragment", "Synthetic recovered answer"
+    visible = asyncio.Event()
+    outbound = []
+
+    def usage(input_tokens: int, output_tokens: int) -> bytes:
+        return ("data: " + json.dumps({
+            "id": "synthetic", "object": "chat.completion.chunk", "created": 1,
+            "model": "synthetic", "choices": [], "usage": {
+                "prompt_tokens": input_tokens, "completion_tokens": output_tokens,
+                "total_tokens": input_tokens + output_tokens,
+            },
+        }) + "\n\n").encode()
+
+    class Stream(httpx.AsyncByteStream):
+        def __init__(self, primary: bool):
+            self.primary = primary
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            if self.primary:
+                yield sse({"content": partial})
+                yield usage(8, 2)
+                yield b'data: {"error":{"message":"Synthetic servers are currently overloaded."}}\n\n'
+                return
+            await visible.wait()
+            yield sse({"content": recovered})
+            yield sse({}, "stop")
+            yield usage(9, 3)
+            yield b"data: [DONE]\n\n"
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        outbound.append(request.url.host)
+        return httpx.Response(200, stream=Stream(request.url.host == "primary.test"),
+                              headers={"content-type": "text/event-stream"})
+
+    original = httpx.AsyncClient
+
+    class ProviderClient(original):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs, transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(proxy_service.httpx, "AsyncClient", ProviderClient)
+    key = await prepare_inference(TextInferenceRequest(
+        llm_id=models[0].id, agent_id=agent.id, prompt="Synthetic prompt",
+        parameters={"max_tokens": 32}, request_limit=1,
+        purpose="synthetic.text", model_field=model_usages.CONVERSATION,
+    ))
+    await control_inference(key, "start", command_id=uuid4())
+    messages: dict[str, tuple[UUID | None, str | None]] = {}
+    results = []
+    async with asyncio.timeout(10):
+        async for event in stream_inference(key):
+            if event.message is not None and event.message.content in (partial, recovered):
+                messages[event.message.content] = (event.call_id, event.message.stream_id)
+                if event.message.content == partial:
+                    visible.set()
+            if event.result is not None:
+                results.append(event.result)
+
+    assert outbound == ["primary.test", "secondary.test"]
+    assert list(messages) == [partial, recovered]
+    first, second = [messages[text][0] for text in (partial, recovered)]
+    assert first is not None and second is not None and first != second
+    for call_id, stream_id in messages.values():
+        assert stream_id == f"{call_id}:0"
+    [result] = results
+    assert result.success and result.result == recovered
+    assert result.metadata["llm_call_ids"] == [str(first), str(second)]
+    first_receipt = await read_inference_result(first)
+    second_receipt = await read_inference_result(second)
+    assert first_receipt is not None and not first_receipt.success
+    assert second_receipt is not None and second_receipt.success
+    assert (first_receipt.usage.input_tokens, first_receipt.usage.output_tokens) == (8, 2)
+    assert (second_receipt.usage.input_tokens, second_receipt.usage.output_tokens) == (9, 3)
+    assert (result.usage.input_tokens, result.usage.output_tokens) == (17, 5)
+    assert first_receipt.usage.requests == second_receipt.usage.requests == 1
+    assert result.usage.requests == 2
+    calls = list(await db.scalars(select(LLMCall).where(LLMCall.id.in_([first, second])).order_by(LLMCall.created_at)))
+    assert [call.fallback_profile_id for call in calls] == [profiles[1].id, profiles[1].id]
 
 
 @pytest.mark.asyncio

@@ -17,6 +17,7 @@ from app.messenger.models import Message
 from core.authorize.models import Assignment, Privilege, Role
 from core.database import get_db_session
 from core.user.auth_service import create_access_token
+from tests.conftest import responses_sse  # noqa: F401
 
 from .test_native_facade import _scope
 
@@ -88,6 +89,345 @@ async def test_chat_admission_and_reply_share_one_sql_connection(attachment_cont
             assert [reply.text for reply in replies] == ["Synthetic reply"]
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("prefix", "controls", "action_key"), [
+    pytest.param("@task ", {}, "direct-submit:df1e833bd6e3d4482a976614b3f99f0e", id="literal-tag"),
+    pytest.param("", {}, "direct-submit:df1e833bd6e3d4482a976614b3f99f0e", id="hidden-control"),
+    pytest.param(
+        "@task @exec @standard ", {"forced_route": "EXEC", "forced_effort": "standard"},
+        "direct-submit:d5a26f14b94198f79a4655b7fe0f7e8a", id="explicit-exec",
+    ),
+])
+async def test_chat_task_directive_admits_one_task_with_a_real_preparation(
+    attachment_context, inference_db, monkeypatch: pytest.MonkeyPatch, responses_sse,
+    prefix: str, controls: dict[str, str], action_key: str,
+) -> None:
+    import httpx
+    import httpx2
+
+    from app.agent import AIResult, Agent
+    from app.agent.models import AgentTeam
+    from app.conversation import controller, scheduler
+    from app.conversation.models import ConversationRoundMessage, ConversationTaskLink
+    from app.conversation.service import claim_next_round
+    from app.harness.conversation import HarnessConversationController
+    from app.llm import LLMCall, LlmProfile
+    from app.llm.provider_models import LLM, LLMProvider
+    from app.messenger import TASK_REQUESTED_METADATA_KEY
+    from app.task import runner
+    from app.task.models import Task, TaskStatus
+    from core.team.models import Team, TeamUser
+    from core.user import UserModel
+    from core.util import visible_text
+
+    ctx = attachment_context
+    db = inference_db
+    agent = await db.get(Agent, ctx["agent_id"])
+    assert agent is not None
+    member = UserModel(
+        email="synthetic-task-sender@example.test", display_name="Synthetic sender",
+        hashed_password="unused", is_active=True,
+    )
+    team = Team(name="Synthetic task team")
+    send = (await db.scalars(select(Privilege).where(Privilege.code == "CHAT_SEND"))).one()
+    provider = (await db.scalars(select(LLMProvider).where(LLMProvider.catalog_code == "openrouter"))).one()
+    allowed = Role(code="synthetic-task-sender", privileges=[send])
+    forbidden = Role(code="synthetic-task-reader", privileges=[])
+    provider.api_key = "test-key"
+    model = LLM(code="synthetic-task-objective", label="Synthetic preparation",
+                llm_name="deepseek/deepseek-v4-flash-0731", provider=provider)
+    conversation_model = LLM(code="synthetic-unused-reply", label="Synthetic reply",
+                             llm_name="synthetic-must-not-be-called", provider=provider)
+    db.add_all([member, team, allowed, forbidden, model, conversation_model])
+    await db.flush()
+    db.add_all([
+        AgentTeam(agent_id=agent.id, team_id=team.id), TeamUser(team_id=team.id, user_id=member.id),
+        Assignment(user_id=member.id, role_id=allowed.id), Assignment(user_id=member.id, role_id=forbidden.id),
+    ])
+    profile = LlmProfile(label="Synthetic task preparation", text_standard_llm_id=model.id,
+                         text_low_llm_id=conversation_model.id)
+    db.add(profile)
+    await db.flush()
+    agent.profile_id = profile.id
+    room = await create_internal_room(actor_user_id=member.id, agent_id=agent.id)
+    assert room is not None and agent.user_id != member.id
+
+    def headers(role: Role) -> dict[str, str]:
+        token = create_access_token({"sub": member.email, "user_id": member.id, "role_id": role.id})
+        return {"Authorization": f"Bearer {token}"}
+
+    source = "Prépare un mémo de planètes fictives.\nConserve la valeur < 7 & la colonne « phase »."
+    submitted = prefix + source
+    label = "Catalogue fictif"
+    context = "<p>Utiliser uniquement les valeurs du catalogue synthétique.</p>"
+    calls = []
+
+    async def upstream(_transport, request):
+        body = json.loads(request.content)
+        assert request.url.host == "openrouter.ai" and body["model"] == model.llm_name
+        assert body["tool_choice"] == "required"
+        assert submitted in json.dumps(body, ensure_ascii=False).replace("\\n", "\n")
+        calls.append(body)
+        tool = next(tool for tool in body["tools"] if tool["type"] == "function")
+        response = {
+            "id": "resp_task_directive", "object": "response", "model": model.llm_name,
+            "created_at": 1, "status": "completed", "output": [{
+                "id": "fc_task_directive", "type": "function_call", "call_id": "call_task_directive",
+                "name": tool["name"], "status": "completed",
+                "arguments": json.dumps({"label": label, "objective": context, "write_targets": []}),
+            }],
+        }
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=responses_sse(response))
+
+    async def unexpected_network(*args, **kwargs):
+        pytest.fail("Only the synthetic preparation provider may receive a request")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", upstream)
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", unexpected_network)
+    monkeypatch.setattr(controller, "_controller", HarnessConversationController())
+    wakeups = []
+    monkeypatch.setattr(runner, "go_next", wakeups.append)
+
+    path = f"/api/chat/rooms/{room.id}/messages"
+    payload = {"client_message_id": str(uuid4()), "text": submitted, "language": "fr",
+               "task_requested": not prefix, "expected_deep": False}
+    denied = await ctx["client"].post(path, headers=headers(forbidden), json=payload)
+    assert denied.status_code == 403
+    assert await db.scalar(select(Message.id).where(
+        Message.remote_message_id == payload["client_message_id"]
+    )) is None
+    posted = await ctx["client"].post(path, headers=headers(allowed), json=payload)
+    assert posted.status_code == 201, posted.text
+    payload_out = posted.json()
+    inbound_id = UUID(payload_out["id"])
+    visible_source = prefix.removeprefix("@task ") + source
+    assert (payload_out["direction"], payload_out["text"], payload_out["status"]) == (
+        "inbound", visible_source, "admitted",
+    )
+    inbound = await db.get(Message, inbound_id)
+    assert inbound is not None and inbound.requester_user_id == member.id
+    assert inbound.text == submitted
+    assert inbound.metadata_.get(TASK_REQUESTED_METADATA_KEY) is (None if prefix else True)
+
+    round_ = await claim_next_round("synthetic-task-directive-worker")
+    assert round_ is not None and round_.room_id == room.id and round_.lease_token is not None
+    await scheduler._execute_action(round_.id, round_.lease_token)
+    repeated = await ctx["client"].post(path, headers=headers(allowed), json=payload)
+    assert repeated.status_code == 201 and repeated.json()["id"] == str(inbound_id)
+    assert await claim_next_round("synthetic-task-directive-replay") is None
+
+    await db.refresh(round_)
+    assert (round_.status, round_.delivery_state, round_.effect_started) == ("SUCCEEDED", "DELIVERED", True)
+    assert round_.requester_user_id == member.id
+    task_link = (await db.scalars(select(ConversationTaskLink).where(
+        ConversationTaskLink.round_id == round_.id
+    ))).one()
+    task = await db.get(Task, task_link.task_id)
+    assert task is not None and task.status == TaskStatus.CREATE and task.label == label
+    assert task.requester_user_id == member.id and task.agent_id == agent.id
+    assert (task.message_platform, task.message_group_id, task.messenger_connection_id) == (
+        "internal", str(room.id), room.connection_id,
+    )
+    assert task.messages is None and task.effort == "standard"
+    assert (task.forced_route, task.forced_effort) == (
+        controls.get("forced_route"), controls.get("forced_effort"),
+    )
+    assert task.data["objective_is_standalone"] is True
+    assert task_link.action_key == action_key
+    assert task.data["conversation_action_key"] == task_link.action_key
+    assert submitted in visible_text(task.data["_original_demand"])
+    assert submitted in visible_text(task.objective) and visible_text(context) in visible_text(task.objective)
+    assert "&lt; 7 &amp;" in task.objective
+    assert wakeups == [task.id]
+    assert len(calls) == 1
+    preparation = (await db.scalars(select(LLMCall).where(
+        LLMCall.conversation_round_id == round_.id
+    ))).one()
+    assert (preparation.purpose, preparation.status, preparation.llm_id) == (
+        "conversation.task_objective", "completed", model.id,
+    )
+    assert preparation.task_id is None and preparation.agent_run_id == round_.id
+
+    output = (await db.scalars(select(Message).join(
+        ConversationRoundMessage, ConversationRoundMessage.message_id == Message.id,
+    ).where(ConversationRoundMessage.round_id == round_.id, ConversationRoundMessage.role == "output"))).one()
+    acknowledgement = (
+        "J’ai créé et lancé la tâche « Catalogue fictif ». "
+        "Je publierai son résultat ici dès qu’elle sera terminée."
+    )
+    assert output.direction == "outbound" and output.text == acknowledgement
+    result = AIResult.model_validate(round_.execution_result)
+    assert result.success and result.result == acknowledgement and result.cost == 0.0
+    assert result.metadata["deterministic_control"] is True and result.tools_used == ["task_run"]
+    tool, text = result.messages
+    assert tool.tool_arguments == {"objective": source, "auto_approve": False, **controls}
+    assert tool.content == f"Task admission completed: created=True, task=galaris://task/{task.id}"
+    assert text.type == "text" and text.content == acknowledgement
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_mode", ["cancel", "force", "force-after-cancel", "wrong-worker", "python-owned"])
+async def test_native_queued_chat_task_stays_visible_and_can_be_cancelled(attachment_context, monkeypatch, stop_mode):
+    from datetime import datetime, timezone
+
+    from app.agent import AIMessage, AIResult
+    from app.conversation.contracts import ConversationOutcome
+    from app.conversation.models import ConversationRoundAttempt, ConversationRoundMessage, ConversationTaskLink
+    from app.conversation.service import claim_next_round, complete_round
+    from app.llm.models import LLMInference, LLMInferenceAttempt
+    from app.task import runner, scheduler, task_service
+    from app.task.models import NATIVE_TEXT_LEASE_OWNER, Task, TaskAttempt, TaskStatus
+
+    monkeypatch.setattr(task_service, "_queued_chat_force_stop", None, raising=False)
+    conversation_facade.register_runtime()
+    kick = Mock()
+    monkeypatch.setattr(runner, "go_next", kick)
+    ctx = attachment_context
+    http = ctx["client"]
+    source = "Summarize the synthetic note."
+    native_owner = stop_mode != "python-owned"
+    retains_owner = stop_mode not in ("wrong-worker", "python-owned")
+    worker = "synthetic-chat-acceptance" if stop_mode == "wrong-worker" else "rust-native-chat-task-objective"
+    posted = await http.post(f'/api/chat/rooms/{ctx["room_id"]}/messages', headers=ctx["headers"], json={
+        "client_message_id": str(uuid4()), "text": source, "task_requested": True, "language": "en",
+    })
+    assert posted.status_code == 201, posted.text
+    input_id = UUID(posted.json()["id"])
+    async with get_db_session() as db:
+        round_ = await claim_next_round(worker)
+        assert round_ is not None and round_.room_id == ctx["room_id"] and round_.lease_token is not None
+        read = (await db.scalars(select(Privilege).where(Privilege.code == "TASK_ACCESS"))).one()
+        reader = Role(code="synthetic-native-chat-reader", privileges=[read])
+        db.add(reader)
+        await db.flush()
+        db.add(Assignment(user_id=ctx["user_id"], role_id=reader.id))
+        token = create_access_token({"sub": ctx["user_email"], "user_id": ctx["user_id"], "role_id": reader.id})
+        read_headers = {"Authorization": f"Bearer {token}"}
+        action_key = "direct-submit:0123456789abcdef0123456789abcdef"
+        task = Task(
+            id=uuid4(), label="Synthetic queued Chat work", objective=f"<p>{source}</p>",
+            status=TaskStatus.CREATE, agent_id=ctx["agent_id"], requester_user_id=ctx["user_id"],
+            lease_owner=NATIVE_TEXT_LEASE_OWNER if native_owner else None, messenger_connection_id=ctx["connection_id"],
+            messenger_message_id=input_id, message_platform="internal", message_group_id=str(round_.room_id),
+            data={"origin": "conversation", "conversation_round_id": str(round_.id),
+                  "conversation_action_key": action_key, "message_id": str(input_id), "objective_is_standalone": True},
+        )
+        task_id = task.id
+        db.add(task)
+        await db.flush()
+        link = ConversationTaskLink(round_id=round_.id, task_id=task_id, action_key=action_key,
+                                    notification_task_attempt_count=0)
+        db.add(link)
+        await db.commit()
+        text = "I accepted the queued Task."
+        outcome = ConversationOutcome(text=text, effect_started=True, execution_result=AIResult(
+            prompt=source, result=text, messages=[AIMessage(type="text", content=text)],
+            metadata={"deterministic_control": True},
+        ))
+        assert await complete_round(round_.id, outcome, lease_token=round_.lease_token) == "SUCCEEDED"
+        link_id = link.id
+
+        # The HTTP ingress and original delivery run as usual. The isolated database
+        # supplies the proof written by the Rust objective preparation and reply.
+        prep = (await db.scalars(select(ConversationRoundAttempt).where(
+            ConversationRoundAttempt.round_id == round_.id,
+        ))).one()
+        assert prep.status == "SUCCESS" and prep.finished_at is not None
+        inbound = await db.get(Message, input_id)
+        assert inbound is not None and inbound.status == "admitted" and inbound.messenger_user_id is not None
+        inbound.created_by = ctx["user_id"]
+        inbound.sender_messenger_user_id = inbound.messenger_user_id
+        ack = (await db.scalars(select(Message).join(
+            ConversationRoundMessage, ConversationRoundMessage.message_id == Message.id,
+        ).where(ConversationRoundMessage.round_id == round_.id, ConversationRoundMessage.role == "output"))).one()
+        ack.remote_message_id = f"standalone-round:{round_.id}"
+        ack.status = "accepted"
+        ack.messenger_user_id = inbound.sender_messenger_user_id
+        ack.metadata_ = {**ack.metadata_, "conversation_round_id": str(round_.id)}
+        db.add(LLMInference(
+            id=prep.id, status="completed", requester_user_id=ctx["user_id"],
+            request={"purpose": "conversation.task_objective", "run_id": str(round_.id), "agent_id": ctx["agent_id"]},
+            authority={
+                "source_kind": "conversation", "source_id": f"round:{round_.id}:attempt:{prep.id}",
+                "conversation_input_id": str(input_id),
+                "origin_claim": {
+                    "kind": "task_objective", "input_id": str(input_id), "role_id": ctx["role_id"],
+                    "round": {"round_id": str(round_.id), "attempt_id": str(prep.id),
+                              "lease_token": str(prep.lease_token), "agent_id": ctx["agent_id"]},
+                },
+            },
+        ))
+        await db.flush()
+        db.add(LLMInferenceAttempt(inference_id=prep.id, number=1, status="completed",
+                                   completed_at=datetime.now(timezone.utc), result={"success": True}))
+        await db.commit()
+
+    if native_owner:
+        assert await scheduler._next_task(set(), set()) is None
+        assert await scheduler._claim_specific(task_id, priority=-1) is None
+    path = f"/api/tasks/{task_id}"
+    visible = await http.get(path, headers=read_headers)
+    assert visible.status_code == 200 and visible.json()["status"] == "CREATE"
+    revision = visible.json()["revision"]
+    activity = await http.post("/api/tasks/activity", headers=read_headers, json={"task_ids": [str(task_id)]})
+    assert activity.status_code == 200, activity.text
+    [snapshot] = activity.json()
+    assert snapshot["phase"] == "CREATE" and snapshot["operational"]["operational_state"] == "QUEUED"
+    assert snapshot["attempt_number"] == 0 and snapshot["latest_attempt"] is None and snapshot["run_id"] is None
+    if native_owner:
+        assert (await http.post(f"{path}/run", headers=ctx["headers"])).status_code == 409
+
+    expected_last_error = None
+    cancelled_feedback = None
+    if stop_mode in ("cancel", "force-after-cancel"):
+        cancel = f"{path}/cancel"
+        assert (await http.post(cancel, headers=read_headers, json={"expected_revision": revision})).status_code == 403
+        stale = await http.post(cancel, headers=ctx["headers"], json={"expected_revision": revision + 1})
+        assert stale.status_code == 409
+        cancelled = await http.post(cancel, headers=ctx["headers"], json={"expected_revision": revision})
+        assert cancelled.status_code == 200 and cancelled.json()["status"] == "ERROR"
+        cancelled_feedback = cancelled.json()["feedback"]
+        async with get_db_session() as db:
+            link = await db.get(ConversationTaskLink, link_id)
+            assert link is not None and link.notification_state == "IDLE"
+            expected_last_error = await db.scalar(select(Task.last_error).where(Task.id == task_id))
+
+    if stop_mode != "cancel":
+        force = f"{path}/force-terminate"
+        assert (await http.post(force, headers=read_headers, json={"expected_revision": revision})).status_code == 403
+        stopped = await http.post(force, headers=ctx["headers"], json={"expected_revision": revision + 1})
+        assert stopped.status_code == 200 and stopped.json()["status"] == "ERROR", stopped.text
+        if stop_mode == "force-after-cancel":
+            assert stopped.json()["feedback"] == cancelled_feedback
+        else:
+            async with get_db_session() as db:
+                expected_last_error = await db.scalar(select(Task.last_error).where(Task.id == task_id))
+        repeated = await http.post(force, headers=ctx["headers"], json={"expected_revision": revision})
+        assert repeated.status_code == 200 and repeated.json()["feedback"] == stopped.json()["feedback"]
+
+    async with get_db_session() as db:
+        task = await db.get(Task, task_id)
+        assert task is not None and task.status == TaskStatus.ERROR and task.attempt_count == 0
+        assert task.lease_owner == (NATIVE_TEXT_LEASE_OWNER if retains_owner else None)
+        assert expected_last_error is not None and task.last_error == expected_last_error
+        assert not task.cancel_requested
+        assert task.lease_token is None and task.lease_expires_at is None
+        assert await db.scalar(select(TaskAttempt.id).where(TaskAttempt.task_id == task_id)) is None
+        stopped_revision = task.revision
+        link = await db.get(ConversationTaskLink, link_id)
+        assert link is not None and link.notification_message_id is None and link.notification_attempt_count == 0
+        assert link.notification_state == ("SKIPPED" if retains_owner and stop_mode != "cancel" else "IDLE")
+
+    retry = await http.post(f"{path}/retry", headers=ctx["headers"], json={"expected_revision": stopped_revision})
+    if retains_owner:
+        assert retry.status_code == 409
+        assert await scheduler._next_task(set(), set()) is None
+        kick.assert_not_called()
+    else:
+        assert retry.status_code == 200 and retry.json()["status"] == "DISPATCH", retry.text
+        kick.assert_called_once_with(task_id, fast=True)
 
 
 @pytest.mark.asyncio

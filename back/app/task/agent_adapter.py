@@ -37,7 +37,7 @@ from sqlalchemy.orm.attributes import get_history, set_committed_value
 from sqlalchemy.orm import defer
 
 from . import collab, task_service
-from .models import Task, TaskAttempt, TaskStatus
+from .models import NATIVE_TEXT_LEASE_OWNER, Task, TaskAttempt, TaskStatus
 from .schemas import TaskCreate
 from .workflow import TaskEvent, transition
 
@@ -805,9 +805,18 @@ async def _live_runtime_task_attempt(
 ) -> tuple[Task, TaskAttempt] | None:
     from core.database import get_db
 
-    query = select(Task, TaskAttempt).join(TaskAttempt,
-        TaskAttempt.task_id == Task.id).where(Task.id == task_id, Task.agent_id == agent_id,
-        TaskAttempt.id == attempt_id).execution_options(populate_existing=True)
+    query = (
+        select(Task, TaskAttempt)
+        .join(TaskAttempt, TaskAttempt.task_id == Task.id)
+        .where(
+            Task.id == task_id,
+            Task.agent_id == agent_id,
+            TaskAttempt.id == attempt_id,
+            Task.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
+            TaskAttempt.worker_id.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
+        )
+        .execution_options(populate_existing=True)
+    )
     if lock:
         query = query.with_for_update(read=True, of=(Task, TaskAttempt))
     row = (await get_db().execute(query)).one_or_none()

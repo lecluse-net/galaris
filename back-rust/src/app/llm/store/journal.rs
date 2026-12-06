@@ -1,0 +1,1023 @@
+//! Physical calls and their journal share the operation and lease locks.
+
+use serde_json::{Value, json};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::app::agent::contracts::Usage;
+
+use super::super::model_admission::{
+    CodexAdmission, insert_permit, lock_physical_admission, release_permit,
+};
+use super::{
+    AIMessage, AIResult, InferenceAuthority, InferenceState, InferenceStore, Lease, Operation,
+    StoreError, database_now, finish_owned_attempt, next_event_sequence, notify_changed,
+    partial_result, result_payload, validate_authority, verify_lease,
+};
+
+mod codex_retry;
+mod decision;
+mod embedding;
+mod output_retry;
+mod profile_fallback;
+mod retry;
+pub(crate) use decision::{DecisionTrace, DecisionUnavailableReason};
+pub(crate) use output_retry::{OutputRetryDecision, OutputRetryTicket};
+pub(crate) use profile_fallback::ProfileFallbackReason;
+
+const RESPONSES_REJECTED: &str = "responses_protocol_rejected";
+
+pub(crate) struct CallAdmission<'a> {
+    pub llm_id: i32,
+    pub provider_id: i32,
+    pub priority: i32,
+    pub provider_name: &'a str,
+    pub provider_code: Option<&'a str>,
+    pub model: &'a str,
+    pub run_id: Uuid,
+    pub task_id: Option<Uuid>,
+    pub task_attempt_id: Option<Uuid>,
+    pub conversation_round_id: Option<Uuid>,
+    pub deep_session_id: Option<Uuid>,
+    pub deep_submission_id: Option<Uuid>,
+    pub agent_id: Option<i32>,
+    pub purpose: &'a str,
+    pub codex: Option<&'a CodexAdmission>,
+}
+
+#[derive(Clone)]
+pub(crate) struct CallAccounting {
+    pub cost: f64,
+    pub inference_cost: f64,
+    pub cost_estimated: bool,
+    pub is_subscription: bool,
+    pub finish_reason: Option<String>,
+    pub cost_evidence: Option<Value>,
+}
+
+/// A physical call admitted directly by a trusted runtime bridge.
+pub(crate) struct DetachedCall(Uuid);
+
+impl DetachedCall {
+    pub(crate) fn id(&self) -> Uuid {
+        self.0
+    }
+}
+
+impl Default for CallAccounting {
+    fn default() -> Self {
+        Self {
+            cost: 0.0,
+            inference_cost: 0.0,
+            cost_estimated: true,
+            is_subscription: false,
+            finish_reason: None,
+            cost_evidence: None,
+        }
+    }
+}
+
+impl InferenceStore {
+    #[cfg(test)]
+    pub(crate) async fn start_call(
+        &self,
+        lease: &Lease,
+        admission: &CallAdmission<'_>,
+    ) -> Result<Uuid, StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let id = self
+            .start_call_in(&mut transaction, lease, admission)
+            .await?;
+        transaction.commit().await?;
+        Ok(id)
+    }
+
+    /// The caller can revalidate the domain lease in this same transaction.
+    pub(crate) async fn start_call_in(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        lease: &Lease,
+        admission: &CallAdmission<'_>,
+    ) -> Result<Uuid, StoreError> {
+        start_owned_call(transaction, lease, admission, None).await
+    }
+
+    /// The caller revalidates the domain lease as for the first physical call.
+    pub(crate) async fn start_fallback_call_in(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        lease: &Lease,
+        rejected_call: Uuid,
+        admission: &CallAdmission<'_>,
+    ) -> Result<Uuid, StoreError> {
+        start_owned_call(transaction, lease, admission, Some(rejected_call)).await
+    }
+
+    /// Close a rejected Responses request before a separately admitted Chat call.
+    /// A concurrent command or expired deadline yields false for normal settlement.
+    pub(crate) async fn settle_protocol_rejection(
+        &self,
+        lease: &Lease,
+        call_id: Uuid,
+        result: &AIResult,
+        http_status: u16,
+    ) -> Result<bool, StoreError> {
+        if !matches!(http_status, 400 | 404 | 422)
+            || result.success
+            || !result.messages.is_empty()
+            || !result.result.is_empty()
+            || result.structured_output.is_some()
+        {
+            return Err(StoreError::InvalidRequest("Invalid Responses rejection"));
+        }
+        let mut transaction = self.pool.begin().await?;
+        let (operation, _) = verify_lease(&mut transaction, lease).await?;
+        if operation.status != InferenceState::Running
+            || operation.deadline_expired(database_now(&mut transaction).await?)
+            || !allows_follow_up(&operation.request)
+        {
+            return Ok(false);
+        }
+        let first = lock_open_call(&mut transaction, Some(lease.attempt_id), call_id).await?;
+        let eligible: bool = sqlx::query_scalar(
+            "SELECT count(*)=1 AND bool_or(id=$2 AND provider_code='perplexity')
+             FROM llm_calls WHERE inference_attempt_id=$1",
+        )
+        .bind(lease.attempt_id)
+        .bind(call_id)
+        .fetch_one(&mut *transaction)
+        .await?;
+        // The only event so far must be transport admission. Any assistant
+        // output or a second call prevents automatic resubmission.
+        if first != 1 || !eligible {
+            return Err(StoreError::Conflict("The call cannot fall back to Chat"));
+        }
+        let mut rejected = result.clone();
+        rejected.usage = Usage::default();
+        rejected.cost = 0.0;
+        rejected
+            .metadata
+            .insert("provider_http_status".into(), json!(http_status));
+        rejected
+            .metadata
+            .insert("provider_protocol".into(), json!("responses"));
+        let accounting = CallAccounting {
+            finish_reason: Some(RESPONSES_REJECTED.to_owned()),
+            cost_evidence: Some(json!({
+                "version": "llm-cost/v1",
+                "currency": "USD",
+                "source": "unknown"
+            })),
+            ..CallAccounting::default()
+        };
+        finish_call_in(
+            &mut transaction,
+            Some(lease),
+            call_id,
+            &rejected,
+            accounting,
+            false,
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(true)
+    }
+
+    /// Bridges verify their own domain lease before admitting a physical call.
+    pub(crate) async fn start_detached_call_in(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        authority: &InferenceAuthority,
+        request: &Value,
+        admission: &CallAdmission<'_>,
+    ) -> Result<DetachedCall, StoreError> {
+        validate_admission(admission)?;
+        validate_authority(authority)?;
+        if admission.codex.is_some()
+            || !request.is_object()
+            || [
+                "api_key",
+                "authorization",
+                "credential",
+                "headers",
+                "oauth_credentials",
+            ]
+            .into_iter()
+            .any(|key| request.get(key).is_some())
+        {
+            return Err(StoreError::InvalidRequest(
+                "Invalid physical inference request",
+            ));
+        }
+        let started_at = lock_physical_admission(
+            transaction,
+            admission.provider_id,
+            admission.llm_id,
+            admission.priority,
+            authority.requester_user_id,
+            admission.conversation_round_id,
+            None,
+        )
+        .await
+        .map_err(StoreError::Admission)?;
+        Ok(DetachedCall(
+            insert_physical_call(
+                transaction,
+                None,
+                authority,
+                request,
+                admission,
+                started_at,
+                true,
+            )
+            .await?,
+        ))
+    }
+
+    pub(crate) async fn append_message(
+        &self,
+        lease: &Lease,
+        call_id: Uuid,
+        message: &AIMessage,
+    ) -> Result<(), StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        verify_lease(&mut transaction, lease).await?;
+        record_message(&mut transaction, Some(lease), call_id, message).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn append_detached_message(
+        &self,
+        call: &DetachedCall,
+        message: &AIMessage,
+    ) -> Result<(), StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        verify_detached_permit(&mut transaction, call.id()).await?;
+        record_message(&mut transaction, None, call.id(), message).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Settle the current physical call and publish the logical terminal result together.
+    pub(crate) async fn settle_call(
+        &self,
+        lease: &Lease,
+        call_id: Uuid,
+        result: &AIResult,
+        accounting: CallAccounting,
+        interrupted: bool,
+    ) -> Result<InferenceState, StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let status = self
+            .settle_call_in(
+                &mut transaction,
+                lease,
+                call_id,
+                result,
+                accounting,
+                interrupted,
+            )
+            .await?;
+        transaction.commit().await?;
+        Ok(status)
+    }
+
+    pub(crate) async fn settle_call_in(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        lease: &Lease,
+        call_id: Uuid,
+        result: &AIResult,
+        accounting: CallAccounting,
+        interrupted: bool,
+    ) -> Result<InferenceState, StoreError> {
+        let (operation, attempt) = verify_lease(transaction, lease).await?;
+        let cancelled = interrupted
+            || matches!(
+                operation.status,
+                InferenceState::Stopping | InferenceState::Pausing
+            );
+        finish_call_in(
+            transaction,
+            Some(lease),
+            call_id,
+            result,
+            accounting,
+            cancelled,
+        )
+        .await?;
+        finish_owned_attempt(transaction, &operation, &attempt, result, interrupted).await
+    }
+
+    pub(crate) async fn settle_detached_call(
+        &self,
+        call: &DetachedCall,
+        result: &AIResult,
+        accounting: CallAccounting,
+        cancelled: bool,
+    ) -> Result<(), StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        verify_detached_permit(&mut transaction, call.id()).await?;
+        finish_call_in(
+            &mut transaction,
+            None,
+            call.id(),
+            result,
+            accounting,
+            cancelled,
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn renew_detached_call(&self, call: &DetachedCall) -> Result<(), StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        verify_detached_permit(&mut transaction, call.id()).await?;
+        let renewed = sqlx::query(
+            "UPDATE llm_provider_permits SET expires_at=clock_timestamp()+interval '3 minutes'
+             WHERE call_id=$1 AND expires_at>clock_timestamp()",
+        )
+        .bind(call.id())
+        .execute(&mut *transaction)
+        .await?
+        .rows_affected();
+        if renewed != 1 {
+            return Err(StoreError::LostLease);
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+}
+
+async fn start_owned_call(
+    connection: &mut PgConnection,
+    lease: &Lease,
+    admission: &CallAdmission<'_>,
+    rejected_call: Option<Uuid>,
+) -> Result<Uuid, StoreError> {
+    let (operation, _) = verify_lease(connection, lease).await?;
+    if operation.status != InferenceState::Running
+        || operation.deadline_expired(database_now(connection).await?)
+    {
+        return Err(StoreError::Conflict("The inference no longer admits calls"));
+    }
+    if operation.request["llm_id"].as_i64() != Some(i64::from(admission.llm_id)) {
+        return Err(StoreError::InvalidRequest(
+            "Invalid physical inference admission",
+        ));
+    }
+    validate_admission(admission)?;
+    let prior_calls: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM llm_calls WHERE inference_attempt_id=$1")
+            .bind(lease.attempt_id)
+            .fetch_one(&mut *connection)
+            .await?;
+    match (rejected_call, prior_calls) {
+        (None, 0) => {}
+        (Some(call_id), 1)
+            if allows_follow_up(&operation.request)
+                && follows_protocol_rejection(connection, lease, admission, call_id).await? => {}
+        _ => {
+            return Err(StoreError::Conflict(
+                "The inference already has a physical call",
+            ));
+        }
+    }
+    admit_owned_call(connection, lease, &operation, &operation.request, admission).await
+}
+
+fn allows_follow_up(request: &Value) -> bool {
+    allows_next_call(request, 1)
+}
+
+fn allows_next_call(request: &Value, prior_calls: i64) -> bool {
+    request_limit(request).is_none_or(|limit| (prior_calls as u64) < limit)
+}
+
+fn request_limit(request: &Value) -> Option<u64> {
+    let api_request = request.get("api_request")?.as_object()?;
+    match api_request.get("request_limit") {
+        None => Some(3),
+        Some(Value::Null) => None,
+        Some(limit) => Some(limit.as_u64().unwrap_or(0)),
+    }
+}
+
+async fn admit_owned_call(
+    connection: &mut PgConnection,
+    lease: &Lease,
+    operation: &Operation,
+    request: &Value,
+    admission: &CallAdmission<'_>,
+) -> Result<Uuid, StoreError> {
+    if operation.request.get("decision_profile_binding").is_some() {
+        return Err(StoreError::Conflict(
+            "The decision requires its bound physical admission",
+        ));
+    }
+    let authority = operation.authority()?;
+    if admission.codex.is_some()
+        && (!authority.authenticated_direct
+            || operation.request["origin"]["kind"] != "standalone"
+            || admission.task_id.is_some()
+            || admission.task_attempt_id.is_some()
+            || admission.conversation_round_id.is_some()
+            || admission.deep_session_id.is_some()
+            || admission.deep_submission_id.is_some())
+    {
+        return Err(StoreError::InvalidRequest(
+            "Invalid subscription inference authority",
+        ));
+    }
+    let started_at = lock_physical_admission(
+        connection,
+        admission.provider_id,
+        admission.llm_id,
+        admission.priority,
+        authority.requester_user_id,
+        admission.conversation_round_id,
+        admission.codex,
+    )
+    .await
+    .map_err(StoreError::Admission)?;
+    // A provider or budget lock can wait. Recheck the deadline and lease once
+    // admitted, before the call or permit becomes visible.
+    verify_lease(connection, lease).await?;
+    if operation.deadline_expired(database_now(connection).await?) {
+        return Err(StoreError::Conflict("The inference no longer admits calls"));
+    }
+    insert_physical_call(
+        connection,
+        Some(lease),
+        &authority,
+        request,
+        admission,
+        started_at,
+        true,
+    )
+    .await
+}
+
+async fn follows_protocol_rejection(
+    connection: &mut PgConnection,
+    lease: &Lease,
+    admission: &CallAdmission<'_>,
+    call_id: Uuid,
+) -> Result<bool, StoreError> {
+    if admission.provider_code != Some("perplexity") {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM llm_calls c
+           JOIN llm_call_events request ON request.call_id=c.id AND request.sequence=1
+           WHERE c.id=$1 AND c.inference_attempt_id=$2 AND c.status='failed'
+             AND c.provider_code='perplexity' AND c.finish_reason=$3
+             AND c.llm_id=$4 AND c.requested_model=$5 AND c.agent_run_id=$6
+             AND c.purpose=$7 AND c.agent_id IS NOT DISTINCT FROM $8
+             AND request.payload->'provider_id'=to_jsonb($9::integer))",
+    )
+    .bind(call_id)
+    .bind(lease.attempt_id)
+    .bind(RESPONSES_REJECTED)
+    .bind(admission.llm_id)
+    .bind(admission.model)
+    .bind(admission.run_id)
+    .bind(admission.purpose)
+    .bind(admission.agent_id)
+    .bind(admission.provider_id)
+    .fetch_one(connection)
+    .await?)
+}
+
+fn validate_admission(admission: &CallAdmission<'_>) -> Result<(), StoreError> {
+    if admission.llm_id < 1
+        || admission.provider_id < 1
+        || !(0..=2).contains(&admission.priority)
+        || admission.model.is_empty()
+        || admission.model.chars().count() > 300
+        || admission.purpose.is_empty()
+        || admission.purpose.chars().count() > 120
+        || admission.provider_name.is_empty()
+        || admission.provider_name.chars().count() > 200
+        || admission
+            .provider_code
+            .is_some_and(|code| code.chars().count() > 100)
+    {
+        return Err(StoreError::InvalidRequest(
+            "Invalid physical inference admission",
+        ));
+    }
+    Ok(())
+}
+
+async fn insert_physical_call(
+    connection: &mut PgConnection,
+    lease: Option<&Lease>,
+    authority: &InferenceAuthority,
+    request: &Value,
+    admission: &CallAdmission<'_>,
+    started_at: chrono::DateTime<chrono::Utc>,
+    stream: bool,
+) -> Result<Uuid, StoreError> {
+    let call_id = Uuid::new_v4();
+    let prompt = request["prompt"].as_str().unwrap_or("");
+    let system_prompt = request["system_prompt"].as_str().unwrap_or("");
+    let request_messages = request.get("history").cloned().unwrap_or_else(|| json!([]));
+    let correlation_ref = trace_field(request, "correlation_ref", 300)?;
+    let reasoning_effort = trace_field(request, "reasoning_effort", 20)?.or(trace_field(
+        &request["parameters"],
+        "reasoning_effort",
+        20,
+    )?);
+    sqlx::query(
+        "INSERT INTO llm_calls (
+            id,inference_attempt_id,deep_session_id,deep_submission_id,task_id,task_attempt_id,
+            agent_run_id,conversation_round_id,requester_user_id,user_id,api_token_label,purpose,
+            agent_id,llm_id,provider_name,provider_code,requested_model,effective_model,status,stream,
+            request_messages,prompt,system_prompt,response_text,reasoning,tool_calls,usage,
+            input_tokens,output_tokens,total_tokens,cache_read_tokens,cache_write_tokens,
+            reasoning_tokens,started_at,duration,created_at,updated_at,correlation_ref,reasoning_effort,is_subscription
+         ) VALUES (
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11,$12,$13,$14,$15,$16,$16,'running',$24,
+            $17,$18,$19,'','','[]','{}',0,0,0,0,0,0,$20,0,$20,$20,$21,$22,$23
+         )",
+    )
+    .bind(call_id).bind(lease.map(|lease| lease.attempt_id)).bind(admission.deep_session_id).bind(admission.deep_submission_id)
+    .bind(admission.task_id).bind(admission.task_attempt_id).bind(admission.run_id)
+    .bind(admission.conversation_round_id).bind(authority.requester_user_id).bind(authority.api_token_label.as_deref())
+    .bind(admission.purpose).bind(admission.agent_id).bind(admission.llm_id).bind(admission.provider_name)
+    .bind(admission.provider_code).bind(admission.model).bind(request_messages).bind(prompt).bind(system_prompt).bind(started_at)
+    .bind(correlation_ref).bind(reasoning_effort)
+    .bind(admission.codex.is_some_and(CodexAdmission::is_subscription))
+    .bind(stream)
+    .execute(&mut *connection).await?;
+    insert_permit(
+        connection,
+        call_id,
+        admission.provider_id,
+        admission.priority,
+    )
+    .await?;
+    let payload = json!({
+        "kind": "request", "request": request, "runtime": "rust", "provider_id": admission.provider_id
+    });
+    append_event(
+        connection,
+        lease.map(|lease| lease.inference_id),
+        call_id,
+        0,
+        payload,
+    )
+    .await?;
+    Ok(call_id)
+}
+
+fn trace_field<'a>(
+    request: &'a Value,
+    field: &str,
+    max_length: usize,
+) -> Result<Option<&'a str>, StoreError> {
+    let value = &request[field];
+    if value.is_null() {
+        return Ok(None);
+    }
+    value
+        .as_str()
+        .filter(|value| !value.contains('\0') && value.chars().count() <= max_length)
+        .map(Some)
+        .ok_or(StoreError::InvalidRequest(
+            "Invalid physical inference trace field",
+        ))
+}
+
+async fn record_message(
+    connection: &mut PgConnection,
+    lease: Option<&Lease>,
+    call_id: Uuid,
+    message: &AIMessage,
+) -> Result<(), StoreError> {
+    let last = lock_open_call(connection, lease.map(|lease| lease.attempt_id), call_id).await?;
+    let payload = json!({"kind":"message","message":message});
+    append_event(
+        connection,
+        lease.map(|lease| lease.inference_id),
+        call_id,
+        last,
+        payload,
+    )
+    .await?;
+    if !message.content.is_empty() {
+        let output = message.message_type == crate::app::agent::contracts::MessageType::Text;
+        sqlx::query(
+            "UPDATE llm_calls SET first_token_at=COALESCE(first_token_at,clock_timestamp()),
+             first_output_at=CASE WHEN $2 THEN COALESCE(first_output_at,clock_timestamp()) ELSE first_output_at END
+             WHERE id=$1",
+        ).bind(call_id).bind(output).execute(connection).await?;
+    }
+    Ok(())
+}
+
+async fn finish_call_in(
+    connection: &mut PgConnection,
+    lease: Option<&Lease>,
+    call_id: Uuid,
+    result: &AIResult,
+    accounting: CallAccounting,
+    cancelled: bool,
+) -> Result<(), StoreError> {
+    if !accounting.cost.is_finite()
+        || accounting.cost < 0.0
+        || !accounting.inference_cost.is_finite()
+        || accounting.inference_cost < 0.0
+    {
+        return Err(StoreError::InvalidRequest(
+            "Invalid physical inference cost",
+        ));
+    }
+    let last = lock_open_call(connection, lease.map(|lease| lease.attempt_id), call_id).await?;
+    let mut payload = result_payload(result)?;
+    let usage = &result.usage;
+    let input = tokens(usage.input_tokens)?;
+    let output = tokens(usage.output_tokens)?;
+    let total = tokens(usage.input_tokens.saturating_add(usage.output_tokens))?;
+    let mut stored_usage = serde_json::to_value(usage)
+        .map_err(|_| StoreError::InvalidRequest("Invalid physical inference usage"))?;
+    if let Some(evidence) = accounting.cost_evidence {
+        stored_usage["_galaris_cost"] = evidence;
+    }
+    let reasoning = result
+        .messages
+        .iter()
+        .filter(|message| message.tool_name.as_deref() == Some("thinking"))
+        .map(|message| message.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let finish_reason = accounting
+        .finish_reason
+        .map(|reason| reason.chars().take(100).collect::<String>());
+    let error = result.metadata.get("error").and_then(Value::as_str);
+    let status = if result.success {
+        "completed"
+    } else if cancelled {
+        "cancelled"
+    } else {
+        "failed"
+    };
+    sqlx::query(
+        "UPDATE llm_calls SET status=$2,response_text=$3,reasoning=$4,usage=$5,input_tokens=$6,
+         output_tokens=$7,total_tokens=$8,cache_read_tokens=$9,cache_write_tokens=$10,reasoning_tokens=$11,
+         cost=$12,inference_cost=$13,cost_estimated=$14,is_subscription=$15,finish_reason=$16,error=$17,
+         completed_at=clock_timestamp(),duration=GREATEST(0,EXTRACT(EPOCH FROM clock_timestamp()-started_at)),
+         updated_at=clock_timestamp() WHERE id=$1",
+    )
+    .bind(call_id).bind(status).bind(&result.result)
+    .bind(reasoning).bind(stored_usage).bind(input).bind(output).bind(total)
+    .bind(tokens(usage.cache_read_tokens)?).bind(tokens(usage.cache_write_tokens)?)
+    .bind(tokens(usage.reasoning_tokens)?).bind(accounting.cost).bind(accounting.inference_cost)
+    .bind(accounting.cost_estimated).bind(accounting.is_subscription).bind(finish_reason).bind(error)
+    .execute(&mut *connection).await?;
+    payload["cost"] = json!(accounting.cost);
+    payload["usage"]["cost"] = json!(accounting.cost);
+    payload["usage"]["requests"] = json!(1);
+    payload["metadata"]["llm_call_id"] = json!(call_id);
+    append_event(
+        connection,
+        lease.map(|lease| lease.inference_id),
+        call_id,
+        last,
+        json!({"kind":"result","result":payload}),
+    )
+    .await?;
+    release_permit(connection, call_id).await?;
+    Ok(())
+}
+
+async fn lock_open_call(
+    connection: &mut PgConnection,
+    attempt_id: Option<Uuid>,
+    call_id: Uuid,
+) -> Result<i32, StoreError> {
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM llm_calls WHERE id=$1 AND inference_attempt_id IS NOT DISTINCT FROM $2 FOR UPDATE",
+    ).bind(call_id).bind(attempt_id).fetch_optional(&mut *connection).await?.ok_or(StoreError::LostLease)?;
+    if status != "running" {
+        return Err(StoreError::LostLease);
+    }
+    let (sequence, kind) = last_event(connection, call_id)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+    if kind == "result" {
+        return Err(StoreError::LostLease);
+    }
+    Ok(sequence)
+}
+
+async fn verify_detached_permit(
+    connection: &mut PgConnection,
+    call_id: Uuid,
+) -> Result<(), StoreError> {
+    lock_open_call(connection, None, call_id).await?;
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM llm_provider_permits WHERE call_id=$1 AND expires_at>clock_timestamp())",
+    ).bind(call_id).fetch_one(connection).await?;
+    if !active {
+        return Err(StoreError::LostLease);
+    }
+    Ok(())
+}
+
+async fn last_event(
+    connection: &mut PgConnection,
+    call_id: Uuid,
+) -> Result<Option<(i32, String)>, StoreError> {
+    Ok(sqlx::query_as(
+        "SELECT sequence,payload->>'kind' FROM llm_call_events WHERE call_id=$1 ORDER BY sequence DESC LIMIT 1",
+    ).bind(call_id).fetch_optional(connection).await?)
+}
+
+async fn append_event(
+    connection: &mut PgConnection,
+    inference_id: Option<Uuid>,
+    call_id: Uuid,
+    last: i32,
+    mut payload: Value,
+) -> Result<(), StoreError> {
+    let sequence = last.checked_add(1).ok_or(StoreError::InvalidRequest(
+        "Inference call journal is too large",
+    ))?;
+    let inference_sequence = if let Some(id) = inference_id {
+        Some(next_event_sequence(connection, id).await?)
+    } else {
+        None
+    };
+    payload["schema_version"] = json!("galaris.inference-event/v1");
+    payload["sequence"] = json!(sequence);
+    payload["call_id"] = json!(call_id);
+    sqlx::query(
+        "INSERT INTO llm_call_events(id,call_id,sequence,inference_id,inference_sequence,payload,created_at)
+         VALUES($1,$2,$3,$4,$5,$6,clock_timestamp())",
+    ).bind(Uuid::new_v4()).bind(call_id).bind(sequence).bind(inference_id).bind(inference_sequence)
+        .bind(payload).execute(&mut *connection).await?;
+    if let Some(id) = inference_id {
+        notify_changed(connection, id).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn close_abandoned(
+    connection: &mut PgConnection,
+    inference_id: Uuid,
+    attempt_id: Uuid,
+    attempt_result: &Value,
+) -> Result<(), StoreError> {
+    let calls: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT id,prompt,system_prompt FROM llm_calls WHERE inference_attempt_id=$1
+         AND status='running' ORDER BY id FOR UPDATE",
+    )
+    .bind(attempt_id)
+    .fetch_all(&mut *connection)
+    .await?;
+    let error = attempt_result["metadata"]["error"]
+        .as_str()
+        .unwrap_or("Inference interrupted");
+    for (id, prompt, system_prompt) in calls {
+        close_physical_call(
+            connection,
+            Some(inference_id),
+            id,
+            &prompt,
+            &system_prompt,
+            error,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn recover_detached(pool: &PgPool) -> Result<usize, StoreError> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT p.call_id FROM llm_provider_permits p JOIN llm_calls c ON c.id=p.call_id
+         JOIN llm_call_events e ON e.call_id=c.id AND e.sequence=1
+         WHERE c.inference_attempt_id IS NULL AND c.status='running'
+         AND p.expires_at<=clock_timestamp() AND e.payload->>'runtime'='rust'
+         ORDER BY p.expires_at,c.id LIMIT 100",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut recovered = 0;
+    for id in ids {
+        let mut transaction = pool.begin().await?;
+        let call: Option<(String, String)> = sqlx::query_as(
+            "SELECT prompt,system_prompt FROM llm_calls WHERE id=$1 AND status='running' FOR UPDATE",
+        ).bind(id).fetch_optional(&mut *transaction).await?;
+        let Some((prompt, system_prompt)) = call else {
+            continue;
+        };
+        let expired: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM llm_provider_permits WHERE call_id=$1 AND expires_at<=clock_timestamp())",
+        ).bind(id).fetch_one(&mut *transaction).await?;
+        if !expired {
+            continue;
+        }
+        close_physical_call(
+            &mut transaction,
+            None,
+            id,
+            &prompt,
+            &system_prompt,
+            "The provider call lease expired",
+        )
+        .await?;
+        transaction.commit().await?;
+        recovered += 1;
+    }
+    Ok(recovered)
+}
+
+async fn close_physical_call(
+    connection: &mut PgConnection,
+    inference_id: Option<Uuid>,
+    id: Uuid,
+    prompt: &str,
+    system_prompt: &str,
+    error: &str,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "UPDATE llm_calls SET status='cancelled',error=$2,completed_at=clock_timestamp(),
+         duration=GREATEST(0,EXTRACT(EPOCH FROM clock_timestamp()-started_at)),updated_at=clock_timestamp()
+         WHERE id=$1",
+    ).bind(id).bind(error).execute(&mut *connection).await?;
+    release_permit(connection, id).await?;
+    if let Some((last, kind)) = last_event(connection, id).await?
+        && kind != "result"
+    {
+        let mut result = partial_result(
+            &json!({"prompt":prompt,"system_prompt":system_prompt}),
+            error,
+        );
+        let (cost, usage, _) = summarize_usage(connection, None, &[id]).await?;
+        result["cost"] = json!(cost);
+        result["usage"] = usage;
+        let messages: Vec<Value> = sqlx::query_scalar(
+            "SELECT payload->'message' FROM llm_call_events WHERE call_id=$1 AND payload->>'kind'='message'
+             ORDER BY sequence",
+        ).bind(id).fetch_all(&mut *connection).await?;
+        set_partial_messages(&mut result, messages);
+        result["metadata"]["llm_call_id"] = json!(id);
+        append_event(
+            connection,
+            inference_id,
+            id,
+            last,
+            json!({"kind":"result","result":result}),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn restore_partial(
+    connection: &mut PgConnection,
+    attempt_id: Uuid,
+    result: &mut Value,
+) -> Result<(), StoreError> {
+    let messages: Vec<Value> = sqlx::query_scalar(
+        "WITH selected_alternate AS (
+             SELECT c.id FROM llm_calls c
+             JOIN llm_call_events request ON request.call_id=c.id AND request.sequence=1
+             WHERE c.inference_attempt_id=$1
+               AND request.payload#>>'{request,profile_fallback_from_call}' IS NOT NULL
+             ORDER BY request.inference_sequence DESC LIMIT 1
+         )
+         SELECT e.payload->'message' FROM llm_call_events e JOIN llm_calls c ON c.id=e.call_id
+         WHERE c.inference_attempt_id=$1 AND e.payload->>'kind'='message'
+           AND c.id=COALESCE((SELECT id FROM selected_alternate), c.id)
+         ORDER BY e.inference_sequence",
+    )
+    .bind(attempt_id)
+    .fetch_all(connection)
+    .await?;
+    set_partial_messages(result, messages);
+    Ok(())
+}
+
+fn set_partial_messages(result: &mut Value, messages: Vec<Value>) {
+    // Imported journals can contain fields that are opaque to the Rust projection.
+    // Work on the JSON blocks so terminal recovery retains that information.
+    let mut trace: Vec<Value> = Vec::new();
+    let mut positions = std::collections::BTreeMap::new();
+    let mut tools = Vec::new();
+    for message in messages {
+        let stream = message["stream_id"].as_str().filter(|id| !id.is_empty());
+        let position = stream
+            .and_then(|id| positions.get(id).copied())
+            .or_else(|| {
+                (stream.is_none()
+                    && message["type"] == "text"
+                    && trace
+                        .last()
+                        .is_some_and(|last| last["type"] == "text" && last["stream_id"].is_null()))
+                .then(|| trace.len() - 1)
+            });
+        if let Some(position) = position {
+            let existing = &mut trace[position];
+            if existing["type"] != message["type"] {
+                continue;
+            }
+            if message["stream_mode"] == "snapshot" {
+                *existing = message;
+            } else {
+                let mut content = existing["content"].as_str().unwrap_or("").to_owned();
+                content.push_str(message["content"].as_str().unwrap_or(""));
+                existing["content"] = json!(content);
+                if message["success"] == false {
+                    existing["success"] = json!(false);
+                }
+                if !message["stream_complete"].is_null() {
+                    existing["stream_complete"] = message["stream_complete"].clone();
+                }
+                for key in ["cost", "execution_time"] {
+                    existing[key] = json!(
+                        existing[key].as_f64().unwrap_or(0.0)
+                            + message[key].as_f64().unwrap_or(0.0)
+                    );
+                }
+            }
+        } else {
+            if let Some(id) = stream {
+                positions.insert(id.to_owned(), trace.len());
+            }
+            if let Some(name) = message["tool_name"].as_str() {
+                tools.push(name.to_owned());
+            }
+            trace.push(message);
+        }
+    }
+    result["result"] = json!(
+        trace
+            .iter()
+            .filter(|message| message["type"] == "text")
+            .filter_map(|message| message["content"].as_str())
+            .collect::<String>()
+    );
+    result["tools_used"] = json!(tools);
+    result["messages"] = json!(trace);
+}
+
+pub(super) async fn aggregate_usage(
+    connection: &mut PgConnection,
+    attempt_id: Uuid,
+    result: &mut Value,
+) -> Result<(), StoreError> {
+    let (cost, usage, ids) = summarize_usage(connection, Some(attempt_id), &[]).await?;
+    let tool_calls = result["usage"]["tool_calls"].as_u64().unwrap_or(0);
+    result["cost"] = json!(cost);
+    result["usage"] = usage;
+    result["usage"]["tool_calls"] = json!(tool_calls);
+    result["metadata"]["llm_call_ids"] = json!(ids);
+    Ok(())
+}
+
+/// Read committed accounting of physical calls selected by the source domain.
+pub(crate) async fn usage_for_calls(
+    connection: &mut PgConnection,
+    call_ids: &[Uuid],
+) -> Result<(f64, Usage), StoreError> {
+    let (cost, usage, _) = summarize_usage(connection, None, call_ids).await?;
+    let usage = serde_json::from_value(usage)
+        .map_err(|_| StoreError::InvalidRequest("Invalid stored inference usage"))?;
+    Ok((cost, usage))
+}
+
+async fn summarize_usage(
+    connection: &mut PgConnection,
+    attempt_id: Option<Uuid>,
+    call_ids: &[Uuid],
+) -> Result<(f64, Value, Vec<Uuid>), StoreError> {
+    Ok(sqlx::query_as(
+        "SELECT COALESCE(SUM(cost),0)::double precision,
+                 jsonb_build_object('input_tokens',COALESCE(SUM(input_tokens),0),
+                   'output_tokens',COALESCE(SUM(output_tokens),0),
+                   'cache_read_tokens',COALESCE(SUM(cache_read_tokens),0),
+                   'cache_write_tokens',COALESCE(SUM(cache_write_tokens),0),
+                   'reasoning_tokens',COALESCE(SUM(reasoning_tokens),0),
+                   'requests',COUNT(*),'cost',COALESCE(SUM(cost),0),
+                   'token_quality',(ARRAY['unknown','partial','estimated','exact'])[
+                     COALESCE(MIN(CASE usage->>'token_quality' WHEN 'exact' THEN 4 WHEN 'estimated' THEN 3
+                       WHEN 'partial' THEN 2 WHEN 'unknown' THEN 1 ELSE
+                         CASE WHEN usage='{}'::jsonb THEN 1 ELSE 4 END END),1)],
+                   'cost_quality',(ARRAY['unknown','partial','estimated','exact'])[
+                     COALESCE(MIN(CASE WHEN is_subscription OR NOT cost_estimated THEN 4
+                       WHEN usage->>'cost_quality'='partial' THEN 2
+                       WHEN usage->>'cost_quality'='estimated' OR inference_cost>0 THEN 3 ELSE 1 END),1)]),
+                 COALESCE(array_agg(id ORDER BY started_at,id),ARRAY[]::uuid[])
+         FROM llm_calls WHERE inference_attempt_id=$1 OR id=ANY($2)",
+    ).bind(attempt_id).bind(call_ids).fetch_one(connection).await?)
+}
+
+fn tokens(value: u64) -> Result<i32, StoreError> {
+    i32::try_from(value)
+        .map_err(|_| StoreError::InvalidRequest("Physical token count exceeds the supported range"))
+}

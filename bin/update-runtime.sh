@@ -19,8 +19,10 @@ if [[ "${APP_ENV:-prod}" == dev ]]; then
 else
     docker compose "$@" build --pull
 fi
-update_stage data-volume
-bash bin/init-data-volume.sh "$@"
+if [[ "${BACK_MODE:-python}" == python ]]; then
+    update_stage data-volume
+    bash bin/init-data-volume.sh "$@"
+fi
 update_stage unused-services
 for service in ${GALARIS_UNUSED_SERVICES:-}; do
     containers=$(docker ps -aq --filter "label=com.docker.compose.project=${APP_NAME:-galaris}" --filter "label=com.docker.compose.service=$service")
@@ -33,10 +35,18 @@ done
 update_stage backend-reset
 docker compose "$@" rm --stop --force backend frontend
 update_stage readiness
-echo '⏳ Waiting for the backend schema/data synchronization to complete...'
+if [[ "${BACK_MODE:-python}" == rust ]]; then
+    echo 'Waiting for the Rust core and PostgreSQL readiness...'
+else
+    echo '⏳ Waiting for the backend schema/data synchronization to complete...'
+fi
 update_journal_watch_backend "$@"
 update_journal_command compose-readiness docker compose "$@" up -d --wait --wait-timeout 300
 update_journal_collect_backend
+if [[ "${BACK_MODE:-python}" == rust ]]; then
+    echo 'The Rust core and PostgreSQL are reachable. Schema synchronization is a separate command for the partial Rust catalogue.'
+    exit 0
+fi
 update_stage finalize-secrets
 bash bin/finalize-internal-secrets.sh "$@"
 update_stage documentation

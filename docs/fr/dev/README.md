@@ -126,6 +126,45 @@ Les trois endpoints ont des contrats distincts :
 Le healthcheck du conteneur backend utilise la readiness locale. Un test synthétique traversant le
 frontend doit rester séparé afin qu’une panne du proxy ne falsifie pas la santé du backend.
 
+### Socle Rust en développement
+
+`make tests-rust` construit `back-rust/` et vérifie ses sondes HTTP sur un PostgreSQL
+jetable. Cette pile Docker est indépendante de l’instance de développement Python.
+`make tests-rust-agent` exerce le Chat, les tâches et le CLI Claude épinglé sur
+une pile isolée. `make tests-inference-parity` compare les requêtes fournisseur,
+les réponses et la comptabilité de Rust et de Pydantic AI sur des données synthétiques.
+
+Pour examiner le socle derrière le proxy d’une instance de développement, définissez
+`BACK_MODE=rust` dans son `.env`, puis lancez `make start`. `BACK_MODE=python` suivi de
+`make start` réactive le backend Python, qui est le défaut. La bascule recrée le
+backend et le frontend. La readiness du socle Rust vérifie PostgreSQL.
+
+Pour utiliser une image déjà publiée dans un salon privé, indiquez le répertoire
+du stockage de fichiers existant dans `GALARIS_RUST_FILE_STORE`. Make le monte
+en lecture seule sous `/data/files`. Si les fichiers appartiennent à un autre
+compte, renseignez son UID et son GID non root dans `GALARIS_RUST_FILE_UID` et
+`GALARIS_RUST_FILE_GID`. Le parcours accepte un PNG ou JPEG par tour de texte
+avec un modèle OpenAI Responses compatible. Claude Deep accepte aussi un
+PNG ou JPEG de 1 Mo maximum dans un tour natif sans outil.
+
+Dans une instance Rust de développement isolée, `make sync-db` appelle le DbAdmin Rust
+pour les modèles déclarés des modules activés. DbAdmin lit les catalogues PostgreSQL
+et compare les objets à la cible générée depuis ces modèles. Les datasets préservent les valeurs administrées,
+dont les secrets Fernet chiffrés avec `ENCRYPTION_MASTER_KEY`. Pour afficher le résumé
+du dernier run, exécutez `galaris-backend dbadmin status --latest` dans ce conteneur.
+Le portage des routes, des actions de montée de version et des paramètres est partiel.
+Les bundles de livraison utilisent Python.
+
+Depuis le conteneur Rust, `galaris-backend dbadmin ddl export SCHEMA...` exporte la
+DDL JSON des schémas sélectionnés. `dbadmin ddl diff FICHIER` prévisualise les
+opérations. `dbadmin ddl apply FICHIER` les applique en transaction et vérifie la
+convergence. `--prune` autorise les suppressions dans les schémas décrits et les
+changements de type pris en charge. Utilisez `-` pour lire le JSON sur l’entrée
+standard. Les DDL JSON contiennent des définitions SQL et doivent provenir d’une
+source approuvée par l’administrateur de la base.
+Le [guide DbAdmin](dbadmin.md#dbadmin-rust) décrit les filtres, les jeux de données,
+les actions conditionnelles et la sauvegarde JSON.
+
 ## 2. Couches et modules
 
 ```text

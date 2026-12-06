@@ -1,0 +1,305 @@
+//! Recover accepted Chat Tasks that were left unclaimed at capacity.
+
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use sqlx::{FromRow, PgPool};
+use tokio::time::{Instant, timeout_at};
+use uuid::Uuid;
+
+use crate::{
+    app::{
+        agent::{contracts::InferenceError, dialogue::lock_human_dialogue_for_role},
+        llm::store::InferenceStore,
+        messenger::{
+            native_input::lock_target,
+            native_reply::{Reply, ReplySource, publish_reply},
+        },
+        task::chat_admission::{
+            AcceptedChatTask, PreparedChatTask, QueueFailure, QueueKey, QueuedClaim, claim_queued_in,
+            close_queued_in,
+        },
+    },
+    core::{authorize, params::crypto::Encryption},
+};
+
+use super::{
+    Tx, admission_error,
+    preparation::{PREPARATION_WORKER, Prepared, SourceScope, accepted_anchor_in, verified_accepted_in},
+    storage,
+};
+
+pub(crate) type Cursor = (DateTime<Utc>, Uuid);
+const PAGE_SIZE: i64 = 16;
+const CLAIM_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(FromRow)]
+struct Candidate {
+    id: Uuid,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(FromRow)]
+struct AcceptedScope {
+    room_id: Uuid,
+    round_id: Uuid,
+    link_id: Uuid,
+    inference_id: Uuid,
+    agent_id: i32,
+    requester: i32,
+}
+
+/// Walk a bounded page in creation order. The cursor is only a scan position,
+/// so a full agent or denied item never prevents another agent from starting.
+pub(crate) async fn drain(
+    pool: &PgPool,
+    store: &InferenceStore,
+    encryption: Option<&Encryption>,
+    cursor: Option<Cursor>,
+) -> Result<Option<Cursor>, InferenceError> {
+    let candidates = sqlx::query_as::<_, Candidate>(
+        "SELECT t.id,t.created_at FROM public.tasks t
+         JOIN public.conversation_task_links link ON link.task_id=t.id
+         WHERE t.lease_owner='rust-task-text' AND t.status='CREATE' AND t.attempt_count=0
+           AND t.lease_token IS NULL AND t.lease_expires_at IS NULL AND t.next_attempt_at IS NULL
+           AND NOT t.paused AND NOT t.cancel_requested AND t.deleted_at IS NULL
+           AND ($1::timestamptz IS NULL OR (t.created_at,t.id)>($1,$2::uuid))
+         ORDER BY t.created_at,t.id LIMIT $3",
+    )
+    .bind(cursor.map(|(at, _)| at))
+    .bind(cursor.map(|(_, id)| id))
+    .bind(PAGE_SIZE)
+    .fetch_all(pool)
+    .await
+    .map_err(storage)?;
+    let full_page = candidates.len() == PAGE_SIZE as usize;
+    let deadline = Instant::now() + CLAIM_TIMEOUT;
+    let mut next = cursor;
+    for candidate in candidates {
+        if Instant::now() >= deadline {
+            return Ok(next);
+        }
+        let task_id = candidate.id;
+        next = Some((candidate.created_at, task_id));
+        match timeout_at(deadline, claim_one(pool, store, task_id, encryption)).await {
+            Ok(Ok(())) | Ok(Err(InferenceError::Forbidden)) => {}
+            Ok(Err(error)) => tracing::warn!(%task_id, %error, "Queued Chat Task awaits claim"),
+            Err(_) => tracing::debug!(%task_id, "Queued Chat Task lock did not become available"),
+        }
+    }
+    Ok(if full_page { next } else { None })
+}
+
+async fn claim_one(
+    pool: &PgPool,
+    store: &InferenceStore,
+    task_id: Uuid,
+    encryption: Option<&Encryption>,
+) -> Result<(), InferenceError> {
+    let mut db = pool.begin().await.map_err(storage)?;
+    let Some(scope) = lock_room_in(&mut db, task_id).await? else {
+        return Ok(());
+    };
+    let key = QueueKey { task_id, link_id: scope.link_id, round_id: scope.round_id };
+    let source_scope = SourceScope {
+        room_id: scope.room_id,
+        agent_id: scope.agent_id,
+        requester: scope.requester,
+        topic_id: None,
+    };
+    let prepared = match verified_accepted_in(&mut db, store, scope.inference_id, source_scope).await {
+        Ok(prepared) => Some(prepared),
+        Err(InferenceError::Forbidden | InferenceError::InvalidRequest(_) | InferenceError::InvalidOutput(_)) => None,
+        Err(error) => return Err(error),
+    };
+    let prepared = match prepared {
+        Some(prepared) if prepared.round_id == scope.round_id && has_acknowledgement_in(
+            &mut db, task_id, &scope, prepared.input_id, &prepared.action_key, false,
+        ).await? => prepared,
+        _ => {
+            let anchor = accepted_anchor_in(&mut db, store, scope.inference_id, source_scope).await?;
+            if !has_acknowledgement_in(&mut db, task_id, &scope, anchor.input_id, &anchor.action_key, true).await? {
+                return Err(InferenceError::Forbidden);
+            }
+            if close_queued_in(&mut db, key, QueueFailure::SourceChanged).await.map_err(admission_error)? {
+                acknowledge_failure_in(&mut db, key, None).await?;
+            }
+            return db.commit().await.map_err(storage);
+        }
+    };
+    let claim = claim_queued_in(
+        &mut db,
+        store,
+        AcceptedChatTask {
+            task_id,
+            room_id: scope.room_id,
+            agent_id: scope.agent_id,
+            requester: scope.requester,
+            draft: PreparedChatTask {
+                input_id: prepared.input_id,
+                round_id: prepared.round_id,
+                link_id: scope.link_id,
+                action_key: &prepared.action_key,
+                role_id: prepared.role_id,
+                language: &prepared.language,
+                source_text: &prepared.source_text,
+                label: &prepared.label,
+                context_html: &prepared.objective,
+                effort: prepared.effort,
+                reasoning_effort_override: prepared.reasoning_effort_override.as_deref(),
+                preparation_cost: prepared.cost,
+            },
+        },
+        encryption,
+    )
+    .await
+    .map_err(admission_error)?;
+    if let QueuedClaim::Failed(reason) = claim {
+        let message = if matches!(reason, QueueFailure::ModelUnavailable) {
+            failure_reply_in(&mut db, key, &scope, &prepared).await?
+        } else {
+            None
+        };
+        acknowledge_failure_in(&mut db, key, message).await?;
+    }
+    db.commit().await.map_err(storage)
+}
+
+/// Resolve the recorded audience before locking the Task. Current room grants
+/// govern new Chat effects, not work already delegated by its accepted result.
+async fn lock_room_in(
+    db: &mut Tx<'_>,
+    task_id: Uuid,
+) -> Result<Option<AcceptedScope>, InferenceError> {
+    sqlx::query_as(
+        "SELECT room.id AS room_id,r.id AS round_id,l.id AS link_id,a.id AS inference_id,
+                t.agent_id,t.requester_user_id AS requester
+         FROM public.tasks t JOIN public.conversation_task_links l ON l.task_id=t.id
+         JOIN public.conversation_rounds r ON r.id=l.round_id AND r.requester_user_id=t.requester_user_id
+         JOIN public.conversation_round_attempts a ON a.round_id=r.id AND a.attempt_number=r.attempt_count
+         JOIN public.messenger_rooms room ON room.id=r.room_id AND room.connection_id=t.messenger_connection_id
+         JOIN public.connections c ON c.id=room.connection_id AND c.agent_id=t.agent_id
+         JOIN public.services s ON s.id=c.service_id AND s.code='chat'
+         WHERE t.id=$1 AND t.lease_owner='rust-task-text' AND t.status='CREATE' AND t.attempt_count=0
+           AND t.lease_token IS NULL AND t.lease_expires_at IS NULL AND t.next_attempt_at IS NULL
+           AND NOT t.paused AND NOT t.cancel_requested AND t.deleted_at IS NULL
+           AND r.status='SUCCEEDED' AND r.delivery_state='DELIVERED' AND r.effect_started
+           AND r.topic_id IS NULL AND a.status='SUCCESS' AND a.worker_id=$2
+           AND room.kind='direct' AND room.conversation_type='text'
+         FOR NO KEY UPDATE OF room SKIP LOCKED",
+    )
+    .bind(task_id)
+    .bind(PREPARATION_WORKER)
+    .fetch_optional(&mut **db)
+    .await
+    .map_err(storage)
+}
+
+async fn has_acknowledgement_in(
+    db: &mut Tx<'_>,
+    task_id: Uuid,
+    scope: &AcceptedScope,
+    input_id: Uuid,
+    action_key: &str,
+    historical: bool,
+) -> Result<bool, InferenceError> {
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT true FROM public.conversation_task_links l
+           JOIN public.tasks task ON task.id=l.task_id AND task.messenger_message_id=$5
+           JOIN public.conversation_rounds r ON r.id=l.round_id
+           JOIN public.messenger_rooms room ON room.id=r.room_id
+           JOIN public.conversation_round_messages i ON i.round_id=r.id AND i.role='input' AND i.sequence=1
+           JOIN public.messenger_messages input ON input.id=i.message_id AND input.messenger_room_id=r.room_id
+           JOIN public.conversation_round_messages output ON output.round_id=r.id AND output.role='output'
+                     AND output.sequence=1 AND output.response_sequence=1
+           JOIN public.messenger_messages ack ON ack.id=output.message_id AND ack.messenger_room_id=r.room_id
+           JOIN public.messenger_users sender ON sender.id=ack.sender_messenger_user_id
+           WHERE l.id=$1 AND l.task_id=$2 AND l.round_id=$3 AND l.action_key=$4 AND input.id=$5
+             AND task.messenger_connection_id=input.connection_id
+             AND task.data->>'origin'='conversation' AND task.data->'conversation_round_id'=to_jsonb(r.id)
+             AND task.data->>'conversation_action_key'=l.action_key AND task.data->'message_id'=to_jsonb(input.id)
+             AND r.execution_result#>'{metadata,deterministic_control}'='true'::jsonb
+             AND r.execution_result->'success'='true'::jsonb
+             AND r.execution_result->'tools_used'='[\"task_run\"]'::jsonb
+             AND r.execution_result#>>'{messages,0,tool_name}'='task_run'
+             AND r.execution_result#>>'{messages,0,content}'='Task admission completed: created=True, task=galaris://task/'||task.id::text
+             AND r.execution_result#>'{messages,0,success}'='true'::jsonb
+             AND ack.platform='internal' AND ack.direction='outbound'
+             AND (ack.status IN ('accepted','sent') OR ($7 AND ack.deleted_at IS NOT NULL))
+             AND ack.remote_message_id='standalone-round:'||r.id::text
+             AND ($7 OR (room.deleted_at IS NULL AND ack.deleted_at IS NULL AND sender.deleted_at IS NULL
+                         AND ack.text=r.execution_result->>'result'))
+             AND ack.metadata->'conversation_round_id'=to_jsonb(r.id)
+             AND ack.connection_id=input.connection_id AND ack.service_id=input.service_id
+             AND ack.messenger_user_id=input.sender_messenger_user_id AND ack.user_id=input.user_id
+             AND sender.agent_id=$6 AND sender.is_ai AND sender.service_id=ack.service_id
+             AND sender.external_id='agent:'||$6::integer::text
+           FOR SHARE OF output,ack,sender",
+    )
+    .bind(scope.link_id)
+    .bind(task_id)
+    .bind(scope.round_id)
+    .bind(action_key)
+    .bind(input_id)
+    .bind(scope.agent_id)
+    .bind(historical)
+    .fetch_optional(&mut **db)
+    .await
+    .map_err(storage)?
+    .unwrap_or(false))
+}
+
+async fn failure_reply_in(
+    db: &mut Tx<'_>,
+    key: QueueKey,
+    scope: &AcceptedScope,
+    prepared: &Prepared,
+) -> Result<Option<Uuid>, InferenceError> {
+    let Some(target) = lock_target(db, scope.room_id, scope.requester).await? else {
+        return Ok(None);
+    };
+    if target.agent_id != scope.agent_id || target.topic_id.is_some()
+        || !authorize::lock_any(db, scope.requester, prepared.role_id, &["CHAT_SEND"]).await.map_err(storage)?
+        || !lock_human_dialogue_for_role(db, scope.agent_id, scope.requester, prepared.role_id).await.map_err(storage)? {
+        return Ok(None);
+    }
+    let label = &prepared.label;
+    let text = if prepared.language == "fr" {
+        format!("La tâche « {label} » n’a pas pu démarrer, car aucun modèle compatible n’est disponible.")
+    } else {
+        format!("The Task “{label}” could not start because no compatible model is available.")
+    };
+    match publish_reply(db, Reply {
+        room_id: scope.room_id, agent_id: scope.agent_id, anchor_id: prepared.input_id, text: &text,
+        source: ReplySource::Task { link_id: key.link_id, round_id: key.round_id, task_id: key.task_id, attempt_count: 0 },
+    }).await {
+        Ok(message) => Ok(Some(message)),
+        Err(InferenceError::Forbidden) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+async fn acknowledge_failure_in(db: &mut Tx<'_>, key: QueueKey, message: Option<Uuid>) -> Result<(), InferenceError> {
+    let state = if message.is_some() { "DELIVERED" } else { "SKIPPED" };
+    let changed = sqlx::query(
+        "UPDATE public.conversation_task_links SET notification_state=$4,
+             notification_message_id=$5,notification_task_attempt_count=0,
+             notification_attempt_count=notification_attempt_count+1,notification_error=NULL
+         WHERE id=$1 AND task_id=$2 AND round_id=$3 AND notification_state='IDLE'
+           AND notification_message_id IS NULL AND coalesce(notification_task_attempt_count,0)=0
+           AND notification_lease_token IS NULL AND notification_lease_expires_at IS NULL
+           AND EXISTS (SELECT FROM public.tasks t WHERE t.id=$2 AND t.status='ERROR' AND t.attempt_count=0)",
+    )
+    .bind(key.link_id)
+    .bind(key.task_id)
+    .bind(key.round_id)
+    .bind(state)
+    .bind(message)
+    .execute(&mut **db)
+    .await
+    .map_err(storage)?;
+    if changed.rows_affected() != 1 {
+        return Err(InferenceError::Forbidden);
+    }
+    Ok(())
+}

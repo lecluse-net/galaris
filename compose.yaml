@@ -20,6 +20,8 @@ name: ${APP_NAME:-galaris}
 
 services:
     backend:
+        labels:
+            io.galaris.backend-mode: python
         # Reserved control-plane group; executor agents never receive this GID.
         group_add:
             - "19999"

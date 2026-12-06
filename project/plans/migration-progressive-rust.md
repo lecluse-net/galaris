@@ -1,10 +1,270 @@
 # Migration progressive du backend vers Rust
 
-- Statut : `design`
-- Ordre retenu sur `dev` le 4 décembre 2026 : DbAdmin et schémas, inférence et exécution agentique, puis Memory.
-- Référence de reprise : la branche `rust` contient des implémentations candidates pour les trois lots.
+- Statut : `in-progress`
+- La [décision 0334](../decisions/0334-standalone-rust-backend.md) engage un serveur
+  indépendant dans `back-rust/`. La première tranche porte sur la configuration,
+  l’accès PostgreSQL, les sondes de santé et les tests isolés.
 
-## Ordre de migration retenu
+## Portage du socle
+
+- Le registre Rust couvre les modules déclarés dans `back/modules.py`. Les schémas
+  et privilèges sont déclarés dans leur module `core`, `app` ou `bridge`. DbAdmin
+  génère la cible PostgreSQL, prend le verrou partagé et compare les catalogues.
+  Les tables hors catalogue restent sous la responsabilité de leur propriétaire actuel.
+  `ddl models` exporte la cible canonique et le filtre des tables gérées. Le
+  catalogue réel s’exporte séparément avec `ddl export` et ses filtres optionnels.
+  La comparaison PostgreSQL vérifie 224 tables, 144 codes de privilège, 2 682
+  colonnes, 1 197 contraintes, 1 089 index et 635 valeurs par défaut, expressions
+  calculées ou modes d’identité.
+- La commande de synchronisation et la suite Docker exercent la convergence du
+  périmètre activé. Les datasets préservent les valeurs administrées. La clé de
+  signature reste dans Params et utilise le même format Fernet et la même dérivation
+  de la clé maître que Python.
+- Le portage HTTP couvre des lectures de profils et de rôles, la révocation et la
+  rotation des sessions existantes, et plusieurs réglages du cœur. La suite à compléter
+  couvre la connexion initiale, les inscriptions, les invitations, MFA, les mutations
+  des comptes et droits, et les paramètres propres aux autres domaines.
+- Le driver PostgreSQL de BddAdmin sert de référence au moteur Rust. Le moteur couvre
+  l'export, le diff et l'application de DDL JSON sur les objets catalogués ainsi que
+  la fusion de données JSON. La mise en service attend la parité des routes et de
+  l'administration, les actions et reconcilers historiques de DbAdmin, et le rejeu
+  intégral sur une base Python peuplée. Python reste le mode par défaut.
+
+## Inférence agentique native
+
+La [décision 0335](../decisions/0335-unified-rust-agent-inference.md) fixe le contrat
+commun de prompts, d’historique, de paramètres et de résultats côté Rust. Le portage
+priorise les tours de conversation ordinaires sur Rig Core et le harnais Claude Agent
+embarqué pour les soumissions Deep et les tentatives de Task. Chaque domaine conserve
+son autorité sur l’exécution et applique le résultat à son propre état.
+
+La cible `make tests-rust-agent` exécute les tests unitaires Rust, les tests
+d’intégration de l’inférence dans PostgreSQL et les scénarios avec le CLI Claude
+épinglé, sur une pile Docker jetable.
+
+Le [test différentiel](../../bin/test-agent-inference-parity.sh) démarre les deux
+backends et un fournisseur synthétique sur un réseau Docker isolé. L’option
+`--reference-only` exécute la référence Python seule.
+
+Le corpus comparatif a rejoué 92 appels fournisseur simulés entre les deux
+backends. Trente appels couvrent quinze routes texte par backend, dont Ollama
+sans clé. Les autres couvrent le texte, les sorties structurées, les décisions
+par profil et le Chat. Le corpus vérifie aussi quatre refus de schéma avant tout
+appel fournisseur. Deux images PNG et JPEG déjà publiées passent chez
+le même fournisseur synthétique pour les deux backends. Le test compare les octets,
+le texte, la réponse et l’usage, et vérifie que le rôle sans accès au fichier
+ne provoque aucun appel. Le scénario texte direct crée et ouvre un salon, lit
+la réponse partielle dans l’activité, puis retrouve les deux messages du tour
+dans l’historique. Le scénario de secours rejoue un refus `429` puis une réponse
+du modèle secondaire avec un quota d’une seule requête logique. Les deux appels
+physiques du tour conservent leurs reçus et leur coût.
+Six appels d’embeddings supplémentaires comparent le protocole OpenAI-compatible
+et Ollama, l’ordre des vecteurs, les formats JSON et base64 et la comptabilité.
+Il vérifie la reprise SSE au curseur, les droits d’accès, la comptabilisation et
+les corrections en modes JSON et outil avec différents plafonds de requêtes.
+Les décisions par profil couvrent le résultat OpenRouter, le secours texte et
+les refus sans secours. Les 273 tests Python ciblés couvrent aussi
+le harnais Claude et le cycle de vie des inférences. Le test Anthropic natif côté
+Rust fait partie du corpus synthétique. Le CLI Claude Agent 2.1.328 est exercé
+via la passerelle locale et PostgreSQL pour une tentative Task et pour la reprise
+d’un échange Deep contenant un appel gouverné à `team_list`. Pour une demande
+d’approbation de cet outil, le scénario Web vérifie l’accord, le refus et le
+rejeu de la décision. Le CLI reprend la soumission et sa session initiales. Le
+test vérifie un seul reçu d’exécution après accord et aucune lecture de
+l’annuaire après refus.
+
+Le scénario HTTP `@steer` interrompt un vrai flux du CLI Claude, traite la
+réorientation avant le message déjà en file, puis ouvre une branche au niveau
+de la réponse réorientée. La branche contient la demande interrompue et la
+réorientation. Le scénario vérifie aussi le retrait d’une ancienne entrée et
+la révocation du droit du rôle qui avait demandé la réorientation. Un ancien
+tour avec `team_list` autorisé précède aussi les tests d’approbation de
+`team_list` et `team_members`, sans rejouer son reçu.
+Avec la fonction `agent_list` active sur la connexion Agent, le CLI Claude
+consulte également l’annuaire. Une révocation d’appartenance après la lecture
+bloque le reçu avant l’appel modèle suivant.
+Dans Permissions, l’annulation de `team_list` ou `team_members` avant
+consommation ferme la soumission en attente. Le test avec le CLI épinglé
+vérifie l’absence d’appel et de lecture supplémentaires, ainsi que la
+conservation d’une règle précédemment mémorisée.
+
+Un plan texte plat peut partir du mode `PLAN` forcé. Le test HTTP vérifie la
+tentative de décision à coût nul, deux feuilles, leur synthèse et l’absence
+d’appel au modèle de dispatch. La référence Python confirme les mêmes phases.
+Le mode `EXEC` forcé vérifie également `CREATE` à coût nul, puis l’inférence
+d’exécution sous un nouveau bail avec le modèle de profil figé.
+
+Le Chat standard traite les demandes de tâche texte explicites pour un agent interne,
+`@task @exec @standard` et `@task @exec @high`. Le parcours HTTP vérifie la même
+admission pour un marqueur écrit dans le message et pour l’option structurée du
+Chat. L’inférence de préparation et l’exécution ont des reçus distincts. Un
+rejeu retrouve le message d’origine et conserve un seul accusé de création et
+une seule notification finale dans le salon.
+L’arrêt pendant la préparation ferme la tentative sans créer de tâche. La
+reprise peut consommer un résultat validé et enregistré avant l’échéance du
+bail, en vérifiant que le rôle, la demande et le tour sont toujours autorisés.
+Avec un dispatcher configuré, `@task` seul laisse le modèle choisir l’exécution
+standard, l’exécution haute ou un plan texte plat. Le parcours du plan vérifie
+les appels de préparation, de dispatch, de planification, d’exécution d’une feuille
+et de synthèse. La tâche parente publie la notification finale dans le salon.
+Si le scheduler est saturé, le Chat enregistre la tâche et son accusé de
+réception. Le test PostgreSQL vérifie une seule reprise de la même tâche
+quand une place se libère. Une annulation via l’API Task pendant l’attente
+clôt la tâche avant la première tentative.
+
+| Parcours | Qualification attendue |
+| --- | --- |
+| Inférence textuelle et structurée | Comparer les requêtes sémantiques, le flux `AIMessage`, le résultat `AIResult`, les compteurs d’usage et les erreurs avec les scénarios Python [texte](../../back/tests/test_text_inference.py) et [structuré](../../back/tests/test_structured_inference.py). Vérifier que la validation locale refuse une sortie hors schéma. |
+| Fournisseurs | Rejouer les mêmes réponses synthétiques avec Pydantic AI et Rig Core. Qualifier chaque protocole et capacité avec son propre corpus, y compris les refus, les flux incomplets et les différences de paramètres et d’authentification. |
+| Conversation | Vérifier les messages entrelacés, le résultat final, l’interruption et la confidentialité des métadonnées de runtime depuis le parcours ordinaire. Les [tests du flux conversationnel Python](../../back/app/conversation/tests/test_runtime_stream.py) servent de référence. |
+| Claude Agent | Exercer le CLI épinglé, le gateway Anthropic local et un fournisseur synthétique. Vérifier la filiation et le refus d’un appel tardif après perte du lease, la reprise Deep, l’arrêt et la préservation des reçus. Réutiliser les scénarios Python de [filiation et reprise après interruption](../../back/tests/test_embedded_claude_lineage.py), de [continuité Deep](../../back/tests/test_embedded_claude_deep.py) et de [continuité du Chat après réaffectation du harnais](../../back/tests/test_embedded_claude_rollback.py). |
+| Journal durable | Rejouer préparations, commandes idempotentes, pauses, arrêts, échéances et reprises en PostgreSQL. Vérifier le curseur SSE, l’unicité du résultat terminal, l’immuabilité des tentatives terminées et l’attribution des coûts aux appels physiques. Référence [cycle de vie Python](../../back/tests/test_inference_lifecycle.py). |
+| Effets d’outil | Injecter un arrêt entre la réservation et l’effet, puis entre l’effet et son reçu. Vérifier les droits de l’appel repris, le reçu durable et le nombre d’effets externes. Référence [tests du relais MCP Claude](../../back/app/harness/tests/test_claude_mcp.py). |
+
+## Qualification de DbAdmin PostgreSQL
+
+Le périmètre de référence est le driver PostgreSQL de BddAdmin et les parcours que
+ses managers exposent. Le protocole PostgreSQL et les tests des filtres de la
+référence locale `refs/unicaen-bddadmin` à la révision `25e8d6b` servent à
+identifier ces parcours. Chaque compatibilité doit être attestée sur PostgreSQL
+par un aller-retour du JSON, une seconde application sans changement et, lorsque
+l'opération touche des données, une vérification des lignes et du rollback.
+
+| Parcours | Preuve ou travail restant |
+| --- | --- |
+| Catalogue et filtres | `make tests-rust` exerce les familles du driver PostgreSQL de BddAdmin, les identités d’un instantané, les filtres cumulés de mise à jour, les dépendances des tables et les exclusions prioritaires. Un filtre de famille peut être `null`, comme dans BddAdmin. Un test de concurrence vérifie que l’export lit un état unique du catalogue lorsqu’une autre session valide une DDL en cours de lecture. Les filtres SQL/MED sélectionnent séparément wrappers, serveurs et correspondances. |
+| Cycle de vie des objets de BddAdmin | Rejeu isolé des renommages des schémas, tables, routines, vues, séquences, index et triggers, avec bascule d’un trigger et effacement contrôlé d’un schéma. Le fichier JSON de positions se rejoue à la création. Les transitions LOGGED et UNLOGGED couvrent les dépendances, les séquences et les migrations conditionnelles. Les autres transitions des managers restent à qualifier. |
+| ENUM | Création, ajout, renommage, réordonnancement et retrait mappé sur des tables peuplées. La reconstruction traverse les schémas et les partitions et conserve les défauts locaux et les index. Les défauts calculés sont réanalysés sans être évalués pendant la migration. Les vues ordinaires aux types de sortie inchangés conservent leur identité. Les vues et vues matérialisées qui exposent l’ENUM sont reconstruites avec leurs métadonnées et leurs index. Les scénarios PostgreSQL 17 couvrent le remplacement groupé et la reconstruction d’un arbre `LIST`/`HASH` complet avec clés étrangères entrantes et sortantes. Ils vérifient les hooks, le veto d’un écouteur, le routage, la reprise des identités, les cascades et le rollback après violation de contrainte. Les arbres publiés, les vues liées aux anciens OID et les références `NOT VALID` vers une branche restent des cas protégés. |
+| Objets PostgreSQL supplémentaires | Partitions, domaines, composites, ranges, collations, statistiques étendues, agrégats personnalisés, extensions, règles, politiques RLS et objets SQL/MED testés sur PostgreSQL. L’héritage couvre les parents multiples, les colonnes et contraintes fusionnées, la sauvegarde et la portée des modifications. Les publications, abonnements et slots logiques sont exercés entre deux bases de test. Les scénarios PostgreSQL 17 des casts, des triggers d’événements et de la recherche plein texte vérifient les filtres, les dépendances, le rollback et la portée des sauvegardes. Le plein texte couvre aussi les options des dictionnaires, le résultat de la tokenisation, l’ordre des dictionnaires et le rejeu d’un index GIN avec colonne calculée. L’évolution avancée de l’héritage, la promotion d’un éditeur de secours et les autres familles hors catalogue restent à qualifier. |
+| Privilèges PostgreSQL | Les droits directs et délégués des schémas, relations, routines, agrégats, ENUM, domaines, composites, ranges, wrappers et serveurs étrangers se rejouent lors du rapprochement et de la restauration. Les tests couvrent les surcharges, les droits par colonne, les séquences `SERIAL` et `IDENTITY` et le retrait d’une délégation par colonne qui a survécu au retrait du droit de table. Les privilèges par défaut se gèrent par schéma et à l’échelle de la base. Le manifeste rejoue les appartenances et les paramètres globaux ou par base. Le renommage conserve l’identité, les droits, les paramètres et le mot de passe SCRAM. La portabilité des délégations entre instances et la capture des droits des autres familles restent à compléter. |
+| Datasets | Le merge des lignes propres à un parent traditionnel et la mise à jour à travers les partitions sont testés. L’export, la comparaison et l’application préservent les bornes des tableaux dans les clés, les filtres et les valeurs transformées. La sélection SQL délimite les lignes existantes du merge. L’application retourne les identifiants générés sur demande. Les scénarios vérifient le périmètre, le rollback et l’idempotence. Le manifeste choisit les sources par table et par action, avec sources JSON en ligne, fichiers, répertoires et requêtes. Le merge compare aussi des projections calculées tout en ciblant les lignes réelles. Le rapport et les notifications PostgreSQL exposent les actions réelles du merge et suivent la transaction englobante. Le rejeu de toutes les contributions Galaris reste à qualifier. |
+| Extensions et migrations | Le rejeu suit les écarts DDL, les écouteurs et les hooks conditionnels avant et après. La suite teste les copies intermédiaires de tables, l’inspection et la répétition d’un script nommé avec rollback. Les modules Rust déclarent leurs actions et reconcilers. Les deux découpages historiques des privilèges, la conservation des droits Document et les identités d’agents du journal Mail ont été rejoués sur PostgreSQL 17. Les scénarios vérifient la reprise avec le checksum historique, la conservation des révocations et la journalisation d’une panne après rollback. Les autres actions et reconcilers historiques restent à rejouer. |
+| Administration et bascule | La suite couvre la copie, la sauvegarde, la restauration, les séquences et les vues matérialisées. Le filtrage au moment de la sauvegarde, de la copie ou de la restauration vérifie le périmètre des lignes, des objets et de l’état des séquences. Une dépendance manquante annule l’opération cible. Les transformations SQL de lignes couvrent les trois commandes, les valeurs par défaut, l’exclusion de lignes, les bornes des tableaux et la reprise des séquences après modification des identifiants. Les tests vérifient l’annulation d’une transformation ambiguë et la lecture seule de la source. L'image Python de référence a initialisé un PostgreSQL de test sur lequel deux synchronisations Rust ont convergé en préservant la clé de signature et un réglage existant. Les autres chemins historiques et les contributions de données restent à qualifier avant de retirer Atlas de la distribution. |
+
+Le rejeu depuis l’image Python 0.3.1 crée un utilisateur, un rôle, son
+affectation et un réglage synthétiques en plus des données de référence. Sur
+PostgreSQL 17, la suite DbAdmin avec le backend Rust complet vérifie la montée
+des modules Calendar, Connection, Services, Document et Process. Le passage suivant
+est sans effet et la clé de signature, le réglage et l’affectation sont préservés.
+Le transfert de documents et de processus peuplés est vérifié sur une fixture
+du schéma historique. DbAdmin archive désormais les reçus d’agenda encore
+`pending` ou `error` lorsque l’identité et le propriétaire prouvent qu’une
+Task terminale correspondante existe déjà. PostgreSQL conserve les lignes
+historiques et l’action ne relance aucune Task. Les agendas avec droits
+d’écriture, les règles actives et les autres déclenchements en attente restent
+à porter. Un refus préserve leurs données.
+Sur la base 0.3.1, le mode `--dry-run` projette les préparations structurelles
+des agendas, des connexions et des Services dans une transaction annulée. Le
+test vérifie que le catalogue, les identifiants, les réglages et le journal
+restent intacts. La prévisualisation renseigne sur la structure. Les conditions
+métier telles que les anciens déclenchements d’agenda sont vérifiées à l’application.
+
+Le scénario des migrations nommées vérifie que `after_dataset` voit les
+lignes chargées et la copie des anciennes, y compris en répétition. Un échec
+du traitement annule la convergence et les écritures. Le placement des tables,
+index, contraintes et vues matérialisées dans des tablespaces existants a
+passé le rejeu DDL et la restauration de données sur PostgreSQL 17.
+
+Des tests distincts qualifient les types incomplets PostgreSQL et leur
+définition en place, avec conservation des identités et des fonctions qui les
+référencent. Le MERGE accepte les métadonnées historiques explicites sur les
+lignes insérées et vérifie le rejeu sans effet avec un horodatage fourni.
+Le test de maintenance cible les séquences par table ou par nom et rejoue un
+filtre dérivé d’une DDL pour rafraîchir une seule vue matérialisée. Il vérifie
+les dépendances entre schémas et le retour aux valeurs précédentes en cas
+d’échec d’une des vues sélectionnées.
+Le scénario Domaines applique un changement de défaut, de nullabilité et
+de contraintes à un domaine utilisé par une table peuplée. Il vérifie la
+conservation des identités, des valeurs et des droits, ainsi que l’annulation
+d’une contrainte incompatible avec les lignes existantes.
+Le scénario des composites vérifie les changements d’attributs en place,
+le renommage déclaré et la conservation des vues externes. Le scénario des
+modèles Rust compile les séquences avant les tables qui les utilisent, vérifie
+le lien `OWNED BY` dans le JSON et préserve le compteur lors d’un changement
+d’incrément et de départ. Le rapprochement refuse une séquence possédée
+par une colonne hors catalogue.
+Le scénario des colonnes générées vérifie le recalcul des lignes, la
+reconstruction des index, la conservation des valeurs lors du retrait de
+l’expression et le rollback après erreur. La suppression dans un arbre
+contrôle également le périmètre et la génération demandée pour les descendants.
+La [reconstruction ENUM sur une clé RANGE composite](../../back-rust/tests/dbadmin/enum-partition-range.sh)
+qualifie les options de table, de TOAST et de colonne conservées ou
+réinitialisées, la conservation de la méthode d’accès de chaque relation,
+les expressions de génération propres aux feuilles et le
+rollback lorsqu’un réglage invalide ou une expression échoue.
+Le [scénario LIST/HASH](../../back-rust/tests/dbadmin/enum-partitions.sh)
+vérifie aussi la conservation des modes et commentaires propres aux clones
+de triggers pendant une reconstruction.
+Le [scénario des politiques](../../back-rust/tests/dbadmin/alter-policies.sh)
+qualifie les modifications en place, les droits effectifs et le rollback.
+Le [test de tolérance du merge](../../back-rust/tests/dbadmin/dataset-float-tolerance.sh)
+qualifie le seuil historique sur les flottants finis, la précision des
+décimaux et des clés PostgreSQL et l’horodatage préservé au rejeu.
+Les modèles Rust déclarent aussi les collations `builtin`, `libc` et `icu`
+utilisées par des types et des colonnes. Les scénarios de convergence et de
+rejeu JSON vérifient la conservation des identités, des propriétaires et des
+commentaires configurés en base. Les fichiers JSON historiques gardent le
+comportement explicite de remplacement des commentaires.
+La restauration des données d’extension conserve les lignes préinstallées et
+charge dans une seule instruction les tables liées par des clés étrangères
+immédiates cycliques. Les tests vérifient le rollback après une référence
+invalide et le cas d’un filtre dépendant d’une autre table chargée.
+
+### Correspondance des composants BddAdmin
+
+La référence de cette comparaison est le code des managers PostgreSQL du
+PHP à la révision indiquée ci-dessus. Les méthodes d’activation des clés
+primaires, uniques et étrangères du driver PHP ne font aucune modification.
+Le protocole de tests PHP ne couvre qu’un sous-ensemble des méthodes publiques.
+Les scénarios Rust complètent ce protocole par des tests de données, de droits
+et de périmètre sur PostgreSQL 17.
+
+L'audit méthode par méthode de `Table::makeWhere`, `Table::merge`,
+`Table::copy`, `Table::load`, `DdlDiff::toScript` et
+`MigrationAction::utile` s'appuie sur le code PHP de cette révision. La
+réservation d'un identifiant par `nextval` peut faire avancer une séquence
+lorsque les écritures sont annulées. Les tests de portage vérifient donc les
+lignes et le compteur séparément. Les filtres appliqués à une DDL JSON
+utilisent les mêmes motifs `LIKE` que l'export Rust. Le PHP emploie
+implicitement des expressions régulières dans `DdlFilter::match` et des
+motifs `LIKE` dans `DdlFilter::toSql`. Un motif historique contenant des
+métacaractères ou un caractère `_` demande une vérification avant sa
+réutilisation.
+
+| Composant PHP | Point d’entrée Rust | Écarts à traiter |
+| --- | --- | --- |
+| `Driver/Postgresql/Driver.php` | `core/dbadmin/driver/postgresql/` porte la connexion SQLx, la lecture du catalogue, le format des lignes et l’échappement SQL. `core/dbadmin/ddl/` assemble et compare les DDL. Les managers de tables, datasets et sauvegardes réutilisent le pilote. | Qualifier les types et familles d’objets hors catalogue et les parcours de connexion aux versions PostgreSQL prises en charge. |
+| `Ddl/Ddl.php` et `Ddl/DdlDiff.php` | `ddl export` lit le catalogue et `ddl models` compile les déclarations des modules. Le [test de rejeu des modèles](../../back-rust/tests/dbadmin/model-row-security.sh) vérifie la conservation d’une politique de ligne active et de ses effets sur un rôle. Le [parcours répertoire](../../back-rust/tests/dbadmin/ddl-directory.sh) vérifie l’actualisation atomique. Les [suggestions hors connexion](../../back-rust/tests/dbadmin/rename-suggestions.sh) couvrent les tables simples. `ddl compare --sql` produit un [script transactionnel rejouable par psql](../../back-rust/tests/dbadmin/ddl-script.sh) pour les plans structurels à ordre fixe. | Étendre l’inférence aux familles que `Bdd::alterDdlObject` sait reconnaître. Qualifier les autres familles déclarables et leurs évolutions sur données peuplées. Le rejeu des plans nécessitant les gardes de catalogue, un ordre ajusté aux dépendances ou des migrations de données passe par `ddl apply`. |
+| `Ddl/DdlFilter.php` et `Ddl/DdlFilters.php` | `core/dbadmin/ddl/filter.rs` gère les inclusions, exclusions, identités exactes, filtres de famille et dépendances des tables. Le [scénario de filtrage hors connexion](../../back-rust/tests/dbadmin/ddl-filter.sh) applique un filtre supplémentaire à une DDL existante et vérifie que le rejeu sous `--prune` préserve les objets et droits hors périmètre. | Étendre les scénarios de portée aux nouvelles familles à chaque ajout au catalogue. |
+| `Driver/Postgresql/SchemaManager.php` | Le protocole du runner crée et renomme un schéma, exporte son contenu, puis vérifie la suppression explicite. Les tests de droits vérifient le propriétaire, les commentaires et les délégations. | Comparer les méthodes de listage et d’effacement avec des propriétaires distincts et les sélections de la référence PHP. |
+| `Driver/Postgresql/TableManager.php` | Le runner teste les colonnes sur tables peuplées, les fichiers de positions, `LOGGED`/`UNLOGGED`, l’héritage et les partitions. Il vérifie la conservation des données et la restauration des dépendances autorisées. Le [scénario des options de colonnes](../../back-rust/tests/dbadmin/column-options.sh) vérifie leur export, leur rejeu, la portée par partition et les remises aux défauts. Le test des modèles confirme la conservation des options administrateur omises. | Rejouer chaque évolution de table du protocole PHP et les transitions PostgreSQL dont le changement de parent. |
+| `ViewManager.php` et `MaterializedViewManager.php` | Le protocole exerce création, renommage et suppression. Le scénario de [rafraîchissement ciblé](../../back-rust/tests/dbadmin/maintenance-filters.sh) vérifie la chaîne de dépendances et le rollback. | Sur PostgreSQL 17, la restauration d'une vue matérialisée qui sélectionne `current_user` a rempli son cache avec le rôle de restauration avant de rendre la vue à son propriétaire. Un changement de requête seul efface implicitement l’index inchangé et empêche la convergence. Le PHP relit les index après avoir recréé la vue. Les options de vues ordinaires et les changements de type de sortie avec dépendances restent aussi à porter. |
+| `FunctionManager.php` et `ProcedureManager.php` | Le scénario des routines vérifie renommages par signature, remplacement, permissions, sauvegarde et rollback. | Étendre le rejeu aux changements de signature ou de type de retour sur des routines référencées. |
+| `IndexManager.php`, `PrimaryConstraintManager.php`, `UniqueConstraintManager.php` et `RefConstraintManager.php` | Le protocole vérifie les renommages des index et les contraintes exportées. Les fixtures d’ENUM vérifient les clés étrangères multiples et les actions référentielles. Le [scénario des index incomplets](../../back-rust/tests/dbadmin/incomplete-partition-indexes.sh) préserve les attachements, l’unicité des feuilles indexées et le périmètre de restauration. | Porter l’évolution déclarative des topologies attachées existantes et vérifier les changements de clés référencées par d’autres tables. |
+| `Driver/Postgresql/TriggerManager.php` | La [fixture des modes](../../back-rust/tests/dbadmin/trigger-modes.sh) qualifie activation, désactivation et sélection par identité. Le [remplacement sur table partitionnée](../../back-rust/tests/dbadmin/partition-trigger-replacement.sh) vérifie le périmètre de l’arbre, la conservation de l’identité, du mode et du commentaire des clones, et le rollback. Le [scénario d’archive](../../back-rust/tests/dbadmin/trigger-clone-archive.sh) qualifie le rejeu des clones avec leurs métadonnées et le périmètre filtré. | Porter les changements de granularité des triggers de partitions. |
+| `Driver/Postgresql/SequenceManager.php` | `sequence next` appelle `nextval` pour l’identité qualifiée. Le scénario PostgreSQL vérifie la réservation concurrente, les valeurs 64 bits, les noms quotés et la distinction entre les droits `SELECT` et `USAGE`. La DDL gère les changements de définition. Les restaurations qui transforment un `id` réparent sa séquence, y compris les séquences historiques `<table>_id_seq` non possédées et dédiées à la table. | Qualifier les conventions historiques hors de ce périmètre. |
+| `Table.php` | `core/dbadmin/table.rs` expose les sélections SQL en lecture seule, les écritures directes et le vidage. Les [formats de sélection](../../back-rust/tests/dbadmin/table-select-formats.sh) qualifient la première ligne et l’indexation par clé simple ou composite. Les [transformations NDJSON](../../back-rust/tests/dbadmin/table-row-transform.sh), [à l’écriture](../../back-rust/tests/dbadmin/table-audit.sh) et [dans les critères de sélection](../../back-rust/tests/dbadmin/table-query.sh) préservent les valeurs typées. Le [chargement et la copie](../../back-rust/tests/dbadmin/table-transfer-metadata.sh) appliquent les métadonnées d’écriture dans la destination avec rollback. La [réservation d’identifiants historiques](../../back-rust/tests/dbadmin/table-legacy-id.sh) préserve les séquences partagées et les défauts natifs. Le [scénario du merge historique](../../back-rust/tests/dbadmin/dataset-legacy-id.sh) vérifie l’allocation sur insertion, la préservation des identifiants existants, le rejeu et l’annulation des écritures après une erreur. | Qualifier les données historiques Galaris et les différences de comparaison avec `Table::mergeDiff`. Le PHP tient compte d’une tolérance absolue pour les flottants. |
+| `Data/DataManager.php` | `core/dbadmin/dataset/sources.rs` exécute les actions et choisit les sources. `dataset make` produit du JSON. Le [test d’attribution](../../back-rust/tests/dbadmin/dataset-attribution.sh) vérifie la source héritée sur insertion et le rollback d’une contrainte. Le [test de projection historique](../../back-rust/tests/dbadmin/dataset-bddadmin-projection.sh) rejoue l’export des lignes actives, écarte les lignes dont une transformation legacy rend vide un champ obligatoire, préserve les clés et vérifie l’idempotence. | Rejouer les contributions Galaris et qualifier les options de transformation propres à chaque contribution. |
+| `Migration/MigrationManager.php` | `core/dbadmin/ddl/migrate.rs` évalue les changements. Le planificateur exécute les hooks transactionnels, les copies intermédiaires et la répétition d’une migration nommée. Le [scénario de recalcul](../../back-rust/tests/dbadmin/migration-before-ddl.sh) conserve la colonne renommée par `before` et qualifie `migration test`, qui évalue l’applicabilité ou force une seule phase en annulant la transaction. Le [scénario de réparation](../../back-rust/tests/dbadmin/ddl-sequence-repair.sh) vérifie l’ordre DDL, séquences, merge, puis `after_dataset`, le veto avant `RESTART`, l’évaluation de `after_dataset_when`, le rollback et le rejeu. | Rejouer les scripts historiques sur une base peuplée et porter les reconcilers des modules. La référence permet de garder une copie intermédiaire persistante. |
+| `Command/ClearCommand.php` et `Bdd::drop` | `ddl clear` prévisualise puis applique sur demande le [vidage des objets sélectionnés](../../back-rust/tests/dbadmin/ddl-clear.sh), y compris dans `public`. Le moteur vérifie les dépendances hors sélection et protège les objets d’extension. `ddl apply --prune` gère les autres contrats de suppression explicite de la DDL. | Qualifier le vidage de toutes les familles et de tous les objets d’une base de test. |
+
+Le placement des relations dans des tablespaces existants est qualifié. Le
+cycle de vie des tablespaces, celui des bases depuis une connexion de
+maintenance, les ACL de paramètres et les labels de sécurité restent hors
+du manifeste DDL général. Le catalogue des tables ne conserve pas encore le
+lien d’une table typée créée par `CREATE TABLE … OF` ni son choix `CLUSTER ON`.
+
+Les sondes PostgreSQL 17 montrent que le passage d’un trigger par instruction
+à un trigger par ligne peut rattacher un trigger local homonyme. La conversion
+inverse laisse les anciens clones actifs après `CREATE OR REPLACE`. Le
+rejeu de cette conversion devra retirer la racine et ses clones sous contrôle
+du périmètre, puis recréer le trigger par instruction. Le commentaire du
+trigger racine reste à inclure dans les archives générales.
+
+## Trajectoire étudiée le 4 décembre 2026
+
+Cette trajectoire reposait sur la reprise de la branche `rust` et la coexistence
+au sein du backend Python. La décision 0334 la remplace.
 
 1. **DbAdmin et schémas.** Reprendre le pilote Rust de DbAdmin et garder un seul schéma PostgreSQL `public`,
    partagé par les deux runtimes. Pendant la transition, Rust peut appliquer via Atlas le SQL produit
@@ -32,7 +292,7 @@ modules, et la compatibilité de l'API reste vérifiée avec les tests existants
 ## Étude exploratoire du 27 octobre 2026
 
 Les sections suivantes conservent les hypothèses, les sondes et la numérotation des lots de l'étude
-d'octobre. L'ordre retenu pour la reprise figure dans la section précédente.
+d'octobre. La décision 0334 décrit la trajectoire actuelle.
 
 ### Résultat recherché par l'étude
 

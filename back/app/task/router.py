@@ -22,6 +22,7 @@ from .schemas import (
     TaskBudget, TaskChildSummary,
 )
 from . import task_service
+from .models import NATIVE_TEXT_LEASE_OWNER
 from .activity_snapshot import TaskActivityQuery, TaskActivitySnapshot, activity_snapshots, readable_activity_tasks
 from .call_recovery import TaskCallRecoveryCommand, TaskCallRecoveryState, request_recovery
 from .cost_report import TaskCostReport, cost_report
@@ -199,7 +200,10 @@ async def create_task(
         goal = await goal_service.get_detail(task.goal_id)
         if goal is None or not scope.allows(goal.agent_id):
             raise HTTPException(status_code=404, detail=await _detail("not_found"))
-    new_task = await task_service.create(task)
+    try:
+        new_task = await task_service.create(task)
+    except task_service.TaskConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     logger.debug(f"Task created: {new_task.label}")
     return new_task
 
@@ -338,7 +342,10 @@ async def pause_task(
 ):
     """Pause a task and its unfinished descendants."""
     await _task_scope_or_404(task_id)
-    task = await task_service.pause_tree(task_id)
+    try:
+        task = await task_service.pause_tree(task_id)
+    except task_service.TaskConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if task is None:
         raise HTTPException(status_code=404, detail=await _detail("not_found"))
     logger.info(f"Task paused: {task.label}")
@@ -354,7 +361,10 @@ async def resume_task(
     from app.task.runner import go_next
 
     await _task_scope_or_404(task_id)
-    task = await task_service.resume_tree(task_id)
+    try:
+        task = await task_service.resume_tree(task_id)
+    except task_service.TaskConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if task is None:
         raise HTTPException(status_code=404, detail=await _detail("not_found"))
     go_next(task_id, fast=True)
@@ -407,6 +417,8 @@ async def run_task(
     from app.task.runner import go_next
 
     task, _ = await _task_scope_or_404(task_id)
+    if task.lease_owner == NATIVE_TEXT_LEASE_OWNER:
+        raise HTTPException(status_code=409, detail=await _detail("action_running"))
     if task.status in (TaskStatus.SUCCESS, TaskStatus.ERROR):
         raise HTTPException(
             status_code=400,

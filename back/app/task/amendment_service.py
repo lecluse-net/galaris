@@ -12,8 +12,9 @@ from uuid import UUID
 from sqlalchemy import func, select
 
 from core.database import get_db
+from core.i18n import tr
 
-from .models import Task, TaskAmendment, TaskStatus
+from .models import NATIVE_TEXT_LEASE_OWNER, Task, TaskAmendment, TaskStatus
 from .operational_state import has_active_delegations, operational_snapshot
 from .task_service import TaskEditConflict, TaskRevisionConflict
 from .workflow import TaskEvent, transition
@@ -176,6 +177,8 @@ async def amend_task(
     existing = await _existing_amendment(idempotency_key, task_id=task_id)
     if existing is not None:
         return existing
+    if task.lease_owner == NATIVE_TEXT_LEASE_OWNER:
+        raise TaskEditConflict(await tr("task_api.errors.action_running"))
     if task.revision != expected_revision and not (
         expected_revision < task.revision
         and expected_basis is not None

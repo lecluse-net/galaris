@@ -47,6 +47,10 @@ if TYPE_CHECKING:
     from app.goal.models import Goal
 
 
+# Shared with the Rust Task owner, and stored only by scheduler admission.
+NATIVE_TEXT_LEASE_OWNER = "rust-task-text"
+
+
 class TaskStatus(str, enum.Enum):
     """Possible task statuses, representing lifecycle phases only.
 

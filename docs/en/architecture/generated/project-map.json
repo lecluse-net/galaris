@@ -4963,11 +4963,13 @@
       },
       {
         "files": [
+          "back/app/task/amendment_service.py",
           "back/app/task/budget.py",
           "back/app/task/call_recovery.py",
           "back/app/task/collab.py",
           "back/app/task/facade.py",
           "back/app/task/mcp.py",
+          "back/app/task/replacement.py",
           "back/app/task/router.py",
           "back/app/task/scheduler.py",
           "back/app/task/task_service.py"
@@ -13288,7 +13290,7 @@
           "tasks.id"
         ],
         "history_mixin": false,
-        "line": 262,
+        "line": 266,
         "module": "app.task",
         "table": "task_amendments"
       },
@@ -13299,7 +13301,7 @@
           "tasks.id"
         ],
         "history_mixin": false,
-        "line": 295,
+        "line": 299,
         "module": "app.task",
         "table": "task_attempts"
       },
@@ -13310,7 +13312,7 @@
           "tasks.id"
         ],
         "history_mixin": false,
-        "line": 249,
+        "line": 253,
         "module": "app.task",
         "table": "task_file_link_repairs"
       },
@@ -13328,7 +13330,7 @@
           "users.id"
         ],
         "history_mixin": true,
-        "line": 80,
+        "line": 84,
         "module": "app.task",
         "table": "tasks"
       },
@@ -22733,7 +22735,7 @@
         "declared_path": "/tasks",
         "file": "back/app/task/router.py",
         "handler": "read_tasks",
-        "line": 60,
+        "line": 61,
         "method": "GET",
         "module": "app.task"
       },
@@ -22742,7 +22744,7 @@
         "declared_path": "/tasks",
         "file": "back/app/task/router.py",
         "handler": "create_task",
-        "line": 185,
+        "line": 186,
         "method": "POST",
         "module": "app.task"
       },
@@ -22751,7 +22753,7 @@
         "declared_path": "/tasks/active",
         "file": "back/app/task/router.py",
         "handler": "read_active_tasks",
-        "line": 130,
+        "line": 131,
         "method": "GET",
         "module": "app.task"
       },
@@ -22760,7 +22762,7 @@
         "declared_path": "/tasks/activity",
         "file": "back/app/task/router.py",
         "handler": "read_task_activity",
-        "line": 141,
+        "line": 142,
         "method": "POST",
         "module": "app.task"
       },
@@ -22769,7 +22771,7 @@
         "declared_path": "/tasks/cleanup",
         "file": "back/app/task/router.py",
         "handler": "cleanup_tasks",
-        "line": 295,
+        "line": 299,
         "method": "DELETE",
         "module": "app.task"
       },
@@ -22778,7 +22780,7 @@
         "declared_path": "/tasks/recent",
         "file": "back/app/task/router.py",
         "handler": "read_recent_tasks",
-        "line": 80,
+        "line": 81,
         "method": "GET",
         "module": "app.task"
       },
@@ -22787,7 +22789,7 @@
         "declared_path": "/tasks/{task_id}",
         "file": "back/app/task/router.py",
         "handler": "delete_task",
-        "line": 305,
+        "line": 309,
         "method": "DELETE",
         "module": "app.task"
       },
@@ -22796,7 +22798,7 @@
         "declared_path": "/tasks/{task_id}",
         "file": "back/app/task/router.py",
         "handler": "read_task",
-        "line": 148,
+        "line": 149,
         "method": "GET",
         "module": "app.task"
       },
@@ -22805,7 +22807,7 @@
         "declared_path": "/tasks/{task_id}",
         "file": "back/app/task/router.py",
         "handler": "update_task",
-        "line": 209,
+        "line": 213,
         "method": "PUT",
         "module": "app.task"
       },
@@ -22814,7 +22816,7 @@
         "declared_path": "/tasks/{task_id}/budget",
         "file": "back/app/task/router.py",
         "handler": "read_task_budget",
-        "line": 168,
+        "line": 169,
         "method": "GET",
         "module": "app.task"
       },
@@ -22823,7 +22825,7 @@
         "declared_path": "/tasks/{task_id}/cancel",
         "file": "back/app/task/router.py",
         "handler": "cancel_task",
-        "line": 263,
+        "line": 267,
         "method": "POST",
         "module": "app.task"
       },
@@ -22832,7 +22834,7 @@
         "declared_path": "/tasks/{task_id}/children",
         "file": "back/app/task/router.py",
         "handler": "read_task_children",
-        "line": 379,
+        "line": 389,
         "method": "GET",
         "module": "app.task"
       },
@@ -22841,7 +22843,7 @@
         "declared_path": "/tasks/{task_id}/costs",
         "file": "back/app/task/router.py",
         "handler": "read_task_costs",
-        "line": 178,
+        "line": 179,
         "method": "GET",
         "module": "app.task"
       },
@@ -22850,7 +22852,7 @@
         "declared_path": "/tasks/{task_id}/force-terminate",
         "file": "back/app/task/router.py",
         "handler": "force_terminate_task",
-        "line": 278,
+        "line": 282,
         "method": "POST",
         "module": "app.task"
       },
@@ -22859,7 +22861,7 @@
         "declared_path": "/tasks/{task_id}/full",
         "file": "back/app/task/router.py",
         "handler": "read_task_full",
-        "line": 369,
+        "line": 379,
         "method": "GET",
         "module": "app.task"
       },
@@ -22868,7 +22870,7 @@
         "declared_path": "/tasks/{task_id}/pause",
         "file": "back/app/task/router.py",
         "handler": "pause_task",
-        "line": 336,
+        "line": 340,
         "method": "POST",
         "module": "app.task"
       },
@@ -22877,7 +22879,7 @@
         "declared_path": "/tasks/{task_id}/recover-call",
         "file": "back/app/task/router.py",
         "handler": "recover_task_call",
-        "line": 158,
+        "line": 159,
         "method": "POST",
         "module": "app.task"
       },
@@ -22886,7 +22888,7 @@
         "declared_path": "/tasks/{task_id}/restore",
         "file": "back/app/task/router.py",
         "handler": "restore_task",
-        "line": 322,
+        "line": 326,
         "method": "POST",
         "module": "app.task"
       },
@@ -22895,7 +22897,7 @@
         "declared_path": "/tasks/{task_id}/resume",
         "file": "back/app/task/router.py",
         "handler": "resume_task",
-        "line": 350,
+        "line": 357,
         "method": "POST",
         "module": "app.task"
       },
@@ -22904,7 +22906,7 @@
         "declared_path": "/tasks/{task_id}/retry",
         "file": "back/app/task/router.py",
         "handler": "retry_task",
-        "line": 229,
+        "line": 233,
         "method": "POST",
         "module": "app.task"
       },
@@ -22913,7 +22915,7 @@
         "declared_path": "/tasks/{task_id}/run",
         "file": "back/app/task/router.py",
         "handler": "run_task",
-        "line": 402,
+        "line": 412,
         "method": "POST",
         "module": "app.task"
       },
@@ -27399,6 +27401,7 @@
       "APP_HOST",
       "APP_NAME",
       "BACK_ALLOWED_HOSTS",
+      "BACK_MODE",
       "BROWSER_EXECUTOR_CPUS",
       "BROWSER_EXECUTOR_MEMORY_LIMIT",
       "CLAUDE_MAX_PROCESSES",
@@ -27414,6 +27417,9 @@
       "DEV_DEBUGPY_PORT",
       "DEV_HOST_USER_ID",
       "ENCRYPTION_MASTER_KEY",
+      "GALARIS_RUST_FILE_GID",
+      "GALARIS_RUST_FILE_STORE",
+      "GALARIS_RUST_FILE_UID",
       "LOG_LEVEL",
       "PLUGIN_CATALOG_DIRECTORY",
       "PLUGIN_CATALOG_REMOTE_PUBLIC_KEY",
@@ -27447,10 +27453,14 @@
       "WEBRTC_TURN_TTL_SECONDS"
     ],
     "env_only": [
+      "BACK_MODE",
       "BROWSER_EXECUTOR_CPUS",
       "BROWSER_EXECUTOR_MEMORY_LIMIT",
       "DEV_DEBUGPY_PORT",
       "DEV_HOST_USER_ID",
+      "GALARIS_RUST_FILE_GID",
+      "GALARIS_RUST_FILE_STORE",
+      "GALARIS_RUST_FILE_UID",
       "POSTGRES_MODE",
       "SSH_EXECUTOR_CPUS",
       "SSH_EXECUTOR_MEMORY_LIMIT",

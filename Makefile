@@ -1,12 +1,18 @@
 # Preserve an explicit shell override across the defaults loaded from .env.
 GALARIS_APP_ENV_ORIGIN := $(origin APP_ENV)
 GALARIS_REQUESTED_APP_ENV := $(APP_ENV)
+GALARIS_BACK_MODE_ORIGIN := $(origin BACK_MODE)
+GALARIS_REQUESTED_BACK_MODE := $(BACK_MODE)
 -include .env
 ifeq ($(GALARIS_APP_ENV_ORIGIN),environment)
 APP_ENV := $(GALARIS_REQUESTED_APP_ENV)
 endif
+ifeq ($(GALARIS_BACK_MODE_ORIGIN),environment)
+BACK_MODE := $(GALARIS_REQUESTED_BACK_MODE)
+endif
 APP_ENV ?= prod
-export APP_ENV
+BACK_MODE ?= python
+export APP_ENV BACK_MODE
 # VERSION is passed as an environment value, never interpolated into shell code.
 export VERSION
 GALARIS_BACKUP_ARCHIVE := $(if $(FILE),$(FILE),$(if $(filter restore,$(firstword $(MAKECMDGOALS))),$(word 2,$(MAKECMDGOALS))))
@@ -54,6 +60,19 @@ endif
 ifeq ($(APP_ENV),dev)
 	COMPOSE_FILES += -f compose.dev.yaml
 	COMPOSE_STOP_FILES += -f compose.dev.yaml
+endif
+
+ifeq ($(BACK_MODE),rust)
+COMPOSE_FILES += -f compose.rust.yaml
+COMPOSE_STOP_FILES += -f compose.rust.yaml
+ifneq ($(strip $(GALARIS_RUST_FILE_STORE)),)
+COMPOSE_FILES += -f compose.rust-media.yaml
+COMPOSE_STOP_FILES += -f compose.rust-media.yaml
+export GALARIS_RUST_FILE_STORE GALARIS_RUST_FILE_UID GALARIS_RUST_FILE_GID
+endif
+BACKEND_START_PATH := /api/health/ready
+else ifneq ($(BACK_MODE),python)
+$(error BACK_MODE must be 'python' or 'rust')
 endif
 
 # Remove only disabled optional services, without loading their Compose files or
@@ -120,7 +139,7 @@ start: ## Start existing containers; run a full update if missing or failed
 	elif [ "$$status" -ne 0 ]; then \
 		exit "$$status"; \
 	fi
-	@echo "Open $(APP_HOST) in your browser."
+	@echo "Open $(APP_HOST)$(BACKEND_START_PATH) in your browser."
 .PHONY: start
 
 
@@ -240,8 +259,7 @@ build: ## Build current images with cache without changing containers
 .PHONY: build
 
 
-# Both backend startup paths run DbAdmin before Uvicorn. Wait for readiness so
-# startup failures also fail the update command.
+# Python startup runs DbAdmin before serving. Both modes wait for their own readiness.
 update: ## Build current sources; VERSION selects any tag/branch, RELEASE_DIR deploys qualified images
 ifneq ($(filter VERSIONS,$(MAKECMDGOALS)),)
 ifneq ($(strip $(VERSION)$(RELEASE_DIR)),)
@@ -253,6 +271,7 @@ else
 	@test -f .env || { echo "Run make install, configure .env, then run make update."; exit 2; }
 ifneq ($(strip $(RELEASE_DIR)),)
 	@test -z "$${VERSION:-}" || { echo "VERSION and RELEASE_DIR cannot be combined."; exit 2; }
+	@test "$(BACK_MODE)" = python || { echo "Release bundles currently contain a Python backend. Use a source build for BACK_MODE=rust."; exit 2; }
 ifeq ($(APP_ENV),dev)
 	@echo "RELEASE_DIR is reserved for prod-like environments."; exit 2
 else
@@ -266,7 +285,7 @@ ifneq ($(if $(filter 0,$(GIT_UPDATE)),,$(strip $(VERSION))),)
 else
 	@bash bin/update-runtime.sh $(COMPOSE_FILES)
 	@echo "✅ Update complete ($(APP_ENV))."
-	@echo "Open $(APP_HOST) in your browser."
+	@echo "Open $(APP_HOST)$(BACKEND_START_PATH) in your browser."
 endif
 endif
 endif
@@ -303,7 +322,11 @@ sync-db: ## Development only: synchronize schema and reference data without rest
 		exit 2; \
 	fi
 	@echo "Synchronizing database schema and datasets with DbAdmin..."
+ifeq ($(BACK_MODE),rust)
+	@bash -c 'source bin/update-journal.sh; update_maintenance_lock || exit $$?; exec docker compose "$$@" exec -T backend galaris-backend dbadmin synchronize --mode development' bash $(COMPOSE_FILES)
+else
 	@bash -c 'source bin/update-journal.sh; update_maintenance_lock || exit $$?; exec docker compose "$$@" exec backend python -m core.dbadmin synchronize --mode development' bash $(COMPOSE_FILES)
+endif
 .PHONY: sync-db
 
 rebuild-source-memory: ## Rebuild Agent/Goal memory projections (ARGS='--all|--recreate --provider code')
@@ -426,6 +449,23 @@ tests: ## Run backend tests in an isolated, ephemeral PostgreSQL environment
 	@echo "🧪 Backend tests (isolated database)..."
 	@bash bin/test-back.sh $(TEST_ARGS_BACK) $(ARGS)
 .PHONY: tests
+
+# Load the whole runner before the tests start so concurrent edits cannot move Bash's file position.
+tests-rust: ## Test the Rust backend with an independent, disposable PostgreSQL instance
+	@bash -c 'source "$$0"' bin/test-back-rust.sh
+.PHONY: tests-rust
+
+tests-rust-dbadmin: ## Test Rust DbAdmin and its integration with the backend on disposable PostgreSQL
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --dbadmin
+.PHONY: tests-rust-dbadmin
+
+tests-rust-agent: ## Test Rust agent inference, Chat, and Claude Agent with synthetic providers
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --agentic
+.PHONY: tests-rust-agent
+
+tests-inference-parity: ## Compare Python and Rust inference against synthetic providers
+	@bash bin/test-agent-inference-parity.sh
+.PHONY: tests-inference-parity
 
 PROCESS_TEST_PATHS := app/process/tests app/lab/tests bridge/n8n/tests \
 	app/chat/tests/test_attachment_http.py \

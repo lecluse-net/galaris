@@ -1,0 +1,6 @@
+pub(super) const DEFINITIONS: &[&str] = &[
+    "VOICE_CONFIG_ACCESS",
+    "VOICE_CONFIG_EDIT",
+    "VOICE_HISTORY_ACCESS",
+    "VOICE_HISTORY_CONTROL",
+];

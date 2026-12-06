@@ -575,7 +575,7 @@ tests restent l’autorité sur le comportement.
 | `app.task` | `core.authorize` | `back/app/task/router.py`, `back/app/task/run_events.py` |
 | `app.task` | `core.database` | `back/app/task/active_lease.py`, `back/app/task/activity.py`, `back/app/task/activity_snapshot.py`, `back/app/task/agent_adapter.py`, `back/app/task/amendment_service.py`, `back/app/task/call_recovery.py`, `back/app/task/checkpoint_storage.py`, `back/app/task/collab.py`, `back/app/task/conversation.py`, `back/app/task/cost_report.py`, `back/app/task/execution_scope.py`, `back/app/task/facade.py`, `back/app/task/file_links.py`, `back/app/task/input_requests.py`, `back/app/task/live_checkpoint.py`, `back/app/task/mcp.py`, `back/app/task/models.py`, `back/app/task/outcome.py`, `back/app/task/progress.py`, `back/app/task/replacement.py`, `back/app/task/replacement_tree.py`, `back/app/task/resource_facade.py`, `back/app/task/router.py`, `back/app/task/run_events.py`, `back/app/task/scheduler.py`, `back/app/task/startup_timing.py`, `back/app/task/task_service.py`, `back/app/task/work_projection.py`, `back/app/task/work_tracking.py`, `back/app/task/working_set.py` |
 | `app.task` | `core.dbadmin` | `back/app/task/dbadmin.py`, `back/app/task/html_migration.py` |
-| `app.task` | `core.i18n` | `back/app/task/budget.py`, `back/app/task/call_recovery.py`, `back/app/task/collab.py`, `back/app/task/facade.py`, `back/app/task/mcp.py`, `back/app/task/router.py`, `back/app/task/scheduler.py`, `back/app/task/task_service.py` |
+| `app.task` | `core.i18n` | `back/app/task/amendment_service.py`, `back/app/task/budget.py`, `back/app/task/call_recovery.py`, `back/app/task/collab.py`, `back/app/task/facade.py`, `back/app/task/mcp.py`, `back/app/task/replacement.py`, `back/app/task/router.py`, `back/app/task/scheduler.py`, `back/app/task/task_service.py` |
 | `app.task` | `core.params` | `back/app/task/budget.py`, `back/app/task/collab.py`, `back/app/task/mcp.py`, `back/app/task/scheduler.py`, `back/app/task/settings_service.py` |
 | `app.task` | `core.user` | `back/app/task/mcp.py`, `back/app/task/run_events.py`, `back/app/task/task_service.py` |
 | `app.task` | `core.util` | `back/app/task/activity_snapshot.py`, `back/app/task/facade.py`, `back/app/task/html_migration.py`, `back/app/task/mcp.py`, `back/app/task/models.py`, `back/app/task/operational_state.py`, `back/app/task/router.py`, `back/app/task/schemas.py` |
@@ -2082,27 +2082,27 @@ Aucune composante cyclique détectée.
 | GET | `/skills/{skill_id}/file` | `app.skill` | `download_skill_file` | oui | `back/app/skill/router.py:594` |
 | GET | `/skills/{skill_id}/files` | `app.skill` | `list_skill_files` | oui | `back/app/skill/router.py:572` |
 | POST | `/skills/{skill_id}/release-ownership` | `app.skill` | `release_skill_ownership` | oui | `back/app/skill/router.py:95` |
-| GET | `/tasks` | `app.task` | `read_tasks` | oui | `back/app/task/router.py:60` |
-| POST | `/tasks` | `app.task` | `create_task` | oui | `back/app/task/router.py:185` |
-| GET | `/tasks/active` | `app.task` | `read_active_tasks` | oui | `back/app/task/router.py:130` |
-| POST | `/tasks/activity` | `app.task` | `read_task_activity` | oui | `back/app/task/router.py:141` |
-| DELETE | `/tasks/cleanup` | `app.task` | `cleanup_tasks` | oui | `back/app/task/router.py:295` |
-| GET | `/tasks/recent` | `app.task` | `read_recent_tasks` | oui | `back/app/task/router.py:80` |
-| DELETE | `/tasks/{task_id}` | `app.task` | `delete_task` | oui | `back/app/task/router.py:305` |
-| GET | `/tasks/{task_id}` | `app.task` | `read_task` | oui | `back/app/task/router.py:148` |
-| PUT | `/tasks/{task_id}` | `app.task` | `update_task` | oui | `back/app/task/router.py:209` |
-| GET | `/tasks/{task_id}/budget` | `app.task` | `read_task_budget` | oui | `back/app/task/router.py:168` |
-| POST | `/tasks/{task_id}/cancel` | `app.task` | `cancel_task` | oui | `back/app/task/router.py:263` |
-| GET | `/tasks/{task_id}/children` | `app.task` | `read_task_children` | oui | `back/app/task/router.py:379` |
-| GET | `/tasks/{task_id}/costs` | `app.task` | `read_task_costs` | oui | `back/app/task/router.py:178` |
-| POST | `/tasks/{task_id}/force-terminate` | `app.task` | `force_terminate_task` | oui | `back/app/task/router.py:278` |
-| GET | `/tasks/{task_id}/full` | `app.task` | `read_task_full` | oui | `back/app/task/router.py:369` |
-| POST | `/tasks/{task_id}/pause` | `app.task` | `pause_task` | oui | `back/app/task/router.py:336` |
-| POST | `/tasks/{task_id}/recover-call` | `app.task` | `recover_task_call` | oui | `back/app/task/router.py:158` |
-| POST | `/tasks/{task_id}/restore` | `app.task` | `restore_task` | oui | `back/app/task/router.py:322` |
-| POST | `/tasks/{task_id}/resume` | `app.task` | `resume_task` | oui | `back/app/task/router.py:350` |
-| POST | `/tasks/{task_id}/retry` | `app.task` | `retry_task` | oui | `back/app/task/router.py:229` |
-| POST | `/tasks/{task_id}/run` | `app.task` | `run_task` | oui | `back/app/task/router.py:402` |
+| GET | `/tasks` | `app.task` | `read_tasks` | oui | `back/app/task/router.py:61` |
+| POST | `/tasks` | `app.task` | `create_task` | oui | `back/app/task/router.py:186` |
+| GET | `/tasks/active` | `app.task` | `read_active_tasks` | oui | `back/app/task/router.py:131` |
+| POST | `/tasks/activity` | `app.task` | `read_task_activity` | oui | `back/app/task/router.py:142` |
+| DELETE | `/tasks/cleanup` | `app.task` | `cleanup_tasks` | oui | `back/app/task/router.py:299` |
+| GET | `/tasks/recent` | `app.task` | `read_recent_tasks` | oui | `back/app/task/router.py:81` |
+| DELETE | `/tasks/{task_id}` | `app.task` | `delete_task` | oui | `back/app/task/router.py:309` |
+| GET | `/tasks/{task_id}` | `app.task` | `read_task` | oui | `back/app/task/router.py:149` |
+| PUT | `/tasks/{task_id}` | `app.task` | `update_task` | oui | `back/app/task/router.py:213` |
+| GET | `/tasks/{task_id}/budget` | `app.task` | `read_task_budget` | oui | `back/app/task/router.py:169` |
+| POST | `/tasks/{task_id}/cancel` | `app.task` | `cancel_task` | oui | `back/app/task/router.py:267` |
+| GET | `/tasks/{task_id}/children` | `app.task` | `read_task_children` | oui | `back/app/task/router.py:389` |
+| GET | `/tasks/{task_id}/costs` | `app.task` | `read_task_costs` | oui | `back/app/task/router.py:179` |
+| POST | `/tasks/{task_id}/force-terminate` | `app.task` | `force_terminate_task` | oui | `back/app/task/router.py:282` |
+| GET | `/tasks/{task_id}/full` | `app.task` | `read_task_full` | oui | `back/app/task/router.py:379` |
+| POST | `/tasks/{task_id}/pause` | `app.task` | `pause_task` | oui | `back/app/task/router.py:340` |
+| POST | `/tasks/{task_id}/recover-call` | `app.task` | `recover_task_call` | oui | `back/app/task/router.py:159` |
+| POST | `/tasks/{task_id}/restore` | `app.task` | `restore_task` | oui | `back/app/task/router.py:326` |
+| POST | `/tasks/{task_id}/resume` | `app.task` | `resume_task` | oui | `back/app/task/router.py:357` |
+| POST | `/tasks/{task_id}/retry` | `app.task` | `retry_task` | oui | `back/app/task/router.py:233` |
+| POST | `/tasks/{task_id}/run` | `app.task` | `run_task` | oui | `back/app/task/router.py:412` |
 | GET | `/teams` | `core.team` | `list_teams` | oui | `back/core/team/router.py:14` |
 | POST | `/teams` | `core.team` | `create_team` | oui | `back/core/team/router.py:33` |
 | GET | `/teams/human-selection` | `core.team` | `human_selection` | oui | `back/core/team/router.py:27` |
@@ -2364,10 +2364,10 @@ Aucune composante cyclique détectée.
 | `skill_learning_evidences` | `SkillLearningEvidence` | `app.skill` | non | `skills.id` | `back/app/skill/models.py:206` |
 | `skill_ownership_releases` | `SkillOwnershipRelease` | `app.skill` | non | `agents.id`, `skills.id`, `users.id` | `back/app/skill/models.py:126` |
 | `skills` | `Skill` | `app.skill` | oui | `agents.id`, `skill_categories.id` | `back/app/skill/models.py:52` |
-| `task_amendments` | `TaskAmendment` | `app.task` | non | `tasks.id` | `back/app/task/models.py:262` |
-| `task_attempts` | `TaskAttempt` | `app.task` | non | `tasks.id` | `back/app/task/models.py:295` |
-| `task_file_link_repairs` | `TaskFileLinkRepair` | `app.task` | non | `tasks.id` | `back/app/task/models.py:249` |
-| `tasks` | `Task` | `app.task` | oui | `agents.id`, `connections.id`, `goals.id`, `memory_items.id`, `messenger_messages.id`, `tasks.id`, `topics.id`, `users.id` | `back/app/task/models.py:80` |
+| `task_amendments` | `TaskAmendment` | `app.task` | non | `tasks.id` | `back/app/task/models.py:266` |
+| `task_attempts` | `TaskAttempt` | `app.task` | non | `tasks.id` | `back/app/task/models.py:299` |
+| `task_file_link_repairs` | `TaskFileLinkRepair` | `app.task` | non | `tasks.id` | `back/app/task/models.py:253` |
+| `tasks` | `Task` | `app.task` | oui | `agents.id`, `connections.id`, `goals.id`, `memory_items.id`, `messenger_messages.id`, `tasks.id`, `topics.id`, `users.id` | `back/app/task/models.py:84` |
 | `team_audit` | `TeamAudit` | `core.team` | oui | — | `back/core/team/models.py:29` |
 | `team_users` | `TeamUser` | `core.team` | non | `agent_groups.id`, `users.id` | `back/core/team/models.py:20` |
 | `titles` | `Title` | `app.agent` | non | — | `back/app/agent/models.py:27` |
@@ -2894,6 +2894,6 @@ Aucune composante cyclique détectée.
 ## Configuration
 
 - Settings déclarés : 39.
-- Variables dans `.env.example` : 52.
+- Variables dans `.env.example` : 56.
 - Settings sans entrée `.env.example` : —.
-- Entrées `.env.example` sans champ direct dans `Settings` : `BROWSER_EXECUTOR_CPUS`, `BROWSER_EXECUTOR_MEMORY_LIMIT`, `DEV_DEBUGPY_PORT`, `DEV_HOST_USER_ID`, `POSTGRES_MODE`, `SSH_EXECUTOR_CPUS`, `SSH_EXECUTOR_MEMORY_LIMIT`, `TZ`, `WEBRTC_TURN_CPUS`, `WEBRTC_TURN_IMAGE`, `WEBRTC_TURN_MAX_PORT`, `WEBRTC_TURN_MEMORY_LIMIT`, `WEBRTC_TURN_MIN_PORT`.
+- Entrées `.env.example` sans champ direct dans `Settings` : `BACK_MODE`, `BROWSER_EXECUTOR_CPUS`, `BROWSER_EXECUTOR_MEMORY_LIMIT`, `DEV_DEBUGPY_PORT`, `DEV_HOST_USER_ID`, `GALARIS_RUST_FILE_GID`, `GALARIS_RUST_FILE_STORE`, `GALARIS_RUST_FILE_UID`, `POSTGRES_MODE`, `SSH_EXECUTOR_CPUS`, `SSH_EXECUTOR_MEMORY_LIMIT`, `TZ`, `WEBRTC_TURN_CPUS`, `WEBRTC_TURN_IMAGE`, `WEBRTC_TURN_MAX_PORT`, `WEBRTC_TURN_MEMORY_LIMIT`, `WEBRTC_TURN_MIN_PORT`.

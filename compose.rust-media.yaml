@@ -1,0 +1,14 @@
+services:
+    backend:
+        user: "${GALARIS_RUST_FILE_UID:-65534}:${GALARIS_RUST_FILE_GID:-65534}"
+        environment:
+            GALARIS_FILE_ROOT: /data/files
+        volumes:
+            - type: bind
+              source: ${GALARIS_RUST_FILE_STORE:?Set the path to the existing Galaris file store}
+              target: /data/files
+              read_only: true
+              bind:
+                  create_host_path: false
+        tmpfs: !override
+            - /run/galaris-claude/workspaces:size=256m,mode=0700,uid=${GALARIS_RUST_FILE_UID:-65534},gid=${GALARIS_RUST_FILE_GID:-65534},nosuid,nodev,noexec

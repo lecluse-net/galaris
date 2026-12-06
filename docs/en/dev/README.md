@@ -124,6 +124,42 @@ The three endpoints have distinct contracts:
 The backend container healthcheck uses local readiness. A synthetic test traversing the
 frontend must remain separate so that a proxy failure does not falsify backend health.
 
+### Rust core in development
+
+`make tests-rust` builds `back-rust/` and verifies its HTTP probes against a disposable
+PostgreSQL database. This Docker stack runs independently of the Python development instance.
+`make tests-rust-agent` exercises Chat, Tasks and the pinned Claude CLI in an isolated
+stack. `make tests-inference-parity` compares provider requests, responses and accounting
+between Rust and Pydantic AI using synthetic data.
+
+To inspect the core through a development instance's proxy, set `BACK_MODE=rust` in
+its `.env` and run `make start`. Set `BACK_MODE=python` and run `make start` to return to
+the default Python backend. Switching recreates the backend and frontend. The Rust readiness
+probe checks PostgreSQL.
+
+To use an image already published in a private Chat room, set
+`GALARIS_RUST_FILE_STORE` to the existing file store directory. Make mounts it
+read-only at `/data/files`. If another account owns the files, set its non-root
+UID and GID through `GALARIS_RUST_FILE_UID` and `GALARIS_RUST_FILE_GID`. A text
+turn accepts one PNG or JPEG with a compatible OpenAI Responses model.
+Claude Deep also accepts one PNG or JPEG up to 1 MB in a native turn with tools disabled.
+
+In an isolated Rust development instance, `make sync-db` invokes Rust DbAdmin for the
+models declared by the active modules. DbAdmin compares PostgreSQL catalogues with the target
+generated from those models. Datasets preserve operator-managed values, including Fernet
+secrets encrypted with `ENCRYPTION_MASTER_KEY`. Run `galaris-backend dbadmin status --latest`
+in that container to read the last run summary. Route, upgrade action and parameter coverage
+is partial. Release bundles use Python.
+
+Inside the Rust container, `galaris-backend dbadmin ddl export SCHEMA...` exports
+the specified schemas as JSON. `dbadmin ddl diff FILE` previews the operations.
+`dbadmin ddl apply FILE` applies them in a transaction and checks convergence.
+`--prune` authorizes removals within the described schemas and supported type changes.
+Use `-` to read JSON from standard input. JSON DDL contains SQL definitions and must
+come from a source approved by the database administrator.
+The [DbAdmin guide](dbadmin.md#dbadmin-rust) covers filters, datasets, conditional
+actions and JSON backup.
+
 ## 2. Layers and Modules
 
 ```text

@@ -1,0 +1,207 @@
+//! Read physical accounting for one admitted Claude invocation.
+
+use chrono::{DateTime, Utc};
+use serde_json::json;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::app::agent::contracts::{
+    AIResult, InferenceError, InferenceOrigin, InferenceRequest, Usage,
+};
+
+use super::store::usage_for_calls;
+
+pub(crate) struct EmbeddedReceiptScope {
+    run_id: Uuid,
+    agent_id: i32,
+    llm_id: i32,
+    origin: InferenceOrigin,
+    purpose: String,
+    admitted_at: DateTime<Utc>,
+}
+
+impl EmbeddedReceiptScope {
+    pub(crate) fn new(
+        request: &InferenceRequest,
+        agent_id: i32,
+        admitted_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            run_id: request.run_id,
+            agent_id,
+            llm_id: request.llm_id,
+            origin: request.origin,
+            purpose: request.purpose.clone(),
+            admitted_at,
+        }
+    }
+
+    pub(crate) async fn account(
+        &self,
+        pool: &PgPool,
+        result: &mut AIResult,
+    ) -> Result<(), InferenceError> {
+        let (task_id, task_attempt_id, deep_session_id, deep_submission_id, correlation) =
+            match self.origin {
+                InferenceOrigin::Task {
+                    task_id,
+                    attempt_id,
+                } => (
+                    Some(task_id),
+                    Some(attempt_id),
+                    None,
+                    None,
+                    format!("task:{task_id}:attempt:{attempt_id}"),
+                ),
+                InferenceOrigin::Deep {
+                    session_id,
+                    submission_id,
+                } => (
+                    None,
+                    None,
+                    Some(session_id),
+                    Some(submission_id),
+                    format!("deep:{session_id}:submission:{submission_id}"),
+                ),
+                _ => return Err(InferenceError::Forbidden),
+            };
+        let mut transaction = pool.begin().await.map_err(|_| InferenceError::Storage)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *transaction)
+            .await
+            .map_err(|_| InferenceError::Storage)?;
+
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id, status FROM public.llm_calls
+             WHERE agent_run_id = $1 AND agent_id = $2 AND llm_id = $3
+               AND purpose = $4 AND correlation_ref = $5
+               AND task_id IS NOT DISTINCT FROM $6
+               AND task_attempt_id IS NOT DISTINCT FROM $7
+               AND deep_session_id IS NOT DISTINCT FROM $8
+               AND deep_submission_id IS NOT DISTINCT FROM $9
+               AND started_at >= $10 AND inference_attempt_id IS NULL
+             ORDER BY started_at, id",
+        )
+        .bind(self.run_id)
+        .bind(self.agent_id)
+        .bind(self.llm_id)
+        .bind(&self.purpose)
+        .bind(correlation)
+        .bind(task_id)
+        .bind(task_attempt_id)
+        .bind(deep_session_id)
+        .bind(deep_submission_id)
+        .bind(self.admitted_at)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+
+        let ids: Vec<_> = rows.iter().map(|(id, _)| *id).collect();
+        let measurement = if ids.is_empty() {
+            None
+        } else {
+            Some(
+                usage_for_calls(&mut transaction, &ids)
+                    .await
+                    .map_err(|_| InferenceError::Storage)?,
+            )
+        };
+        transaction
+            .commit()
+            .await
+            .map_err(|_| InferenceError::Storage)?;
+        project(result, &rows, ids, measurement)
+    }
+}
+
+fn project(
+    result: &mut AIResult,
+    rows: &[(Uuid, String)],
+    ids: Vec<Uuid>,
+    measurement: Option<(f64, Usage)>,
+) -> Result<(), InferenceError> {
+    if let Some((cost, mut usage)) = measurement {
+        usage.tool_calls = result.usage.tool_calls;
+        result.cost = cost;
+        result.usage = usage;
+        result.metadata.insert("llm_call_ids".into(), json!(ids));
+    }
+    if result.success
+        && (!rows.iter().any(|(_, status)| status == "completed")
+            || rows.iter().any(|(_, status)| status == "running"))
+    {
+        return Err(InferenceError::Protocol(
+            "Claude Agent completed without settled provider accounting.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::agent::contracts::{ModelParameters, Output, UsageQuality};
+
+    fn result() -> AIResult {
+        AIResult::new(&InferenceRequest {
+            run_id: Uuid::new_v4(),
+            llm_id: 17,
+            origin: InferenceOrigin::Standalone,
+            prompt: "Synthetic answer".into(),
+            system_prompt: String::new(),
+            history: Vec::new(),
+            parameters: ModelParameters::default(),
+            output: Output::Text,
+            purpose: "agent.exec".into(),
+            deadline_seconds: None,
+        })
+    }
+
+    #[test]
+    fn terminal_result_uses_physical_cost_and_keeps_all_exact_call_ids() {
+        let mut result = result();
+        let failed = Uuid::new_v4();
+        let successful = Uuid::new_v4();
+        let rows = [(failed, "failed".into()), (successful, "completed".into())];
+        result.usage.input_tokens = 999;
+        result.usage.tool_calls = 2;
+        project(
+            &mut result,
+            &rows,
+            vec![failed, successful],
+            Some((
+                0.125,
+                Usage {
+                    input_tokens: 41,
+                    requests: 2,
+                    cost: 0.125,
+                    cost_quality: UsageQuality::Estimated,
+                    ..Usage::default()
+                },
+            )),
+        )
+        .unwrap();
+        assert_eq!(result.usage.input_tokens, 41);
+        assert_eq!(result.usage.requests, 2);
+        assert_eq!(result.usage.tool_calls, 2);
+        assert_eq!(result.cost, 0.125);
+        assert_eq!(result.metadata["llm_call_ids"], json!([failed, successful]));
+    }
+
+    #[test]
+    fn a_success_cannot_hide_missing_or_still_running_provider_calls() {
+        let mut result = result();
+        assert!(project(&mut result, &[], Vec::new(), None).is_err());
+        let rows = [
+            (Uuid::new_v4(), "completed".into()),
+            (Uuid::new_v4(), "running".into()),
+        ];
+        assert!(project(&mut result, &rows, Vec::new(), None).is_err());
+        result.fail(InferenceError::Cancelled);
+        assert!(project(&mut result, &rows, Vec::new(), None).is_ok());
+        assert_eq!(
+            result.metadata["error"],
+            InferenceError::Cancelled.to_string()
+        );
+    }
+}

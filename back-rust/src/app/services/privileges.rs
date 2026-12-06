@@ -1,0 +1,7 @@
+pub(super) const DEFINITIONS: &[&str] = &[
+    "PERMISSION_ACCESS",
+    "PERMISSION_DECIDE",
+    "PERMISSION_REVOKE",
+    "SERVICE_ACCESS",
+    "SERVICE_EDIT",
+];

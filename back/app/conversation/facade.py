@@ -161,9 +161,12 @@ def register_runtime() -> None:
     """
     from app.process import register_retention_guard
     from app.llm import register_trace_release
+    from app.task import register_queued_chat_force_stop
+    from .management_service import skip_native_queued_task_notification
 
     register_retention_guard("conversation", _process_results_still_needed)
     register_trace_release("conversation_round", _released_trace_ids)
+    register_queued_chat_force_stop(skip_native_queued_task_notification)
 
 
 def _released_trace_ids() -> Select[tuple[UUID]]:

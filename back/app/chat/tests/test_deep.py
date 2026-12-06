@@ -3,6 +3,7 @@
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import httpx
@@ -34,6 +35,134 @@ async def room_info(context, room):
     response = await context["client"].get(f"/api/chat/rooms/{room}/deep", headers=context["headers"])
     assert response.status_code == 200, response.text
     return response.json()
+
+
+async def test_python_deep_workers_leave_rust_owned_waits_and_leases_untouched(attachment_context, monkeypatch):
+    from app.agent import Agent
+    from app.connection import Connection
+    from app.connection.models import ConnectionFunctionState
+    from app.services import ServiceModel, authorization
+    from app.services.authorization_models import ActionAuthorization
+    from app.services.authorization_notifications import reconcile_authorizations
+
+    context = attachment_context
+    rust_waiting_room = context["room_id"]
+    agent_id = context["agent_id"]
+    async with get_db_session():
+        queued_room = await create_internal_room(actor_user_id=context["user_id"], agent_id=agent_id)
+        active_room = await create_internal_room(actor_user_id=context["user_id"], agent_id=agent_id)
+        legacy_room = await create_internal_room(actor_user_id=context["user_id"], agent_id=agent_id)
+    assert queued_room and active_room and legacy_room
+    waiting_message = await send(context, rust_waiting_room, "@deep Synthetic approval wait")
+    expired_message = await send(context, rust_waiting_room, "Synthetic expired lease")
+    queued_message = await send(context, queued_room.id, "@deep Synthetic Rust queue")
+    active_message = await send(context, active_room.id, "@deep Synthetic live Rust lease")
+    legacy_message = await send(context, legacy_room.id, "@deep Synthetic Python approval wait")
+    expired_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    live_until = datetime.now(timezone.utc) + timedelta(minutes=5)
+
+    async with get_db_session() as db:
+        messages = {
+            str(item.message_id): (item, session)
+            for item, session in (await db.execute(
+                select(DeepSubmission, DeepSession).join(DeepSession).where(DeepSubmission.message_id.in_(
+                    [UUID(message) for message in (
+                        waiting_message, expired_message, queued_message, active_message, legacy_message,
+                    )],
+                )),
+            )).all()
+        }
+        waiting, waiting_session = messages[waiting_message]
+        expired, _ = messages[expired_message]
+        queued, queued_session = messages[queued_message]
+        active, active_session = messages[active_message]
+        legacy, legacy_session = messages[legacy_message]
+        for session in (waiting_session, queued_session, active_session):
+            session.driver_code = "claude_embedded"
+            session.target = {**session.target, "metadata": {"rust_native_text": True}}
+        legacy_session.driver_code = "claude_embedded"
+        # A JSON string is historical metadata, not the Rust ownership bit.
+        legacy_session.target = {**legacy_session.target, "metadata": {"rust_native_text": "true"}}
+        waiting.state = legacy.state = "waiting_approval"
+        waiting.encrypted_checkpoint = "synthetic-opaque-rust-checkpoint"
+        expired.state = active.state = "running"
+        expired.lease_token, expired.lease_until = uuid4(), expired_at
+        active.lease_token, active.lease_until = uuid4(), live_until
+        expired_token, active_token = expired.lease_token, active.lease_token
+        await db.commit()
+
+    native_context = f"deep:{waiting_session.id}:submission:{waiting.id}"
+    legacy_context = f"deep:{legacy_session.id}:submission:{legacy.id}"
+    pending = AsyncMock(return_value=False)
+    monkeypatch.setattr(deep, "authorization_context_pending", pending)
+    assert await deep._wake_authorization_context(agent_id, native_context)
+    pending.assert_not_awaited()
+    assert await deep._wake_authorization_context(agent_id, legacy_context)
+    pending.assert_awaited_once_with(agent_id, legacy_context)
+
+    assert await deep._claim() == (legacy.id, legacy_room.id)
+    assert await deep._claim() is None
+    assert await deep._heartbeat(active.id, active_token) == "lost"
+    await deep._persist(expired.id, rust_waiting_room, [("text", {"content": "Synthetic late output"})],
+                        state="interrupted", lease_token=expired_token, recover_interrupted=True)
+    launch = AsyncMock()
+    monkeypatch.setattr(deep, "_send", launch)
+    await deep._run(active.id, active_room.id)
+    launch.assert_not_awaited()
+
+    async with get_db_session() as db:
+        assert await deep._authorization_scope(agent_id, native_context) == {
+            "room": str(rust_waiting_room), "workspace": "", "requester": context["user_id"],
+            "submission": str(waiting.id),
+        }
+        assert not await deep._python_authorization_dispatch(agent_id, native_context)
+        assert await deep._python_authorization_dispatch(agent_id, legacy_context)
+        assert not await deep._can_commit_reply(active.id, active_token)
+        with pytest.raises(PermissionError):
+            await deep.authorize_deep_runtime(waiting_session.id, agent_id, admitted_claude=True)
+        saved = {
+            row.id: row for row in (await db.scalars(select(DeepSubmission).where(
+                DeepSubmission.id.in_([waiting.id, expired.id, queued.id, active.id, legacy.id]),
+            ))).all()
+        }
+        assert saved[waiting.id].state == "waiting_approval" and saved[waiting.id].lease_token is None
+        assert saved[waiting.id].encrypted_checkpoint == "synthetic-opaque-rust-checkpoint"
+        assert saved[expired.id].state == "running" and saved[expired.id].lease_until == expired_at
+        assert saved[expired.id].lease_token == expired_token and saved[expired.id].last_sequence == 0
+        assert saved[queued.id].state == "queued" and saved[queued.id].lease_token is None
+        assert saved[active.id].state == "running" and saved[active.id].lease_until == live_until
+        assert saved[active.id].lease_token == active_token
+        assert saved[legacy.id].state == "running" and saved[legacy.id].lease_token is not None
+
+        agent = await db.get(Agent, agent_id)
+        directory = await db.scalar(select(ServiceModel).where(ServiceModel.code == "agent"))
+        assert agent is not None and directory is not None
+        connection = Connection(agent_id=agent_id, service_id=directory.id, active=True)
+        db.add(connection)
+        await db.flush()
+        db.add(ConnectionFunctionState(
+            connection_id=connection.id, function_name="team_list", enabled=True, state="ask",
+        ))
+        now = datetime.now(timezone.utc)
+        approval = ActionAuthorization(
+            operation_key=uuid4().hex, agent_id=agent_id, approver_user_id=context["user_id"],
+            service_id=directory.id, connection_id=connection.id, source="mcp",
+            capability_kind="tool", capability_name="team_list", runtime="internal", context_key=native_context,
+            fingerprint="synthetic", configuration_fingerprint="synthetic", policy_source="connection",
+            mode="ask", status="approved", decision_source="human", policy_version=agent.authorization_version,
+            preview="Synthetic approval", expires_at=now + timedelta(minutes=5), decided_at=now, wake_due_at=now,
+        )
+        db.add(approval)
+        await db.commit()
+
+    monkeypatch.setitem(authorization._context_guards, "deep", deep._authorization_scope)
+    monkeypatch.setitem(authorization._authorization_wakers, "conversation-deep", deep._wake_authorization_context)
+    await reconcile_authorizations()
+    async with get_db_session() as db:
+        decision = await db.get(ActionAuthorization, approval.id)
+        parked = await db.get(DeepSubmission, waiting.id)
+        assert decision is not None and decision.status == "approved" and decision.wake_due_at is None
+        assert parked is not None and parked.state == "waiting_approval" and parked.lease_token is None
 
 
 @pytest.mark.parametrize("stop_first", [True, False], ids=["stop-commits-first", "reply-commits-first"])

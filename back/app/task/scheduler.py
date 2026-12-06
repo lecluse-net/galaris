@@ -28,7 +28,7 @@ from core.params import runtime_settings
 from core.database import get_db, get_db_session, watch_committed_changes
 from core.i18n import default_language, is_supported, render_prompt, t
 from app.agent.contracts import ReasoningDegenerationError, StaleAgentRunError
-from app.task.models import Task, TaskAttempt, TaskAttemptStatus, TaskStatus
+from app.task.models import NATIVE_TEXT_LEASE_OWNER, Task, TaskAttempt, TaskAttemptStatus, TaskStatus
 from app.task.agent_slot import try_lock_agent
 from .startup_timing import CLAIMED_AT_DATA_KEY, STARTUP_TIMING_DATA_KEY, startup_timing
 from app.task.workflow import (
@@ -355,6 +355,7 @@ async def _next_scan_delay() -> float:
             select(func.min(Task.next_attempt_at)).where(
                 Task.paused.is_(False), Task.next_attempt_at > now,
                 Task.status.in_((TaskStatus.CREATE, TaskStatus.DISPATCH, TaskStatus.PLAN)),
+                Task.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
             )
         ))
     if next_retry is None:
@@ -643,6 +644,7 @@ async def _next_task(
                 .where(Task.paused.is_(False))
                 .where(Task.data.contains({"workflow_operation": True}).is_not(True))
                 .where(Task.agent_id.is_not(None))
+                .where(Task.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER))
                 .where(or_(Task.lease_token.is_(None), Task.lease_expires_at <= now))
                 .where(or_(Task.next_attempt_at.is_(None), Task.next_attempt_at <= now))
                 .order_by(priority.asc(), Task.updated_at.asc(), Task.created_at.asc())
@@ -701,6 +703,7 @@ async def _next_fast_path(
                 )
                 .where(Task.paused.is_(False))
                 .where(Task.agent_id.is_not(None))
+                .where(Task.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER))
                 .limit(1)
             )
             row = (await db.execute(Task.histo_filter(query))).first()
@@ -737,6 +740,7 @@ async def _claim_specific(task_id: UUID, *, priority: int) -> ClaimedTask | None
             .where(Task.paused.is_(False))
             .where(Task.data.contains({"workflow_operation": True}).is_not(True))
             .where(Task.agent_id.is_not(None))
+            .where(Task.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER))
             .where(or_(Task.lease_token.is_(None), Task.lease_expires_at <= now))
             .where(or_(Task.next_attempt_at.is_(None), Task.next_attempt_at <= now))
             .limit(1)
@@ -791,7 +795,7 @@ async def _claim_locked_task(
             return None
 
     task = await db.get(Task, task_id)
-    if task is None:
+    if task is None or task.lease_owner == NATIVE_TEXT_LEASE_OWNER:
         return None
     from .replacement import replacement_pending
     if replacement_pending(task):
@@ -855,9 +859,12 @@ async def claim_inline_execution(task_id: UUID) -> UUID:
     now = datetime.now(timezone.utc)
     task = await db.scalar(
         select(Task).where(Task.id == task_id).with_for_update()
+        .execution_options(populate_existing=True)
     )
     if task is None:
         raise InlineClaimUnavailable(f"Task {task_id} no longer exists.")
+    if task.lease_owner == NATIVE_TEXT_LEASE_OWNER:
+        raise InlineClaimUnavailable(f"Task {task_id} is already leased.")
     if task.status != TaskStatus.DISPATCH:
         raise InlineClaimUnavailable(
             f"Task {task_id} is in {task.status.value}, expected DISPATCH."
@@ -1164,9 +1171,15 @@ async def _fail_claim(
         task = await db.scalar(
             select(Task).where(Task.id == task_id).with_for_update(skip_locked=True)
         )
-        if task is None or task.lease_token != lease_token:
+        if (
+            task is None
+            or task.lease_token != lease_token
+            or task.lease_owner == NATIVE_TEXT_LEASE_OWNER
+        ):
             return
         attempt = await _attempt_for_token(db, lease_token)
+        if attempt is not None and attempt.worker_id == NATIVE_TEXT_LEASE_OWNER:
+            return
         if task.status == TaskStatus.SUCCESS:
             # The action committed its terminal result but the worker stopped before
             # finalizing the attempt. SUCCESS is immutable: recover the stale claim as
@@ -1302,6 +1315,7 @@ async def _recover_expired_leases() -> None:
                         Task.lease_token.is_(None),
                         Task.paused.is_(False),
                         Task.deleted_at.is_(None),
+                        Task.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
                     )
                     .with_for_update(skip_locked=True)
                 )
@@ -1331,6 +1345,8 @@ async def _recover_expired_leases() -> None:
                     Task.lease_token.is_not(None),
                     Task.lease_expires_at <= now,
                     Task.deleted_at.is_(None),
+                    Task.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
+                    TaskAttempt.worker_id.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
                 )
             )
         ).all()

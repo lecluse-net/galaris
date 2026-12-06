@@ -1,0 +1,456 @@
+{
+  "galaris.contact.owner/v1": {
+    "additionalProperties": false,
+    "properties": {
+      "status": {
+        "enum": [
+          "identified",
+          "ignore",
+          "unresolved"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "display_name": {
+        "default": "",
+        "maxLength": 500,
+        "title": "Display Name",
+        "type": "string"
+      },
+      "evidence_quotes": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 6,
+        "title": "Evidence Quotes",
+        "type": "array"
+      },
+      "messaging_platform": {
+        "anyOf": [
+          {
+            "enum": [
+              "telegram",
+              "signal",
+              "discord",
+              "matrix",
+              "whatsapp",
+              "one_bot",
+              "nextcloud_talk"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Messaging Platform"
+      }
+    },
+    "required": [
+      "status"
+    ],
+    "title": "ContactOwnerEvidence",
+    "type": "object"
+  },
+  "galaris.conversation.process-inputs/v1": {
+    "$defs": {
+      "JsonValue": {}
+    },
+    "additionalProperties": false,
+    "properties": {
+      "action": {
+        "enum": [
+          "collect",
+          "cancel",
+          "unrelated"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "launch_requested": {
+        "title": "Launch Requested",
+        "type": "boolean"
+      },
+      "single_launch": {
+        "default": false,
+        "title": "Single Launch",
+        "type": "boolean"
+      },
+      "values": {
+        "additionalProperties": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "title": "Values",
+        "type": "object"
+      },
+      "question": {
+        "default": "",
+        "maxLength": 6000,
+        "title": "Question",
+        "type": "string"
+      },
+      "searches": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 20,
+        "title": "Searches",
+        "type": "array"
+      },
+      "null_evidence": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Null Evidence",
+        "type": "object"
+      }
+    },
+    "required": [
+      "action",
+      "launch_requested"
+    ],
+    "title": "ProcessInputAssessment",
+    "type": "object"
+  },
+  "galaris.conversation.process-launch-plan/v1": {
+    "$defs": {
+      "JsonValue": {},
+      "ProcessLaunch": {
+        "additionalProperties": false,
+        "properties": {
+          "workflow_id": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Workflow Id",
+            "type": "string"
+          },
+          "input": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Input",
+            "type": "object"
+          },
+          "typed_values": {
+            "default": false,
+            "title": "Typed Values",
+            "type": "boolean"
+          },
+          "start_event_id": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Start Event Id"
+          }
+        },
+        "required": [
+          "workflow_id"
+        ],
+        "title": "ProcessLaunch",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "launches": {
+        "items": {
+          "$ref": "#/$defs/ProcessLaunch"
+        },
+        "maxItems": 20,
+        "title": "Launches",
+        "type": "array"
+      }
+    },
+    "required": [
+      "launches"
+    ],
+    "title": "ProcessLaunchPlan",
+    "type": "object"
+  },
+  "galaris.decision.selection/v1": {
+    "additionalProperties": false,
+    "properties": {
+      "selections": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Selections",
+        "type": "object"
+      }
+    },
+    "required": [
+      "selections"
+    ],
+    "title": "DecisionSelection",
+    "type": "object"
+  },
+  "galaris.dispatcher.active/v1": {
+    "description": "Structured decision emitted by the current Task dispatcher.",
+    "properties": {
+      "effort": {
+        "default": "standard",
+        "description": "Executor effort policy. Drivers may map high to both a stronger model and a different managed execution strategy. Use standard for a bounded, explicit, deterministic operation with straightforward checks, including multiple tool calls, existing artifacts, named recipients, external side effects, or an authorized destructive action. Operational risk requires safety controls but does not itself require high. Use high only for material cognitive complexity: ambiguity, substantial context recovery, competing hypotheses, complex diagnosis or recovery, many coupled decisions, or challenging creative or technical work.",
+        "enum": [
+          "standard",
+          "high"
+        ],
+        "title": "Effort",
+        "type": "string"
+      },
+      "language": {
+        "default": "en",
+        "title": "Language",
+        "type": "string"
+      },
+      "route": {
+        "description": "Active Task routing path. EXEC high is preferred for one cohesive outcome; PLAN requires several independently executable units needing durable coordination.",
+        "enum": [
+          "EXEC",
+          "PLAN"
+        ],
+        "title": "Route",
+        "type": "string"
+      },
+      "requires_action": {
+        "default": false,
+        "title": "Requires Action",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "route"
+    ],
+    "title": "ActiveDispatchDecision",
+    "type": "object"
+  },
+  "galaris.dispatcher.active/v2": {
+    "description": "Structured decision emitted by the current Task dispatcher.",
+    "properties": {
+      "effort": {
+        "default": "standard",
+        "description": "Executor effort policy. Drivers may map high to both a stronger model and a different managed execution strategy. Use standard for a bounded, explicit, deterministic operation with straightforward checks, including multiple tool calls, existing artifacts, named recipients, external side effects, or an authorized destructive action. Operational risk requires safety controls but does not itself require high. Use high only for material cognitive complexity: ambiguity, substantial context recovery, competing hypotheses, complex diagnosis or recovery, many coupled decisions, or challenging creative or technical work.",
+        "enum": [
+          "standard",
+          "high"
+        ],
+        "title": "Effort",
+        "type": "string"
+      },
+      "language": {
+        "default": "en",
+        "title": "Language",
+        "type": "string"
+      },
+      "route": {
+        "description": "Active Task routing path. EXEC high is preferred for one cohesive outcome; PLAN requires several independently executable units needing durable coordination.",
+        "enum": [
+          "EXEC",
+          "PLAN"
+        ],
+        "title": "Route",
+        "type": "string"
+      }
+    },
+    "required": [
+      "route"
+    ],
+    "title": "ActiveDispatchDecision",
+    "type": "object"
+  },
+  "galaris.dispatcher.active/v4": {
+    "description": "Task routing constrained by the selected harness's available choices.",
+    "properties": {
+      "effort": {
+        "default": "standard",
+        "description": "Executor effort policy. Drivers may map high to both a stronger model and a different managed execution strategy. Use standard for a bounded, explicit, deterministic operation with straightforward checks, including multiple tool calls, existing artifacts, named recipients, external side effects, or an authorized destructive action. Operational risk requires safety controls but does not itself require high. Use high only for material cognitive complexity: ambiguity, substantial context recovery, competing hypotheses, complex diagnosis or recovery, many coupled decisions, or challenging creative or technical work.",
+        "enum": [
+          "standard",
+          "high"
+        ],
+        "title": "Effort",
+        "type": "string"
+      },
+      "language": {
+        "default": "en",
+        "title": "Language",
+        "type": "string"
+      },
+      "route": {
+        "description": "Select one available Task execution path.",
+        "enum": [
+          "EXEC",
+          "PLAN"
+        ],
+        "title": "Route",
+        "type": "string"
+      }
+    },
+    "required": [
+      "route"
+    ],
+    "title": "TaskDispatchDecision",
+    "type": "object"
+  },
+  "galaris.dispatcher.active/v5": {
+    "description": "Task routing constrained by the selected harness's available choices.",
+    "properties": {
+      "effort": {
+        "default": "standard",
+        "description": "Executor effort policy. Drivers may map high to both a stronger model and a different managed execution strategy. Use standard for a bounded, explicit, deterministic operation with straightforward checks, including multiple tool calls, existing artifacts, named recipients, external side effects, or an authorized destructive action. Operational risk requires safety controls but does not itself require high. Use high only for material cognitive complexity: ambiguity, substantial context recovery, competing hypotheses, complex diagnosis or recovery, many coupled decisions, or challenging creative or technical work.",
+        "enum": [
+          "standard",
+          "high"
+        ],
+        "title": "Effort",
+        "type": "string"
+      },
+      "language": {
+        "default": "en",
+        "title": "Language",
+        "type": "string"
+      },
+      "route": {
+        "description": "Select one available Task execution path.",
+        "enum": [
+          "EXEC",
+          "PLAN"
+        ],
+        "title": "Route",
+        "type": "string"
+      },
+      "organization": {
+        "default": "direct",
+        "description": "Separate organization from route and model effort: direct for bounded work with straightforward checks; tracked for preparatory investigation, durable milestones and recovery within a long or complex mission, including one cohesive outcome; clarify when missing user intent prevents choosing the scope or organization. Do not ask when authorized inspection can resolve a technical unknown.",
+        "enum": [
+          "direct",
+          "tracked",
+          "clarify"
+        ],
+        "title": "Organization",
+        "type": "string"
+      },
+      "clarification_questions": {
+        "description": "For clarify only: concise questions about the missing scope or expected depth, in the user's language.",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 3,
+        "title": "Clarification Questions",
+        "type": "array"
+      }
+    },
+    "required": [
+      "route"
+    ],
+    "title": "TaskDispatchDecision",
+    "type": "object"
+  },
+  "galaris.dispatcher.conversation/v1": {
+    "description": "Reply-gate decision that cannot select planning or elevated execution.",
+    "properties": {
+      "route": {
+        "description": "Conversation reply path.",
+        "enum": [
+          "EXEC",
+          "END"
+        ],
+        "title": "Route",
+        "type": "string"
+      },
+      "effort": {
+        "const": "standard",
+        "default": "standard",
+        "title": "Effort",
+        "type": "string"
+      },
+      "language": {
+        "default": "en",
+        "title": "Language",
+        "type": "string"
+      },
+      "requires_action": {
+        "default": false,
+        "title": "Requires Action",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "route"
+    ],
+    "title": "ConversationDispatchDecision",
+    "type": "object"
+  },
+  "galaris.dispatcher.conversation/v2": {
+    "description": "Reply-gate decision that cannot select planning or elevated execution.",
+    "properties": {
+      "route": {
+        "description": "Conversation reply path.",
+        "enum": [
+          "EXEC",
+          "END"
+        ],
+        "title": "Route",
+        "type": "string"
+      },
+      "effort": {
+        "const": "standard",
+        "default": "standard",
+        "title": "Effort",
+        "type": "string"
+      },
+      "language": {
+        "default": "en",
+        "title": "Language",
+        "type": "string"
+      }
+    },
+    "required": [
+      "route"
+    ],
+    "title": "ConversationDispatchDecision",
+    "type": "object"
+  },
+  "galaris.process.binary-answer/v1": {
+    "additionalProperties": false,
+    "properties": {
+      "decision": {
+        "title": "Decision",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "decision"
+    ],
+    "title": "BinaryAnswer",
+    "type": "object"
+  },
+  "galaris.process.task-answer/v1": {
+    "$defs": {
+      "JsonValue": {}
+    },
+    "additionalProperties": false,
+    "properties": {
+      "output": {
+        "additionalProperties": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "title": "Output",
+        "type": "object"
+      }
+    },
+    "required": [
+      "output"
+    ],
+    "title": "TaskAnswer",
+    "type": "object"
+  }
+}

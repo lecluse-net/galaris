@@ -9,7 +9,7 @@ Usage:
 from datetime import date, datetime, time, timedelta, timezone
 import asyncio
 from contextlib import asynccontextmanager
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
 
 from sqlalchemy import (
     String,
@@ -23,9 +23,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 from sqlalchemy.orm.exc import StaleDataError
-from collections.abc import Collection
 from typing import Any, Literal, Sequence, Optional, Union, cast as type_cast
 from uuid import UUID, NAMESPACE_URL, uuid5
 from loguru import logger
@@ -34,7 +33,7 @@ from core.database import get_db
 from core.i18n import current_language, is_supported, render_prompt, tr
 from app.agent.contracts import ReasoningEffort
 from app.agent import AgentManagementScope, prepare_run_retry
-from .models import Task, TaskAttempt, TaskAttemptStatus, TaskStatus
+from .models import NATIVE_TEXT_LEASE_OWNER, Task, TaskAttempt, TaskAttemptStatus, TaskStatus
 from .schemas import TaskChildSummary, TaskUpdate, TaskCreate, Task as TaskSchema, TaskOverview
 from .workflow import TaskEvent, can_retry_blocked, transition
 from ..agent.models import Agent
@@ -69,6 +68,14 @@ _DELIVERY_RECOVERY_DATA_KEY = "delivery_recovery"
 _AGENT_RUN_CHECKPOINT_DATA_KEY = "_agent_run_checkpoint"
 _STOPPED_ACTIVITY_RUN_KEY = "_stopped_activity_run"
 _FORCE_TERMINATE_FOLLOWUP_TIMEOUT = 5.0
+_NATIVE_PLAN_PUBLICATION_VERSION = "galaris.native-task-plan-publication/v1"
+_queued_chat_force_stop: Callable[[UUID], Awaitable[bool]] | None = None
+
+
+def register_queued_chat_force_stop(handler: Callable[[UUID], Awaitable[bool]]) -> None:
+    """Register the Conversation proof and stop for a queued Task under its row lock."""
+    global _queued_chat_force_stop
+    _queued_chat_force_stop = handler
 
 
 class TaskConflictError(RuntimeError):
@@ -320,10 +327,127 @@ async def require_peer_task_access(task: Task) -> None:
                 await require_peer_interaction(task.agent_id, agent_id)
 
 
+def _native_plan_publication_query() -> Select[tuple[UUID]]:
+    receipt = TaskAttempt.data["native_plan_publication"]
+    evidence = receipt["evidence"]
+    identity = TaskAttempt.data["agent_run"]
+    return select(TaskAttempt.id).where(
+        TaskAttempt.worker_id == NATIVE_TEXT_LEASE_OWNER,
+        TaskAttempt.phase == TaskStatus.PLAN.value,
+        TaskAttempt.status == TaskAttemptStatus.SUCCESS.value,
+        TaskAttempt.finished_at.is_not(None),
+        receipt["schema_version"].as_string() == _NATIVE_PLAN_PUBLICATION_VERSION,
+        evidence["task_id"].as_string() == cast(TaskAttempt.task_id, String),
+        evidence["attempt_id"].as_string() == cast(TaskAttempt.id, String),
+        evidence["lease_token"].as_string() == cast(TaskAttempt.lease_token, String),
+        identity["task_step"].as_string() == "planning",
+        identity["request_run_id"].as_string() == evidence["run_id"].as_string(),
+        identity["planning_inference_id"].as_string() == evidence["inference_id"].as_string(),
+    )
+
+
+async def belongs_to_native_plan(task: Task) -> bool:
+    """Read the immutable publication receipt from the native planner's completed attempt."""
+    if task.lease_owner != NATIVE_TEXT_LEASE_OWNER:
+        return False
+    root_id = task.parent_id or task.id
+    publication = _native_plan_publication_query().where(TaskAttempt.task_id == root_id)
+    if task.parent_id is None:
+        if task.plan is None:
+            return False
+    else:
+        step = task.data.get("plan_step") if isinstance(task.data, dict) else None
+        # PostgreSQL JSON array indices use signed 32-bit integers.
+        if type(step) is not int or not 0 <= step < 2**31:
+            return False
+        children = TaskAttempt.data["native_plan_publication"]["children"]
+        publication = publication.where(children[step].as_string() == str(task.id))
+    return bool(await get_db().scalar(select(publication.exists())))
+
+
+async def _owns_unpublished_native_plan(task: Task) -> bool:
+    if (
+        task.lease_owner != NATIVE_TEXT_LEASE_OWNER
+        or task.parent_id is not None
+        or task.plan is not None
+        or task.status not in (TaskStatus.PLAN, TaskStatus.ERROR)
+    ):
+        return False
+    # Force termination already holds the Task row. The native planner locks it
+    # before writing the attempt, so the latest attempt is stable here.
+    attempt = await get_db().scalar(
+        select(TaskAttempt).where(TaskAttempt.task_id == task.id)
+        .order_by(TaskAttempt.attempt_number.desc()).limit(1)
+        .execution_options(populate_existing=True)
+    )
+    if (
+        attempt is None
+        or attempt.attempt_number != task.attempt_count
+        or attempt.worker_id != NATIVE_TEXT_LEASE_OWNER
+        or attempt.phase != TaskStatus.PLAN.value
+        or attempt.lease_token.int == 0
+    ):
+        return False
+    data = attempt.data or {}
+    raw_identity: object = data.get("agent_run")
+    if data.get("native_plan_workflow") is not True or not isinstance(raw_identity, dict):
+        return False
+    identity = type_cast(dict[str, object], raw_identity)
+    if (
+        identity.get("schema_version") != "galaris.agent-run-identity/v1"
+        or identity.get("task_step") != "planning"
+        or identity.get("driver_code") != "internal"
+        or identity.get("task_id") != str(task.id)
+        or identity.get("attempt_id") != str(attempt.id)
+    ):
+        return False
+    for key in ("request_run_id", "planning_inference_id"):
+        value = identity.get(key)
+        if not isinstance(value, str):
+            return False
+        try:
+            uuid = UUID(value)
+        except ValueError:
+            return False
+        if uuid.int == 0 or str(uuid) != value:
+            return False
+
+    task_identity = (task.data or {}).get("_agent_run_identity")
+    if task.lease_token is not None:
+        return (
+            (task.status == TaskStatus.PLAN or task.cancel_requested)
+            and task.lease_token == attempt.lease_token
+            and task.lease_expires_at is not None
+            and attempt.status == TaskAttemptStatus.CLAIMED.value
+            and attempt.finished_at is None
+            and task_identity == identity
+        )
+    # A native stop or expiry can clear the live identity. Its closed attempt
+    # still records ownership, including on repeated force termination.
+    return (
+        task.status == TaskStatus.ERROR
+        and task.lease_expires_at is None
+        and attempt.status in (TaskAttemptStatus.ERROR.value, TaskAttemptStatus.CANCELLED.value)
+        and attempt.finished_at is not None
+        and (task_identity is None or task_identity == identity)
+    )
+
+
 async def apply_requester_lineage(task: Task) -> None:
     """Authorize the peer origin, then freeze the trusted human requester."""
 
     await require_peer_task_access(task)
+    origins = {identity for identity in (task.parent_id, task.source_task_id) if identity is not None}
+    if origins:
+        linked = await get_db().scalars(
+            # Match the native flat planner's root-before-leaf lock order.
+            select(Task).where(Task.id.in_(origins)).order_by(Task.parent_id.is_not(None), Task.id)
+            .with_for_update(read=True, of=Task)
+            .execution_options(populate_existing=True, include_historized=True)
+        )
+        for origin in linked:
+            if await belongs_to_native_plan(origin):
+                raise TaskEditConflict(await tr("task_api.errors.action_running"))
     if task.requester_user_id is not None:
         return
     from core.user import get_current_user_id
@@ -671,9 +795,11 @@ async def update(
 async def retry(task_id: UUID, expected_revision: int) -> Optional[Task]:
     """Explicit command to retry failed or blocked work."""
 
-    task = await _get_by_id_for_update(task_id)
+    task = await _get_by_id_for_update(task_id, refresh=True)
     if task is None:
         return None
+    if task.lease_owner == NATIVE_TEXT_LEASE_OWNER:
+        raise TaskEditConflict(await tr("task_api.errors.action_running"))
     if task.revision != expected_revision:
         raise TaskRevisionConflict(
             render_prompt(
@@ -984,6 +1110,19 @@ async def force_terminate(
         return None
 
     was_terminal = task.status in _TERMINAL_STATUSES
+    keep_native_owner = (
+        await belongs_to_native_plan(task) or await _owns_unpublished_native_plan(task)
+    )
+    if (
+        not keep_native_owner
+        and _queued_chat_force_stop is not None
+        and task.lease_owner == NATIVE_TEXT_LEASE_OWNER
+        and task.status in (TaskStatus.CREATE, TaskStatus.ERROR)
+        and task.attempt_count == 0
+        and task.lease_token is None
+        and task.lease_expires_at is None
+    ):
+        keep_native_owner = await _queued_chat_force_stop(task.id)
     reason = await tr("task_api.errors.force_terminated_by_user")
     now = datetime.now(timezone.utc)
     lease_token = task.lease_token
@@ -993,7 +1132,7 @@ async def force_terminate(
     if lease_token is not None:
         attempt = await db.scalar(
             select(TaskAttempt)
-            .where(TaskAttempt.lease_token == lease_token)
+            .where(TaskAttempt.task_id == task.id, TaskAttempt.lease_token == lease_token)
             .with_for_update(key_share=True)
         )
         if attempt is not None and attempt.finished_at is None:
@@ -1004,7 +1143,8 @@ async def force_terminate(
             attempt.data = {**(attempt.data or {}), "force_terminated": True}
 
     task.lease_token = None
-    task.lease_owner = None
+    if not keep_native_owner:
+        task.lease_owner = None
     task.lease_expires_at = None
     task.cancel_requested = False
     task.next_attempt_at = None
@@ -1244,6 +1384,7 @@ async def preempt_running_agent_tasks(
         Task.agent_id == agent_id,
         Task.lease_token.is_not(None),
         Task.lease_expires_at > now,
+        Task.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
     )
     if exclude_task_id is not None:
         remote_query = remote_query.where(Task.id != exclude_task_id)
@@ -1253,7 +1394,9 @@ async def preempt_running_agent_tasks(
     # each claim on its own so tree commands can lock their rows independently.
     for running_task_id in sorted(running_ids):
         task = await get_by_id(running_task_id, for_update=True)
-        if task is not None and task.agent_id == agent_id and task.status not in _TERMINAL_STATUSES and not task.cancel_requested:
+        if (task is not None and task.agent_id == agent_id
+                and task.lease_owner != NATIVE_TEXT_LEASE_OWNER
+                and task.status not in _TERMINAL_STATUSES and not task.cancel_requested):
             before = (task.status, task.cancel_requested)
             live_lease = (task.lease_token is not None
                           and (task.lease_expires_at is None or task.lease_expires_at > datetime.now(timezone.utc)))
@@ -1285,6 +1428,8 @@ async def _set_tree_paused(task_id: UUID, *, paused: bool) -> Optional[Task]:
         return None
 
     tasks = await _collect_tree(root, set(), for_update=True)
+    if any(task.lease_owner == NATIVE_TEXT_LEASE_OWNER for task in tasks):
+        raise TaskEditConflict(await tr("task_api.errors.action_running"))
     changed: list[Task] = []
     for task in tasks:
         if paused and task.status in _TERMINAL_STATUSES:
@@ -1546,7 +1691,30 @@ async def cleanup_all(
     )
     purge_ids = [task.id for task in processed if not retention_reasons(task)]
     if purge_ids:
-        await db.execute(sa_delete(Task).where(Task.id.in_(purge_ids)))
+        root = aliased(Task)
+        children = TaskAttempt.data["native_plan_publication"]["children"]
+        # A published leaf can only finish after its receipt exists. A native root
+        # cannot return to PLAN after termination, so the DELETE snapshot suffices.
+        used_by_active_plan = (
+            _native_plan_publication_query()
+            .join(root, root.id == TaskAttempt.task_id)
+            .where(
+                root.id == Task.parent_id,
+                root.parent_id.is_(None),
+                root.status == TaskStatus.PLAN,
+                root.lease_owner == NATIVE_TEXT_LEASE_OWNER,
+                root.plan.is_not(None),
+                root.deleted_at.is_(None),
+                children.contains(func.jsonb_build_array(Task.id)),
+            )
+            .correlate(Task)
+            .exists()
+        )
+        await db.execute(sa_delete(Task).where(
+            Task.id.in_(purge_ids),
+            Task.status == TaskStatus.SUCCESS,
+            ~used_by_active_plan,
+        ))
     await db.commit()
 
     # Notify clients so they refresh their task list.

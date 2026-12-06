@@ -1,0 +1,694 @@
+use crate::app::task::native_router;
+
+use super::*;
+
+const BLOCKER: &str = "Hold the synthetic Task slot until this response is released.";
+const WAITING: &str = "Write a synthetic catalogue description for a paper crane.";
+const DISPATCH_MODEL: &str = "chat-queue-dispatch-model";
+const CAPACITY: &str = "TASK_SCHEDULER_MAX_CONCURRENCY";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Phase {
+    Occupier,
+    Prepare,
+    Dispatch,
+    Execute,
+}
+
+struct Provider {
+    occupied: Semaphore,
+    release: Semaphore,
+    calls: Mutex<Vec<Phase>>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct QueuedTask {
+    id: Uuid,
+    round: Uuid,
+    link: Uuid,
+    acknowledgement: Uuid,
+    requester: i32,
+    status: String,
+    revision: i32,
+    cost: f64,
+    attempts: i32,
+    unclaimed: bool,
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_chat_http_task_queues_at_capacity_and_reuses_the_acknowledged_root() {
+    let pool = PgPoolOptions::new()
+        .max_connections(12)
+        .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(std::env::var("APP_ENV").as_deref(), Ok("test"));
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "rust_test"
+    );
+    let former_cap =
+        sqlx::query_scalar::<_, Option<String>>("SELECT value FROM public.params WHERE name=$1")
+            .bind(CAPACITY)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    sqlx::query("INSERT INTO public.params(name,value) VALUES($1,'1') ON CONFLICT(name) DO UPDATE SET value=EXCLUDED.value")
+        .bind(CAPACITY).execute(&pool).await.unwrap();
+    let provider = Arc::new(Provider {
+        occupied: Semaphore::new(0),
+        release: Semaphore::new(0),
+        calls: Mutex::new(Vec::new()),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let upstream = Router::new()
+        .route("/v1/chat/completions", post(model))
+        .with_state(provider.clone());
+    let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let source = Source::seed(&pool, &upstream_url).await;
+    let low: i32 = sqlx::query_scalar(
+        "INSERT INTO public.llms(llm_provider_id,code,llm_name,label,cost_per_input_token,cost_per_output_token)
+         VALUES($1,$2,$3,'Synthetic queue dispatcher',1000,2000) RETURNING id",
+    ).bind(source.provider).bind(format!("chat-queue-low-{}",source.room.simple())).bind(DISPATCH_MODEL)
+        .fetch_one(&pool).await.unwrap();
+    sqlx::query("UPDATE public.llm_profiles p SET text_low_llm_id=$2 FROM public.agents a WHERE a.id=$1 AND a.profile_id=p.id")
+        .bind(source.agent).bind(low).execute(&pool).await.unwrap();
+    let manager: i32 = sqlx::query_scalar("SELECT user_id FROM public.agents WHERE id=$1")
+        .bind(source.agent)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let edit_role: i32 =
+        sqlx::query_scalar("INSERT INTO public.roles(code) VALUES($1) RETURNING id")
+            .bind(format!("task-queue-owner-{}", source.room.simple()))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO public.role_privileges(role_id,privilege_id)
+         SELECT $1,id FROM public.privileges WHERE code='TASK_EDIT'",
+    )
+    .bind(edit_role)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO public.assignments(user_id,role_id,is_default) VALUES($1,$2,true)")
+        .bind(manager)
+        .bind(edit_role)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let master = std::env::var("ENCRYPTION_MASTER_KEY")
+        .unwrap_or_else(|_| "synthetic legacy master passphrase 01".to_owned());
+    let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+    let key = params::auth_key(&pool, &encryption).await.unwrap();
+    let sender = token(
+        source.requester,
+        source.role,
+        "requester",
+        source.room,
+        &key,
+    );
+    let task_owner = token(manager, edit_role, "manager", source.room, &key);
+    let shutdown = CancellationToken::new();
+    let inference_shutdown = shutdown.child_token();
+    let state = AppState {
+        pool: pool.clone(),
+        secure_cookies: false,
+        encryption: Some(encryption.clone()),
+        shutdown: shutdown.clone(),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let chat = format!("{base}/api/chat/rooms/{}/messages", source.room);
+    let tasks_url = format!("{base}/api/tasks");
+    let app = message_router::routes()
+        .merge(native_router::routes())
+        .with_state(state);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let tasks = tokio::spawn(native_text::serve(
+        pool.clone(),
+        Some(encryption.clone()),
+        shutdown.clone(),
+    ));
+    let inference = tokio::spawn(worker::serve(
+        pool.clone(),
+        Some(encryption.clone()),
+        inference_shutdown.clone(),
+    ));
+    let notifications = tokio::spawn(task_notifications::serve(pool.clone(), shutdown.clone()));
+    let transport = provider_transport().unwrap();
+    let client = transport.inner().unwrap();
+
+    // Fill the slot through the production Task API. Its real model response
+    // is held until the Chat Task is durably acknowledged in the queue.
+    let blocker = occupy_slot(client, &tasks_url, &task_owner, source.agent, &provider).await;
+
+    let command = json!({
+        "client_message_id":Uuid::new_v4(),"text":format!("@task {WAITING}"),"text_format":"composer",
+        "expected_deep":false,"language":"en",
+    });
+    let (status, inbound) = send(client, &chat, &sender, &command).await;
+    assert_eq!(status, StatusCode::CREATED, "{inbound}");
+    assert_eq!(inbound["text"], WAITING);
+    let message: Uuid = serde_json::from_value(inbound["id"].clone()).unwrap();
+    let queue = await_queued(&pool, message).await;
+    assert_eq!(queue.status, "CREATE");
+    assert_eq!(queue.requester, source.requester);
+    assert!(close_cost(queue.cost, 0.013));
+    assert_eq!(queue.attempts, 0);
+    assert!(queue.unclaimed);
+    let visible_task = response(
+        client
+            .get(format!("{tasks_url}/{}/full", queue.id))
+            .bearer_auth(&task_owner),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(visible_task["id"], json!(queue.id));
+    assert_eq!(visible_task["status"], "CREATE");
+    assert_eq!(visible_task["revision"], queue.revision);
+    let (status, replay) = send(client, &chat, &sender, &command).await;
+    assert_eq!(
+        (status, &replay["id"]),
+        (StatusCode::CREATED, &inbound["id"])
+    );
+    let repeated = queued(&pool, message).await.unwrap();
+    assert_eq!(
+        (repeated.id, repeated.link, repeated.acknowledgement),
+        (queue.id, queue.link, queue.acknowledgement)
+    );
+    let room_messages = messages(&pool, source.room).await;
+    let [input, ack] = room_messages.as_slice() else {
+        panic!("expected one input and acknowledgement: {room_messages:?}")
+    };
+    assert_eq!((input.id, ack.id), (message, queue.acknowledgement));
+    assert!(ack.text.contains(PREPARED_LABEL));
+    assert_eq!(
+        physical_calls(&pool, queue.round, queue.id).await,
+        [("conversation.task_objective".into(), source.model)]
+    );
+    assert_eq!(task_operations(&pool, queue.id).await, Vec::<String>::new());
+    assert_eq!(
+        *provider.calls.lock().unwrap(),
+        [Phase::Occupier, Phase::Prepare]
+    );
+
+    let mut second_command = command.clone();
+    second_command["client_message_id"] = json!(Uuid::new_v4());
+    let (status, second_input) = send(client, &chat, &sender, &second_command).await;
+    assert_eq!(status, StatusCode::CREATED, "{second_input}");
+    let second_message: Uuid = serde_json::from_value(second_input["id"].clone()).unwrap();
+    let second_queue = await_queued(&pool, second_message).await;
+    assert_eq!(second_queue.status, "CREATE");
+    assert!(second_queue.unclaimed);
+    assert_ne!(second_queue.id, queue.id);
+    let cancel = format!("{tasks_url}/{}/cancel", second_queue.id);
+    let cancellation = json!({"expected_revision":second_queue.revision});
+    assert_eq!(
+        send(client, &cancel, &sender, &cancellation).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let stale = json!({"expected_revision":second_queue.revision+1});
+    assert_eq!(
+        send(client, &cancel, &task_owner, &stale).await.0,
+        StatusCode::CONFLICT
+    );
+    let (status, cancelled) = send(client, &cancel, &task_owner, &cancellation).await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    assert_eq!(cancelled["id"], json!(second_queue.id));
+    assert_eq!(cancelled["status"], "ERROR");
+    let read_cancelled = response(
+        client
+            .get(format!("{tasks_url}/{}/full", second_queue.id))
+            .bearer_auth(&task_owner),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(read_cancelled["status"], "ERROR");
+    let persisted = queued(&pool, second_message).await.unwrap();
+    assert_eq!(persisted.attempts, 0);
+    assert!(persisted.unclaimed);
+    assert!(close_cost(persisted.cost, 0.013));
+    assert_eq!(notification(&pool,second_queue.link).await, ("SKIPPED".into(), None, 0));
+    let (status, replay) = send(client, &chat, &sender, &second_command).await;
+    assert_eq!(
+        (status, &replay["id"]),
+        (StatusCode::CREATED, &second_input["id"])
+    );
+
+    let revoked = sqlx::query("DELETE FROM public.team_users WHERE team_id=$1 AND user_id=$2")
+        .bind(source.team)
+        .bind(source.requester)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(revoked.rows_affected(), 1);
+    assert_eq!(
+        send(client, &chat, &sender, &command).await.0,
+        StatusCode::FORBIDDEN
+    );
+    provider.release.add_permits(1);
+    assert_eq!(await_terminal(&pool, queue.id).await, "SUCCESS");
+    let mut transaction = pool.begin().await.unwrap();
+    assert!(matches!(
+        task_notifications::publish_terminal_task_in(&mut transaction, queue.link).await,
+        Err(InferenceError::Forbidden)
+    ));
+    transaction.rollback().await.unwrap();
+    assert_eq!(
+        notification(&pool, queue.link).await,
+        ("IDLE".into(), None, 0)
+    );
+    assert_eq!(messages(&pool, source.room).await.len(), 4);
+    sqlx::query("INSERT INTO public.team_users(team_id,user_id) VALUES($1,$2)")
+        .bind(source.team)
+        .bind(source.requester)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let delivery = tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            if let Some(receipt) = delivered(&pool, message).await {
+                break receipt;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the released slot admitted the exact queued Task and published its result");
+    assert_eq!(
+        (delivery.task, delivery.round, delivery.acknowledgement),
+        (queue.id, queue.round, queue.acknowledgement)
+    );
+    let finished = response(
+        client
+            .get(format!("{tasks_url}/{}/full", queue.id))
+            .bearer_auth(&task_owner),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(finished["status"], "SUCCESS", "{finished}");
+    assert_eq!(finished["execution_result"]["result"], ANSWER);
+    assert!(close_cost(finished["cost"].as_f64().unwrap(), 0.039));
+    assert_eq!(
+        physical_calls(&pool, queue.round, queue.id).await,
+        [
+            ("conversation.task_objective".into(), source.model),
+            ("agent.dispatch".into(), low),
+            ("agent.exec".into(), source.model),
+        ]
+    );
+    assert_eq!(
+        task_operations(&pool, queue.id).await,
+        ["agent.dispatch", "agent.exec"]
+    );
+    let finished_blocker = response(
+        client
+            .get(format!("{tasks_url}/{blocker}/full"))
+            .bearer_auth(&task_owner),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(finished_blocker["status"], "SUCCESS");
+    let (status, replay) = send(client, &chat, &sender, &command).await;
+    assert_eq!(
+        (status, &replay["id"]),
+        (StatusCode::CREATED, &inbound["id"])
+    );
+    let all = messages(&pool, source.room).await;
+    assert_eq!(
+        all.iter().map(|message| message.id).collect::<Vec<_>>(),
+        [
+            message,
+            queue.acknowledgement,
+            second_message,
+            second_queue.acknowledgement,
+            delivery.notification
+        ]
+    );
+    assert_eq!(all[4].text, ANSWER);
+    assert!(task_operations(&pool, second_queue.id).await.is_empty());
+    assert_eq!(
+        physical_calls(&pool, second_queue.round, second_queue.id).await,
+        [("conversation.task_objective".into(), source.model)]
+    );
+    assert_eq!(
+        *provider.calls.lock().unwrap(),
+        [
+            Phase::Occupier,
+            Phase::Prepare,
+            Phase::Prepare,
+            Phase::Dispatch,
+            Phase::Execute
+        ]
+    );
+
+    let second_blocker =
+        occupy_slot(client, &tasks_url, &task_owner, source.agent, &provider).await;
+    let (missing_message, missing) = submit_queued(&pool, client, &chat, &sender, &command).await;
+    let (withdrawn_message, withdrawn) =
+        submit_queued(&pool, client, &chat, &sender, &command).await;
+    // Reopen the real queue after the worker that witnessed both receipts has
+    // stopped. The new worker can recover only the committed Task/Messenger state.
+    inference_shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(20), inference)
+        .await
+        .expect("the first inference worker stopped with the occupier interrupted")
+        .unwrap();
+    provider.release.add_permits(1);
+    await_terminal(&pool, second_blocker).await;
+    for (input, previously_queued) in [(missing_message, &missing), (withdrawn_message, &withdrawn)]
+    {
+        let persisted = queued(&pool, input).await.unwrap();
+        assert_eq!(
+            (persisted.id, persisted.link, persisted.acknowledgement),
+            (
+                previously_queued.id,
+                previously_queued.link,
+                previously_queued.acknowledgement
+            )
+        );
+        assert_eq!(persisted.status, "CREATE");
+        assert!(persisted.unclaimed);
+    }
+    let removed = sqlx::query(
+        "UPDATE public.llm_profiles p SET text_standard_llm_id=NULL
+         FROM public.agents a WHERE a.id=$1 AND a.profile_id=p.id AND p.text_standard_llm_id=$2",
+    )
+    .bind(source.agent)
+    .bind(source.model)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(removed.rows_affected(), 1);
+    let deleted = sqlx::query(
+        "UPDATE public.messenger_messages SET deleted_at=clock_timestamp()
+         WHERE id=$1 AND messenger_room_id=$2 AND direction='inbound' AND deleted_at IS NULL",
+    )
+    .bind(withdrawn_message)
+    .bind(source.room)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(deleted.rows_affected(), 1);
+
+    let inference = tokio::spawn(worker::serve(
+        pool.clone(),
+        Some(encryption),
+        shutdown.child_token(),
+    ));
+    let (missing_status, withdrawn_status) = tokio::join!(
+        await_terminal(&pool, missing.id),
+        await_terminal(&pool, withdrawn.id),
+    );
+    assert_eq!(
+        (missing_status.as_str(), withdrawn_status.as_str()),
+        ("ERROR", "ERROR")
+    );
+    let ((shape, message_id, attempt_count), withdrawn_notice) = tokio::join!(
+        await_notification(&pool, missing.link),
+        await_notification(&pool, withdrawn.link),
+    );
+    assert_eq!((shape.as_str(), attempt_count), ("DELIVERED", 0));
+    let notice = message_id.unwrap();
+    assert_eq!(withdrawn_notice, ("SKIPPED".into(), None, 0));
+    for (input, original) in [(missing_message, &missing), (withdrawn_message, &withdrawn)] {
+        let persisted = queued(&pool, input).await.unwrap();
+        assert_eq!(persisted.id, original.id);
+        assert_eq!(persisted.attempts, 0);
+        assert!(persisted.unclaimed);
+        assert!(close_cost(persisted.cost, 0.013));
+        assert!(task_operations(&pool, persisted.id).await.is_empty());
+        assert_eq!(
+            physical_calls(&pool, persisted.round, persisted.id).await,
+            [("conversation.task_objective".into(), source.model)]
+        );
+    }
+    let delivered = messages(&pool, source.room).await;
+    let mut expected = all.iter().map(|message| message.id).collect::<Vec<_>>();
+    expected.extend([missing_message, missing.acknowledgement, withdrawn.acknowledgement, notice]);
+    assert_eq!(
+        delivered.iter().map(|row| row.id).collect::<Vec<_>>(),
+        expected
+    );
+    assert!(
+        delivered
+            .last()
+            .unwrap()
+            .text
+            .contains("could not complete it")
+    );
+    assert_eq!(
+        *provider.calls.lock().unwrap(),
+        [
+            Phase::Occupier,
+            Phase::Prepare,
+            Phase::Prepare,
+            Phase::Dispatch,
+            Phase::Execute,
+            Phase::Occupier,
+            Phase::Prepare,
+            Phase::Prepare
+        ]
+    );
+    sqlx::query(
+        "UPDATE public.llm_profiles p SET text_standard_llm_id=$2
+         FROM public.agents a WHERE a.id=$1 AND a.profile_id=p.id AND p.text_standard_llm_id IS NULL",
+    ).bind(source.agent).bind(source.model).execute(&pool).await.unwrap();
+
+    shutdown.cancel();
+    tasks.await.unwrap();
+    inference.await.unwrap();
+    notifications.await.unwrap();
+    server.abort();
+    upstream.abort();
+    if let Some(value) = former_cap {
+        sqlx::query("UPDATE public.params SET value=$2 WHERE name=$1")
+            .bind(CAPACITY)
+            .bind(value)
+            .execute(&pool)
+            .await
+            .unwrap();
+    } else {
+        sqlx::query("DELETE FROM public.params WHERE name=$1")
+            .bind(CAPACITY)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}
+
+async fn occupy_slot(
+    client: &reqwest::Client,
+    tasks_url: &str,
+    task_owner: &str,
+    agent: i32,
+    provider: &Provider,
+) -> Uuid {
+    let blocker = response(client.post(tasks_url).bearer_auth(task_owner)
+        .header(CONTENT_TYPE,"application/json").header("X-Editorial-Profile-Version","1")
+        .body(json!({"label":"Synthetic capacity occupier","objective":format!("<p>{BLOCKER}</p>"),
+                     "agent_id":agent,"forced_route":"EXEC","forced_effort":"standard"}).to_string()),
+        StatusCode::CREATED).await;
+    let blocker: Uuid = serde_json::from_value(blocker["id"].clone()).unwrap();
+    let started = response(
+        client
+            .post(format!("{tasks_url}/{blocker}/run"))
+            .bearer_auth(task_owner),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(started["status"], "EXEC");
+    tokio::time::timeout(Duration::from_secs(20), provider.occupied.acquire())
+        .await
+        .expect("the real slot occupier reached the provider")
+        .unwrap()
+        .forget();
+    blocker
+}
+
+async fn submit_queued(
+    pool: &PgPool,
+    client: &reqwest::Client,
+    url: &str,
+    bearer: &str,
+    template: &Value,
+) -> (Uuid, QueuedTask) {
+    let mut command = template.clone();
+    command["client_message_id"] = json!(Uuid::new_v4());
+    let (status, inbound) = send(client, url, bearer, &command).await;
+    assert_eq!(status, StatusCode::CREATED, "{inbound}");
+    let message: Uuid = serde_json::from_value(inbound["id"].clone()).unwrap();
+    let task = await_queued(pool, message).await;
+    assert_eq!(task.status, "CREATE");
+    assert!(task.unclaimed);
+    (message, task)
+}
+
+async fn await_terminal(pool: &PgPool, task: Uuid) -> String {
+    tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            let status: String =
+                sqlx::query_scalar("SELECT status::text FROM public.tasks WHERE id=$1")
+                    .bind(task)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            if matches!(status.as_str(), "SUCCESS" | "ERROR") {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the committed Task reached terminal settlement")
+}
+
+async fn notification(pool: &PgPool, link: Uuid) -> (String, Option<Uuid>, i32) {
+    sqlx::query_as(
+        "SELECT notification_state,notification_message_id,notification_task_attempt_count
+         FROM public.conversation_task_links WHERE id=$1",
+    )
+    .bind(link)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn await_notification(pool: &PgPool, link: Uuid) -> (String, Option<Uuid>, i32) {
+    tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            let current = notification(pool, link).await;
+            if matches!(current.0.as_str(), "DELIVERED" | "SKIPPED") {
+                break current;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the native Messenger notifier settled the queue failure")
+}
+
+async fn await_queued(pool: &PgPool, input: Uuid) -> QueuedTask {
+    tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            if let Some(task) = queued(pool, input).await {
+                break task;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("preparation committed a queued Task while capacity was occupied")
+}
+
+async fn queued(pool: &PgPool, input: Uuid) -> Option<QueuedTask> {
+    sqlx::query_as(
+        "SELECT t.id,l.round_id AS round,l.id AS link,o.message_id AS acknowledgement,
+                t.requester_user_id AS requester,t.status::text,t.revision,t.cost,t.attempt_count AS attempts,
+                t.lease_token IS NULL AND t.lease_expires_at IS NULL
+                    AND NOT EXISTS (SELECT FROM public.task_attempts a WHERE a.task_id=t.id) AS unclaimed
+         FROM public.tasks t JOIN public.conversation_task_links l ON l.task_id=t.id
+         JOIN public.conversation_round_messages o ON o.round_id=l.round_id AND o.role='output' AND o.sequence=1
+         WHERE t.messenger_message_id=$1",
+    ).bind(input).fetch_optional(pool).await.unwrap()
+}
+
+async fn physical_calls(pool: &PgPool, round: Uuid, task: Uuid) -> Vec<(String, i32)> {
+    sqlx::query_as(
+        "SELECT purpose,llm_id FROM public.llm_calls WHERE conversation_round_id=$1 OR task_id=$2
+         ORDER BY started_at,id",
+    )
+    .bind(round)
+    .bind(task)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn task_operations(pool: &PgPool, task: Uuid) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT request->>'purpose' FROM public.llm_inferences
+         WHERE authority->>'source_kind'='task' AND authority->>'source_id'=$1 ORDER BY created_at,id",
+    ).bind(task.to_string()).fetch_all(pool).await.unwrap()
+}
+
+async fn response(request: reqwest::RequestBuilder, expected: StatusCode) -> Value {
+    let response = request.send().await.unwrap();
+    let code = response.status();
+    let body = response.text().await.unwrap();
+    assert_eq!(code, expected, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+async fn model(
+    State(provider): State<Arc<Provider>>,
+    Json(request): Json<Value>,
+) -> impl IntoResponse {
+    let model = request["model"].as_str().unwrap();
+    let prompt = request["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    let tool = &request["tools"][0]["function"]["name"];
+    let (phase, fields) = if model == DISPATCH_MODEL {
+        assert_eq!(tool, "final_result");
+        assert!(prompt.contains(WAITING), "{prompt}");
+        (
+            Phase::Dispatch,
+            Some(
+                json!({"route":"EXEC","effort":"standard","organization":"direct","language":"en"}),
+            ),
+        )
+    } else if tool == "final_result" {
+        assert_eq!(model, MODEL);
+        assert!(prompt.contains(WAITING), "{prompt}");
+        (
+            Phase::Prepare,
+            Some(
+                json!({"label":PREPARED_LABEL,"objective":format!("<p>{PREPARED_CONTEXT}</p>"),"write_targets":[]}),
+            ),
+        )
+    } else {
+        assert_eq!(model, MODEL);
+        assert!(request["tools"].is_null() || request["tools"] == json!([]));
+        if prompt == BLOCKER {
+            (Phase::Occupier, None)
+        } else {
+            assert!(
+                prompt.contains(WAITING) && prompt.contains(PREPARED_CONTEXT),
+                "{prompt}"
+            );
+            (Phase::Execute, None)
+        }
+    };
+    provider.calls.lock().unwrap().push(phase);
+    if phase == Phase::Occupier {
+        provider.occupied.add_permits(1);
+        provider.release.acquire().await.unwrap().forget();
+    }
+    let (delta, reason) = if let Some(fields) = fields {
+        (
+            json!({"role":"assistant","tool_calls":[{"index":0,"id":"queued_task_fixture","type":"function",
+               "function":{"name":"final_result","arguments":fields.to_string()}}]}),
+            "tool_calls",
+        )
+    } else {
+        (json!({"role":"assistant","content":ANSWER}), "stop")
+    };
+    let chunk = json!({"id":"queued_chat_task_fixture","object":"chat.completion.chunk","created":1,
+        "model":model,"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
+    let end = json!({"id":"queued_chat_task_fixture","object":"chat.completion.chunk","created":1,
+        "model":model,"choices":[{"index":0,"delta":{},"finish_reason":reason}],
+        "usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}});
+    (
+        [(CONTENT_TYPE, "text/event-stream")],
+        format!("data: {chunk}\n\ndata: {end}\n\ndata: [DONE]\n\n"),
+    )
+}

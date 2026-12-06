@@ -1,0 +1,592 @@
+//! Execute a named profile decision under the common inference lease and journal.
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tokio::time::{self, MissedTickBehavior};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::{
+    app::agent::{
+        contracts::{
+            AIResult, Completion, DriverEvent, DriverStream, InferenceDriver, InferenceError,
+            InferenceOrigin, InferenceRequest, ModelParameters, Output, Usage, UsageQuality,
+        },
+        decision::{DecisionQuestions, DecisionResult, DecisionUsage},
+        inference::{InferenceFacade, PhysicalAgentEvent},
+        structured_output::{StructuredMode, StructuredOutputSpec},
+    },
+    bridge::openrouter::{DecisionError, DecisionFailure},
+    core::params::crypto::Encryption,
+};
+
+use super::{
+    model_admission::{
+        AdmissionError,
+        decision::{
+            AdmittedDecisionModel, DecisionPermit, DecisionProfileBinding, admit_decision_primary,
+            admit_decision_text,
+        },
+    },
+    store::{
+        CallAdmission, Claim, DecisionTrace, DecisionUnavailableReason, ExecutionControl,
+        InferenceStore, StoreError,
+    },
+    worker::account_physical,
+};
+
+pub(super) const PURPOSE: &str = "profile.decision";
+pub(super) const PROFILE_BINDING: &str = "decision_profile_binding";
+pub(super) const DECISION_DEADLINE: Duration = Duration::from_secs(120);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
+
+pub(super) async fn execute(
+    store: &InferenceStore,
+    pool: &PgPool,
+    encryption: Option<&Encryption>,
+    claim: &Claim,
+    request: &InferenceRequest,
+    timeout_minutes: u16,
+    shutdown: &CancellationToken,
+) -> Result<(), StoreError> {
+    let binding =
+        serde_json::from_value::<DecisionProfileBinding>(claim.request[PROFILE_BINDING].clone());
+    let (Ok(binding), Some(requester), Output::Decision { questions }) =
+        (binding, claim.authority.requester_user_id, &request.output)
+    else {
+        return finish_error(store, claim, request, InferenceError::Forbidden, false).await;
+    };
+    if !claim.authority.authenticated_direct
+        || request.origin != InferenceOrigin::Standalone
+        || request.run_id != claim.lease.inference_id
+        || request.purpose != PURPOSE
+        || request.llm_id != binding.primary_llm_id()
+    {
+        return finish_error(store, claim, request, InferenceError::Forbidden, false).await;
+    }
+    DecisionExecution {
+        store,
+        pool,
+        encryption,
+        claim,
+        original: request,
+        binding,
+        requester,
+        timeout_minutes,
+        shutdown,
+    }
+    .run(request, questions)
+    .await
+}
+
+struct DecisionExecution<'a> {
+    store: &'a InferenceStore,
+    pool: &'a PgPool,
+    encryption: Option<&'a Encryption>,
+    claim: &'a Claim,
+    original: &'a InferenceRequest,
+    binding: DecisionProfileBinding,
+    requester: i32,
+    timeout_minutes: u16,
+    shutdown: &'a CancellationToken,
+}
+
+impl DecisionExecution<'_> {
+    async fn run(
+        &self,
+        request: &InferenceRequest,
+        questions: &DecisionQuestions,
+    ) -> Result<(), StoreError> {
+        let model =
+            match admit_decision_primary(self.pool, self.encryption, &self.binding, self.requester)
+                .await
+            {
+                Ok(model) => Arc::new(model),
+                Err(error) => {
+                    return finish_error(self.store, self.claim, request, error, false).await;
+                }
+            };
+        let Some(call_id) = self
+            .reserve(&model.proof, &model.provider_name, Some("openrouter"), None)
+            .await?
+        else {
+            return Ok(());
+        };
+        let driver = NativeDecisionDriver::new(model.clone());
+        let (mut result, interrupted) = self.collect(call_id, &driver, request.clone()).await?;
+        let evidence = driver.evidence();
+        if let Some(usage) = evidence.usage {
+            result.usage = usage;
+        }
+        if let Some(decision) = &result.structured_output {
+            result.metadata.insert("decision".into(), decision.clone());
+        }
+        let mut fallback = None;
+        if !result.success
+            && !interrupted
+            && let Some(error) = &evidence.error
+        {
+            match error {
+                DecisionError::AccessDenied(status) => {
+                    result
+                        .metadata
+                        .insert("decision_upstream_status".into(), json!(status.as_u16()));
+                }
+                DecisionError::Unavailable(failure) => fallback = Some(unavailable_reason(failure)),
+                _ => {}
+            }
+            result
+                .metadata
+                .insert("error".into(), json!(error.to_string()));
+        }
+        let accounting = account_physical(&mut result, model.pricing, false);
+        let trace =
+            (evidence.model.is_some() || evidence.upstream_request_id.is_some()).then(|| {
+                DecisionTrace {
+                    effective_model: evidence.model.as_deref().unwrap_or(&model.model_name),
+                    upstream_request_id: evidence.upstream_request_id.as_deref(),
+                }
+            });
+        if let Some(reason) = fallback
+            && let Some(summary) = reason.summary()
+            && self
+                .store
+                .settle_decision_unavailable(
+                    &self.claim.lease,
+                    call_id,
+                    &result,
+                    accounting.clone(),
+                    reason,
+                    trace,
+                )
+                .await?
+        {
+            return self.run_text(call_id, request, questions, summary).await;
+        }
+        self.store
+            .settle_decision_call(
+                &self.claim.lease,
+                call_id,
+                &result,
+                accounting,
+                trace,
+                interrupted,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn run_text(
+        &self,
+        predecessor: Uuid,
+        original: &InferenceRequest,
+        questions: &DecisionQuestions,
+        reason: String,
+    ) -> Result<(), StoreError> {
+        let (model, proof) =
+            match admit_decision_text(self.pool, self.encryption, &self.binding, self.requester)
+                .await
+            {
+                Ok(text) => text,
+                Err(error) => {
+                    return finish_error(self.store, self.claim, original, error, false).await;
+                }
+            };
+        let request = match text_request(original, &self.binding, questions) {
+            Ok(request) => request,
+            Err(error) => {
+                return finish_error(self.store, self.claim, original, error, false).await;
+            }
+        };
+        if let Err(error) = model.driver.validate_request(&request) {
+            return finish_error(self.store, self.claim, original, error, false).await;
+        }
+        let Some(call_id) = self
+            .reserve(
+                &proof,
+                &model.provider_name,
+                model.provider_code.as_deref(),
+                Some(predecessor),
+            )
+            .await?
+        else {
+            return Ok(());
+        };
+        let driver = model.driver.physical_call_for(call_id);
+        let (mut result, interrupted) = self.collect(call_id, &driver, request).await?;
+        if let Some(usage) = driver.partial_failure().and_then(|partial| partial.usage) {
+            result.usage = usage;
+        }
+        result.prompt.clone_from(&original.prompt);
+        if result.success {
+            let decision = result
+                .structured_output
+                .take()
+                .and_then(|value| value.get("selections").cloned())
+                .and_then(|choices| {
+                    serde_json::from_value::<BTreeMap<String, String>>(choices).ok()
+                })
+                .map(|choices| DecisionResult::from_text(model.model_name, choices, reason));
+            match decision.filter(|decision| decision.validate(questions).is_ok()) {
+                Some(decision) => {
+                    let output = serde_json::to_value(decision)
+                        .map_err(|_| StoreError::InvalidRequest("Invalid decision result"))?;
+                    result.result = output.to_string();
+                    result.metadata.insert("decision".into(), output.clone());
+                    result.structured_output = Some(output);
+                }
+                None => result.fail(InferenceError::InvalidOutput("Invalid decision answer.")),
+            }
+        }
+        let accounting = account_physical(&mut result, model.pricing, false);
+        self.store
+            .settle_decision_call(
+                &self.claim.lease,
+                call_id,
+                &result,
+                accounting,
+                None,
+                interrupted,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn reserve(
+        &self,
+        permit: &DecisionPermit,
+        provider_name: &str,
+        provider_code: Option<&str>,
+        predecessor: Option<Uuid>,
+    ) -> Result<Option<Uuid>, StoreError> {
+        let admission = CallAdmission {
+            llm_id: permit.llm_id(),
+            provider_id: permit.provider_id(),
+            priority: 2,
+            provider_name,
+            provider_code,
+            model: permit.model_name(),
+            run_id: self.original.run_id,
+            task_id: None,
+            task_attempt_id: None,
+            conversation_round_id: None,
+            deep_session_id: None,
+            deep_submission_id: None,
+            agent_id: None,
+            purpose: PURPOSE,
+            codex: None,
+        };
+        loop {
+            let control = self.store.heartbeat(&self.claim.lease).await?;
+            if let Some(error) = stopped(control, self.shutdown.is_cancelled()) {
+                finish_error(
+                    self.store,
+                    self.claim,
+                    self.original,
+                    error,
+                    self.shutdown.is_cancelled(),
+                )
+                .await?;
+                return Ok(None);
+            }
+            let mut tx = self.pool.begin().await?;
+            match self
+                .store
+                .start_decision_call_in(
+                    &mut tx,
+                    &self.claim.lease,
+                    &self.binding,
+                    permit,
+                    &admission,
+                    predecessor,
+                )
+                .await
+            {
+                Ok(call) => {
+                    tx.commit().await?;
+                    return Ok(Some(call));
+                }
+                Err(StoreError::Admission(
+                    AdmissionError::ProviderCapacity | AdmissionError::BudgetBusy,
+                )) => {
+                    tx.rollback().await?;
+                    tokio::select! {
+                        _ = self.shutdown.cancelled() => {}
+                        _ = time::sleep(HEARTBEAT_INTERVAL) => {}
+                    }
+                }
+                Err(StoreError::Admission(admission)) => {
+                    tx.rollback().await?;
+                    finish_error(
+                        self.store,
+                        self.claim,
+                        self.original,
+                        admission.inference_error(),
+                        false,
+                    )
+                    .await?;
+                    return Ok(None);
+                }
+                Err(StoreError::Conflict(_)) => {
+                    tx.rollback().await?;
+                    let control = self.store.heartbeat(&self.claim.lease).await?;
+                    let error = stopped(control, self.shutdown.is_cancelled()).unwrap_or(
+                        InferenceError::Unavailable(
+                            "The decision no longer admits a provider call.",
+                        ),
+                    );
+                    finish_error(
+                        self.store,
+                        self.claim,
+                        self.original,
+                        error,
+                        self.shutdown.is_cancelled(),
+                    )
+                    .await?;
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    async fn collect(
+        &self,
+        call_id: Uuid,
+        driver: &dyn InferenceDriver,
+        mut request: InferenceRequest,
+    ) -> Result<(AIResult, bool), StoreError> {
+        request.deadline_seconds = Some(super::worker::call_deadline(
+            self.claim,
+            self.timeout_minutes,
+        ));
+        let cancellation = CancellationToken::new();
+        let mut events = InferenceFacade::physical_stream(driver, request, cancellation.clone());
+        let mut timer = time::interval(HEARTBEAT_INTERVAL);
+        timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut failure = None;
+        let mut interrupted = false;
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.shutdown.cancelled(), if !cancellation.is_cancelled() => {
+                    interrupted = true;
+                    cancellation.cancel();
+                }
+                _ = timer.tick(), if !cancellation.is_cancelled() => {
+                    failure = stopped(self.store.heartbeat(&self.claim.lease).await?, false);
+                    if failure.is_some() { cancellation.cancel(); }
+                }
+                event = events.next() => match event {
+                    Some(PhysicalAgentEvent::Message { message }) => {
+                        self.store.append_message(&self.claim.lease, call_id, &message).await?;
+                    }
+                    Some(PhysicalAgentEvent::Result { mut result, .. }) => {
+                        if let Some(error) = failure { result.fail(error); }
+                        return Ok((*result, interrupted));
+                    }
+                    None => return Err(StoreError::Conflict("The decision executor did not provide a terminal result")),
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn text_request(
+    original: &InferenceRequest,
+    binding: &DecisionProfileBinding,
+    questions: &DecisionQuestions,
+) -> Result<InferenceRequest, InferenceError> {
+    let llm_id = binding
+        .text_fallback_llm_id()
+        .ok_or(InferenceError::Forbidden)?;
+    let Value::Object(context) =
+        serde_json::to_value(questions).map_err(|_| InferenceError::Storage)?
+    else {
+        return Err(InferenceError::Storage);
+    };
+    let serialized = serde_json::to_string(&context).map_err(|_| InferenceError::Storage)?;
+    let spec = StructuredOutputSpec::specification(
+        "galaris.decision.selection/v1",
+        StructuredMode::Tool,
+        context,
+    )?;
+    let mut parameters = ModelParameters {
+        temperature: Some(0.0),
+        ..Default::default()
+    };
+    if let Some(effort) = &binding.reasoning_effort {
+        parameters
+            .additional
+            .insert("reasoning_effort".into(), json!(effort));
+    }
+    let mut request = original.clone();
+    request.llm_id = llm_id;
+    request.prompt = format!(
+        "{}\n\nSelect exactly one criterion for each question. Return selections.\n{serialized}",
+        original.prompt
+    );
+    request.output = Output::Registered { spec };
+    request.parameters = parameters;
+    Ok(request)
+}
+
+fn unavailable_reason(failure: &DecisionFailure) -> DecisionUnavailableReason {
+    match failure {
+        DecisionFailure::HttpStatus(status) => DecisionUnavailableReason::Http(status.as_u16()),
+        DecisionFailure::Transport => DecisionUnavailableReason::Transport,
+        DecisionFailure::ResponseTooLarge
+        | DecisionFailure::InvalidResponse
+        | DecisionFailure::InvalidDecision { .. } => DecisionUnavailableReason::InvalidResponse,
+    }
+}
+
+fn stopped(control: ExecutionControl, shutdown: bool) -> Option<InferenceError> {
+    match control {
+        ExecutionControl::Expired => Some(InferenceError::Deadline),
+        ExecutionControl::Running if !shutdown => None,
+        _ => Some(InferenceError::Cancelled),
+    }
+}
+
+async fn finish_error(
+    store: &InferenceStore,
+    claim: &Claim,
+    request: &InferenceRequest,
+    error: InferenceError,
+    interrupted: bool,
+) -> Result<(), StoreError> {
+    let mut result = AIResult::new(request);
+    result.fail(error);
+    if error == InferenceError::BudgetExhausted {
+        result
+            .metadata
+            .insert("decision_http_status".into(), json!(429));
+    }
+    store.finish(&claim.lease, &result, interrupted).await?;
+    Ok(())
+}
+
+#[derive(Clone, Default)]
+struct ProviderEvidence {
+    model: Option<String>,
+    upstream_request_id: Option<String>,
+    usage: Option<Usage>,
+    error: Option<DecisionError>,
+}
+
+struct NativeDecisionDriver {
+    model: Arc<AdmittedDecisionModel>,
+    evidence: Arc<Mutex<ProviderEvidence>>,
+}
+
+impl NativeDecisionDriver {
+    fn new(model: Arc<AdmittedDecisionModel>) -> Self {
+        Self {
+            model,
+            evidence: Arc::default(),
+        }
+    }
+
+    fn evidence(&self) -> ProviderEvidence {
+        self.evidence
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+impl InferenceDriver for NativeDecisionDriver {
+    fn stream(&self, request: InferenceRequest) -> DriverStream {
+        let model = self.model.clone();
+        let evidence = self.evidence.clone();
+        Box::pin(futures_util::stream::once(async move {
+            let Output::Decision { questions } = &request.output else {
+                return Err(InferenceError::InvalidRequest(
+                    "Expected decision questions.",
+                ));
+            };
+            let timeout = request.deadline_seconds.map(Duration::from_secs_f64);
+            match model
+                .decide(&request.system_prompt, &request.prompt, questions, timeout)
+                .await
+            {
+                Ok(response) => {
+                    let usage = reported_usage(response.usage);
+                    *evidence
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = ProviderEvidence {
+                        model: Some(response.model.clone()),
+                        upstream_request_id: response.id.clone(),
+                        usage: None,
+                        error: None,
+                    };
+                    let structured_output = serde_json::to_value(response.into_result())
+                        .map_err(|_| InferenceError::Storage)?;
+                    Ok(DriverEvent::Completed(Completion {
+                        structured_output: Some(structured_output),
+                        usage,
+                        ..Default::default()
+                    }))
+                }
+                Err(error) => {
+                    let failure = match &error {
+                        DecisionError::InvalidRequest(_) => {
+                            InferenceError::InvalidRequest("Invalid decision questions.")
+                        }
+                        DecisionError::Configuration(_) => InferenceError::Unavailable(
+                            "The decision provider configuration is unavailable.",
+                        ),
+                        DecisionError::AccessDenied(_) => InferenceError::Forbidden,
+                        DecisionError::Unavailable(_) => {
+                            InferenceError::Provider("The decision provider is unavailable.")
+                        }
+                    };
+                    let mut proof = evidence
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let DecisionError::Unavailable(DecisionFailure::InvalidDecision {
+                        evidence,
+                        ..
+                    }) = &error
+                    {
+                        proof.model.clone_from(&evidence.effective_model);
+                        proof
+                            .upstream_request_id
+                            .clone_from(&evidence.upstream_request_id);
+                        proof.usage = Some(reported_usage(evidence.usage));
+                    }
+                    proof.error = Some(error);
+                    Err(failure)
+                }
+            }
+        }))
+    }
+}
+
+fn reported_usage(usage: DecisionUsage) -> Usage {
+    Usage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        requests: 1,
+        cost: usage.cost.unwrap_or_default(),
+        token_quality: if usage.input_tokens != 0 || usage.output_tokens != 0 {
+            UsageQuality::Exact
+        } else {
+            UsageQuality::Unknown
+        },
+        cost_quality: if usage.cost.is_some() {
+            UsageQuality::Exact
+        } else {
+            UsageQuality::Unknown
+        },
+        ..Usage::default()
+    }
+}

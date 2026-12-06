@@ -108,7 +108,7 @@ case " $* " in
                 created) echo 'created|0|false||False' ;;
                 starting) echo 'running|0|false|starting|False' ;;
                 oneoff) echo 'running|0|false|healthy|True' ;;
-                *) echo 'running|0|false|healthy|False' ;;
+                *) echo "running|0|false|healthy|False|${UPDATE_TEST_INSTALLED_MODE:-}" ;;
             esac
         fi
         ;;
@@ -535,6 +535,42 @@ if grep -Eq ' (up|start|stop|rm|down)( |$)' "$UPDATE_TEST_LOG"; then
     exit 1
 fi
 echo 'PASS: start recovery, simple stop/start, standalone build and inspection failures'
+
+# A selected backend change must rebuild even when the previous container is healthy.
+# An unlabeled container is an installation from before BACK_MODE existed.
+for transition in ':rust' 'rust:python' 'rust:rust'; do
+    installed=${transition%%:*}
+    requested=${transition#*:}
+    printf 'APP_ENV=dev\nBACK_MODE=%s\n' "$requested" > "$case_dir/.env"
+    : > "$UPDATE_TEST_LOG"
+    UPDATE_TEST_STACK=healthy UPDATE_TEST_INSTALLED_MODE="$installed" \
+        env -u APP_ENV -u BACK_MODE -u MAKEOVERRIDES MAKEFLAGS= \
+        make --no-print-directory -C "$case_dir" start > "$case_dir/output.log" 2>&1
+    if [[ "$installed" == "$requested" ]]; then
+        grep -q ' up -d --no-build --no-recreate ' "$UPDATE_TEST_LOG"
+        if grep -q ' rm --stop --force backend frontend$' "$UPDATE_TEST_LOG"; then
+            echo 'FAIL: start recreated the selected backend unnecessarily' >&2
+            exit 1
+        fi
+    else
+        grep -q ' rm --stop --force backend frontend$' "$UPDATE_TEST_LOG"
+    fi
+    if [[ "$requested" == rust ]]; then
+        grep -q -- '-f compose.dev.yaml -f compose.rust.yaml .*up -d' "$UPDATE_TEST_LOG"
+        if grep -Eq 'chown app:app /data|app.documentation refresh|code_editor_update' "$UPDATE_TEST_LOG"; then
+            echo 'FAIL: the Rust update ran Python maintenance hooks' >&2
+            exit 1
+        fi
+    else
+        if grep -q 'compose.rust.yaml' "$UPDATE_TEST_LOG"; then
+            echo 'FAIL: the Python update selected the Rust override' >&2
+            exit 1
+        fi
+        grep -q 'app.documentation refresh' "$UPDATE_TEST_LOG"
+    fi
+done
+printf 'APP_ENV=prod\n' > "$case_dir/.env"
+echo 'PASS: backend selection rebuilds in both directions and reuses an existing Rust container'
 
 : > "$UPDATE_TEST_LOG"
 env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \

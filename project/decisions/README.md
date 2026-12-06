@@ -1,5 +1,7 @@
 # Décisions d'architecture
 
+- [0335 — Unified agent inference in Rust](0335-unified-rust-agent-inference.md)
+- [0334 — Standalone Rust backend](0334-standalone-rust-backend.md)
 - [0331 — Shared actors in native Processes](0331-process-actor-assignments.md)
 - [0330 — Process runs in Goal cycles](0330-goal-process-cycles.md)
 - [0329 — Per-user inference budgets](0329-per-user-inference-budgets.md)

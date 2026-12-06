@@ -1,0 +1,1 @@
+pub(super) const DEFINITIONS: &[&str] = &["CONVERSATION_ACCESS", "CONVERSATION_CONTROL"];

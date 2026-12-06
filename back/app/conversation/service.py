@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from sqlalchemy import and_, delete, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.agent.contracts import AIResult, AgentRunCheckpoint, ExecutionResult, ReasoningEffort, ResolvedModel, ScopedInferenceAdmission, TaskMessage, ToolAuthorizationPending
 from app.agent import assess_checkpoint, conversation_driver_for_agent, message_prompt
@@ -62,6 +63,7 @@ CONTEXT_SOFT_MAX_CHARS = 16_000
 CONTEXT_SOFT_OVERFLOW_CHARS = 2_000
 LEASE_SECONDS = 45
 VOICE_LEASE_PREFIX = "voice:"
+NATIVE_TEXT_LEASE_OWNER = "rust-native-chat"
 # Leave time in the notification lease for the required text dispatch.
 TASK_NOTIFICATION_ARTIFACT_TIMEOUT_SECONDS = 15
 MAX_FAILURES = 2
@@ -608,6 +610,7 @@ async def claim_next_round(worker_id: str) -> ConversationRound | None:
         .where(
             ConversationRound.status.in_(PROCESSING_ROUND_STATUSES),
             ConversationRound.lease_expires_at < now,
+            ConversationRound.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
         )
         .order_by(ConversationRound.lease_expires_at.asc())
         .limit(1)
@@ -642,6 +645,7 @@ async def claim_next_round(worker_id: str) -> ConversationRound | None:
         select(ConversationRound, input_exists)
         .where(
             ConversationRound.status == "FROZEN",
+            ConversationRound.lease_owner.is_distinct_from(NATIVE_TEXT_LEASE_OWNER),
             ~exists(
                 select(processing_round.id).where(
                     processing_round.room_id == ConversationRound.room_id,
@@ -1765,6 +1769,32 @@ async def claim_next_process_notification() -> UUID | None:
     return link.id
 
 
+def _native_task_notification() -> ColumnElement[bool]:
+    from app.task import Task, TaskStatus
+    from app.task.models import NATIVE_TEXT_LEASE_OWNER, TaskAttempt
+
+    # The current Task attempt owns delivery for the exact link it received
+    # when launched. A draft, or a marker on an older attempt, is insufficient.
+    task = Task.__table__  # Expired notifications can reference archived Tasks.
+    return (
+        select(TaskAttempt.id)
+        .join(task, and_(
+            task.c.id == TaskAttempt.task_id,
+            task.c.attempt_count == TaskAttempt.attempt_number,
+        ))
+        .where(
+            TaskAttempt.task_id == ConversationTaskLink.task_id,
+            TaskAttempt.worker_id == NATIVE_TEXT_LEASE_OWNER,
+            TaskAttempt.phase.in_((
+                TaskStatus.CREATE.value, TaskStatus.DISPATCH.value, TaskStatus.PLAN.value,
+            )),
+            TaskAttempt.data["native_chat_task_link"] == func.to_jsonb(ConversationTaskLink.id),
+        )
+        .correlate(ConversationTaskLink)
+        .exists()
+    )
+
+
 async def claim_next_task_notification() -> UUID | None:
     """Lease one terminal Task notification from its conversation link.
 
@@ -1779,11 +1809,13 @@ async def claim_next_task_notification() -> UUID | None:
     from app.task.models import TaskAttempt
 
     now = _now()
+    native_notification = _native_task_notification()
     expired = await get_db().scalar(
         select(ConversationTaskLink)
         .where(
             ConversationTaskLink.notification_state == "SENDING",
             ConversationTaskLink.notification_lease_expires_at < now,
+            ~native_notification,
         )
         .limit(1)
         .with_for_update(skip_locked=True)
@@ -1830,6 +1862,7 @@ async def claim_next_task_notification() -> UUID | None:
                     Task.attempt_count
                     > ConversationTaskLink.notification_task_attempt_count,
                     ConversationRound.room_id.is_not(None),
+                    ~native_notification,
                 )
                 .order_by(ConversationTaskLink.created_at.asc())
                 .limit(1)
@@ -1956,7 +1989,7 @@ async def deliver_task_notification(link_id: UUID) -> None:
             .join(Task, Task.id == ConversationTaskLink.task_id)
             .join(ConversationRound, ConversationRound.id == ConversationTaskLink.round_id)
             .join(Room, Room.id == ConversationRound.room_id)
-            .where(ConversationTaskLink.id == link_id)
+            .where(ConversationTaskLink.id == link_id, ~_native_task_notification())
             .with_for_update(of=ConversationTaskLink)
         )
     ).one_or_none()

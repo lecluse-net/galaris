@@ -4,6 +4,7 @@ The suite mocks task persistence, LLM planning, and scheduler wake-up to verify 
 sequential execution, finalization, aggregation, failure handling, and parent resumption.
 """
 
+from hashlib import sha256
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -26,7 +27,7 @@ from app.agent.planner_service import (
     advance,
     resume_parent,
 )
-from app.agent.contracts import AgentRunContext, WorkingResource, WorkingSet
+from app.agent.contracts import AgentRunContext, ExecutionResult, WorkingResource, WorkingSet
 from app.services.catalog import catalog_entry_from_definition, catalog_from_entries
 from app.task.schemas import TaskCreate
 from core.params import Params
@@ -776,6 +777,80 @@ async def test_advance_activates_next_child_with_previous_result(mocks: dict[str
     # Leaf execution contract: scope plus the BLOCKED marker.
     assert "do not redo work" in activated.data["plan_context"]
     assert "BLOCKED:" in activated.data["plan_context"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("succeeded", [True, False], ids=["next-leaf", "skipped-suffix"])
+async def test_flat_text_plan_context_and_terminal_suffix(mocks: dict[str, Any], succeeded: bool) -> None:
+    plan = Plan(
+        brief=PlanBrief(
+            objective=" <p>Answer.</p> ", context=" Known input. ",
+            strategy=" First answer, then review. ", rationale=" Independent review. ",
+            constraints=[" Keep it brief. ", ""], success_criteria=[" Correct answer. "],
+            deliverables=[" Text only. "],
+        ),
+        steps=[
+            PlanStep(label="Answer", objective="o1"),
+            PlanStep(label="Review", objective="<p>Verify.</p>"),
+        ],
+    ).model_dump(mode="json")
+    root = _task(
+        id=UUID("00000000-0000-4000-8000-000000000100"), paused=False,
+        plan={**plan, "cursor": 0}, data={"language": "fr"}, cost=0.02,
+    )
+    first = _task(
+        id=UUID("00000000-0000-4000-8000-000000000101"), parent_id=root.id,
+        status=TaskStatus.SUCCESS if succeeded else TaskStatus.ERROR,
+        label="Answer", objective="<p>o1</p>", data={"plan_step": 0}, cost=0.10,
+        feedback="  Résumé vérifié 🧪\n第二行  " if succeeded else "Échec synthétique",
+    )
+    first.set_execution_result(ExecutionResult(prompt="o1", result="Alternate result", success=succeeded))
+    second = _task(
+        id=UUID("00000000-0000-4000-8000-000000000102"), parent_id=root.id,
+        status=TaskStatus.DISPATCH, paused=True, label="Review", objective="<p>Verify.</p>",
+        data={"plan_step": 1, "pause_reasons": ["plan"]},
+    )
+
+    async def children_of(task_id: UUID) -> list[Task]:
+        return [second, first] if task_id == root.id else []
+
+    mocks["get_children"].side_effect = children_of
+
+    await advance(root)
+
+    assert not mocks["created"]
+    assert not second.paused
+    assert "pause_reasons" not in second.data
+    if succeeded:
+        assert root.plan["cursor"] == 1 and root.paused
+        assert second.status == TaskStatus.DISPATCH
+        assert second.data["plan_path"] == [1]
+        assert second.data["plan_root_steps"] == plan["steps"]
+        assert second.data["language"] == "fr"
+        assert second.data["plan_results"] == (
+            "### Answer (galaris://task/00000000-0000-4000-8000-000000000101; SUCCESS)\n"
+            "Résumé vérifié 🧪\n第二行"
+        )
+        # Compare the exact UTF-8 bytes consumed by the executor and the Rust reference test.
+        context = second.data["plan_context"]
+        assert second.data["plan_mission"] == context.split("\n\n", 1)[0]
+        assert sha256(context.encode()).hexdigest() == "3627edced9abe31350208f1ed334e9cb70bf38e2a70edaa1e431eb85d00cf32d"
+        task_runner.go_next.assert_called_once_with(second.id)
+    else:
+        assert root.status == TaskStatus.ERROR
+        assert root.plan["failure_task_id"] == str(first.id)
+        assert root.cost == pytest.approx(0.12)
+        assert second.status == TaskStatus.ERROR
+        assert second.data["plan_skipped"] is True
+        assert second.data["plan_skipped_after_task_id"] == str(first.id)
+        assert "plan_context" not in second.data
+        skipped = second.get_execution_result()
+        assert skipped is not None and not skipped.success and skipped.cost == 0
+        assert skipped.result == second.feedback == (
+            "IGNORÉE : cette étape n'a pas été exécutée, car l'étape précédente « Answer » "
+            "a échoué ou signalé un blocage."
+        )
+        task_runner.go_next.assert_not_called()
 
 
 @pytest.mark.asyncio

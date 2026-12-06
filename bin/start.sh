@@ -20,11 +20,14 @@ while IFS= read -r service; do
     found=false
     while IFS= read -r container; do
         [[ -n "$container" ]] || continue
-        # Only inspect state and the one-off label; never print environment secrets.
-        state=$(docker inspect --format '{{.State.Status}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{index .Config.Labels "com.docker.compose.oneoff"}}' "$container") || exit 1
-        IFS='|' read -r status exit_code oom health oneoff <<< "$state"
+        # Inspect specific labels and state without reading the container environment.
+        state=$(docker inspect --format '{{.State.Status}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{index .Config.Labels "com.docker.compose.oneoff"}}|{{index .Config.Labels "io.galaris.backend-mode"}}' "$container") || exit 1
+        IFS='|' read -r status exit_code oom health oneoff installed_mode <<< "$state"
         [[ "${oneoff,,}" != true ]] || continue
         found=true
+        if [[ "$service" == backend && "${installed_mode:-python}" != "${BACK_MODE:-python}" ]]; then
+            needs_update 'The selected backend has changed'
+        fi
         [[ "$oom" != true ]] || needs_update "$service was killed by an out-of-memory condition"
         case "$status" in
             running)

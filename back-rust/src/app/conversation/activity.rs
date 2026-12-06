@@ -1,0 +1,521 @@
+//! Public Chat activity projected from the canonical round and its inference journal.
+
+use std::collections::HashMap;
+
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use serde_json::{Value, json};
+use sqlx::{FromRow, Postgres, Transaction};
+use uuid::Uuid;
+
+use super::{
+    execution::NATIVE_TEXT_WORKER,
+    round_control::{NATIVE_ATTEMPT_FROM, NATIVE_ATTEMPT_WHERE, NATIVE_INPUT_LINKS, STOPPABLE},
+    task_command::PREPARATION_WORKER,
+};
+use crate::app::agent::contracts::{AIMessage, AIResult, StreamMode};
+
+const RUNTIME_LIMIT: i32 = 8_000;
+const DETAIL_LIMIT: i32 = 100_000;
+const FRAGMENT_LIMIT: i64 = 512;
+const BLOCK_LIMIT: usize = 32;
+const INLINE_SECRET: &str = r"(bearer[[:space:]]+)[a-z0-9._~+/=-]+|((?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret)[[:space:]]*[:=][[:space:]]*)[^[:space:],;]+|(?:sk|ghp|gho|github_pat|xox[baprs])[-_][a-z0-9_-]{12,}|eyj[a-z0-9_-]{10,}\.[a-z0-9_-]{10,}\.[a-z0-9_-]{10,}";
+
+type Tx<'a> = Transaction<'a, Postgres>;
+
+#[derive(Serialize)]
+pub(crate) struct Page {
+    items: Vec<Activity>,
+    total: i64,
+    page: i64,
+    page_size: i64,
+    runtime: Option<Runtime>,
+}
+
+#[derive(Serialize)]
+struct Activity {
+    id: Uuid,
+    response_message_id: Option<Uuid>,
+    message_ids: Vec<Uuid>,
+    topic_id: Option<Uuid>,
+    status: String,
+    control_action: Option<String>,
+    available_actions: Vec<&'static str>,
+    attempt: i32,
+    response_only: bool,
+    effect_started: bool,
+    tools_used: Vec<String>,
+    execution_time: f64,
+    cost: f64,
+    process_started: bool,
+    created_at: DateTime<Utc>,
+    finished_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Detail {
+    id: Uuid,
+    status: String,
+    success: bool,
+    execution_time: f64,
+    cost: f64,
+    result: String,
+    tools_used: Vec<String>,
+    interactions: Vec<Interaction>,
+    created_at: DateTime<Utc>,
+    finished_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Serialize)]
+struct Interaction {
+    sequence: usize,
+    kind: &'static str,
+    content: String,
+    tool_name: Option<&'static str>,
+    arguments: Value,
+    result: Value,
+    success: bool,
+    execution_time: f64,
+    cost: f64,
+}
+
+#[derive(FromRow)]
+struct Round {
+    id: Uuid,
+    topic_id: Option<Uuid>,
+    status: String,
+    control_action: Option<String>,
+    attempt_count: i32,
+    response_only: bool,
+    effect_started: bool,
+    execution_time: Option<Value>,
+    cost: Option<Value>,
+    process_started: bool,
+    created_at: DateTime<Utc>,
+    finished_at: Option<DateTime<Utc>>,
+    can_stop: bool,
+    can_pause: bool,
+    can_resume: bool,
+}
+
+const ROUND_COLUMNS: &str = "r.id, r.topic_id, r.status, r.control_action, r.attempt_count,
+    r.response_only, r.effect_started,
+    r.execution_result->'execution_time' AS execution_time, r.execution_result->'cost' AS cost,
+    EXISTS(SELECT FROM public.conversation_process_links p WHERE p.round_id=r.id) AS process_started,
+    r.created_at, r.finished_at";
+
+const JOURNAL_LINK: &str = "JOIN public.messenger_messages m ON m.id=l.message_id
+    AND m.messenger_room_id=$1 AND m.platform='internal' AND m.deleted_at IS NULL
+    AND m.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb";
+
+const CAN_CONTINUE: &str = "CASE WHEN a.inference_admission->>'request_limit' ~ '^[0-9]{1,3}$'
+    THEN (SELECT count(*) FROM public.llm_calls c
+           WHERE c.agent_run_id=r.id AND c.conversation_round_id=r.id AND c.purpose='conversation.text'
+             AND c.agent_id::text=i.authority#>>'{origin_claim,agent_id}'
+             AND c.task_id IS NULL AND c.deep_session_id IS NULL
+             AND NOT EXISTS (SELECT FROM public.llm_call_events event
+                 WHERE event.call_id=c.id AND event.sequence=1 AND event.payload->>'runtime'='rust'
+                   AND event.payload#>>'{request,profile_fallback_from_call}' IS NOT NULL))
+         < (a.inference_admission->>'request_limit')::integer ELSE false END";
+
+#[derive(Default)]
+struct Links {
+    messages: Vec<Uuid>,
+    response: Option<Uuid>,
+}
+
+pub(crate) async fn list(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    page: i64,
+    page_size: i64,
+) -> Result<Page, sqlx::Error> {
+    let total =
+        sqlx::query_scalar("SELECT count(*) FROM public.conversation_rounds WHERE room_id=$1")
+            .bind(room)
+            .fetch_one(&mut **db)
+            .await?;
+    let rows = sqlx::query_as::<_, Round>(&format!(
+        "SELECT {ROUND_COLUMNS},
+             (({STOPPABLE}) AND native.bound IS TRUE AND (r.control_action IS NULL OR r.control_action='pause')
+                 AND (r.status IN ('FROZEN','PAUSED') AND r.lease_token IS NULL
+                      OR r.status IN ('CLAIMED','RUNNING') AND r.lease_token IS NOT NULL)) AS can_stop,
+             (({STOPPABLE}) AND r.control_action IS NULL AND native.can_continue IS TRUE
+                 AND (r.status='FROZEN' AND r.lease_token IS NULL
+                      OR r.status IN ('CLAIMED','RUNNING') AND r.lease_token IS NOT NULL)) IS TRUE AS can_pause,
+             (({STOPPABLE}) AND r.control_action IS NULL AND native.can_continue IS TRUE
+                 AND r.status='PAUSED' AND r.lease_token IS NULL
+                 AND NOT EXISTS (SELECT FROM public.conversation_rounds other WHERE other.room_id=r.room_id
+                     AND other.id<>r.id AND other.status IN ('FROZEN','CLAIMED','RUNNING','PAUSED','WAITING_APPROVAL')))
+                 AS can_resume
+         FROM public.conversation_rounds r
+         LEFT JOIN LATERAL (
+             SELECT true AS bound, (a.worker_id=$3 AND NOT (i.authority ? 'conversation_image')
+                 AND ({CAN_CONTINUE})) AS can_continue
+             {NATIVE_ATTEMPT_FROM} {NATIVE_INPUT_LINKS} WHERE {NATIVE_ATTEMPT_WHERE}
+         ) native ON r.status IN ('FROZEN','CLAIMED','RUNNING','PAUSED')
+         WHERE r.room_id=$1
+         ORDER BY r.created_at DESC, r.id DESC OFFSET $2 LIMIT $5",
+    ))
+    .bind(room)
+    .bind((page - 1).saturating_mul(page_size))
+    .bind(NATIVE_TEXT_WORKER)
+    .bind(PREPARATION_WORKER)
+    .bind(page_size)
+    .fetch_all(&mut **db)
+    .await?;
+    let ids = rows.iter().map(|round| round.id).collect::<Vec<_>>();
+    let mut links = message_links(db, room, &ids).await?;
+    let mut tools = public_tools(db, room, &ids).await?;
+    let mut items = Vec::with_capacity(rows.len());
+    for round in rows {
+        let links = links.remove(&round.id).unwrap_or_default();
+        let tools_used = tools.remove(&round.id).unwrap_or_default();
+        let mut available_actions = Vec::new();
+        if round.can_pause {
+            available_actions.push("pause");
+        }
+        if round.can_resume {
+            available_actions.push("resume");
+        }
+        if round.can_stop {
+            available_actions.push("stop");
+        }
+        items.push(Activity {
+            id: round.id,
+            response_message_id: links.response,
+            message_ids: links.messages,
+            topic_id: round.topic_id,
+            status: round.status,
+            control_action: round.control_action,
+            available_actions,
+            attempt: round.attempt_count,
+            response_only: round.response_only,
+            effect_started: round.effect_started,
+            tools_used,
+            execution_time: number(round.execution_time.as_ref()),
+            cost: number(round.cost.as_ref()),
+            process_started: round.process_started,
+            created_at: round.created_at,
+            finished_at: round.finished_at,
+        });
+    }
+    let runtime = runtime(db, room).await?;
+    Ok(Page {
+        items,
+        total,
+        page,
+        page_size,
+        runtime,
+    })
+}
+
+async fn message_links(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, Links>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, bool)>(&format!(
+        "SELECT l.round_id, l.message_id, l.role='output' AND m.direction='outbound'
+                AND m.status IN ('accepted','sent')
+         FROM public.conversation_round_messages l {JOURNAL_LINK}
+         WHERE l.round_id=ANY($2) ORDER BY l.round_id, l.response_sequence, l.sequence",
+    ))
+    .bind(room)
+    .bind(ids)
+    .fetch_all(&mut **db)
+    .await?;
+    let mut links = HashMap::<_, Links>::new();
+    for (round, message, is_response) in rows {
+        let entry = links.entry(round).or_default();
+        entry.messages.push(message);
+        if is_response {
+            entry.response = Some(message);
+        }
+    }
+    Ok(links)
+}
+
+pub(crate) async fn detail(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    id: Uuid,
+) -> Result<Option<Detail>, sqlx::Error> {
+    let row = sqlx::query_as::<_, Round>(&format!(
+        "SELECT {ROUND_COLUMNS}, false AS can_stop, false AS can_pause, false AS can_resume
+         FROM public.conversation_rounds r WHERE r.room_id=$1 AND r.id=$2",
+    ))
+    .bind(room)
+    .bind(id)
+    .fetch_optional(&mut **db)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let delivered = sqlx::query_scalar::<_, String>(&format!(
+        "SELECT left(m.text, $3+8000) FROM public.conversation_round_messages l {JOURNAL_LINK}
+         WHERE l.round_id=$2 AND l.role='output' AND m.direction='outbound' AND m.status IN ('accepted','sent')
+         ORDER BY l.response_sequence DESC NULLS FIRST, l.sequence DESC LIMIT 1",
+    )).bind(room).bind(id).bind(DETAIL_LIMIT).fetch_optional(&mut **db).await?;
+    let result = public_text(db, delivered.unwrap_or_default(), DETAIL_LIMIT).await?;
+    let success = !matches!(
+        row.status.as_str(),
+        "FAILED" | "ERROR_RESOLVED" | "CANCELLED"
+    );
+    let mut interactions = Vec::new();
+    if !result.trim().is_empty() {
+        interactions.push(interaction("ai_message", result.clone(), true));
+    }
+    if matches!(row.status.as_str(), "FAILED" | "ERROR_RESOLVED") {
+        let mut failure = interaction("error", "The conversation did not complete.".into(), false);
+        failure.sequence = interactions.len();
+        interactions.push(failure);
+    }
+    Ok(Some(Detail {
+        id,
+        status: row.status,
+        success,
+        result,
+        interactions,
+        execution_time: number(row.execution_time.as_ref()),
+        cost: number(row.cost.as_ref()),
+        tools_used: public_tools(db, room, &[id])
+            .await?
+            .remove(&id)
+            .unwrap_or_default(),
+        created_at: row.created_at,
+        finished_at: row.finished_at,
+    }))
+}
+
+fn interaction(kind: &'static str, content: String, success: bool) -> Interaction {
+    Interaction {
+        sequence: 0,
+        kind,
+        content,
+        tool_name: None,
+        arguments: json!({}),
+        result: json!({}),
+        success,
+        execution_time: 0.0,
+        cost: 0.0,
+    }
+}
+
+#[derive(Serialize)]
+struct Runtime {
+    round_id: Uuid,
+    kind: &'static str,
+    sequence: i32,
+    attempt: i32,
+    topic_id: Option<Uuid>,
+    message: Option<AIMessage>,
+    result: AIResult,
+    success: bool,
+}
+
+#[derive(FromRow)]
+struct CurrentRound {
+    id: Uuid,
+    topic_id: Option<Uuid>,
+    status: String,
+    attempt_count: i32,
+    inference_id: Uuid,
+    attempt_id: Uuid,
+    event_sequence: i32,
+    live_lease: bool,
+    image_input: bool,
+    reply: Option<String>,
+}
+
+async fn runtime(db: &mut Tx<'_>, room: Uuid) -> Result<Option<Runtime>, sqlx::Error> {
+    // The latest visible terminal reply is useful even without WebSocket: the
+    // browser reads messages first, so that request may predate its commit.
+    let row = sqlx::query_as::<_, CurrentRound>(&format!(
+        "SELECT r.id, r.topic_id, r.status, r.attempt_count, i.id AS inference_id,
+                ia.id AS attempt_id, i.event_sequence,
+                COALESCE(r.lease_token=a.lease_token AND r.lease_expires_at>statement_timestamp(),false) AS live_lease,
+                i.authority ? 'conversation_image' AS image_input, response.reply
+         FROM public.conversation_rounds r
+         JOIN public.conversation_round_attempts a ON a.round_id=r.id AND a.attempt_number=r.attempt_count
+              AND a.worker_id=$2
+         JOIN public.llm_inferences i ON i.id=a.id AND i.requester_user_id=r.requester_user_id
+              AND i.authority->>'source_kind'='conversation' AND i.request->>'purpose'='conversation.text'
+              AND i.request#>>'{{origin,kind}}'='conversation' AND i.request#>>'{{origin,round_id}}'=r.id::text
+              AND i.authority#>>'{{origin_claim,attempt_id}}'=a.id::text
+              AND i.authority#>>'{{origin_claim,lease_token}}'=a.lease_token::text
+         JOIN public.llm_inference_attempts ia ON ia.inference_id=i.id AND ia.number=i.generation
+         {NATIVE_INPUT_LINKS}
+         JOIN public.messenger_messages source ON source.id=inputs.ids[cardinality(inputs.ids)] AND source.messenger_room_id=r.room_id
+              AND source.requester_user_id=r.requester_user_id AND source.direction='inbound'
+              AND source.platform='internal' AND source.status='admitted' AND source.deleted_at IS NULL
+         LEFT JOIN LATERAL (
+             SELECT left(m.text, $3+8000) AS reply FROM public.conversation_round_messages l
+             JOIN public.messenger_messages m ON m.id=l.message_id AND m.messenger_room_id=r.room_id
+                  AND m.connection_id=source.connection_id AND m.platform='internal' AND m.direction='outbound'
+                  AND m.status IN ('accepted','sent') AND m.deleted_at IS NULL
+                  AND m.metadata->>'conversation_round_id'=r.id::text
+                  AND m.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb
+             WHERE l.round_id=r.id AND l.role='output' AND NOT EXISTS (
+                 SELECT FROM public.messenger_messages newer WHERE newer.messenger_room_id=r.room_id
+                    AND newer.deleted_at IS NULL AND newer.journal_position>m.journal_position
+                    AND newer.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb
+             ) LIMIT 1
+         ) response ON true
+         WHERE r.room_id=$1 AND r.driver_code='internal' AND r.voice_session_id IS NULL
+           AND r.control_action IS DISTINCT FROM 'stop'
+           AND (r.status IN ('FROZEN','CLAIMED','RUNNING')
+                OR (r.status='SUCCEEDED' AND r.delivery_state='DELIVERED' AND response.reply IS NOT NULL)
+                OR ((r.status IN ('ERROR_RESOLVED','FAILED','CANCELLED','PAUSED')
+                     OR (r.status='SUCCEEDED' AND r.delivery_state='SKIPPED')) AND NOT EXISTS (
+                     SELECT FROM public.messenger_messages newer WHERE newer.messenger_room_id=r.room_id
+                         AND newer.deleted_at IS NULL AND newer.journal_position>source.journal_position
+                         AND newer.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb
+                )))
+         ORDER BY (r.status IN ('FROZEN','CLAIMED','RUNNING')) DESC, r.created_at DESC, r.id DESC LIMIT 1",
+    )).bind(room).bind(NATIVE_TEXT_WORKER).bind(RUNTIME_LIMIT).fetch_optional(&mut **db).await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let finished = !matches!(row.status.as_str(), "FROZEN" | "CLAIMED" | "RUNNING");
+    let success = !finished || matches!(row.status.as_str(), "SUCCEEDED" | "PAUSED");
+    let draft = match row.reply {
+        Some(text) if finished => text,
+        // Image-derived text becomes visible after the source owner has checked
+        // the attachment and the selected role for final publication.
+        _ if row.image_input || finished || row.status == "FROZEN" || !row.live_lease => {
+            String::new()
+        }
+        _ => partial(db, row.id, row.inference_id, row.attempt_id).await?,
+    };
+    let text = public_text(db, draft, RUNTIME_LIMIT).await?;
+    let messages = if text.is_empty() && !finished {
+        Vec::new()
+    } else {
+        let mut message = AIMessage::text(
+            text.clone(),
+            format!("conversation:{}:{}", row.id, row.attempt_count),
+        );
+        message.stream_mode = StreamMode::Snapshot;
+        message.stream_complete = Some(finished);
+        vec![message]
+    };
+    Ok(Some(Runtime {
+        round_id: row.id,
+        kind: if finished { "finished" } else { "snapshot" },
+        sequence: row.event_sequence,
+        attempt: row.attempt_count,
+        topic_id: row.topic_id,
+        message: None,
+        result: AIResult {
+            prompt: String::new(),
+            system_prompt: String::new(),
+            messages,
+            result: text,
+            execution_time: 0.0,
+            structured_output: None,
+            cost: 0.0,
+            usage: Default::default(),
+            tools_used: Vec::new(),
+            metadata: Default::default(),
+            success,
+        },
+        success,
+    }))
+}
+
+#[derive(FromRow)]
+struct Fragment {
+    stream_id: Option<String>,
+    stream_mode: Option<String>,
+    text: String,
+}
+
+async fn partial(
+    db: &mut Tx<'_>,
+    round: Uuid,
+    inference: Uuid,
+    attempt: Uuid,
+) -> Result<String, sqlx::Error> {
+    let fragments = sqlx::query_as::<_, Fragment>(
+        "SELECT left(e.payload#>>'{message,stream_id}', 256) AS stream_id,
+                e.payload#>>'{message,stream_mode}' AS stream_mode,
+                left(e.payload#>>'{message,content}', $5+8000) AS text
+         FROM public.llm_call_events e
+         WHERE e.call_id=(SELECT c.id FROM public.llm_calls c WHERE c.inference_attempt_id=$1
+                AND c.conversation_round_id=$2 AND c.purpose='conversation.text'
+                ORDER BY c.started_at DESC, c.id DESC LIMIT 1)
+           AND e.inference_id=$3 AND e.inference_sequence IS NOT NULL
+           AND e.payload->>'kind'='message' AND e.payload#>>'{message,type}'='text'
+           AND jsonb_typeof(e.payload#>'{message,content}')='string'
+         ORDER BY e.inference_sequence LIMIT $4",
+    )
+    .bind(attempt)
+    .bind(round)
+    .bind(inference)
+    .bind(FRAGMENT_LIMIT)
+    .bind(RUNTIME_LIMIT)
+    .fetch_all(&mut **db)
+    .await?;
+    let mut blocks = Vec::<String>::new();
+    let mut positions = HashMap::<Option<String>, usize>::new();
+    for fragment in fragments {
+        let position = if let Some(position) = positions.get(&fragment.stream_id) {
+            *position
+        } else if blocks.len() < BLOCK_LIMIT {
+            let position = blocks.len();
+            positions.insert(fragment.stream_id, position);
+            blocks.push(String::new());
+            position
+        } else {
+            continue;
+        };
+        let block = &mut blocks[position];
+        if fragment.stream_mode.as_deref() == Some("snapshot") {
+            block.clear();
+        }
+        let remaining = (2 * RUNTIME_LIMIT as usize).saturating_sub(block.chars().count());
+        block.extend(fragment.text.chars().take(remaining));
+    }
+    Ok(blocks
+        .iter()
+        .flat_map(|text| text.chars())
+        .take(2 * RUNTIME_LIMIT as usize)
+        .collect())
+}
+
+fn number(value: Option<&Value>) -> f64 {
+    value
+        .and_then(Value::as_f64)
+        .filter(|number| number.is_finite() && *number >= 0.0)
+        .unwrap_or_default()
+}
+
+async fn public_tools(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    rounds: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<String>>, sqlx::Error> {
+    let tools = sqlx::query_as::<_, (Uuid, Vec<String>)>(
+        "SELECT r.id, ARRAY(
+             SELECT left(regexp_replace(left(name#>>'{}', 400), $3, '\\1\\2[redacted]', 'gi'), 200)
+             FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r.execution_result->'tools_used')='array'
+                 THEN r.execution_result->'tools_used' ELSE '[]'::jsonb END)
+                 WITH ORDINALITY AS tool(name, ordinal)
+             WHERE jsonb_typeof(name)='string' ORDER BY ordinal LIMIT 100
+         ) FROM public.conversation_rounds r WHERE r.room_id=$1 AND r.id=ANY($2)",
+    ).bind(room).bind(rounds).bind(INLINE_SECRET).fetch_all(&mut **db).await?;
+    Ok(tools.into_iter().collect())
+}
+
+async fn public_text(db: &mut Tx<'_>, value: String, limit: i32) -> Result<String, sqlx::Error> {
+    if value.is_empty() {
+        return Ok(value);
+    }
+    sqlx::query_scalar("SELECT left(regexp_replace($1, $2, '\\1\\2[redacted]', 'gi'), $3)")
+        .bind(value)
+        .bind(INLINE_SECRET)
+        .bind(limit)
+        .fetch_one(&mut **db)
+        .await
+}

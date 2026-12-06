@@ -1,0 +1,346 @@
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::{DateTime, Duration, Utc};
+use hmac::{Hmac, Mac};
+use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use sqlx::{FromRow, PgConnection};
+use url::Url;
+
+use super::Actor;
+use crate::core::{
+    http::{ApiError, AppState, localized},
+    params,
+};
+
+const COOKIE_NAME: &str = "galaris_refresh";
+const SECONDS_IN_30_DAYS: u64 = 30 * 24 * 60 * 60;
+
+#[derive(FromRow)]
+struct Session {
+    id: i32,
+    user_id: i32,
+    family_id: String,
+    expires_at: DateTime<Utc>,
+    revoked_at: Option<DateTime<Utc>>,
+    user_agent: Option<String>,
+}
+
+#[derive(FromRow)]
+struct SessionUser {
+    id: i32,
+    email: String,
+    display_name: Option<String>,
+    auth_version: i32,
+    is_active: bool,
+}
+
+#[derive(FromRow, Serialize)]
+struct RoleClaim {
+    role_id: i32,
+    role_code: String,
+    role_name: Option<String>,
+    assignment_id: i32,
+}
+
+#[derive(Serialize)]
+struct AccessClaims<'a> {
+    sub: &'a str,
+    user_id: i32,
+    display_name: Option<&'a str>,
+    auth_version: i32,
+    exp: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_family: Option<&'a str>,
+    #[serde(flatten)]
+    role: Option<RoleClaim>,
+}
+
+#[derive(Deserialize)]
+struct PreviousRole {
+    role_id: Option<i32>,
+}
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/auth/logout", post(logout))
+        .route("/api/auth/refresh", post(refresh))
+        .route("/api/auth/keep-alive", post(keep_alive))
+}
+
+fn assert_same_origin(headers: &HeaderMap) -> Result<(), ApiError> {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return Ok(());
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok());
+    if let Some(raw) = origin.to_str().ok()
+        && let Ok(origin) = Url::parse(raw)
+    {
+        let authority = raw
+            .split_once("://")
+            .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default());
+        if matches!(origin.scheme(), "http" | "https")
+            && origin.host().is_some()
+            && origin.username().is_empty()
+            && origin.password().is_none()
+            && authority == host
+        {
+            return Ok(());
+        }
+    }
+    Err(ApiError::new(
+        StatusCode::FORBIDDEN,
+        "Cross-origin session request rejected",
+    ))
+}
+
+fn refresh_cookie(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .find_map(|cookie| {
+            let (name, value) = cookie.trim().split_once('=')?;
+            (name == COOKIE_NAME && !value.is_empty()).then_some(value)
+        })
+}
+
+fn set_cookie(
+    response: &mut Response,
+    state: &AppState,
+    token: Option<&str>,
+) -> Result<(), ApiError> {
+    let secure = if state.secure_cookies { "; Secure" } else { "" };
+    let max_age = if token.is_some() {
+        SECONDS_IN_30_DAYS
+    } else {
+        0
+    };
+    let value = format!(
+        "{COOKIE_NAME}={}; HttpOnly; Max-Age={max_age}; Path=/api/auth; SameSite=lax{secure}",
+        token.unwrap_or_default()
+    );
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        header::HeaderValue::from_str(&value).map_err(|_| ApiError::internal())?,
+    );
+    Ok(())
+}
+
+async fn signing_key(state: &AppState) -> Result<String, ApiError> {
+    let encryption = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
+    params::auth_key(&state.pool, encryption)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "Persistent signing key is not available");
+            ApiError::internal()
+        })
+}
+
+fn token_hash(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+async fn locked_user(
+    connection: &mut PgConnection,
+    hash: &str,
+) -> Result<Option<SessionUser>, sqlx::Error> {
+    sqlx::query_as("SELECT id, email, display_name, auth_version, is_active FROM users WHERE id = (SELECT user_id FROM user_refresh_sessions WHERE token_hash = $1) FOR UPDATE")
+        .bind(hash).fetch_optional(connection).await
+}
+
+async fn revoke_family(connection: &mut PgConnection, family: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE user_refresh_sessions SET revoked_at = clock_timestamp() WHERE family_id = $1 AND revoked_at IS NULL")
+        .bind(family).execute(connection).await?;
+    Ok(())
+}
+
+async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
+    assert_same_origin(&headers)?;
+    if let Some(raw) = refresh_cookie(&headers) {
+        let hash = token_hash(raw);
+        let mut transaction = state.pool.begin().await?;
+        if locked_user(&mut transaction, &hash).await?.is_some() {
+            let family: Option<String> = sqlx::query_scalar(
+                "SELECT family_id FROM user_refresh_sessions WHERE token_hash = $1",
+            )
+            .bind(&hash)
+            .fetch_optional(&mut *transaction)
+            .await?;
+            if let Some(family) = family {
+                revoke_family(&mut transaction, &family).await?;
+            }
+        }
+        transaction.commit().await?;
+    }
+    let mut response = Json(json!({"message": localized(&headers, ["Logged out successfully", "Déconnexion réussie", "已成功退出登录"])})).into_response();
+    set_cookie(&mut response, &state, None)?;
+    Ok(response)
+}
+
+fn replacement_token(old: &str, signing_key: &str) -> Result<String, ApiError> {
+    let mut signer =
+        Hmac::<Sha256>::new_from_slice(signing_key.as_bytes()).map_err(|_| ApiError::internal())?;
+    signer.update(b"galaris-refresh:");
+    signer.update(old.as_bytes());
+    Ok(URL_SAFE_NO_PAD.encode(signer.finalize().into_bytes()))
+}
+
+async fn rotate(
+    state: &AppState,
+    old: &str,
+    signing_key: &str,
+    agent: Option<String>,
+) -> Result<Option<(SessionUser, String, String)>, ApiError> {
+    let hash = token_hash(old);
+    let replacement = replacement_token(old, signing_key)?;
+    let mut transaction = state.pool.begin().await?;
+    let Some(user) = locked_user(&mut transaction, &hash).await? else {
+        return Ok(None);
+    };
+    let session: Option<Session> = sqlx::query_as("SELECT id, user_id, family_id, expires_at, revoked_at, user_agent FROM user_refresh_sessions WHERE token_hash = $1 FOR UPDATE")
+        .bind(&hash).fetch_optional(&mut *transaction).await?;
+    let Some(session) = session else {
+        return Ok(None);
+    };
+    let now = Utc::now();
+    if session.expires_at <= now {
+        sqlx::query(
+            "UPDATE user_refresh_sessions SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL",
+        )
+        .bind(session.id)
+        .bind(now)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        return Ok(None);
+    }
+    if let Some(revoked) = session.revoked_at {
+        let replacement_exists = user.is_active && now - revoked <= Duration::seconds(10)
+            && sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT FROM user_refresh_sessions WHERE token_hash = $1 AND family_id = $2 AND revoked_at IS NULL AND expires_at > $3)")
+                .bind(token_hash(&replacement)).bind(&session.family_id).bind(now).fetch_one(&mut *transaction).await?;
+        if replacement_exists {
+            transaction.commit().await?;
+            return Ok(Some((user, replacement, session.family_id)));
+        }
+        revoke_family(&mut transaction, &session.family_id).await?;
+        transaction.commit().await?;
+        return Ok(None);
+    }
+    if !user.is_active {
+        revoke_family(&mut transaction, &session.family_id).await?;
+        transaction.commit().await?;
+        return Ok(None);
+    }
+    sqlx::query(
+        "UPDATE user_refresh_sessions SET last_used_at = $2, revoked_at = $2 WHERE id = $1",
+    )
+    .bind(session.id)
+    .bind(now)
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query("INSERT INTO user_refresh_sessions (user_id, family_id, token_hash, expires_at, user_agent) VALUES ($1, $2, $3, $4, $5)")
+        .bind(session.user_id).bind(&session.family_id).bind(token_hash(&replacement)).bind(now + Duration::days(30)).bind(agent.or(session.user_agent)).execute(&mut *transaction).await?;
+    transaction.commit().await?;
+    Ok(Some((user, replacement, session.family_id)))
+}
+
+async fn access_token(
+    state: &AppState,
+    user: &SessionUser,
+    role: Option<i32>,
+    family: Option<&str>,
+    key: &str,
+) -> Result<String, ApiError> {
+    let role = sqlx::query_as("SELECT r.id AS role_id, r.code AS role_code, r.display_name AS role_name, a.id AS assignment_id FROM roles r JOIN assignments a ON a.role_id = r.id WHERE a.user_id = $1 AND a.deleted_at IS NULL AND ($2::integer IS NULL OR r.id = $2) ORDER BY a.is_default DESC, a.id LIMIT 1")
+        .bind(user.id).bind(role).fetch_optional(&state.pool).await?;
+    encode(
+        &Header::new(Algorithm::HS256),
+        &AccessClaims {
+            sub: &user.email,
+            user_id: user.id,
+            auth_version: user.auth_version,
+            display_name: user.display_name.as_deref(),
+            exp: (Utc::now() + Duration::minutes(30)).timestamp(),
+            session_family: family,
+            role,
+        },
+        &EncodingKey::from_secret(key.as_bytes()),
+    )
+    .map_err(|_| ApiError::internal())
+}
+
+async fn refresh(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
+    assert_same_origin(&headers)?;
+    let invalid = || {
+        (StatusCode::UNAUTHORIZED, Json(json!({"detail":localized(&headers, ["Invalid or expired token", "Jeton invalide ou expiré", "令牌无效或已过期"])}))).into_response()
+    };
+    let Some(old) = refresh_cookie(&headers) else {
+        let mut response = invalid();
+        set_cookie(&mut response, &state, None)?;
+        return Ok(response);
+    };
+    let key = signing_key(&state).await?;
+    let agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(512).collect());
+    let Some((user, token, family)) = rotate(&state, old, &key, agent).await? else {
+        let mut response = invalid();
+        set_cookie(&mut response, &state, None)?;
+        return Ok(response);
+    };
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.validate_exp = false;
+    validation.validate_nbf = true;
+    validation.set_required_spec_claims(&[] as &[&str]);
+    let role = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(|token| {
+            decode::<PreviousRole>(
+                token,
+                &DecodingKey::from_secret(key.as_bytes()),
+                &validation,
+            )
+            .ok()
+        })
+        .and_then(|token| token.claims.role_id);
+    let access = access_token(&state, &user, role, Some(&family), &key).await?;
+    let mut response = Json(json!({"access_token":access,"token_type":"bearer"})).into_response();
+    set_cookie(&mut response, &state, Some(&token))?;
+    Ok(response)
+}
+
+async fn keep_alive(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    actor.require_web_session(&headers)?;
+    let user = sqlx::query_as("SELECT id, email, display_name, auth_version, is_active FROM users WHERE id = $1 AND auth_version = $2 AND is_active")
+        .bind(actor.user.id).bind(actor.auth_version).fetch_optional(&state.pool).await?.ok_or_else(|| ApiError::unauthenticated(&headers))?;
+    let key = signing_key(&state).await?;
+    let token = access_token(
+        &state,
+        &user,
+        actor.role_id,
+        actor.session_family.as_deref(),
+        &key,
+    )
+    .await?;
+    Ok(Json(json!({"access_token":token,"token_type":"bearer"})).into_response())
+}

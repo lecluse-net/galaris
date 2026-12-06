@@ -19,6 +19,54 @@ class _PromptedResult(BaseModel):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["unstructured_work", "leaf_limit"])
+async def test_planner_retries_invalid_drafts(monkeypatch: pytest.MonkeyPatch, reason: str) -> None:
+    from app.agent import planner_contracts
+
+    over_limit = reason == "leaf_limit"
+    if over_limit:
+        monkeypatch.setattr(planner_contracts.runtime_settings, "TASK_PLAN_MAX_LEAVES", 1)
+    expected_feedback = "Plan too large: 2 leaves; maximum is 1." if over_limit else "Repeated or unbounded work"
+    requests = 0
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal requests
+        requests += 1
+        if requests == 2:
+            feedback = [
+                content for message in messages for part in message.parts
+                if getattr(part, "tool_call_id", None) == "call_fixture"
+                and (content := getattr(part, "content", None)) is not None
+            ]
+            assert len(feedback) == 1
+            assert expected_feedback in str(feedback[0])
+        leaf = {
+            "objective": "<p>Explain the synthetic objective.</p>", "label": "First",
+            "requirement_ids": ["demand"], "effort": "standard", "tools": [], "steps": [],
+            "item_count": 2 if requests == 1 and not over_limit else 1,
+            "item_work": "substantial", "collection": None,
+        }
+        steps = [leaf, {**leaf, "label": "Second"}] if requests == 1 and over_limit else [leaf]
+        call_id = "call_fixture" if requests == 1 else "call_fixture_corrected"
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"steps": steps}, tool_call_id=call_id)])
+
+    async def fake_build_model(*_args: object, **_kwargs: object) -> FunctionModel:
+        return FunctionModel(respond)
+
+    monkeypatch.setattr(structured_service, "build_model_for_llm", fake_build_model)
+    monkeypatch.setattr(structured_service, "estimate_cost_from_usage", lambda *_args: 0.0)
+    result = await structured_service.run_structured(
+        llm=SimpleNamespace(), output_type=planner_contracts.Plan, prompt="Explain the synthetic objective.",
+        system_prompt="Create a plan for the task.", task_id=None, agent_id=None,
+        temperature=0.0, request_limit=4, output_retries=2,
+        count_tokens_before_request=False, purpose=LLMCallPurpose.AGENT_PLANNING,
+    )
+
+    assert requests == 2
+    assert [step.item_count for step in result.output.steps] == [1]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["structured", "prompted", "text", "text_with_tools"])
 @pytest.mark.parametrize("subscription", [False, True])
 async def test_successful_inference_uses_persisted_gateway_cost(db, monkeypatch, mode, subscription):

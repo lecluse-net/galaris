@@ -1023,31 +1023,118 @@ async def test_soft_plan_directive_respects_driver_route_capabilities(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("route, effort", [("EXEC", "standard"), ("EXEC", "high")])
-async def test_fully_forced_task_skips_llm(route, effort):
-    # Forced route and effort yield a deterministic decision without LLM inference.
-    task = _task(forced_route=route, forced_effort=effort)
+@pytest.mark.parametrize("effort", ["standard", "high"])
+async def test_fully_forced_task_skips_llm(db, monkeypatch: pytest.MonkeyPatch, effort: str) -> None:
+    from sqlalchemy import select
 
-    result = await Dispatcher().run(task)
+    from app.agent import Agent, Title
+    from app.task import scheduler
+    from app.task.models import TaskAttempt, TaskAttemptStatus
 
-    assert result.success is True
-    assert result.decision.route == "EXEC"
-    assert result.decision.effort == effort
-    assert result.cost == 0.0
-    assert result.prompt == ""
+    title = Title(label="Synthetic executor", gender="X")
+    db.add(title)
+    await db.flush()
+    agent = Agent(
+        title_id=title.id, first_name="Synthetic", last_name="Executor",
+        code="synthetic-forced-executor", agent_driver="internal",
+    )
+    db.add(agent)
+    await db.flush()
+    task = _task(agent_id=agent.id, forced_route="EXEC", forced_effort=effort)
+    db.add(task)
+    await db.commit()
+    resolve_models = AsyncMock(side_effect=AssertionError("Deterministic dispatch resolved a model"))
+    infer = AsyncMock(side_effect=AssertionError("Deterministic dispatch called the model"))
+    monkeypatch.setattr(dispatcher_mod, "resolve_agent_decision_models", resolve_models)
+    monkeypatch.setattr(dispatcher_mod, "run_structured", infer)
+    monkeypatch.setattr(task_service.websocket, "emit", AsyncMock())
+
+    assert await scheduler.run_once()
+    await db.refresh(task)
+
+    resolve_models.assert_not_awaited()
+    infer.assert_not_awaited()
+    assert task.status == TaskStatus.DISPATCH and task.effort == effort
+    assert task.cost == 0.0 and task.lease_token is None
+    assert task.data == {"language": "en", "organization": "direct"}
+    result = task.get_dispatch_result()
+    assert result is not None
+    _assert_deterministic_dispatch_result(result, route="EXEC", effort=effort)
+    dispatch = await db.scalar(select(TaskAttempt).where(TaskAttempt.task_id == task.id))
+    assert dispatch is not None
+    assert (dispatch.attempt_number, dispatch.phase) == (1, "CREATE")
+    assert dispatch.status == TaskAttemptStatus.SUCCESS.value and dispatch.finished_at is not None
+    assert dispatch.cost == 0.0
+    await db.commit()
+
+    claim = await scheduler._claim_specific(task.id, priority=-1)
+    assert claim is not None and claim[1] == TaskStatus.DISPATCH
+    executor_lease = claim[-1]
+    assert executor_lease != dispatch.lease_token
+    await db.refresh(task)
+    assert task.attempt_count == 2 and task.lease_token == executor_lease
+    executor = await db.scalar(select(TaskAttempt).where(TaskAttempt.lease_token == executor_lease))
+    assert executor is not None and executor.task_id == task.id
+    assert (executor.attempt_number, executor.phase) == (2, "DISPATCH")
+    assert executor.status == TaskAttemptStatus.CLAIMED.value
 
 
 @pytest.mark.asyncio
-async def test_forced_plan_forces_high_effort_without_llm():
-    # Forced PLAN implies high effort, so every field is decided without an LLM.
-    task = _task(forced_route="PLAN")
+@pytest.mark.parametrize("forced_effort", [None, "high"])
+async def test_forced_plan_forces_high_effort_without_llm(
+    monkeypatch: pytest.MonkeyPatch, forced_effort: str | None,
+) -> None:
+    task = _task(forced_route="PLAN", forced_effort=forced_effort)
+    resolve_models = AsyncMock(side_effect=AssertionError("Deterministic dispatch resolved a model"))
+    check_profile = AsyncMock(side_effect=AssertionError("Deterministic dispatch queried a profile"))
+    infer = AsyncMock(side_effect=AssertionError("Deterministic dispatch called the model"))
+    monkeypatch.setattr(dispatcher_mod, "resolve_agent_decision_models", resolve_models)
+    monkeypatch.setattr(dispatcher_mod, "has_agent_profile_model", check_profile)
+    monkeypatch.setattr(dispatcher_mod, "run_structured", infer)
+    monkeypatch.setattr(task_service, "save", AsyncMock())
 
-    result = await Dispatcher().run(task)
+    result = await dispatcher_service.run(task)
 
-    assert result.success is True
-    assert result.decision.route == "PLAN"
-    assert result.decision.effort == "high"
-    assert result.cost == 0.0
+    resolve_models.assert_not_awaited()
+    check_profile.assert_not_awaited()
+    infer.assert_not_awaited()
+    assert task.status == TaskStatus.PLAN
+    assert task.effort == "high" and task.cost == 0.0
+    assert task.forced_effort == forced_effort
+    assert task.data == {"language": "en", "organization": "direct"}
+    assert task.get_dispatch_result() == result
+    _assert_deterministic_dispatch_result(result, route="PLAN", effort="high")
+
+
+def _assert_deterministic_dispatch_result(result: DispatchResult, *, route: str, effort: str) -> None:
+    assert result.model_dump(exclude={"execution_time"}) == {
+        "success": True,
+        "prompt": "",
+        "system_prompt": "",
+        "messages": [],
+        "tools_used": [],
+        "cost": 0.0,
+        "contact_infos": [],
+        "decision_inference": None,
+        "conversation_route_directive": None,
+        "driver_code": "internal",
+        "allowed_routes": [route],
+        "policy_notes": ["Choices derived from the selected harness's declared pipeline capabilities"],
+        "pipeline_policy": {
+            "use_planner": True,
+            "uses_llm_calls": True,
+            "execution_efforts": ["high", "standard"],
+            "dispatch_choices": [{"route": route, "effort": effort}],
+        },
+        "decision": {
+            "language": "en",
+            "effort": effort,
+            "route": route,
+            "reasoning": "Only one execution choice remains; no dispatcher inference is needed.",
+            "organization": "direct",
+            "clarification_questions": [],
+        },
+    }
 
 
 @pytest.mark.asyncio

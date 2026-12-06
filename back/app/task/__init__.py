@@ -85,11 +85,13 @@ __all__ = [
     "replacement_state",
     "register_replacement_blocker",
     "register_replacement_coordinator",
+    "register_queued_chat_force_stop",
     "initialize_scope",
 ]
 
 # Required public surfaces must fail visibly if an import is broken.
 from . import task_service as task_service
+from .task_service import register_queued_chat_force_stop
 __all__.append("task_service")
 
 # Register the durable port consumed by ``app.agent`` without reversing the dependency.

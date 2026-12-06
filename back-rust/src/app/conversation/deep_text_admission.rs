@@ -1,0 +1,697 @@
+//! Admit native text into a workspace-free Deep session under the Chat room lock.
+
+use serde_json::{Value, json};
+use sqlx::{FromRow, Postgres, Transaction};
+use uuid::Uuid;
+
+use super::{
+    execution,
+    inference::{DeepClaim, DeepDriver},
+    text_admission::{self, Model, TextRejection, TextTier},
+};
+use crate::{
+    app::{
+        agent::contracts::{
+            InferenceError, InferenceRequest, ModelParameters, Output, PromptMessage, PromptRole,
+        },
+        llm::{rig::RigProtocol, store::InferenceStore},
+        messenger::native_input::{Anchor, Target},
+        services::team_directory::{self, DirectoryRead},
+    },
+    core::params::crypto::Encryption,
+};
+
+pub(super) mod canonical_history;
+
+const INITIAL_LEASE_SECONDS: i32 = 45;
+
+type Tx<'a> = Transaction<'a, Postgres>;
+
+pub(super) mod pending_text;
+
+pub(crate) enum Mode<'a> {
+    Standard,
+    Toggle { enabled: bool },
+    Deep { prompt: &'a str },
+    Redirect { prompt: &'a str },
+}
+
+pub(crate) async fn mode_enabled(db: &mut Tx<'_>, room_id: Uuid) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT enabled FROM public.deep_room_modes WHERE room_id = $1 FOR SHARE",
+    )
+    .bind(room_id)
+    .fetch_optional(&mut **db)
+    .await?
+    .unwrap_or(false))
+}
+
+/// The exact leading Deep directive is case-insensitive. An inline request is
+/// intentionally independent of the composer's stale mode badge.
+pub(crate) async fn mode<'a>(
+    db: &mut Tx<'_>,
+    room_id: Uuid,
+    text: &'a str,
+    expected: Option<bool>,
+    has_image: bool,
+) -> Result<Mode<'a>, TextRejection> {
+    let enabled = mode_enabled(db, room_id).await?;
+    let argument = command_argument(text, "@deep");
+    if let Some(prompt) = argument.filter(|value| has_image || !value.trim().is_empty()) {
+        return Ok(Mode::Deep { prompt });
+    }
+    if expected.is_some_and(|expected| expected != enabled) {
+        return Err(TextRejection::ModeChanged(enabled));
+    }
+    if argument.is_some() {
+        return Ok(Mode::Toggle { enabled: !enabled });
+    }
+    if let Some(prompt) = command_argument(text, "@steer") {
+        return if enabled && !prompt.trim().is_empty() {
+            Ok(Mode::Redirect { prompt })
+        } else {
+            Err(TextRejection::Unsupported)
+        };
+    }
+    if enabled {
+        return Ok(Mode::Deep { prompt: text });
+    }
+    Ok(Mode::Standard)
+}
+
+fn command_argument<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let text = text.trim_start();
+    if !text.get(..tag.len())?.eq_ignore_ascii_case(tag) {
+        return None;
+    }
+    let suffix = &text[tag.len()..];
+    if let Some(suffix) = suffix.strip_prefix("\r\n") {
+        return Some(suffix);
+    }
+    match suffix.chars().next() {
+        None => Some(suffix),
+        Some(character) if character.is_whitespace() => Some(&suffix[character.len_utf8()..]),
+        _ => None,
+    }
+}
+
+pub(super) async fn set_enabled(
+    db: &mut Tx<'_>,
+    room_id: Uuid,
+    enabled: bool,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO public.deep_room_modes (room_id, enabled) VALUES ($1, $2)
+         ON CONFLICT (room_id) DO UPDATE SET enabled = EXCLUDED.enabled",
+    )
+    .bind(room_id)
+    .bind(enabled)
+    .execute(&mut **db)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn toggle(
+    db: &mut Tx<'_>,
+    target: &Target,
+    message_id: Uuid,
+    enabled: bool,
+    language: &str,
+    encryption: Option<&Encryption>,
+) -> Result<(), TextRejection> {
+    // Leaving Deep remains possible after a model/harness becomes unavailable.
+    if enabled {
+        check_enable(db, target, language, encryption).await?;
+    }
+    set_enabled(db, target.room_id, enabled).await?;
+    sqlx::query(
+        "INSERT INTO public.deep_submissions (id, message_id, state, last_sequence)
+         VALUES (gen_random_uuid(), $1, 'toggle', 0)",
+    )
+    .bind(message_id)
+    .execute(&mut **db)
+    .await?;
+    Ok(())
+}
+
+/// The composer advertises the same command that its text route can admit.
+pub(crate) async fn command_available(
+    db: &mut Tx<'_>,
+    target: &Target,
+    enabled: bool,
+    language: &str,
+    encryption: Option<&Encryption>,
+) -> Result<bool, TextRejection> {
+    if enabled {
+        return Ok(true);
+    }
+    match check_enable(db, target, language, encryption).await {
+        Ok(()) => Ok(true),
+        Err(TextRejection::Unsupported | TextRejection::ModelUnavailable) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+async fn check_enable(
+    db: &mut Tx<'_>,
+    target: &Target,
+    language: &str,
+    encryption: Option<&Encryption>,
+) -> Result<(), TextRejection> {
+    let driver = configured_driver(db, target.agent_id, encryption).await?;
+    let (model, _) =
+        text_admission::model_context(db, target.agent_id, language, TextTier::StandardExecution)
+            .await?;
+    check_model(db, &model, driver, target.requester).await
+}
+
+pub(crate) async fn admit(
+    db: &mut Tx<'_>,
+    store: &InferenceStore,
+    target: &Target,
+    turn: text_admission::Turn<'_>,
+    encryption: Option<&Encryption>,
+) -> Result<Uuid, TextRejection> {
+    let text_admission::Turn {
+        message_id,
+        text,
+        reply,
+        language,
+        image_uri,
+    } = turn;
+    if text_admission::ordinary_round_pending(db, target.room_id).await? {
+        return Err(TextRejection::Busy);
+    }
+    let pending = text_admission::deep_pending(db, target.room_id).await?;
+    let driver = configured_driver(db, target.agent_id, encryption).await?;
+    let (model, mut system_prompt) =
+        text_admission::model_context(db, target.agent_id, language, TextTier::StandardExecution)
+            .await?;
+    check_model(db, &model, driver, target.requester).await?;
+    if image_uri.is_some() {
+        if pending {
+            return Err(TextRejection::Busy);
+        }
+        if driver != DeepDriver::ClaudeEmbedded
+            || !text_admission::model_accepts_image(db, model.id).await?
+        {
+            return Err(TextRejection::ModelUnavailable);
+        }
+        let binding = super::image_input::bound_image(db, &[message_id])
+            .await
+            .map_err(TextRejection::Inference)?
+            .ok_or(TextRejection::Unsupported)?;
+        let allowed = sqlx::query_scalar::<_, bool>(
+            "SELECT size_bytes BETWEEN 1 AND $2 AND lower(trim(split_part(media_type,';',1))) IN ('image/png','image/jpeg')
+             FROM public.files WHERE id=$1 AND backend='disk' AND deleted_at IS NULL AND purged_at IS NULL FOR SHARE",
+        ).bind(binding.binding.file_id)
+         .bind(crate::app::llm::embedded_anthropic::MAX_CLAUDE_IMAGE_BYTES as i64)
+         .fetch_optional(&mut **db).await?.unwrap_or(false);
+        if !allowed {
+            return Err(TextRejection::Unsupported);
+        }
+    }
+    if pending {
+        return pending_text::stage(
+            db,
+            target,
+            message_id,
+            pending_text::PreparedText {
+                driver,
+                model: &model,
+                prompt: text_admission::reply_prompt(text, reply),
+                system_prompt,
+                redirect: None,
+            },
+        )
+        .await;
+    }
+    let session = open_session(db, target, driver, &model, encryption).await?;
+    if image_uri.is_some() && matches!(session.history, History::Canonical { archive: Some(_) }) {
+        return Err(TextRejection::Unsupported);
+    }
+    let session_id = session.id;
+    let (history, canonical_digest) = freeze_history(db, target, &session, message_id).await?;
+    let request_limit = text_admission::request_limit(db).await?;
+    if driver != DeepDriver::ClaudeEmbedded {
+        system_prompt.push_str(super::TEXT_ONLY_INSTRUCTIONS);
+    }
+    let claim = DeepClaim {
+        session_id,
+        submission_id: Uuid::new_v4(),
+        lease_token: Uuid::new_v4(),
+        agent_id: target.agent_id,
+        model_id: model.id,
+        model_code: model.code,
+        reasoning_effort: model.reasoning_effort,
+        request_limit: Some(request_limit),
+        driver,
+    };
+    let mut admission = json!({"model_id": claim.model_id, "model_code": claim.model_code,
+        "reasoning_effort": claim.reasoning_effort, "request_limit": request_limit,
+        "claim": claim.lease_token});
+    if let Some(digest) = canonical_digest {
+        admission[canonical_history::DIGEST_FIELD] = json!(digest);
+    }
+    if driver == DeepDriver::ClaudeEmbedded && image_uri.is_none() {
+        let tool_limit = pending_text::tool_call_limit(db).await?;
+        admission["tool_call_limit"] = json!(tool_limit);
+        admission["tool_calls_used"] = json!(0);
+    }
+    sqlx::query(
+        "INSERT INTO public.deep_submissions (id, session_id, message_id, state, last_sequence,
+             lease_until, lease_token, inference_admission)
+         VALUES ($1, $2, $3, 'running', 0, clock_timestamp() + make_interval(secs => $4), $5, $6)",
+    )
+    .bind(claim.submission_id)
+    .bind(session_id)
+    .bind(message_id)
+    .bind(INITIAL_LEASE_SECONDS)
+    .bind(claim.lease_token)
+    .bind(admission)
+    .execute(&mut **db)
+    .await?;
+    set_enabled(db, target.room_id, true).await?;
+    let mut parameters = ModelParameters {
+        temperature: (driver == DeepDriver::Internal).then_some(0.0),
+        ..ModelParameters::default()
+    };
+    if let Some(effort) = &claim.reasoning_effort {
+        parameters
+            .additional
+            .insert("reasoning_effort".into(), json!(effort));
+    }
+    let request = InferenceRequest {
+        run_id: claim.submission_id,
+        llm_id: claim.model_id,
+        origin: claim.origin(),
+        prompt: text_admission::turn_prompt(text, reply, image_uri),
+        system_prompt,
+        history,
+        parameters,
+        output: Output::Text,
+        purpose: "conversation.deep".into(),
+        deadline_seconds: None,
+    };
+    match (driver, encryption) {
+        (DeepDriver::Internal, _) => execution::enqueue_deep(db, store, claim, &request).await,
+        (DeepDriver::ClaudeEmbedded, Some(encryption)) => {
+            execution::enqueue_claude_deep(db, store, claim, &request, encryption).await
+        }
+        (DeepDriver::ClaudeEmbedded, None) => return Err(TextRejection::Unsupported),
+    }
+    .map_err(TextRejection::Inference)
+}
+
+pub(crate) async fn admit_redirect(
+    db: &mut Tx<'_>,
+    target: &Target,
+    message_id: Uuid,
+    prompt: &str,
+    reply: Option<&Anchor>,
+    language: &str,
+    encryption: Option<&Encryption>,
+    role_id: Option<i32>,
+) -> Result<Uuid, TextRejection> {
+    if reply.is_some()
+        || text_admission::ordinary_round_pending(db, target.room_id).await?
+        || configured_driver(db, target.agent_id, encryption).await? != DeepDriver::ClaudeEmbedded
+    {
+        return Err(TextRejection::Unsupported);
+    }
+    let (model, system_prompt) =
+        text_admission::model_context(db, target.agent_id, language, TextTier::StandardExecution)
+            .await?;
+    check_model(db, &model, DeepDriver::ClaudeEmbedded, target.requester).await?;
+    pending_text::stage(
+        db,
+        target,
+        message_id,
+        pending_text::PreparedText {
+            driver: DeepDriver::ClaudeEmbedded,
+            model: &model,
+            prompt: prompt.to_owned(),
+            system_prompt,
+            redirect: Some(pending_text::RedirectRole(role_id)),
+        },
+    )
+    .await
+}
+
+async fn configured_driver(
+    db: &mut Tx<'_>,
+    agent_id: i32,
+    encryption: Option<&Encryption>,
+) -> Result<DeepDriver, TextRejection> {
+    let driver = sqlx::query_scalar::<_, String>(
+        "SELECT agent_driver FROM public.agents WHERE id = $1 AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(agent_id)
+    .fetch_optional(&mut **db)
+    .await?;
+    match driver.as_deref() {
+        Some("internal") => Ok(DeepDriver::Internal),
+        Some("claude_embedded") if encryption.is_some() => Ok(DeepDriver::ClaudeEmbedded),
+        _ => Err(TextRejection::Unsupported),
+    }
+}
+
+async fn check_model(
+    db: &mut Tx<'_>,
+    model: &Model,
+    driver: DeepDriver,
+    requester: i32,
+) -> Result<(), TextRejection> {
+    let provider = sqlx::query_as::<_, (String, Option<String>, bool)>(
+        "SELECT p.provider_type, p.catalog_code, NULLIF(p.api_key, '') IS NOT NULL
+         FROM public.llms m JOIN public.llm_providers p ON p.id = m.llm_provider_id
+         WHERE m.id = $1 AND m.deleted_at IS NULL AND NOT m.is_subscription
+           AND p.deleted_at IS NULL AND p.is_active AND NULLIF(p.oauth_credentials, '') IS NULL
+           AND (p.user_id IS NULL OR p.user_id = $2) FOR SHARE OF p",
+    )
+    .bind(model.id)
+    .bind(requester)
+    .fetch_optional(&mut **db)
+    .await?
+    .ok_or(TextRejection::ModelUnavailable)?;
+    let protocol = RigProtocol::for_provider(&provider.0, provider.1.as_deref())
+        .map_err(|_| TextRejection::ModelUnavailable)?;
+    // Claude Agent requires native Anthropic Messages and does not use a
+    // generic OpenAI-compatible provider through its scoped loopback gateway.
+    if driver == DeepDriver::ClaudeEmbedded && (protocol != RigProtocol::Anthropic || !provider.2) {
+        return Err(TextRejection::ModelUnavailable);
+    }
+    Ok(())
+}
+
+#[derive(FromRow)]
+struct Session {
+    id: Uuid,
+    agent_id: i32,
+    requester_user_id: i32,
+    driver_code: String,
+    target: Value,
+    incompatible: bool,
+    has_native_history: bool,
+    native_history: Option<String>,
+}
+
+struct SessionContext {
+    id: Uuid,
+    history: History,
+}
+
+enum History {
+    Existing,
+    Canonical { archive: Option<Uuid> },
+}
+
+async fn open_session(
+    db: &mut Tx<'_>,
+    target: &Target,
+    driver: DeepDriver,
+    model: &Model,
+    encryption: Option<&Encryption>,
+) -> Result<SessionContext, TextRejection> {
+    let existing = sqlx::query_as::<_, Session>(
+        "SELECT id, agent_id, requester_user_id, driver_code, target,
+                native_history IS NOT NULL AS has_native_history,
+                CASE WHEN target#>'{metadata,rust_native_text}' = 'true'::jsonb
+                     AND NOT ((target->'metadata') ? 'canonical_history_source')
+                     THEN native_history END AS native_history,
+                workspace_bound OR workspace_id IS NOT NULL OR native_session IS NOT NULL
+                  OR fork_pending OR fork_native_source IS NOT NULL
+                  OR inference_credential IS NOT NULL OR control_credential IS NOT NULL AS incompatible
+         FROM public.deep_sessions WHERE room_id = $1 AND closed_at IS NULL FOR NO KEY UPDATE",
+    ).bind(target.room_id).fetch_optional(&mut **db).await?;
+    let mut frozen = native_target(target.agent_id, driver.code());
+    let mut history = History::Existing;
+    if let Some(existing) = existing {
+        if existing.incompatible
+            || existing.agent_id != target.agent_id
+            || existing.requester_user_id != target.requester
+            || !matches!(
+                existing.driver_code.as_str(),
+                "internal" | "claude_embedded"
+            )
+        {
+            return Err(TextRejection::Unsupported);
+        }
+        let canonical_source = canonical_history::source(&existing.target, target.agent_id)
+            .map_err(TextRejection::Inference)?;
+        if let Some(source) = canonical_source {
+            if driver != DeepDriver::ClaudeEmbedded
+                || existing.driver_code != driver.code()
+                || existing.has_native_history
+            {
+                return Err(TextRejection::Unsupported);
+            }
+            return Ok(SessionContext {
+                id: existing.id,
+                history: History::Canonical {
+                    archive: Some(source),
+                },
+            });
+        } else if existing.target != native_target(target.agent_id, &existing.driver_code) {
+            // A Python embedded session without runtime history already has
+            // everything required for a native turn in the canonical journal.
+            // The room lock and pending-submission check fence the handoff.
+            if existing.driver_code != driver.code()
+                || !legacy_embedded_target(&existing.target, &frozen)
+            {
+                return Err(TextRejection::Unsupported);
+            }
+            if !existing.has_native_history {
+                sqlx::query("UPDATE public.deep_sessions SET target = $2 WHERE id = $1")
+                    .bind(existing.id)
+                    .bind(&frozen)
+                    .execute(&mut **db)
+                    .await?;
+                return Ok(SessionContext {
+                    id: existing.id,
+                    history,
+                });
+            }
+            if driver != DeepDriver::ClaudeEmbedded
+                || canonical_history::source_target(
+                    db,
+                    existing.id,
+                    target.room_id,
+                    target.agent_id,
+                    target.requester,
+                    false,
+                )
+                .await?
+                .is_none()
+            {
+                return Err(TextRejection::Unsupported);
+            }
+            history = History::Canonical {
+                archive: Some(existing.id),
+            };
+            frozen = canonical_history::successor_target(target.agent_id, existing.id);
+        } else if existing.driver_code == driver.code() {
+            if let Some(sealed) = &existing.native_history {
+                if driver != DeepDriver::ClaudeEmbedded {
+                    return Err(TextRejection::Unsupported);
+                }
+                let saved = execution::claude_history::History::read(
+                    encryption.ok_or(TextRejection::Unsupported)?,
+                    sealed,
+                    existing.id,
+                    target.agent_id,
+                    target.requester,
+                )
+                .map_err(TextRejection::Inference)?;
+                let needs_fresh_proposal = saved.tape.tools().is_ok_and(|tools| !tools.is_empty())
+                    && directory_proposal_available(db, target.agent_id).await?;
+                if needs_fresh_proposal {
+                    // The preceding tool receipt and tape belong to the completed
+                    // submission. The next Ask starts from the visible journal.
+                    let retired = sqlx::query(
+                        "UPDATE public.deep_sessions s SET native_history = NULL
+                         WHERE s.id = $1 AND EXISTS (
+                             SELECT 1 FROM public.deep_submissions d WHERE d.session_id = s.id
+                               AND d.state = 'completed' AND d.encrypted_native_history = s.native_history
+                         )",
+                    )
+                    .bind(existing.id)
+                    .execute(&mut **db)
+                    .await?;
+                    if retired.rows_affected() != 1 {
+                        return Err(TextRejection::Unsupported);
+                    }
+                    history = History::Canonical { archive: None };
+                } else if !saved
+                    .valid(
+                        db,
+                        encryption.ok_or(TextRejection::Unsupported)?,
+                        model.id,
+                        &model.code,
+                    )
+                    .await
+                    .map_err(TextRejection::Inference)?
+                {
+                    sqlx::query(
+                        "UPDATE public.deep_sessions SET native_history = NULL WHERE id = $1",
+                    )
+                    .bind(existing.id)
+                    .execute(&mut **db)
+                    .await?;
+                }
+            }
+            return Ok(SessionContext {
+                id: existing.id,
+                history,
+            });
+        }
+        // The room lock and prior pending gate fence the old target. Retain its
+        // completed turns under their original session when switching drivers.
+        sqlx::query("UPDATE public.deep_sessions SET closed_at = clock_timestamp() WHERE id = $1")
+            .bind(existing.id)
+            .execute(&mut **db)
+            .await?;
+    }
+    let id = sqlx::query_scalar(
+        "INSERT INTO public.deep_sessions (id, room_id, agent_id, requester_user_id, driver_code, target)
+         VALUES (gen_random_uuid(), $1, $2, $3, $4, $5) RETURNING id",
+    ).bind(target.room_id).bind(target.agent_id).bind(target.requester).bind(driver.code()).bind(frozen)
+     .fetch_one(&mut **db).await?;
+    Ok(SessionContext { id, history })
+}
+
+async fn directory_proposal_available(
+    db: &mut Tx<'_>,
+    agent_id: i32,
+) -> Result<bool, TextRejection> {
+    for read in DirectoryRead::APPROVAL_TOOLS {
+        match team_directory::lock_proposal_scope(db, agent_id, read).await {
+            Ok(_) => return Ok(true),
+            Err(InferenceError::Forbidden) => {}
+            Err(error) => return Err(TextRejection::Inference(error)),
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn native_target(agent_id: i32, driver: &str) -> Value {
+    json!({
+        "provider_code": driver, "target_ref": format!("agent:{agent_id}:driver:{driver}"),
+        "transport":"embedded", "ready":true, "revision":"", "metadata":{"rust_native_text":true},
+    })
+}
+
+fn legacy_embedded_target(saved: &Value, native: &Value) -> bool {
+    let Some(fields) = saved.as_object() else {
+        return false;
+    };
+    [
+        "provider_code",
+        "target_ref",
+        "transport",
+        "ready",
+        "revision",
+    ]
+    .iter()
+    .all(|key| saved[*key] == native[*key])
+        && fields.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "provider_code"
+                    | "target_ref"
+                    | "transport"
+                    | "ready"
+                    | "revision"
+                    | "descriptor"
+                    | "capabilities"
+                    | "metadata"
+            )
+        })
+        && saved["descriptor"].is_null()
+        && saved["metadata"]
+            .as_object()
+            .is_some_and(|data| data.is_empty())
+        && saved["capabilities"]["management"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+}
+
+async fn history(
+    db: &mut Tx<'_>,
+    room_id: Uuid,
+    session_id: Uuid,
+) -> Result<Vec<PromptMessage>, sqlx::Error> {
+    let pairs = sqlx::query_as::<_, (String, Option<String>, bool)>(
+        "SELECT left(input.text, 100000), left(reply.text, 3000), d.redirects_submission_id IS NOT NULL
+         FROM public.deep_submissions d
+         JOIN public.deep_sessions s ON s.id = d.session_id AND s.room_id = $2
+         JOIN public.messenger_messages input ON input.id = d.message_id
+              AND input.messenger_room_id = $2 AND input.platform = 'internal' AND input.direction = 'inbound'
+              AND input.requester_user_id = s.requester_user_id
+              AND input.status = 'admitted' AND input.deleted_at IS NULL
+         LEFT JOIN public.messenger_messages reply ON reply.id = d.response_message_id
+              AND reply.messenger_room_id = $2 AND reply.connection_id = input.connection_id
+              AND reply.platform = 'internal' AND reply.direction = 'outbound'
+              AND reply.status IN ('accepted','sent') AND reply.deleted_at IS NULL
+         WHERE d.session_id = $1 AND d.state = 'completed'
+         ORDER BY coalesce(reply.journal_position, input.journal_position) DESC
+         LIMIT 50 FOR SHARE OF d, input",
+    ).bind(session_id).bind(room_id).fetch_all(&mut **db).await?;
+    let mut history = Vec::with_capacity(pairs.len().saturating_mul(2));
+    for (input, reply, redirected) in pairs.into_iter().rev() {
+        let text =
+            command_argument(&input, if redirected { "@steer" } else { "@deep" }).unwrap_or(&input);
+        history.push(PromptMessage {
+            role: PromptRole::User,
+            content: text.chars().take(3000).collect(),
+        });
+        if let Some(content) = reply {
+            history.push(PromptMessage {
+                role: PromptRole::Assistant,
+                content,
+            });
+        }
+    }
+    Ok(history)
+}
+
+async fn freeze_history(
+    db: &mut Tx<'_>,
+    target: &Target,
+    session: &SessionContext,
+    message_id: Uuid,
+) -> Result<(Vec<PromptMessage>, Option<String>), TextRejection> {
+    let History::Canonical { archive } = session.history else {
+        return Ok((history(db, target.room_id, session.id).await?, None));
+    };
+    let history = canonical_history::snapshot(
+        db,
+        &canonical_history::Scope {
+            room: target.room_id,
+            agent: target.agent_id,
+            requester: target.requester,
+            archive,
+            successor: session.id,
+            input: message_id,
+        },
+    )
+    .await
+    .map_err(TextRejection::Inference)?;
+    Ok((history.messages, Some(history.digest)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_only_the_leading_deep_directive_and_one_separator() {
+        assert_eq!(
+            command_argument(" \t@DeeP\r\n  paragraph", "@deep"),
+            Some("  paragraph")
+        );
+        assert_eq!(command_argument("@deep", "@deep"), Some(""));
+        assert_eq!(command_argument("Please discuss @deep", "@deep"), None);
+        assert_eq!(command_argument("@deeply", "@deep"), None);
+    }
+}
