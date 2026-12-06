@@ -128,8 +128,8 @@ client does not trigger installation. **Galaris → Check for updates** allows m
 and retries. A failed download does not prevent using Galaris.
 The AppImage must remain writable by its user.
 
-If an editor reports unsaved changes, closing, switching servers or restarting is
-cancelled. Return to the open window, save, then try again.
+If an editor reports unsaved changes, save them before switching servers or restarting to
+install an update.
 
 The **Debian** package does not replace itself automatically: download the new official
 `.deb` and install it over the old version. Choose AppImage for integrated updates.
@@ -142,8 +142,10 @@ camera, notifications, or clipboard reading. Operating system permissions still 
 External links opened in a new window use your usual browser; resource previews stay
 isolated inside the client. OAuth sign-in flows keep HTTPS navigation in the same window.
 
-Closing the main window quits the client: this version does not run in the system tray
-and does not guarantee notifications when closed. Calls and notifications require
+Close the main window or choose **Galaris → Quit** (**Ctrl+Q**) to exit the client. If a tab
+reports unsaved changes, choose **Quit without saving** to exit and discard those changes, or
+**Cancel** to return to the tab. This version does not run in the system tray and does not
+guarantee notifications when closed. Calls and notifications require
 qualification on your system; automated tests do not verify physical devices or Web Push
 delivery.
 

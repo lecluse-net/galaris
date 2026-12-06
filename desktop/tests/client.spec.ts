@@ -183,6 +183,27 @@ async function shortcut(keyCode: string, modifiers: ('control' | 'shift')[] = ['
   }, { keyCode, modifiers })
 }
 
+async function chooseHowToQuit(choices: string[]): Promise<void> {
+  await client!.evaluate(({ dialog }, choices) => {
+    const prompts: { owner: string; buttons: string[] }[] = []
+    ;(globalThis as unknown as { quitPrompts: typeof prompts }).quitPrompts = prompts
+    dialog.showMessageBox = (async (owner: Electron.BrowserWindow, options: Electron.MessageBoxOptions) => {
+      const buttons = options.buttons ?? []
+      const response = buttons.indexOf(choices[prompts.length] ?? '')
+      prompts.push({ owner: owner.webContents.getURL(), buttons })
+      return { response, checkboxChecked: false }
+    }) as typeof dialog.showMessageBox
+  }, choices)
+}
+
+async function expectQuitConfirmation(): Promise<void> {
+  await expect.poll(() => client!.evaluate(() => (
+    globalThis as unknown as { quitPrompts: { owner: string; buttons: string[] }[] }
+  ).quitPrompts)).toEqual([
+    { owner: 'about:blank#galaris-workspace', buttons: expect.arrayContaining(['Cancel', 'Quit without saving']) }
+  ])
+}
+
 test('desktop Chat asks locally and uploads a single image only after confirmation', async () => {
   const state = { room: randomUUID(), key: '', requests: [], results: [] as Buffer[] }
   screen = state
@@ -435,14 +456,12 @@ test('launcher supports the keyboard and renders in light, dark and narrow windo
   await expect((await remote).getByRole('heading', { name: 'Synthetic Galaris server' })).toBeVisible()
 })
 
-test('unsaved edits can prevent quitting and switching servers without losing the current session', async () => {
+test('unsaved edits prevent switching servers without losing the current session', async () => {
   const launcher = await launch()
   const remote = await openServer(launcher)
   await remote.getByRole('button', { name: 'Save draft' }).click()
   await remote.evaluate(() => { window.onbeforeunload = event => { event.preventDefault(); event.returnValue = ''; return '' } })
-  await client!.evaluate(({ app }) => app.quit())
-  await expect(launcher.getByRole('alert')).toContainText('unsaved changes')
-  expect(remote.isClosed()).toBe(false)
+  await client!.evaluate(({ Menu }) => Menu.getApplicationMenu()!.items[0]!.submenu!.items[0]!.click())
   await launcher.getByRole('textbox', { name: 'Server address' }).fill(origin.replace('127.0.0.1', 'localhost'))
   const pendingWindow = client!.waitForEvent('window')
   await launcher.getByRole('button', { name: 'Connect', exact: true }).click()
@@ -454,7 +473,7 @@ test('unsaved edits can prevent quitting and switching servers without losing th
   await remote.evaluate(() => { window.onbeforeunload = null })
 })
 
-test('an automatic page reload preserves dirty work without opening server selection or blocking quit', async () => {
+test('an automatic reload preserves dirty work and the main window can quit without saving', async () => {
   const launcher = await launch()
   const remote = await openServer(launcher)
   const draft = remote.getByRole('textbox', { name: 'Draft' })
@@ -477,12 +496,30 @@ test('an automatic page reload preserves dirty work without opening server selec
   expect(await launcherWindow.evaluate(window => window.isVisible())).toBe(false)
   await expect(draft).toHaveValue('Work in progress during an update')
   await draft.fill('Still editing')
-  await remote.evaluate(() => { window.onbeforeunload = null })
-  const exited = client!.waitForEvent('close')
-  await client!.evaluate(({ BrowserWindow }) => {
+  const chrome = client!.windows().find(page => page.url().endsWith('?tabs'))!
+  const opened = client!.waitForEvent('window', page => page.url().startsWith('http'))
+  await chrome.getByRole('button', { name: 'New tab', exact: true }).click()
+  const second = await opened
+  const secondDraft = second.getByRole('textbox', { name: 'Draft' })
+  await secondDraft.click()
+  await secondDraft.fill('Another unsaved draft')
+  await second.evaluate(() => {
+    window.onbeforeunload = event => { event.preventDefault(); event.returnValue = '' }
+  })
+  await chooseHowToQuit(['Cancel', 'Quit without saving'])
+  const closeWindow = () => client!.evaluate(({ BrowserWindow }) => {
     BrowserWindow.getAllWindows().find(win => win.webContents.getURL() === 'about:blank#galaris-workspace')!.close()
   })
+  await closeWindow()
+  await expectQuitConfirmation()
+  await expect(draft).toHaveValue('Still editing')
+  await expect(secondDraft).toHaveValue('Another unsaved draft')
+  expect(await launcherWindow.evaluate(window => window.isVisible())).toBe(false)
+  const process = client!.process()
+  const exited = client!.waitForEvent('close')
+  await closeWindow()
   await exited
+  expect(process.exitCode).toBe(0)
   client = undefined
 })
 
@@ -570,20 +607,24 @@ test('browser tabs preserve drafts, share the server session and protect unsaved
   }
   await client!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win => win.webContents.getURL() === 'about:blank#galaris-workspace')!.setSize(480, 720))
   await chrome.screenshot({ path: '../artifacts/desktop/tabs-narrow.png' })
-  // A dirty background tab must also veto closing the whole application.
+  // A dirty background tab keeps its draft until the user confirms quitting.
   await first.evaluate(() => { window.onbeforeunload = event => { event.preventDefault(); event.returnValue = ''; return '' } })
   await chrome.getByRole('button', { name: 'Close tab: Synthetic Galaris' }).first().click()
   await expect(launcher.getByRole('alert')).toContainText('unsaved changes')
   expect(first.isClosed()).toBe(false)
   await chrome.getByRole('tab').last().click()
-  await client!.evaluate(({ app }) => app.quit())
-  await expect(launcher.getByRole('alert')).toContainText('unsaved changes')
-  expect(first.isClosed()).toBe(false)
-  await first.evaluate(() => { window.onbeforeunload = null })
-  const finalClose = chrome.waitForEvent('close')
+  await chooseHowToQuit(['Cancel', 'Quit without saving'])
+  await client!.evaluate(({ Menu }) => {
+    Menu.getApplicationMenu()!.items[0]!.submenu!.items.find(item => item.label === 'Quit')!.click()
+  })
+  await expectQuitConfirmation()
+  await expect(first.getByRole('textbox', { name: 'Draft' })).toHaveValue('Unsent synthetic draft')
+  await expect(chrome.getByRole('tab')).toHaveCount(1)
+  const finalClose = client!.waitForEvent('close')
   await chrome.getByRole('button', { name: 'Close tab: Synthetic Galaris' }).click()
   await finalClose
   expect(first.isClosed()).toBe(true)
+  client = undefined
 })
 
 test('navigation controls follow the active tab and the menu remains accessible with its bar hidden', async () => {

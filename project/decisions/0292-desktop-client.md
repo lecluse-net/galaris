@@ -15,8 +15,10 @@ Server tabs use `WebContentsView` instances sharing the server partition; switch
 retains each page's state. Same-origin new-window links become tabs, while blob/data
 previews remain separate windows. New internal tabs have no opener relationship, matching
 the server interface's `noopener` links. The owner closes each view with its unload protection
-before closing itself, switching servers or installing an update. A veto retains that view;
-clean tabs already closed are not restored. Tabs are not persisted across restarts.
+before closing itself, switching servers or installing an update. A veto retains that view.
+When quitting, the first veto opens a native confirmation. Cancelling keeps the remaining
+open tabs. Confirming discards their unsaved changes and exits. Tabs are not persisted across
+restarts.
 French and English spellchecking runs locally, with Electron's default dictionary downloads
 and a native context menu for suggestions and dictionary additions.
 Server tabs and resource previews have no

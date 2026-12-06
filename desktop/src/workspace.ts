@@ -24,6 +24,7 @@ export class Workspace {
     private readonly t: Translate,
     private readonly blocked: () => void,
     private readonly failed: () => void,
+    private readonly requestQuit: () => void,
     chromePreferences: Electron.WebPreferences
   ) {
     this.chrome = new WebContentsView({ webPreferences: chromePreferences })
@@ -32,7 +33,7 @@ export class Workspace {
     this.chrome.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     this.shortcuts(this.chrome.webContents)
     window.on('resize', () => this.layout())
-    window.on('close', event => { event.preventDefault(); void this.close() })
+    window.on('close', event => { event.preventDefault(); this.requestQuit() })
     window.on('closed', () => this.destroyViews())
     window.webContents.on('will-navigate', event => event.preventDefault())
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -187,7 +188,9 @@ export class Workspace {
   async closeTab(id = this.activeId): Promise<void> {
     if (this.closing) return
     const contents = this.views.get(id)?.webContents
-    if (contents) await this.closeContents(contents)
+    if (!contents) return
+    if (this.views.size === 1) this.requestQuit()
+    else await this.closeContents(contents)
   }
   close(): Promise<boolean> {
     if (this.closing) return this.closing

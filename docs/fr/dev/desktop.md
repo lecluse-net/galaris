@@ -45,8 +45,10 @@ possède un. Chaque vue conserve son état pendant la sélection d’une autre v
 partition serveur commune. Les nouvelles fenêtres de même origine deviennent des onglets ;
 les aperçus blob/data restent des fenêtres isolées. Les vues sont fermées explicitement
 avec `beforeunload` avant de détruire la fenêtre, y compris pour un changement de serveur
-ou une installation. Un refus conserve la vue concernée ; les onglets déjà fermés ne sont
-pas restaurés. Aucune liste d’onglets n’est persistée.
+ou une installation. Un refus conserve la vue concernée. Lorsqu’on quitte l’application,
+le premier refus ouvre une confirmation native sur la fenêtre principale. **Annuler**
+conserve les onglets encore ouverts. **Quitter sans enregistrer** les ferme tous et termine
+le processus. Aucune liste d’onglets n’est persistée.
 La session active les dictionnaires Hunspell `fr` et `en-US` sur Windows/Linux ; les mots
 restent traités localement. Electron télécharge les dictionnaires depuis son CDN par défaut.
 Le menu contextuel expose les suggestions, l’ajout au dictionnaire et les actions d’édition.

@@ -60,7 +60,9 @@
     "allow": "Allow", "deny": "Deny", "later": "Later", "updateReady": "A desktop update is ready. Save your work before restarting.",
     "startupFailed": "The desktop client could not start. Check device storage and try again.",
     "diagnosticsFailed": "The failure could not be saved to the local diagnostic log. Check device storage and permissions.",
-    "unsavedChanges": "The open window has unsaved changes. Save them there before closing, changing servers or restarting.",
+    "unsavedChanges": "The open tab has unsaved changes. Save them before closing the tab, changing servers or restarting.",
+    "quitUnsavedChanges": "Unsaved changes in open tabs will be lost if you quit Galaris.",
+    "quitWithoutSaving": "Quit without saving",
     "updateFailed": "The desktop update failed. You can continue working and try again later."
   },
   "fr": {
@@ -124,7 +126,9 @@
     "allow": "Autoriser", "deny": "Refuser", "later": "Plus tard", "updateReady": "Une mise à jour du client est prête. Enregistrez votre travail avant de redémarrer.",
     "startupFailed": "Le client n’a pas pu démarrer. Vérifiez le stockage de l’appareil, puis réessayez.",
     "diagnosticsFailed": "L’erreur n’a pas pu être enregistrée dans le journal local. Vérifiez le stockage et les permissions de l’appareil.",
-    "unsavedChanges": "La fenêtre ouverte contient des modifications non enregistrées. Enregistrez-les avant de fermer, de changer de serveur ou de redémarrer.",
+    "unsavedChanges": "L’onglet ouvert contient des modifications non enregistrées. Enregistrez-les avant de fermer cet onglet, de changer de serveur ou de redémarrer.",
+    "quitUnsavedChanges": "Les modifications non enregistrées dans les onglets ouverts seront perdues si vous quittez Galaris.",
+    "quitWithoutSaving": "Quitter sans enregistrer",
     "updateFailed": "La mise à jour du client a échoué. Vous pouvez continuer à travailler et réessayer plus tard."
   },
   "zh": {
@@ -188,7 +192,9 @@
     "allow": "允许", "deny": "拒绝", "later": "稍后", "updateReady": "桌面更新已就绪。请保存工作后重启。",
     "startupFailed": "桌面客户端无法启动。请检查设备存储后重试。",
     "diagnosticsFailed": "无法将错误保存到本地诊断日志。请检查设备存储和权限。",
-    "unsavedChanges": "当前窗口有未保存的更改。请先保存，再关闭、更换服务器或重启。",
+    "unsavedChanges": "当前标签页有未保存的更改。请先保存，再关闭此标签页、更换服务器或重启。",
+    "quitUnsavedChanges": "退出 Galaris 将丢失已打开标签页中未保存的更改。",
+    "quitWithoutSaving": "不保存并退出",
     "updateFailed": "桌面更新失败。您可以继续工作，稍后重试。"
   }
 }

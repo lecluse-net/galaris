@@ -146,11 +146,14 @@ async function connect(input: unknown): Promise<void> {
     webPreferences: { ...remotePreferences, session: launcher.webContents.session }
   })
   const win = new Workspace(window, origin, configureSession(origin), t, () => {
-    quitting = false
-    if (installing) return
+    if (quitting || installing) return
     state.error = 'unsavedChanges'
     showLauncher()
   }, () => { if (remote === win) { state.error = 'connectionFailed'; showLauncher() } },
+  () => {
+    if (remote === win) app.quit()
+    else if (candidate === win) cancel()
+  },
   { ...remotePreferences, session: launcher.webContents.session, preload: path.join(__dirname, 'preload.cjs') })
   candidate = win
   // A stalled DNS/TLS connection must remain cancellable and recover to the launcher.
@@ -186,9 +189,8 @@ async function connect(input: unknown): Promise<void> {
     window.on('closed', () => {
       if (remote !== win) return
       remote = undefined
-      if (installing) return
       if (quitting) { setImmediate(() => app.quit()); return }
-      if (!quitting && (launcher.isDestroyed() || !launcher.isVisible())) app.quit()
+      if (!installing && (launcher.isDestroyed() || !launcher.isVisible())) app.quit()
     })
     window.show()
     launcher.hide()
@@ -342,7 +344,9 @@ async function confirmInstall(): Promise<void> {
     })
     if (result.response !== 1 || quitting || state.connecting || remote !== workspace) return
     installing = true
-    if (workspace && !await workspace.close()) {
+    const closed = await workspace?.close()
+    if (quitting) return
+    if (closed === false && workspace) {
       if (workspace.window.isDestroyed()) return
       launcher.hide()
       workspace.window.show()
@@ -364,6 +368,26 @@ async function confirmInstall(): Promise<void> {
   }
 }
 
+async function quitWorkspace(workspace: Workspace): Promise<void> {
+  quitting = true
+  const { window } = workspace
+  try {
+    if (state.connecting) cancel()
+    if (await workspace.close() || window.isDestroyed()) return
+    if (window.isMinimized()) window.restore()
+    window.focus()
+    const { response } = await dialog.showMessageBox(window, {
+      type: 'warning', title: t('quit'), message: t('quitUnsavedChanges'),
+      buttons: [t('cancel'), t('quitWithoutSaving')], defaultId: 0, cancelId: 0, noLink: true
+    })
+    if (response === 1) workspace.destroy()
+  } catch (error) {
+    recordFailure('quit:confirmation', error)
+  } finally {
+    if (!window.isDestroyed()) quitting = false
+  }
+}
+
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', () => {
@@ -373,8 +397,12 @@ else {
     win.show(); win.focus()
   })
   app.on('before-quit', event => {
+    if (remote && !remote.window.isDestroyed()) {
+      event.preventDefault()
+      if (!quitting) void quitWorkspace(remote)
+      return
+    }
     quitting = true
-    if (remote && !remote.window.isDestroyed()) { event.preventDefault(); void remote.close(); return }
     clearInterval(interval)
     relay?.stop()
     chatScreen?.stop()

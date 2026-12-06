@@ -44,7 +44,9 @@ instances without a preload; only the local tab bar has one. Each view retains i
 while another is selected, sharing a server partition. Same-origin new windows become tabs;
 blob/data previews remain isolated windows. Views are explicitly closed with `beforeunload`
 before destroying their window, including server switches and installation. A veto retains
-the affected view; tabs already closed are not restored. No tab list is persisted.
+the affected view. When quitting, the first veto opens a native confirmation on the main
+window. **Cancel** keeps the tabs that are still open. **Quit without saving** closes them all
+and exits the process. No tab list is persisted.
 The session enables the `fr` and `en-US` Hunspell dictionaries on Windows/Linux; words are
 processed locally. Electron downloads dictionaries from its default CDN. The context menu
 offers suggestions, dictionary additions and editing actions. Previews have no preload.

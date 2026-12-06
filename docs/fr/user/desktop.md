@@ -133,8 +133,8 @@ simple fermeture du client. **Galaris → Rechercher les mises à jour** permet 
 de réessayer manuellement. Un téléchargement échoué n’empêche pas d’utiliser Galaris.
 L’AppImage doit rester accessible en écriture à son utilisateur.
 
-Si un éditeur signale des modifications non enregistrées, la fermeture, le changement de
-serveur ou le redémarrage est annulé. Revenir à la fenêtre ouverte, enregistrer, puis réessayer.
+Si un éditeur signale des modifications non enregistrées, enregistrez-les avant de changer
+de serveur ou de redémarrer pour installer une mise à jour.
 
 Le paquet **Debian** ne se remplace pas automatiquement : télécharger le nouveau `.deb`
 officiel et l’installer par-dessus l’ancien. Choisir l’AppImage pour les mises à jour intégrées.
@@ -148,8 +148,11 @@ d’exploitation restent applicables. Les liens externes ouverts dans une nouvel
 utilisent le navigateur habituel ; les aperçus de ressources restent isolés dans le client.
 Les parcours de connexion OAuth conservent leur navigation HTTPS dans la même fenêtre.
 
-Fermer la fenêtre principale quitte le client : cette version ne fonctionne pas dans la zone
-de notification et ne garantit pas la réception de notifications quand elle est fermée.
+Fermez la fenêtre principale ou choisissez **Galaris → Quitter** (**Ctrl+Q**) pour quitter
+le client. Si un onglet signale des modifications non enregistrées, choisissez **Quitter sans
+enregistrer** pour fermer l’application et abandonner ces modifications, ou **Annuler** pour
+revenir à l’onglet. Cette version ne fonctionne pas dans la zone de notification et ne garantit
+pas la réception de notifications quand elle est fermée.
 Les appels et les notifications nécessitent une qualification sur votre système ; les tests
 automatisés ne vérifient ni les périphériques physiques ni la livraison Web Push.
 
