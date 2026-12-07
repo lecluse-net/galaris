@@ -69,7 +69,7 @@ async def test_calendar_create_tool_persists_an_authorized_process_and_rechecks_
     from app.process.bpmn import Flow, Node, Workflow
     from app.process.native_definitions import create
     from app.services.models import Service
-    from app.task.models import Task
+    from app.work.models import Work
 
     _, feed = personal
     process_connection = (await db.scalars(select(Connection).join(Service, Service.id == Connection.service_id)
@@ -114,7 +114,7 @@ async def test_calendar_create_tool_persists_an_authorized_process_and_rechecks_
     trigger = (await db.scalars(select(CalendarTrigger))).one()
     assert trigger.status == "error" and trigger.error_message == "process_unavailable"
     assert not (await db.scalars(select(ProcessRun))).all()
-    assert not (await db.scalars(select(Task))).all()
+    assert not (await db.scalars(select(Work))).all()
 
 
 @pytest.mark.asyncio

@@ -88,7 +88,7 @@ SYSTEM_SERVICE_CODES = frozenset(
     }
 )
 FUTURE_RESOURCE_SCHEMES = frozenset(
-    {"agent", "connection", "conversation", "goal", "process", "round", "task", "tool"}
+    {"agent", "connection", "conversation", "goal", "process", "round", "work", "tool"}
 )
 RESERVED_TOOL_CODES = (
     PROTOCOL_SCHEMES

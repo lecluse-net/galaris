@@ -1,4 +1,4 @@
-"""Task selection and configuration services for the AI analysis Lab."""
+"""Work selection and configuration services for the AI analysis Lab."""
 
 from __future__ import annotations
 
@@ -15,34 +15,34 @@ from sqlalchemy.orm import joinedload, load_only, selectinload
 
 from app.agent import Agent
 from app.llm import llm_service
-from app.task import Task
+from app.work import Work
 from core.database import get_db
 from .transactions import publish
 from core.i18n import tr
 
-from .models import LabTask
-from .schemas import LabConfig, LabLlmOption, LabTaskReference, LabTaskSummary
+from .models import LabWork
+from .schemas import LabConfig, LabLlmOption, LabWorkReference, LabWorkSummary
 
 
-def task_summary(task: Task) -> LabTaskSummary:
-    """Expose current task facts without persisting a Lab-owned snapshot."""
+def work_summary(work: Work) -> LabWorkSummary:
+    """Expose current work item facts without persisting a Lab-owned snapshot."""
 
-    agent = task.agent
-    return LabTaskSummary(
-        task_id=task.id,
-        revision=int(task.revision or 1),
-        label=task.label,
-        objective=task.objective,
-        status=task.status.value,
-        paused=bool(task.paused),
-        effort=task.effort,
-        forced_route=task.forced_route,
-        forced_effort=task.forced_effort,
-        feedback=task.feedback,
-        last_error=task.last_error,
-        cost=float(task.cost or 0.0),
-        attempt_count=int(task.attempt_count or 0),
-        agent_id=task.agent_id,
+    agent = work.agent
+    return LabWorkSummary(
+        work_id=work.id,
+        revision=int(work.revision or 1),
+        label=work.label,
+        objective=work.objective,
+        status=work.status.value,
+        paused=bool(work.paused),
+        effort=work.effort,
+        forced_route=work.forced_route,
+        forced_effort=work.forced_effort,
+        feedback=work.feedback,
+        last_error=work.last_error,
+        cost=float(work.cost or 0.0),
+        attempt_count=int(work.attempt_count or 0),
+        agent_id=work.agent_id,
         agent_name=(
             f"{agent.first_name} {agent.last_name}".strip()
             if agent is not None
@@ -50,35 +50,35 @@ def task_summary(task: Task) -> LabTaskSummary:
         ),
         agent_code=agent.code if agent is not None else None,
         driver=agent.agent_driver if agent is not None else None,
-        created_at=cast(datetime | None, task.created_at),
-        updated_at=task.updated_at,
+        created_at=cast(datetime | None, work.created_at),
+        updated_at=work.updated_at,
     )
 
 
-async def get_task(
-    task_id: UUID,
+async def get_work(
+    work_id: UUID,
     *,
     agent_ids: Collection[int] | None = None,
-) -> Task | None:
+) -> Work | None:
     query = (
-        select(Task)
-        .options(selectinload(Task.agent))
-        .where(Task.id == task_id)
+        select(Work)
+        .options(selectinload(Work.agent))
+        .where(Work.id == work_id)
     )
     if agent_ids is not None:
-        query = query.where(Task.agent_id.in_(agent_ids))
-    return await get_db().scalar(Task.histo_filter(query))
+        query = query.where(Work.agent_id.in_(agent_ids))
+    return await get_db().scalar(Work.histo_filter(query))
 
 
-def _task_summary_query() -> Select[tuple[Task]]:
-    return select(Task).options(
+def _work_summary_query() -> Select[tuple[Work]]:
+    return select(Work).options(
         load_only(
-            Task.id, Task.revision, Task.label, Task.objective, Task.status, Task.paused,
-            Task.effort, Task.forced_route, Task.forced_effort, Task.feedback, Task.last_error,
-            Task.cost, Task.attempt_count, Task.agent_id, Task.created_at, Task.updated_at,
+            Work.id, Work.revision, Work.label, Work.objective, Work.status, Work.paused,
+            Work.effort, Work.forced_route, Work.forced_effort, Work.feedback, Work.last_error,
+            Work.cost, Work.attempt_count, Work.agent_id, Work.created_at, Work.updated_at,
             raiseload=True,
         ),
-        joinedload(Task.agent).load_only(
+        joinedload(Work.agent).load_only(
             Agent.id, Agent.first_name, Agent.last_name, Agent.code, Agent.agent_driver,
             raiseload=True,
         ),
@@ -90,90 +90,90 @@ async def list_candidates(
     limit: int = 50,
     search: str | None = None,
     agent_ids: Collection[int] | None = None,
-) -> list[LabTaskSummary]:
-    """Return recent canonical tasks that are not already referenced by the Lab."""
+) -> list[LabWorkSummary]:
+    """Return recent canonical work_items that are not already referenced by the Lab."""
 
-    query = _task_summary_query().where(
-        ~exists(select(LabTask.task_id).where(LabTask.task_id == Task.id))
+    query = _work_summary_query().where(
+        ~exists(select(LabWork.work_id).where(LabWork.work_id == Work.id))
     )
     normalized = (search or "").strip()
     if agent_ids is not None:
-        query = query.where(Task.agent_id.in_(agent_ids))
+        query = query.where(Work.agent_id.in_(agent_ids))
     if normalized:
         pattern = f"%{normalized}%"
         query = query.where(
             or_(
-                Task.label.ilike(pattern),
-                Task.objective.ilike(pattern),
-                sa_cast(Task.id, String).ilike(pattern),
+                Work.label.ilike(pattern),
+                Work.objective.ilike(pattern),
+                sa_cast(Work.id, String).ilike(pattern),
             )
         )
-    query = query.order_by(Task.updated_at.desc(), Task.id.desc()).limit(limit)
-    rows = (await get_db().scalars(Task.histo_filter(query))).all()
-    return [task_summary(task) for task in rows]
+    query = query.order_by(Work.updated_at.desc(), Work.id.desc()).limit(limit)
+    rows = (await get_db().scalars(Work.histo_filter(query))).all()
+    return [work_summary(work) for work in rows]
 
 
-async def list_tasks(
+async def list_work_items(
     *, agent_ids: Collection[int] | None = None
-) -> list[LabTaskReference]:
-    """List Lab references enriched with the latest canonical task values."""
+) -> list[LabWorkReference]:
+    """List Lab references enriched with the latest canonical work values."""
 
     db = get_db()
-    task_ids = list((await db.scalars(select(LabTask.task_id))).all())
-    if not task_ids:
+    work_ids = list((await db.scalars(select(LabWork.work_id))).all())
+    if not work_ids:
         return []
     query = (
-        _task_summary_query()
-        .where(Task.id.in_(task_ids))
+        _work_summary_query()
+        .where(Work.id.in_(work_ids))
     )
     if agent_ids is not None:
-        query = query.where(Task.agent_id.in_(agent_ids))
-    rows = list((await db.scalars(Task.histo_filter(query))).all())
-    tasks = {task.id: task for task in rows}
+        query = query.where(Work.agent_id.in_(agent_ids))
+    rows = list((await db.scalars(Work.histo_filter(query))).all())
+    work_items = {work.id: work for work in rows}
 
-    def sort_key(task_id: UUID) -> float:
-        task = tasks.get(task_id)
-        value = (task.updated_at or task.created_at) if task is not None else None
+    def sort_key(work_id: UUID) -> float:
+        work = work_items.get(work_id)
+        value = (work.updated_at or work.created_at) if work is not None else None
         return value.timestamp() if value is not None else 0.0
 
     return [
-        LabTaskReference(
-            task_id=task_id,
-            task=task_summary(tasks[task_id]) if task_id in tasks else None,
+        LabWorkReference(
+            work_id=work_id,
+            work=work_summary(work_items[work_id]) if work_id in work_items else None,
         )
-        for task_id in sorted(task_ids, key=sort_key, reverse=True)
+        for work_id in sorted(work_ids, key=sort_key, reverse=True)
     ]
 
 
-async def add_task(
-    task_id: UUID,
+async def add_work(
+    work_id: UUID,
     *,
     agent_ids: Collection[int] | None = None,
-) -> LabTaskReference:
-    """Idempotently retain only the canonical task UUID."""
+) -> LabWorkReference:
+    """Idempotently retain only the canonical work UUID."""
 
-    task = await get_task(task_id, agent_ids=agent_ids)
-    if task is None:
-        raise LookupError(await tr("evaluation_api.errors.task_not_found"))
+    work = await get_work(work_id, agent_ids=agent_ids)
+    if work is None:
+        raise LookupError(await tr("evaluation_api.errors.work_not_found"))
     db = get_db()
     await db.execute(
-        pg_insert(LabTask)
-        .values(task_id=task_id)
-        .on_conflict_do_nothing(index_elements=[LabTask.task_id])
+        pg_insert(LabWork)
+        .values(work_id=work_id)
+        .on_conflict_do_nothing(index_elements=[LabWork.work_id])
     )
     await publish()
-    return LabTaskReference(task_id=task_id, task=task_summary(task))
+    return LabWorkReference(work_id=work_id, work=work_summary(work))
 
 
-async def remove_task(
-    task_id: UUID,
+async def remove_work(
+    work_id: UUID,
     *,
     agent_ids: Collection[int] | None = None,
 ) -> bool:
     db = get_db()
-    if await get_task(task_id, agent_ids=agent_ids) is None:
+    if await get_work(work_id, agent_ids=agent_ids) is None:
         return False
-    row = await db.get(LabTask, task_id)
+    row = await db.get(LabWork, work_id)
     if row is None:
         return False
     await db.delete(row)
@@ -181,8 +181,8 @@ async def remove_task(
     return True
 
 
-async def is_registered(task_id: UUID) -> bool:
-    return await get_db().get(LabTask, task_id) is not None
+async def is_registered(work_id: UUID) -> bool:
+    return await get_db().get(LabWork, work_id) is not None
 
 
 async def config() -> LabConfig:

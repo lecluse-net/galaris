@@ -68,8 +68,8 @@
               <q-list v-if="displayedSources.length" dense separator>
                 <q-item v-for="source in displayedSources" :key="source.ref">
                   <q-item-section>
-                    <q-btn v-if="source.taskId !== null && canViewTasks" outline color="primary" no-caps
-                      :label="source.ref" @click="sourceTaskId = source.taskId" />
+                    <q-btn v-if="source.workId !== null && canViewWorkItems" outline color="primary" no-caps
+                      :label="source.ref" @click="sourceWorkId = source.workId" />
                     <span v-else>{{ source.ref }}</span>
                   </q-item-section>
                 </q-item>
@@ -142,8 +142,8 @@
         </q-card-actions>
       </q-card>
     </q-dialog>
-    <ResourceDetailDialog v-if="sourceTaskTarget && detailDialog && canViewTasks"
-      :target="sourceTaskTarget" @close="sourceTaskId = null" />
+    <ResourceDetailDialog v-if="sourceWorkTarget && detailDialog && canViewWorkItems"
+      :target="sourceWorkTarget" @close="sourceWorkId = null" />
 
     <MemoryLinkDialog
       v-if="linkDialog && store.currentItem && store.selectedAgentId !== null"
@@ -198,9 +198,9 @@ const store = props.state ?? reactive(useMemoryState({ detailsOnly: true }))
 const graphContext = computed(() => props.graphContext)
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.MEMORY_EDIT))
 const canAdminister = computed(() => privilegeStore.hasPrivilege(privileges.MEMORY_ADMIN))
-const canViewTasks = computed(() => privilegeStore.hasAnyPrivilege([privileges.TASK_ACCESS, privileges.TASK_EDIT]))
+const canViewWorkItems = computed(() => privilegeStore.hasAnyPrivilege([privileges.WORK_ACCESS, privileges.WORK_EDIT]))
 const detailDialog = ref(true)
-const { id: sourceTaskId, target: sourceTaskTarget } = useResourceDetail('task')
+const { id: sourceWorkId, target: sourceWorkTarget } = useResourceDetail('work')
 let detailOpenRequest = 0
 const currentMetadata = computed(() => {
   const item = store.currentItem
@@ -243,11 +243,11 @@ const editingId = ref<string | null>(null)
 const linkDialog = ref(false)
 const linkedItemTitles = reactive<Record<string, string>>({})
 const selectedFinding = ref<MemoryFinding | null>(null)
-const taskSourcePattern = /^task:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i
+const workSourcePattern = /^work:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i
 const displayedSources = computed(() => (
   store.currentItem?.source_refs.map(ref => ({
     ref,
-    taskId: taskSourcePattern.exec(ref)?.[1] ?? null,
+    workId: workSourcePattern.exec(ref)?.[1] ?? null,
   })) ?? []
 ))
 
@@ -490,7 +490,7 @@ async function onSharingChanged(): Promise<void> {
   catch (error) { notifyError(error) }
 }
 watch(() => [props.itemId, props.agentId] as const, ([id, agentId]) => {
-  sourceTaskId.value = null
+  sourceWorkId.value = null
   store.selectedAgentId = agentId
   void openDetail(id)
   if (!props.state) void store.search().catch(notifyError)

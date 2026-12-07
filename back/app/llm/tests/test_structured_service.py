@@ -47,7 +47,7 @@ async def test_successful_inference_uses_persisted_gateway_cost(db, monkeypatch,
     if mode == "text_with_tools":
         arguments["tools"] = []
     else:
-        arguments.update(task_id=None, agent_id=None, count_tokens_before_request=False)
+        arguments.update(work_id=None, agent_id=None, count_tokens_before_request=False)
     if mode in {"structured", "prompted"}:
         arguments["output_type"] = _PromptedResult
     result = await getattr(structured_service, f"run_{mode}")(**arguments)
@@ -88,7 +88,7 @@ async def test_prompted_output_exposes_no_tools(
         output_type=_PromptedResult,
         prompt="Extract memories.",
         system_prompt="Return prompted JSON.",
-        task_id=None,
+        work_id=None,
         agent_id=None,
         temperature=0.0,
         request_limit=1,
@@ -134,7 +134,7 @@ async def test_prompted_output_applies_the_reasoning_paired_with_its_model_tier(
         output_type=_PromptedResult,
         prompt="Extract memories.",
         system_prompt="Return prompted JSON.",
-        task_id=None,
+        work_id=None,
         agent_id=12,
         temperature=0.0,
         request_limit=1,
@@ -172,9 +172,9 @@ async def test_structured_output_prefers_explicit_reasoning_override(
     result = await structured_service.run_structured(
         llm=SimpleNamespace(),
         output_type=str,
-        prompt="Complete the task.",
+        prompt="Complete the work item.",
         system_prompt="Return text.",
-        task_id=None,
+        work_id=None,
         agent_id=12,
         temperature=0.0,
         request_limit=1,
@@ -222,7 +222,7 @@ async def test_prompted_output_retry_is_not_blocked_without_request_limit(
         output_type=_PromptedResult,
         prompt="Extract memories.",
         system_prompt="Return prompted JSON.",
-        task_id=None,
+        work_id=None,
         agent_id=None,
         temperature=0.0,
         request_limit=None,
@@ -262,7 +262,7 @@ async def test_text_output_exposes_no_tools(
         llm=SimpleNamespace(),
         prompt="Extract memories.",
         system_prompt="Return a JSON list.",
-        task_id=None,
+        work_id=None,
         agent_id=None,
         temperature=0.0,
         request_limit=1,

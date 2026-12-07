@@ -17,7 +17,7 @@ async def main():
     from core.database import get_db_session
     from app.process import process_service, registry
     from app.process.schemas import EngineStartResult, ProcessCallbackEvent
-    from app.task import collab, runner
+    from app.work import collab, runner
 
     del application
     mode, identifier, receipt_path, crash = sys.argv[1:]

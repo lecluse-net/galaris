@@ -10,11 +10,11 @@ première bêta et ne valent pas autorisation d'implémentation.
 
 ## Principes
 
-Étendre les propriétaires existants : Agent pour exécution/résolution, Task pour
+Étendre les propriétaires existants : Agent pour exécution/résolution, Work pour
 persistance/reprise, Goal pour autonomie, Messenger pour admission, Memory pour
 connaissances, Lab pour mesures, Services/MCP/File Share/Process pour effets.
 Nouveau domaine seulement si responsabilité durable distincte démontrée.
-Aucun second moteur de Task/conversation, domaine d'évaluation concurrent ou routine générique.
+Aucun second moteur de Work/conversation, domaine d'évaluation concurrent ou routine générique.
 
 Distinguer intention → décision → identité/délégation → exécution/simulation →
 observation → vérification/compensation/escalade.
@@ -45,7 +45,7 @@ de crash ; installation, upgrade et restauration des artefacts publiés démontr
 
 Le contrôle générique de portée est réalisé dans
 [0170](../decisions/0170-execution-scope-and-durable-controls.md), complété pour les
-cibles d'écriture contextuelles par [0206](../decisions/0206-contextual-task-write-targets.md).
+cibles d'écriture contextuelles par [0206](../decisions/0206-contextual-work-write-targets.md).
 La qualification élargie et les pannes entre effet et livraison relèvent du
 [plan conversationnel](fiabilisation-conversationnelle.md).
 L'autorisation ponctuelle réalisée relève de
@@ -74,7 +74,7 @@ Concevoir `AgentProfileVersion` (mandat/capacités/enveloppes), `AgentRelease`
 (snapshot prompts/modèles/driver/skills/outils/politiques/contrats) et
 `AgentDeployment` (environnement/bindings/trafic/canari/rollback).
 
-Sceller/signer, diff et inspection sans secrets ; rattacher Task/run/LLMCall/action à
+Sceller/signer, diff et inspection sans secrets ; rattacher Work/run/LLMCall/action à
 l'empreinte exacte ; travaux engagés inchangés lors d'une activation.
 Canari, suspension et rollback ciblent une version, sans réécrire l'historique.
 
@@ -112,12 +112,12 @@ Registre de capacités avec preuves/fraîcheur, contrats de contribution,
 affectation selon droits/disponibilité/coût/confidentialité et `CollaborationRun`.
 Rôles coordinateur/contributeur/reviewer ; consultation, délégation, parallèle et revue.
 DAG borné, fan-in, réaffectation/échec/compensation, profondeur/fan-out/durée/coût/trafic.
-Task conserve chaque unité ; aucun scheduler/planner concurrent.
+Work conserve chaque unité ; aucun scheduler/planner concurrent.
 Comparer au solo : cibles de maturité proposées +5 points qualité, -15 % coût ou
 -20 % temps de cycle, avec non-infériorité et aucune borne dépassée.
 
 Interopérabilité : profil MCP et conformité, OAuth/protected resource metadata/audience,
-mapping A2A vers Task/Messenger/File Share/Process, Agent Cards/stream/artifacts/annulation/reprise,
+mapping A2A vers Work/Messenger/File Share/Process, Agent Cards/stream/artifacts/annulation/reprise,
 AG-UI sans autorité métier, OpenTelemetry et politique de contenus sensibles.
 SDK minimal et TCK publics pour drivers/bridges/process/outils, adaptateur de référence
 hors monorepo, profils/compatibilités/déviations versionnés.
@@ -125,14 +125,14 @@ Réception : extension conforme sans import privé ni fuite de causalité/donné
 
 ## Supervision, entreprise et élasticité
 
-Carte releases/deployments/capacités/dépendances ; vue Goal/Task/collaboration/Process/action ;
+Carte releases/deployments/capacités/dépendances ; vue Goal/Work/collaboration/Process/action ;
 approbations/effets non vérifiés/alertes/prise de contrôle ; exploitation Messenger
 (listeners, curseurs, reconnexions, erreurs, files mortes).
 Suspension, réduction d'autonomie, rollback ; organisations/environnements/quotas/rétention/audit ;
 OIDC/SAML, SCIM, comptes de service et KMS/Vault.
 Arrêter isolation par deployment ou multi-tenancy ; API/workers/pools/multi-instance,
 backpressure/circuit breakers, backup/failover/restore industrialisés et bruit de voisinage.
-Cible de maturité : soak ≥24 h et 10 000 Tasks, error budget et RPO/RTO publiés,
+Cible de maturité : soak ≥24 h et 10 000 WorkItems, error budget et RPO/RTO publiés,
 aucune fuite entre portées dans la matrice adverse.
 
 ## Écosystème signé

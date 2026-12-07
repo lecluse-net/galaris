@@ -224,7 +224,7 @@ async def _run_events(
         native_session = str(UUID(native_session)) if native_session else ""
         workspace = workspace / "deep" / deep_session
     workspace.mkdir(parents=True, exist_ok=True)
-    task_id = request.headers.get("X-Galaris-Task-Id", "").strip()
+    work_id = request.headers.get("X-Galaris-Work-Id", "").strip()
     run_id = request.headers.get("X-Galaris-Agent-Run-Id", "").strip()
     model = body.model if external_inference else request.headers.get("X-Galaris-Model-Code", "").strip() or body.model
     reasoning_effort = request.headers.get(
@@ -344,8 +344,8 @@ async def _run_events(
         return {}
 
     custom_headers = []
-    if task_id:
-        custom_headers.append(f"X-Galaris-Task-Id: {task_id}")
+    if work_id:
+        custom_headers.append(f"X-Galaris-Work-Id: {work_id}")
     if deep_context:
         custom_headers.append(f"X-Galaris-Deep-Context: {deep_context}")
     elif actor and not external_inference:

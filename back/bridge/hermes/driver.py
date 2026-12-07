@@ -28,11 +28,11 @@ from .agent_driver import HERMES_DRIVER
 HERMES_HIGH_KANBAN_ENABLED: Final[bool] = False
 
 
-def _require_task(request: AgentRunRequest) -> None:
+def _require_work(request: AgentRunRequest) -> None:
     """Reject taskless use of the autonomous Hermes runtime."""
 
-    if request.task_id is None:
-        raise AgentDriverError("The Hermes driver requires a durable Galaris Task.")
+    if request.work_id is None:
+        raise AgentDriverError("The Hermes driver requires a durable Galaris Work.")
 
 
 def _execution_strategy(request: AgentRunRequest) -> str:
@@ -82,7 +82,7 @@ class HermesAgentDriver:
         )
 
     async def run(self, request: AgentRunRequest) -> ExecutionResult:
-        _require_task(request)
+        _require_work(request)
         strategy = _execution_strategy(request)
         request = _request_with_strategy(request, strategy)
         if strategy == "direct":
@@ -100,7 +100,7 @@ class HermesAgentDriver:
                 async for event in events:
                     yield event
             return
-        _require_task(request)
+        _require_work(request)
         strategy = _execution_strategy(request)
         request = _request_with_strategy(request, strategy)
         if strategy == "direct":

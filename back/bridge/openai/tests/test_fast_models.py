@@ -121,10 +121,14 @@ async def test_discover_configure_and_reopen_fast_alongside_standard(db, monkeyp
     from app.llm.provider_models import LLMProvider
     from app.llm.provider_schemas import LLMCreate
     from bridge.models_dev import service as metadata_service
+    from core.user import UserModel
 
+    owner = UserModel(email="synthetic-fast-owner@example.test", hashed_password="unused", is_active=True)
+    db.add(owner)
+    await db.flush()
     provider = LLMProvider(name="Synthetic variant provider", catalog_code="openai-codex",
         provider_type="openai_codex", base_url="https://chatgpt.com/backend-api/codex",
-        is_active=False, subscription_acknowledged=True)
+        user_id=owner.id, is_active=False, subscription_acknowledged=True)
     db.add(provider)
     await db.commit()
     monkeypatch.setattr(codex_oauth, "get_access_token", AsyncMock(return_value="synthetic-token"))

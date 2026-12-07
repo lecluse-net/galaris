@@ -8,7 +8,7 @@ Qualification covers BPMN definitions, the engine, user entry points and integra
 
 | Stage | Command | Expected evidence |
 | --- | --- | --- |
-| Engine, permissions, Lab, Chat, tasks, goals and editor | `make tests-processes` | Pytest and Playwright results, including the n8n bridge and Process references in documents. Processes are created in ephemeral PostgreSQL. Components use Chromium with controlled HTTP responses. |
+| Engine, permissions, Lab, Chat, work items, goals and editor | `make tests-processes` | Pytest and Playwright results, including the n8n bridge and Process references in documents. Processes are created in ephemeral PostgreSQL. Components use Chromium with controlled HTTP responses. |
 | Types, frontend logic and translations | `make typecheck` on the development stack | Pyright, TypeScript and frontend unit tests, including graph editing, variable bindings, concurrency and run actions. |
 | Assembled application | `make tests-processes-e2e` | One isolated stack per browser with the API, PostgreSQL and the production frontend. Logs and reports identify each journey’s result in Chromium, Firefox and WebKit. |
 | Real REST API and reconciliation | `make qualify-process-n8n` | A disposable n8n instance verifies recovery using a confirmed remote write. |
@@ -30,7 +30,7 @@ make tests-processes-e2e ARGS='--project=chromium -g "FOREACH"'
 | --- | --- | --- |
 | Definition and editing | Creation, import/export, reopening, invalid draft, concurrent revision, restoration and archiving. | Reload preserves data and links. History supports restoration. Each new launch resolves the current version. |
 | Variables and files | Missing value, explicit `null`, default, false/zero/empty, invalid type and inaccessible file. | Compare expected values with their types. History preserves origin, integrated changes and iterations. Rejected writes stay absent. |
-| Actors and admission | Chat, goal, task, launching agent, explicit actor, unavailable participant and revoked access. | The right person receives the request. The authorized agent executes the activity. Admission and reads recheck permissions. |
+| Actors and admission | Chat, goal, work, launching agent, explicit actor, unavailable participant and revoked access. | The right person receives the request. The authorized agent executes the activity. Admission and reads recheck permissions. |
 | Paths | Threshold boundaries, fallback path, convergence, empty and repeated loops, subprocesses and parallel branches. | The trace identifies steps reached and single admissions. Verify each End’s exact output. |
 | Process calls | Sufficient, extra or missing inputs, changed or missing output, revision changed before the call. | The picker follows the current output contract. Extra inputs are ignored, missing information is requested and incompatibilities point to the call. Eligible children use the current revision. |
 | Waiting and events | Human reply before and after expiry, uncorrelated or replayed message/signal, interrupting timer and stop while waiting. | One branch continues. Late replies preserve terminal states. |

@@ -13,7 +13,7 @@ export const modules = [
     'app/calendar',
     'app/skill',
     'app/llm',
-    'app/task',
+    'app/work',
     'app/conversation',
     'app/chat',
     'app/voice',

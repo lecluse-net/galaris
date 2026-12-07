@@ -340,7 +340,7 @@ first active administrator, with its dedicated avatar bundled in the backend, th
 and the current default LLM profile. At creation, the assistant receives the catalog's
 automatically provisioned built-in connections, with their functions enabled, plus Topics.
 Services, Agent and Skills receive `all` scope. Chat receives `all` for inter-agent messaging
-and enables automatic answers. Agenda, Contact, Documents, Goals, Processes and Tasks retain
+and enables automatic answers. Agenda, Contact, Documents, Goals, Processes and work items retain
 personal scope. The assistant receives an individual authorization for `galaris-lab`,
 `galaris-knowledge` and `galaris-plugin-development`. These skills remain globally disabled by default.
 
@@ -350,7 +350,7 @@ next synchronization.
 
 Renaming built-in Services preserves their identifiers and connection references. DbAdmin
 moves function settings and authorization history with relocated tools, including the merges into
-Chat, Galaris, Multimedia and Browser and the transfers to Documents, Tasks and Processes.
+Chat, Galaris, Multimedia and Browser and the transfers to Documents, work items and Processes.
 Different settings for the same function abort the transfer transaction
 and preserve both values.
 If no administrator exists yet, the first signup replays the same dataset.

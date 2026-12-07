@@ -39,7 +39,7 @@ class ResourceIndexMechanism:
         async with get_db_session():
             await get_db().execute(select(func.pg_advisory_xact_lock(731846295)))
             subjects = {subject.partition(":")[0]: subject for subject in await port.resource_index_subjects(self._handled())}
-            order = ("document", "file", "task", "stored", "attachment", "vectors")
+            order = ("document", "file", "work", "stored", "attachment", "vectors")
             for step in range(len(order)):
                 index = (self._next_kind + step) % len(order)
                 if subject := subjects.get(order[index]):

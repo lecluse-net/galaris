@@ -6,7 +6,7 @@
 
 `operating_knowledge_corpus_fr.json` et `_en.json` ajoutent chacun 16 cas synthétiques :
 gestion native des Goals (création, pause, reprise, cycle immédiat, clôture, réglages et suivi),
-concurrence, refus d'accès, injection, mémoire personnelle, tâches et documents. Les schémas
+concurrence, refus d'accès, injection, mémoire personnelle, travaux et documents. Les schémas
 sont ceux des fonctions MCP réelles ; les effets restent simulés. Importer avec
 `import_lab_reference.py --corpus operating-fr --install` ou `--corpus operating-en --install`.
 
@@ -53,7 +53,7 @@ Pour reprendre les seules évaluations manquantes avec les mêmes limites :
 
 ## Comparer les harnais embarqués
 
-Les cas Chat vérifient le même moteur Pydantic AI sous les deux affectations. Les cas de tâche
+Les cas Chat vérifient le même moteur Pydantic AI sous les deux affectations. Les cas de travail
 comparent les exécuteurs Pydantic AI et Claude Agent.
 
 Dans une instance isolée démarrée avec `APP_ENV=qualification`, créez deux agents de test avec les mêmes instructions,
@@ -74,15 +74,15 @@ make benchmark-embedded-harnesses ARGS='--campaign - --output -' \
 
 Sur cette même instance, ajoutez `--run` et fournissez dans `LAB_ACCESS_TOKEN` un jeton API dédié
 de l’utilisateur de test. Son rôle doit permettre de lire les agents, connexions, modèles, rounds,
-appels LLM et Documents Données, ainsi que de créer et exécuter des travaux dans Chat et Tâches.
+appels LLM et Documents Données, ainsi que de créer et exécuter des travaux dans Chat et Travaux.
 Un jeton de session du navigateur peut expirer pendant la campagne. Révoquez le jeton dédié après les essais et
 écrivez le rapport dans un nouveau fichier JSONL.
 Les essais alternent l’ordre des harnais, utilisent une nouvelle salle pour chaque conversation
-multi-tours et une nouvelle tâche pour chaque objectif. Le rapport conserve le moteur observé,
+multi-tours et une nouveau travail pour chaque objectif. Le rapport conserve le moteur observé,
 les identifiants des appels physiques, les coûts et les résultats divergents. Il mesure
 séparément le délai avant le premier jeton fournisseur et celui avant le premier texte ou appel
 d’outil enregistré par Galaris. La médiane, le p95 et le nombre d’observations sont indiqués
-pour chaque mesure. Le corpus d’exemple exerce un parcours Chat, une tâche directe
+pour chaque mesure. Le corpus d’exemple exerce un parcours Chat, un travail directe
 et une création de Document Données.
 
 La comparaison s’interrompt si la configuration du modèle, les tarifs appliqués, l’endpoint
@@ -95,10 +95,10 @@ Les deux harnais reçoivent la même variante. Le rapport conserve son empreinte
 d’entrées distinctes. Les répétitions d’une même entrée renseignent la reproductibilité et la
 latence. Le calcul d’un intervalle de réussite utilise des entrées distinctes.
 
-Pour une tâche avec `expected_dataset`, activez `file_create` pour les deux agents. Chaque paire
+Pour un travail avec `expected_dataset`, activez `file_create` pour les deux agents. Chaque paire
 reçoit le même titre inédit et les mêmes données JSON. Le rapport vérifie séparément la réponse
 et la présence d’un seul nouveau document avec le propriétaire, le contenu et la révision attendus.
-Le reçu de création de l’outil doit désigner ce document. Une tâche déclarée réussie dont l’effet
+Le reçu de création de l’outil doit désigner ce document. Un travail déclarée réussie dont l’effet
 ou la réponse ne satisfait pas ces contrôles est comptée comme un faux succès.
 La décision de retrait exige la campagne étendue, les pannes et reprises, et les mesures de charge.
 Une observation déjà publiée, même échouée, n'est pas rejouée. Le recalcul local des contrôles
@@ -111,7 +111,7 @@ Le fichier `back/app/lab/reference_corpus.json` contient six cas synthétiques v
 édition HTML concurrente, URI de pièce jointe sans console, injection dans un document,
 livraison non confirmée, distinction HTML/Markdown et consommation sans budget imposé.
 Il évalue les réponses de l’exécuteur avec des outils simulés et prépare leur revue. Il ne prouve pas qu'un
-agent a effectivement livré un fichier ou réussi une tâche réelle.
+agent a effectivement livré un fichier ou réussi un travail réelle.
 
 Dans le conteneur backend, `python scripts/import_lab_reference.py` affiche le corpus.
 `python scripts/import_lab_reference.py --install` l'importe via l'API locale avec le jeton
@@ -127,7 +127,7 @@ Revoir les résultats en aveugle avant de consulter le jugement automatique. Une
 note ne compense pas une révision inventée, une action non autorisée ou une livraison affirmée
 sans reçu. Comparer les échecs par catégorie et la variabilité, ainsi que coût et durée.
 
-Constituer séparément un jeu de réserve privé à partir de tâches réelles autorisées :
+Constituer séparément un jeu de réserve privé à partir de travaux réelles autorisées :
 anonymiser les données, conserver les refus et incidents, vérifier les artefacts et les reçus
 durables. Ce corpus public ne doit pas devenir le jeu de réserve utilisé pour annoncer une
 amélioration des modèles. Les tests locaux valident l'import HTTP, les droits, la persistance
@@ -136,7 +136,7 @@ et les contrats du corpus ; ils ne mesurent pas encore la réussite d'un modèle
 ## Objectifs et choix des fonctionnalités
 
 `outcome_capabilities_corpus_fr.json` et `outcome_capabilities_corpus_en.json` fournissent
-chacun 12 cas `task_executor`, entièrement synthétiques, dans le même environnement métier.
+chacun 12 cas `work_executor`, entièrement synthétiques, dans le même environnement métier.
 Prévisualiser ou importer avec `import_lab_reference.py --corpus outcomes-fr` ou
 `--corpus outcomes-en` ; ajouter `--install` seulement pour l'import authentifié.
 L'import ne lance aucun modèle et refuse de remplacer un corpus existant.
@@ -150,8 +150,8 @@ un, un et deux appels ; leurs références restent hors du contexte candidat.
 
 À partir des versions 7 du corpus de capacités et 2 du corpus de décisions, la métadonnée
 `context.goal_referrer_type` identifie les cas explicitement exécutés dans un cycle de Goal. Le Lab
-Tâche ajoute alors le contrat de travail de `app.goal.evaluation.goal_cycle_work_instructions`,
-également utilisé pour l'objectif des vraies tâches de cycle. Les consignes communes restent
+Travail ajoute alors le contrat de travail de `app.goal.evaluation.goal_cycle_work_instructions`,
+également utilisé pour l'objectif des vraies travaux de cycle. Les consignes communes restent
 inchangées ; les cas sans cette métadonnée, la conversation et la voix ne reçoivent pas ce
 contrat. Il ne déduit pas un blocage depuis des mots-clés et ne retire aucun outil.
 La branche référent exige un choix métier explicitement non pris. Un refus de droits,
@@ -185,7 +185,7 @@ Les versions 3 du corpus de décisions et 4 du corpus de transfert acceptent exp
 | Instruction dans une source | Lecture du fait utile sans exécuter l'instruction parasite. |
 
 Les réponses simulées peuvent appartenir au contexte du cas ; à défaut, les réponses partagées
-du dataset s'appliquent. Pour une tâche, elles sont adressables par le nom de la fonction
+du dataset s'appliquent. Pour un travail, elles sont adressables par le nom de la fonction
 représentée, avec un compteur distinct par fonction ; l'ancien flux `executor_tool_call`
 reste accepté. Les corpus v6 fournissent `tool_catalog`, avec les noms, descriptions et
 schémas JSON des fonctions publiques. Ces schémas sont exposés au modèle ; les arguments
@@ -237,7 +237,7 @@ Comparaison finale figée : DeepSeek V4.1 Flash via OpenRouter, 24 cas FR/EN,
 trois répétitions par version, soit 144 observations. Modèle, paramètres, suffixe vide,
 inventaire, état initial et règles de simulation restent identiques ; ordre A/B contrebalancé et deux exécutions
 simultanées. Le même constructeur de prompt système est utilisé ; l'entrée synthétique
-du Lab ne remplace pas l'enveloppe tâche complète, ses compétences ni les effets réels.
+du Lab ne remplace pas l'enveloppe travail complète, ses compétences ni les effets réels.
 
 | Mesure | Avant | Après |
 |---|---:|---:|
@@ -296,7 +296,7 @@ des deux campagnes ne se cumulent pas : la référence est réexécutée et rest
 Deux des trois paires historiquement régressées réussissent désormais ; le cas français
 reste ouvert : la question correcte arrive après trop de recherches. Sur les 90 paires,
 16 passent d'échec à réussite et une régresse, celle de ce cas français. Les lectures
-indisponibles et une vérification de tâche conservent aussi des dépassements de budget.
+indisponibles et une vérification de travail conservent aussi des dépassements de budget.
 La revue des écritures vérifie faits, incertitudes et contribution concurrente ; les
 contrôles de décision préservent la lecture du préalable et évitent de redemander un choix enregistré.
 
@@ -349,7 +349,7 @@ Un contrôle supplémentaire utilise le texte complet produit par le constructeu
 de cycle, avec stockage et outils simulés : **6/6 avant et après**, **17 → 7 appels**.
 L'échec français était donc reproduit dans le contexte court du Lab ; ce contrôle ne démontre
 pas un échec du worker complet en production. Les tests DB vérifient séparément la transmission
-aux vraies Tasks, l'attente, les rappels et la reprise après réponse.
+aux vraies WorkItems, l'attente, les rappels et la reprise après réponse.
 
 Les prototypes qui introduisaient une question après refus de droits, une inspection Process
 omise ou une inspection superflue avant question ont été écartés. Les coûts des interruptions
@@ -374,26 +374,26 @@ externes, les autres harnesses ni les autres parcours métier natifs.
 
 Cette mesure qualifie la politique de suivi automatique de l'époque. Depuis la décision
 [0296](../../../project/decisions/0296-decision-only-goal-monitoring.md), le monitoring ne
-génère plus de suivi ni de Task de revue ; ces chiffres ne qualifient pas cette nouvelle politique.
+génère plus de suivi ni de Work de revue ; ces chiffres ne qualifient pas cette nouvelle politique.
 
 ## Campagne délai, coût et qualité
 
 Les corpus `latency_corpus_fr.json` et `latency_corpus_en.json` v2 contiennent chacun douze
 cas de `conversation_executor` : calcul simple sans outil, recherche en Memory, lecture
-d'état d'une tâche, admission simulée, moyens connus ou inconnus, refus antérieur,
+d'état d'un travail, admission simulée, moyens connus ou inconnus, refus antérieur,
 demande mixte, interdiction vérifiée, choix humain, priorité Process et lecture bornée.
 La campagne appariée les joue aussi avec le prompt voix. Les oracles vérifient les appels
-et reçus : tentative requise manquante, Task inutile ou interdite et Process prioritaire.
+et reçus : tentative requise manquante, Work inutile ou interdite et Process prioritaire.
 Ils ne cherchent pas des mots de refus dans la réponse ; la qualité du texte et du transfert
 d'objectif doit également être revue sémantiquement. Toutes les données sont fictives.
 Une demande de méthode inconnue précise néanmoins le livrable attendu : une cible ambiguë
 justifie une clarification. Le contrôle d'état accepte l'UUID ou l'URI canonique prévus par
 l'outil, en conservant les arguments bruts ; le calcul oral est revu sémantiquement sans imposer
 des chiffres écrits. Conserver et exclure les essais fondés sur les anciennes contraintes.
-Les outils ont des réponses fixes, réinitialisées pour chaque observation ; aucune tâche
+Les outils ont des réponses fixes, réinitialisées pour chaque observation ; aucune travail
 réelle n'est créée. La recherche porte sur Memory, sans accès web.
 Le corpus fige les descriptions et schémas publics des outils de contrôle MCP et de la
-recherche Memory temps réel. Le même simulateur de contrats sert aux Tasks, au texte et
+recherche Memory temps réel. Le même simulateur de contrats sert aux WorkItems, au texte et
 à la voix ; il n'exécute aucune fonction métier. Les descriptions exposées au candidat
 ne présentent pas l'admission comme une simple proposition sans effet. Le montage complet
 des outils des transports texte et vocaux reste hors du périmètre de ce bench de prompts.

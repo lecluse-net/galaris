@@ -61,15 +61,15 @@ async def test_manual_call_recovery_closes_provider_preserves_effects_and_discar
     async def collect():
         return [message async for message in agent.run("Save and verify the report")]
 
-    task = asyncio.create_task(collect())
+    work = asyncio.create_task(collect())
     try:
         await asyncio.wait_for(stalled.wait(), 3)
         assert agent.request_call_recovery() is True
         assert agent.request_call_recovery() is True  # Duplicate request, single interruption.
-        messages = await asyncio.wait_for(task, 3)
+        messages = await asyncio.wait_for(work, 3)
     finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        work.cancel()
+        await asyncio.gather(work, return_exceptions=True)
     assert writes == ["saved"]
     assert calls == 3
     assert agent.manual_call_recoveries == 1
@@ -112,20 +112,20 @@ async def test_manual_recovery_refuses_running_tool_and_external_cancellation_st
     async def collect():
         return [message async for message in agent.run("Save the report")]
 
-    task = asyncio.create_task(collect())
+    work = asyncio.create_task(collect())
     try:
         await asyncio.wait_for(tool_started.wait(), 3)
         assert agent.request_call_recovery() is False
-        assert not task.done()
+        assert not work.done()
         finish_tool.set()
         await asyncio.wait_for(model_stalled.wait(), 3)
         assert agent.request_call_recovery() is True
-        task.cancel()
+        work.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await task
+            await work
     finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        work.cancel()
+        await asyncio.gather(work, return_exceptions=True)
     assert calls == 2
     assert checkpoint.effects[0]["status"] == "completed"
     assert agent.manual_call_recoveries == 0
@@ -146,7 +146,7 @@ async def test_manual_recovery_does_not_reset_the_original_request_budget(monkey
             assert not info.function_tools
             yield "BLOCKED: original request budget exhausted."
 
-    monkeypatch.setattr(runtime.runtime_settings, "TASK_AGENT_MAX_REQUESTS", 1)
+    monkeypatch.setattr(runtime.runtime_settings, "WORK_AGENT_MAX_REQUESTS", 1)
     monkeypatch.setattr(runtime, "build_model_for_llm", AsyncMock(return_value=_CountingFunctionModel(stream_function=model)))
     monkeypatch.setattr(runtime, "estimate_cost_from_usage", lambda *_: 0.0)
     agent = Agent(cast(Any, SimpleNamespace()))
@@ -155,14 +155,14 @@ async def test_manual_recovery_does_not_reset_the_original_request_budget(monkey
     async def collect():
         return [message async for message in agent.run("Verify the report")]
 
-    task = asyncio.create_task(collect())
+    work = asyncio.create_task(collect())
     try:
         await asyncio.wait_for(stalled.wait(), 3)
         assert agent.request_call_recovery()
-        messages = await asyncio.wait_for(task, 3)
+        messages = await asyncio.wait_for(work, 3)
     finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        work.cancel()
+        await asyncio.gather(work, return_exceptions=True)
     assert calls == 2  # One request, then the existing tool-free exhaustion report.
     assert agent.budget_exhausted
     assert messages[-1].success

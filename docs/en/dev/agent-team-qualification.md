@@ -3,7 +3,7 @@
 # Qualifying teamwork with real agents
 
 This pilot prepares and observes a fictional mission in the assembled application. Chat,
-permissions, inbound journaling, Tasks, scheduling and the internal harness are real. Agent
+permissions, inbound journaling, work items, scheduling and the internal harness are real. Agent
 decisions and replies are not scripted. This is neither a Lab benchmark nor a deterministic
 E2E suite. Collaboration gains remain to be measured.
 
@@ -56,9 +56,9 @@ make agent-team-pilot ARGS='run --case amendment --mode directed --config /absol
 ```
 
 `run` requests real inference and incurs its costs. A single mission is submitted through the
-actual Chat composer with `@task`. The application chooses calls, delegations, objectives and
-synthesis. The observer creates no subtasks and fabricates no colleague answers. It collects the
-authenticated Chat and Task APIs; the normal backend exposes no pilot fixture routes.
+actual Chat composer with `@work`. The application chooses calls, delegations, objectives and
+synthesis. The observer creates no delegated work items and fabricates no colleague answers. It collects the
+authenticated Chat and Work APIs; the normal backend exposes no pilot fixture routes.
 
 A browser error after the submission receipt never resubmits the mission: the pilot collects
 the admitted work before cleanup. The primary failure code and browser diagnostics survive
@@ -87,16 +87,16 @@ reason and work in each mode. The initial corpus and missions are French; this v
 establish English agent behavior.
 
 For `amendment`, the observer sends one human instruction only after observing two distinct
-colleagues executing (`EXEC`), without a pause. A queued task does not trigger submission.
-It retains the trigger, Tasks and accepted message. Without overlapping contributions,
+colleagues executing (`EXEC`), without a pause. A queued work does not trigger submission.
+It retains the trigger, work items and accepted message. Without overlapping contributions,
 the instruction is not sent and this run does not qualify a mid-work change. `amendment/solo` is
 rejected. Message submissions are never automatically retried after an uncertain outcome.
 
-An instruction accepted during delegation is retained in `task_amendments` with `applied_at=null`
+An instruction accepted during delegation is retained in `work_amendments` with `applied_at=null`
 and a `deferred=true` receipt. Colleagues finish their contributions; fan-in applies instructions
-in admission order before resuming synthesis. A materialized plan on the root Task remains
+in admission order before resuming synthesis. A materialized plan on the root work item remains
 non-amendable. Human pauses retain priority; an incompatible checkpoint blocks resumption
-without losing the instruction. An accepted message, `SUCCESS` Tasks or an updated finance
+without losing the instruction. An accepted message, `SUCCESS` Work items or an updated finance
 source does not prove the final document correct: inspect the target, amendments and contributions.
 
 ## Inspect evidence
@@ -104,7 +104,7 @@ source does not prove the final document correct: inspect the target, amendments
 In `amendments`, the second instruction is sent only after observing the first durable admission
 and while work remains nonterminal. Both sends retain distinct receipts. In `peer_failure`, only
 Finance uses a local endpoint without a server: the real harness encounters its connection failure.
-Task states and peer contributions are never fabricated. The `amendments/solo` and
+Work states and peer contributions are never fabricated. The `amendments/solo` and
 `peer_failure/solo` combinations are rejected.
 
 Run `comparison` in `directed` and `solo` with identical sources, model, parameters and frozen code.
@@ -154,7 +154,7 @@ Each invocation prints its private `artifacts/agent-team/run.…/` directory:
 - `preflight.json`: preparation without a mission;
 - `submission.json`: actual submitted-message receipt;
 - `timeline.jsonl`: timestamped observed changes;
-- `evidence.json`: messages, round traces, full Tasks, budgets and documents;
+- `evidence.json`: messages, round traces, full work items, budgets and documents;
 - `assessment.json` and `report.md`: observations, final document text, messages and an unfilled human checklist;
 - `browser-*.png` and `browser-*-errors.json`: screenshots and browser errors;
 - source hashes, `services.log`, `exit-status.txt`, `cleanup.log`: provenance and diagnostics.
@@ -172,7 +172,7 @@ replace these fixtures with copied data from another installation.
 The report separates absent delegation, one/two colleagues observed, timeout and collection
 failure. Exit zero means execution/collection completed, not content acceptance. `SUCCESS` never
 automatically satisfies criteria. Human review must identify relevant content and events; the
-evidence hash fixes what was reviewed. Task costs may include descendants and are not summed.
+evidence hash fixes what was reviewed. Work costs may include descendants and are not summed.
 
 `editorial_observations` records whether the target document was observed and flags consecutive
 identical headings; an absent target is not a successful check. This observation neither

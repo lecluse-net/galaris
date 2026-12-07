@@ -36,7 +36,7 @@ Le défaut s’applique à une **nouvelle insertion d’objet**. Une demande exp
 | Définition de processus natif | Lien, Carte avec aperçu compact, Intégré avec le diagramme BPMN navigable | Lien | Carte |
 | Exécution de processus natif | Lien, Carte avec aperçu compact, Intégré avec le diagramme de l’exécution autorisée | Lien | Carte |
 | Processus ou exécution externe | Lien, Carte si le domaine fournit les métadonnées, Intégré si le domaine fournit un lecteur complet compatible | Lien | Carte si disponible |
-| Tâche | Lien, Carte | Lien | Carte |
+| Travail | Lien, Carte | Lien | Carte |
 | Objectif | Lien, Carte | Lien | Carte |
 | Sujet | Lien, Carte | Lien | Carte |
 | Discussion Messenger | Lien, Carte | Lien | Carte |

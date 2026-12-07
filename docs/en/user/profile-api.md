@@ -46,9 +46,9 @@ configuration files, user token placement, and verification commands. They use
 the same shared URLs and models such as `profile1/text/high`. Codex uses Responses;
 Claude Code uses Messages.
 
-With a user token, task or model references in messages and tool results remain
+With a user token, work or model references in messages and tool results remain
 content: they do not change the selected model or automatically associate the
-call with a Galaris task.
+call with a Galaris work.
 
 ## Text
 

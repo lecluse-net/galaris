@@ -29,7 +29,7 @@ iCloud uses an application password. See the [Agenda journey](../../user/calenda
 `CALENDAR_EDIT` permits commands; remote capabilities still constrain writes. MCP functions
 retain their global/local policies and active connection. Explicit calendar identities are
 checked against their agent and connection. Disabled connections/calendars are excluded from
-workers. Task details retain their own authorization. Reading a resource never grants writing.
+workers. Work details retain their own authorization. Reading a resource never grants writing.
 
 URLs, credentials, content and snapshots are encrypted at rest. Scheduling boundaries and
 identities remain queryable for indexes. The bridge retains HTTPS, public-address validation
@@ -45,12 +45,12 @@ and pinning on every request/redirect, bounded responses, and no cross-origin cr
 - `calendar_occurrences` and `calendar_projection_windows`: disposable local projections,
   indexed by calendar/date range. Long text is not copied into every occurrence.
 - `calendar_actions`: local instructions, start/end anchor, signed offset, scope and lateness.
-- `calendar_triggers`: action execution for an occurrence, deadline and linked Task.
+- `calendar_triggers`: action execution for an occurrence, deadline and linked Work.
 - `calendar_sync_operations`: transactional write/delete outbox, versions and attempts.
 - `calendar_sync_runs`: durable sync stages and failures, including failed reads.
 
 Calendars and events use `HistoryMixin` and soft deletion. Event snapshots include exceptions.
-Projection pruning never deletes events, revisions, executions or Tasks. DbAdmin converges
+Projection pruning never deletes events, revisions, executions or work items. DbAdmin converges
 schema/system datasets; event synchronization remains a domain operation. No calendar data
 migration is required: this redesign precedes the feature's first use.
 
@@ -110,28 +110,28 @@ contents and block writes until explicit revision-checked resolution. Errors pre
 operations, progressive retry delays, and structured local evidence: calendar, run, operation,
 stage, category, HTTP status and code location, without private URLs or contents.
 
-## Actions, Tasks and Processes
+## Actions, work items and Processes
 
 An action can run before, at the start of, or after an event. Several actions may share a
 deadline with distinct identities. Configured alarms and actions replace the default deadline
 at event start. An optional Process choice is stored locally on the event and its series. At
-the deadline, Agenda admits the selected Process through `app.process.facade` or a Task through
+the deadline, Agenda admits the selected Process through `app.process.facade` or a work item through
 `app.agent` if the selection is empty. New internal and synchronized agendas enable actions by default, preserving
-explicit deactivations. Read-only events may have local actions. Tasks retain ordinary tool
+explicit deactivations. Read-only events may have local actions. work items retain ordinary tool
 permissions and policies.
 
 The local worker checks deadlines every ten seconds independently of providers or open views.
 It checks activation, revision, occurrence and lateness; overdue actions become `skipped`.
-Admission uses a stable key. Tasks whose admission receipts were lost are reconciled before
-edits/retries/relaunches. Full event context is frozen at admission for the Task and its receipt.
+Admission uses a stable key. work items whose admission receipts were lost are reconciled before
+edits/retries/relaunches. Full event context is frozen at admission for the work item and its receipt.
 Process admission records the run, its start job and the Agenda receipt in one transaction.
 Agent rights are verified at admission and at Process start. A rejection is recorded as a
-launch failure. `submitted` means that a Task or Process was admitted. The action is treated
+launch failure. `submitted` means that a work item or Process was admitted. The action is treated
 when the execution succeeds.
 
-The journal filters by event or occurrence and exposes the Task or Process run reference.
+The journal filters by event or occurrence and exposes the work item or Process run reference.
 Manual relaunches use a separate key and launch number. Cancelled events do not produce new actions.
 
 Agenda owns dated commitments and reminders. Goal owns durable outcomes and work cycles: never
-copy a Goal cycle into Agenda. Reminder Tasks receive no implicit `goal_id`. A Task may use
+copy a Goal cycle into Agenda. Reminder work items receive no implicit `goal_id`. A work item may use
 its ordinary permissions to start a Process; synchronization/reminders are not Process wrappers.

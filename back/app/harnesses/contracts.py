@@ -49,7 +49,7 @@ class HarnessTarget:
     model: str | None
     revision: int
     status: HarnessLifecycleStatus
-    max_parallel_tasks: int | None = 1
+    max_parallel_work_items: int | None = 1
     last_error: str | None = None
     capabilities: frozenset[HarnessCapability] = frozenset()
     metadata: dict[str, str | int | float | bool | None] = field(
@@ -59,7 +59,7 @@ class HarnessTarget:
 
 @dataclass(frozen=True)
 class HarnessCredentials:
-    """Private execution coordinates; never serialize this object into a Task."""
+    """Private execution coordinates; never serialize this object into a work item."""
 
     harness_id: UUID
     catalogue_harness_id: UUID
@@ -100,7 +100,7 @@ class HarnessProvider(Protocol):
     Providers advertising ``mcp`` must inject the per-agent Galaris Streamable HTTP
     endpoint and rotate its hidden system token while provisioning. Providers advertising
     ``memory`` must keep ``app.memory`` authoritative, normally through that MCP endpoint.
-    A ``None`` task limit applies only to assignments with verified run-scoped LLM attribution.
+    A ``None`` work limit applies only to assignments with verified run-scoped LLM attribution.
     """
 
     code: str
@@ -111,7 +111,7 @@ class HarnessProvider(Protocol):
     pipeline_policy: DriverPipelinePolicy
 
     @property
-    def max_parallel_tasks(self) -> int | None: ...
+    def max_parallel_work_items(self) -> int | None: ...
 
     def capabilities(self) -> frozenset[HarnessCapability]: ...
 

@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.dream.models import DreamReceipt
 from app.llm.models import LLMCall
 from app.llm.user_attribution import backfill_call_users, call_users_backfilled
-from app.task.models import Task
+from app.work.models import Work
 from core.user.models import User
 
 
@@ -17,21 +17,21 @@ async def test_historical_attribution_preserves_original_requesters_and_unassign
     operator = User(email="attribution-operator@example.test", hashed_password="unused")
     db.add_all([requester, operator])
     await db.flush()
-    root = Task(id=uuid4(), label="Original mission", requester_user_id=requester.id)
-    child = Task(id=uuid4(), label="Delegated work", source_task_id=root.id, requester_user_id=operator.id)
-    receipt = DreamReceipt(mechanism_key="test", subject_kind="task_outcome",
+    root = Work(id=uuid4(), label="Original mission", requester_user_id=requester.id)
+    child = Work(id=uuid4(), label="Delegated work", source_work_id=root.id, requester_user_id=operator.id)
+    receipt = DreamReceipt(mechanism_key="test", subject_kind="work_outcome",
                            subject_id=f"{child.id}:synthetic", status="success")
     maintenance = DreamReceipt(mechanism_key="test", subject_kind="memory_item",
                                subject_id=str(uuid4()), status="success")
     db.add_all([root, child, receipt, maintenance])
     await db.flush()
 
-    archived = LLMCall(task_id=child.id, requester_user_id=operator.id, cost=0.25)
+    archived = LLMCall(work_id=child.id, requester_user_id=operator.id, cost=0.25)
     archived.soft_delete()
     reflection = LLMCall(correlation_ref=f"dream-receipt:{receipt.id}")
     system = LLMCall(correlation_ref=f"dream-receipt:{maintenance.id}", requester_user_id=operator.id)
     direct = LLMCall(requester_user_id=operator.id)
-    retained = LLMCall(task_id=child.id, user_id=operator.id)
+    retained = LLMCall(work_id=child.id, user_id=operator.id)
     db.add_all([archived, reflection, system, direct, retained])
     await db.flush()
     assert not await call_users_backfilled(db)

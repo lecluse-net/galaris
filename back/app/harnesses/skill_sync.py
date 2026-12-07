@@ -1,10 +1,10 @@
-"""Reconcile skill revisions at the execution boundary of admitted Tasks and Deep turns.
+"""Reconcile skill revisions at the execution boundary of admitted WorkItems and Deep turns.
 
 The persisted skill library is the desired state; provider_metadata.skill_revision
 is the last successfully projected state. Comparing them at every execution covers
 all writers, including file tools and imports, without a client-owned notification.
 Only the admitted run performs remote work. Administrative refreshes merely queue
-an invalidation, so they cannot restart a runtime underneath an active Task.
+an invalidation, so they cannot restart a runtime underneath an active Work.
 """
 
 from __future__ import annotations
@@ -113,8 +113,8 @@ async def prepare_skill_execution(request: AgentRunRequest) -> None:
             return
         if request.resume_checkpoint is not None:
             return
-        if request.task_id is None and request.deep_session_id is None:
-            raise HarnessConflictError("Skill synchronization requires an admitted Task or Deep session.")
+        if request.work_id is None and request.deep_session_id is None:
+            raise HarnessConflictError("Skill synchronization requires an admitted Work or Deep session.")
         agent = await get_agent_record(request.agent.id)
         if agent is None:
             raise HarnessConflictError("The Harness agent no longer exists.")

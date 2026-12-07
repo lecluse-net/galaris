@@ -11,7 +11,7 @@ from core.util import DetectedContactInfo, RichTextError, visible_text
 @dataclass(frozen=True)
 class ContactDiscoverySource:
     agent_id: int
-    source_kind: Literal["task", "conversation_round"]
+    source_kind: Literal["work", "conversation_round"]
     source_ref: str
     current_text: str
     messages: tuple[dict[str, str], ...]
@@ -39,7 +39,7 @@ def plain_contact_text(text: str) -> str:
     return text
 
 
-async def route_contact_discovery(*, agent_id: int, source_kind: Literal["task", "conversation_round"],
+async def route_contact_discovery(*, agent_id: int, source_kind: Literal["work", "conversation_round"],
                                  source_ref: str, current_text: str,
                                  messages: Sequence[object], coordinates: Sequence[DetectedContactInfo]) -> None:
     if _listener is None or not coordinates:

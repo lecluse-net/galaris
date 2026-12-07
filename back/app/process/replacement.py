@@ -1,4 +1,4 @@
-"""Process-owned evidence that a Task replacement could overlap external work."""
+"""Process-owned evidence that a work item replacement could overlap external work."""
 
 from uuid import UUID
 from collections.abc import Sequence
@@ -10,23 +10,23 @@ from .process_service import TERMINAL_STATUSES
 from core.database import get_db
 
 
-def replacement_blocked_task_ids() -> Select[tuple[UUID]]:
+def replacement_blocked_work_ids() -> Select[tuple[UUID]]:
     """Logical cancellation with a possibly live remote effect is still coordination."""
-    runs = select(ProcessRun.task_id, ProcessRun.await_task_id).where(or_(
+    runs = select(ProcessRun.work_id, ProcessRun.await_work_id).where(or_(
         ProcessRun.status.not_in(TERMINAL_STATUSES),
         ProcessRun.engine_metadata["remote_may_continue"].as_boolean().is_(True),
     )).subquery()
-    owners = select(runs.c.task_id.label("id")).where(runs.c.task_id.is_not(None)).union(
-        select(runs.c.await_task_id.label("id")).where(runs.c.await_task_id.is_not(None)),
+    owners = select(runs.c.work_id.label("id")).where(runs.c.work_id.is_not(None)).union(
+        select(runs.c.await_work_id.label("id")).where(runs.c.await_work_id.is_not(None)),
     ).subquery()
     return select(owners.c.id)
 
 
-async def coordinate_replacement(task_ids: Sequence[UUID]) -> None:
+async def coordinate_replacement(work_ids: Sequence[UUID]) -> None:
     """Ask only this owner's live runs to stop; uncertain effects remain blockers."""
     from .process_service import cancel_run, refresh_run
     rows = list(await get_db().scalars(select(ProcessRun.id).where(
-        or_(ProcessRun.task_id.in_(task_ids), ProcessRun.await_task_id.in_(task_ids)),
+        or_(ProcessRun.work_id.in_(work_ids), ProcessRun.await_work_id.in_(work_ids)),
         or_(ProcessRun.status.not_in(TERMINAL_STATUSES),
             ProcessRun.engine_metadata["remote_may_continue"].as_boolean().is_(True)),
     ).execution_options(include_historized=True)))

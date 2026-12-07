@@ -2,20 +2,20 @@
 
 # Utiliser le Lab IA
 
-Pour qualifier le passage conversation → tâche, les corpus `latency-fr` et `latency-en` v2
+Pour qualifier le passage conversation → travail, les corpus `latency-fr` et `latency-en` v2
 comprennent chacun douze scénarios fictifs. Importer le corpus, puis comparer les prompts
-dans **Lab → Conversation → Benchmarks** : examiner les tâches effectivement admises,
+dans **Lab → Conversation → Benchmarks** : examiner les travaux effectivement admises,
 les interdictions respectées, les clarifications et les réponses directes. Les outils sont
 simulés ; cette qualification s'exécute uniquement à votre demande dans le Lab et ne crée
 aucun contrôle supplémentaire pendant vos conversations.
 
 Pour évaluer le découpage du Planner, le corpus public `planner-boundaries` propose 24 cas
-synthétiques : traitement complet par fichier, collections ordonnées et reprises, tâches
+synthétiques : traitement complet par fichier, collections ordonnées et reprises, travaux
 uniques complexes à conserver entières, petits lots mécaniques et demandes ambiguës.
 Après import avec `scripts/import_lab_reference.py --corpus planner-boundaries --install`
 dans le conteneur backend, ouvrir **Lab → Planner**, choisir le jeu et lancer plusieurs
 répétitions avec le même candidat et le même juge. Examiner les plans effectivement produits,
-notamment les plans vides, la fragmentation d'une tâche unique et les boucles cachées dans
+notamment les plans vides, la fragmentation d'un travail unique et les boucles cachées dans
 une feuille, en plus des scores. Le Lab applique son contrat serveur courant aux prompts
 de base comparés : un ancien prompt ne reproduit pas à lui seul un ancien runtime.
 Un plan sans brief ou sans étapes, ou qui mélange plan et clarification, constitue un
@@ -34,13 +34,13 @@ la valeur de la variable, son contexte et le résultat attendu, avec un nom et s
 | Dispatcher | Demande | Route, effort, action, langue et justification |
 | Planner | Objectif | Plan ou clarification |
 | Détection des sujets | Échange ordonné | Sujet de chaque message |
-| Extraction mémoire | Échange ou compte-rendu de tâche | CREATE, LINK ou IGNORE |
+| Extraction mémoire | Échange ou compte-rendu de travail | CREATE, LINK ou IGNORE |
 | Apprentissage | Issue d’exécution | Leçons étayées |
 | Suivi d’objectif | Résultat du cycle | Choix décisionnel CONTINUE/STOP |
-| Exécuteur de tâches | Demande | Réponse et appels d’outils |
+| Exécuteur de travaux | Demande | Réponse et appels d’outils |
 | Exécuteur conversationnel | Sollicitation courante | Réponse et actions |
 | Exécuteur vocal | Sollicitation transcrite | Réponse orale et actions |
-| Analyse de tâches | Dossier d’exécution | Diagnostic structuré |
+| Analyse de travaux | Dossier d’exécution | Diagnostic structuré |
 
 Une séquence de messages Topics constitue un item. Son historique et son catalogue ne
 sont pas des tests supplémentaires. Le lab vocal travaille sur du texte transcrit ;
@@ -56,9 +56,9 @@ L’agent dispose alors des outils pour découvrir les dix labs, préparer et
 copier leurs jeux, modifier les prompts expérimentaux, lancer, suivre, arrêter, reprendre,
 rejuger et comparer les benchmarks, puis déposer ses propres évaluations.
 
-Pour capturer des tâches, messages, conversations, tours vocaux ou appels LLM réels,
+Pour capturer des travaux, messages, conversations, tours vocaux ou appels LLM réels,
 autorisez les fonctions d’inspection de **Galaris** et **Chat**.
-L'accès à la seule documentation produit ne suffit pas. Les diagnostics de tâches
+L'accès à la seule documentation produit ne suffit pas. Les diagnostics de travaux
 nécessitent ce même accès supplémentaire.
 
 Les jeux et résultats sont ceux du Lab habituel. Les générations synthétiques restent
@@ -107,7 +107,7 @@ suivi, historique et délégation pour la conversation, transcriptions et interr
 voix. Les références doivent respecter les outils disponibles et leurs réponses simulées.
 
 La génération utilise les contrats et la rubrique du lab, sans importer de conversations ou
-de tâches réelles. Les appels d’outils des exécuteurs sont simulés. Les contrats et la cohérence
+de travaux réelles. Les appels d’outils des exécuteurs sont simulés. Les contrats et la cohérence
 des références sont contrôlés avant l’enregistrement du jeu complet ; un échec ne crée pas de
 jeu partiel. Les jeux existants sont conservés.
 
@@ -232,14 +232,14 @@ ses contrôles et son juge ; elle ne prouve pas un effet métier réel. Les méd
 écarts de coût excluent également les montants sans provenance exploitable. Aucun coût
 historique n'est recalculé avec les tarifs courants ; l'analyse Markdown reste séparée.
 
-## Tâches
+## Travaux
 
-L’analyse interactive d’une tâche reste disponible : sélectionnez la tâche, ajoutez
+L’analyse interactive d’un travail reste disponible : sélectionnez le travail, ajoutez
 éventuellement un contexte humain, puis lancez son diagnostic. Ce parcours relit les
-preuves canoniques et ne rejoue pas la tâche.
+preuves canoniques et ne rejoue pas le travail.
 
 Dans la même page, **Tester et juger les diagnostics** ouvre le parcours par jeu.
-Le menu **Ajouter un cas au Lab** d’une tâche propose aussi le diagnostic.
+Le menu **Ajouter un cas au Lab** d’un travail propose aussi le diagnostic.
 
 ## Interpréter les résultats
 

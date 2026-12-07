@@ -56,7 +56,7 @@ async def conversation_round(db, *, voice=False):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("durable", [False, True])
-@pytest.mark.parametrize("owner_kind", ["task", "run", "source", "requester", "user", "agent", "process"])
+@pytest.mark.parametrize("owner_kind", ["work", "run", "source", "requester", "user", "agent", "process"])
 async def test_independent_owners_get_capacity_before_another_call_from_the_active_owner(
     runtime, monkeypatch, durable, owner_kind,
 ):
@@ -64,13 +64,13 @@ async def test_independent_owners_get_capacity_before_another_call_from_the_acti
     first_owner, second_owner = uuid4(), uuid4()
     shared_round = None
     requesting_users = {}
-    if owner_kind == "task":
-        from app.task.models import Task
+    if owner_kind == "work":
+        from app.work.models import Work
 
         round_, agent = await conversation_round(db)
         shared_round = round_.id
         db.add_all([
-            Task(id=key, label="Synthetic work", objective="<p>Independent work</p>",
+            Work(id=key, label="Synthetic work", objective="<p>Independent work</p>",
                  agent_id=agent.id, data={"conversation_round_id": str(shared_round)})
             for key in (first_owner, second_owner)
         ])
@@ -127,7 +127,7 @@ async def test_independent_owners_get_capacity_before_another_call_from_the_acti
     async def run(owner, prompt):
         request = request_for(llm).model_copy(update={
             "prompt": prompt,
-            "task_id": owner if owner_kind == "task" else None,
+            "work_id": owner if owner_kind == "work" else None,
             "conversation_round_id": shared_round,
             "agent_run_id": owner if owner_kind == "run" else None,
             "process_run_id": owner if owner_kind == "process" else None,
@@ -194,8 +194,8 @@ async def test_independent_owners_get_capacity_before_another_call_from_the_acti
                 assert sorted(requesters) == sorted([first_owner, first_owner, second_owner])
     finally:
         mode["gate"].set()
-        for task in running:
-            task.cancel()
+        for work in running:
+            work.cancel()
         await asyncio.gather(*running, return_exceptions=True)
 
 
@@ -234,7 +234,7 @@ async def test_direct_dialogue_keeps_its_round_run_and_protected_capacity(runtim
         async with get_db_session() as reader:
             call = await reader.scalar(select(LLMCall).where(LLMCall.llm_id == llm.id))
             assert call.conversation_round_id == round_.id and call.agent_run_id == run
-            assert call.task_id is None and call.status == "completed"
+            assert call.work_id is None and call.status == "completed"
         assert len(requests) == 1
     finally:
         background.release()

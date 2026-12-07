@@ -9,7 +9,7 @@ longer a built-in Service. The agent invokes MCP functions scoped to an active p
 `service_code` explicitly selects the connection when several providers are active.
 Authorization and execution use that same connection; ambiguous or foreign selections are rejected. The
 canonical listener also polls INBOX, journals headers and admits authorized emails as
-dedicated Tasks after the `mail_process` gate.
+dedicated work items after the `mail_process` gate.
 
 The single **IMAP & SMTP** entry has two sections. `mail_config.settings` stores servers and
 fixed settings; `mail_config.param_map` references standard connection parameters for the
@@ -32,7 +32,7 @@ mailboxes are active. Legacy URIs without an account remain usable when a single
 can be selected; they never choose an arbitrary mailbox among multiple accounts.
 
 ```text
-Agent / Task
+Agent / Work
    → mail_* MCP functions
    → effective parameters: connection override, otherwise the Service's global value
    → agent's active Mail connection
@@ -48,7 +48,7 @@ Active Mail connection
    → durable header-only Mail receipt before cursor advancement
    → mail_process: function policy, exact Contacts and consent where required
    → canonical Messenger journal and deduplication
-   → dedicated Task requesting mail_get for the opaque reference
+   → dedicated Work requesting mail_get for the opaque reference
 ```
 
 ## Reception and polling
@@ -57,19 +57,19 @@ Inbound processing is restricted to the exact `INBOX` folder (case insensitive),
 subfolders. Searches in other folders return their results without recording reception entries.
 Receipt creation, authorization, body reads and attachment downloads enforce this boundary
 before accessing content. It also applies to historical receipts and consent recovery: a receipt
-outside INBOX cannot trigger a Task, even if previously authorized.
+outside INBOX cannot trigger a work item, even if previously authorized.
 
 `poll_interval_minutes` references an integer connection parameter from 1 to 1,440 minutes.
 Polling defaults to 10 minutes. An existing seconds setting remains the fallback for connections
 without an effective value in minutes. The parameter follows the usual global and
 local inheritance. The first activation establishes a baseline on `UIDNEXT` without turning
-the history already present into Tasks. Subsequent UIDs are processed in ascending order, in
+the history already present into work items. Subsequent UIDs are processed in ascending order, in
 batches capped at 50.
 
 The cursor persists `UIDVALIDITY + UID` in `messenger_listener_state`. A change in
 `UIDVALIDITY` establishes a new baseline instead of replaying a reconstructed mailbox. Each email
-is first journaled by `app.messenger`, then directly admitted as a Task; it does not pass through
-the short conversational controller. The Task does not automatically deliver its terminal text
+is first journaled by `app.messenger`, then directly admitted as a work item; it does not pass through
+the short conversational controller. The work item does not automatically deliver its terminal text
 to the sender: any reply or mutation requires an explicit call to `mail_reply`,
 `mail_send`, `mail_move`, `mail_set_flags`, or `mail_trash`.
 
@@ -79,7 +79,7 @@ to the sender: any reply or mutation requires an explicit call to `mail_reply`,
 already in this agent's Contacts and asks for unknown senders. Explicit On request asks for
 everyone; Active accepts all and Blocked rejects processing. Display names or another agent's
 contacts confer no trust. Bodies and attachments stay on IMAP before consent; denial adds
-no contact and admits no Task. Recovery uses the same receipt and rechecks connection,
+no contact and admits no Work. Recovery uses the same receipt and rechecks connection,
 configuration and identity. Processing consent never authorizes SMTP sending. Private Chat,
 Permissions and the Mail journal's Reception tab share common decisions.
 See [0221](../../../../project/decisions/0221-mail-inbound-consent-and-journal.md).
@@ -190,7 +190,7 @@ When `mail_send`, `file_search`, and `file_read` are all authorized, the Service
 automatically asks the agent to search `memory://` if the recipient is provided only by name.
 An address explicitly provided in the request is used as provided after validation. The agent
 never guesses an address: zero or multiple matches trigger a request for clarification. The two
-read functions remain within the scope of a scheduled Task that exposes `mail_send`.
+read functions remain within the scope of a scheduled Work that exposes `mail_send`.
 
 ## Configuration and security
 

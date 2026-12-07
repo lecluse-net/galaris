@@ -13,14 +13,14 @@ ImageFormat = Literal["jpeg", "png"]
 class BrowserOwner(BaseModel):
     agent_id: int | None = Field(default=None, gt=0)
     user_id: int | None = Field(default=None, gt=0)
-    task_id: str | None = None
+    work_id: str | None = None
 
     @model_validator(mode="after")
     def one_identity(self) -> BrowserOwner:
         if (self.agent_id is None) == (self.user_id is None):
             raise ValueError("Exactly one browser owner is required")
-        if self.user_id is not None and self.task_id is not None:
-            raise ValueError("Human previews cannot claim an Agent task")
+        if self.user_id is not None and self.work_id is not None:
+            raise ValueError("Human previews cannot claim an Agent work")
         return self
 
 

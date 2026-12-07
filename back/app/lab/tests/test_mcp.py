@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from app.agent import Agent
 from app.lab import operations
 from app.lab.operation_models import LabOperation
-from app.task import TaskStatus
+from app.work import WorkStatus
 from app.agent.models import Title
 from app.connection import Connection
 from app.connection.models import ConnectionFunctionState
@@ -195,7 +195,7 @@ async def test_partial_edits_conflicts_and_function_revocation(db, actor):
         await mcp.lab_dataset_delete(ctx, "planner", identifier, edited["revision"], "delete")
     assert (await mcp.lab_dataset_get(ctx, "planner", identifier))["description"] == "Preserved"
     with pytest.raises(PermissionError):
-        await mcp.lab_task_candidates(ctx, Page())
+        await mcp.lab_work_candidates(ctx, Page())
 
 
 @pytest.mark.asyncio
@@ -531,7 +531,7 @@ async def test_capture_confirmation_survives_real_mcp_and_requires_source_access
 ):
     import re
     from app.llm import LLMCall
-    from app.task import Task
+    from app.work import Work
 
     async with get_db_session() as db:
         agent_id, _ = await provision(db)
@@ -539,16 +539,16 @@ async def test_capture_confirmation_survives_real_mcp_and_requires_source_access
         dataset = await mcp.lab_dataset_create(
             ctx, "planner", MechanismDatasetCreate(name=f"Capture {uuid4()}"), "capture-dataset"
         )
-        task = Task(label="Synthetic observatory report", status="SUCCESS")
-        db.add(task)
+        work = Work(label="Synthetic observatory report", status="SUCCESS")
+        db.add(work)
         await db.flush()
         call = LLMCall(
-            task_id=task.id,
+            work_id=work.id,
             provider_name="test",
             requested_model="synthetic",
             effective_model="synthetic",
             status="completed",
-            prompt="Task: prepare the observatory report",
+            prompt="Work: prepare the observatory report",
             system_prompt="You are the Planner. You receive an objective",
             response_text="",
             tool_calls=[
@@ -627,12 +627,12 @@ async def test_async_reference_and_analysis_keep_results_canonical(db, actor, be
 
 
 @pytest.mark.asyncio
-async def test_async_task_diagnosis_uses_real_evidence_and_persisted_diagnosis(db, actor, benchmark, monkeypatch):
+async def test_async_work_diagnosis_uses_real_evidence_and_persisted_diagnosis(db, actor, benchmark, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from app.lab import analysis_service
-    from app.lab.schemas import TaskAnalysisRequest, TaskAnalysisContent
-    from app.task import Task
+    from app.lab.schemas import WorkAnalysisRequest, WorkAnalysisContent
+    from app.work import Work
     ctx, _ = actor
     _, llm, _ = benchmark
     monkeypatch.setattr(analysis_service.llm_service, "get_profile_llm_for_agent_id", AsyncMock(return_value=llm))
@@ -640,25 +640,25 @@ async def test_async_task_diagnosis_uses_real_evidence_and_persisted_diagnosis(d
     admin.active = True
     from app.connection.facade import set_management_scope
     await set_management_scope(admin.id, "all", commit=False, authorized=True)
-    task = Task(label="Synthetic diagnosis", objective="<p>Report observatory opening hours.</p>", status=TaskStatus.SUCCESS,
+    work = Work(label="Synthetic diagnosis", objective="<p>Report observatory opening hours.</p>", status=WorkStatus.SUCCESS,
         execution_result={"success": True, "result": "Opens at nine."})
-    db.add(task)
+    db.add(work)
     await db.commit()
-    await mcp.lab_task_add(ctx, task.id, "register")
+    await mcp.lab_work_add(ctx, work.id, "register")
     class FakeAgent:
         def __init__(self, *args, **kwargs):
             pass
         async def run(self, prompt):
             assert "Report observatory opening hours" in prompt
-            return SimpleNamespace(output=TaskAnalysisContent(verdict="success", confidence=0.8, summary="Opening hours supplied.",
+            return SimpleNamespace(output=WorkAnalysisContent(verdict="success", confidence=0.8, summary="Opening hours supplied.",
                 goal_assessment="Objective met.", observed_outcome="Hours reported.", findings=[], root_causes=[], recommendations=[]))
     monkeypatch.setattr(analysis_service, "PydanticAgent", FakeAgent)
     monkeypatch.setattr(analysis_service, "build_model_for_llm", AsyncMock(return_value=object()))
     monkeypatch.setattr(analysis_service, "estimate_cost_from_usage", lambda *args: 0.02)
-    operation = await mcp.lab_task_analyze(ctx, task.id, TaskAnalysisRequest(language="en", user_context="Check the available evidence."), "diagnosis")
+    operation = await mcp.lab_work_analyze(ctx, work.id, WorkAnalysisRequest(language="en", user_context="Check the available evidence."), "diagnosis")
     await operations.advance(UUID(operation["operation_id"]))
     result = await mcp.lab_operation_get(ctx, UUID(operation["operation_id"]))
     assert result["status"] == "success", result
-    diagnoses = await mcp.lab_task_diagnoses(ctx, task.id, Page())
+    diagnoses = await mcp.lab_work_diagnoses(ctx, work.id, Page())
     assert diagnoses["items"][0]["summary"] == "Opening hours supplied."
     assert result["result"]["id"] == diagnoses["items"][0]["id"]

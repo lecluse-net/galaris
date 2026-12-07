@@ -6,7 +6,7 @@
 
 The Codex build installs the Python SDK version pinned in its `requirements.txt`. The image's `requirements-resolved.txt` records the versions actually
 installed. Each new version is qualified before changing these references.
-Updates occur during explicit builds/rebuilds, never in the middle of a Task.
+Updates occur during explicit builds/rebuilds, never in the middle of a work item.
 Changing the code alone does not update existing containers.
 
 Hermes targets the `v0.23.2` image pinned by digest. DeepSeek Harness targets the
@@ -20,7 +20,7 @@ Current Codex and DeepSeek Harness instances advertise run-scoped LLM
 attribution when provisioned. Galaris can allocate several slots to the same agent
 within scheduler capacity and an optional harness cap.
 
-For an older instance, finish the agent's Tasks and back up local files you want to
+For an older instance, finish the agent's work items and back up local files you want to
 preserve before selecting **Update**. The update recreates the instance and clears its
 local data. A backend update is enough to apply a new capacity policy to an instance
 that is already qualified. [Functional catalogue](../reference/functional-catalogue.md#harness-multitasking)
@@ -31,7 +31,7 @@ Supervision responses provide `available_actions`, derived from the durable life
 status and current provider capabilities. Agent cards consume this projection instead of maintaining
 a separate action matrix. `absent` offers Create through `restart`, `stopped` offers `start`, and
 `provisioning`/`deprovisioning` offer no concurrent commands. Server-side guards on non-terminal
-Tasks remain authoritative when rebuilding a runtime.
+Work items remain authoritative when rebuilding a runtime.
 
 This generic FastAPI service lets Galaris create, control, and delete directory-isolated Harness
 instances. It runs on the Docker host outside the Galaris stack and confines every operation to

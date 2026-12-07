@@ -277,12 +277,12 @@ def _search_request(
         if request.target_at is not None else None,
         recall_query=request.query,
         # Recall is a candidate-ranking operation, not an exact search. Requiring
-        # every word of a task label to match makes the lexical fail-open useless
+        # every word of a work item label to match makes the lexical fail-open useless
         # precisely when the embedding provider is unavailable.
         query=_relaxed_lexical_query(request.query),
         limit=limit,
         node_kinds=request.node_kinds,
-        task_id=request.task_id,
+        work_id=request.work_id,
         memory_role=request.memory_role,
         topic_item_id=topic_item_id,
         contact_item_id=contact_item_id,
@@ -328,7 +328,7 @@ async def _record(
         agent_id=request.agent_id,
         item_scores=[(hit.item.id, hit.score) for hit in hits],
         query=request.query,
-        task_id=request.task_id,
+        work_id=request.work_id,
         access_kind="search",
     )
 
@@ -1914,7 +1914,7 @@ async def browse_items(request: MemorySearchRequest) -> MemorySearchPage:
         agent_id=request.agent_id, query=request.query.strip(), limit=500,
         exclude_temporal=request.temporal is not None or request.exclude_temporal,
         keyword=request.keyword,  node_kinds=request.node_kinds,
-        memory_role=request.memory_role, task_id=request.task_id,
+        memory_role=request.memory_role, work_id=request.work_id,
         topic_item_id=request.topic_item_id, contact_item_id=request.contact_item_id,
         strict_contact_scope=request.strict_contact_scope,
         filter_topic_item_id=request.filter_topic_item_id, filter_contact_item_id=request.filter_contact_item_id,

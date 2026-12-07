@@ -26,18 +26,18 @@ def _imports(path: Path) -> list[str]:
     return modules
 
 
-def test_generic_agent_domain_has_no_task_or_pydantic_ai_dependency() -> None:
+def test_generic_agent_domain_has_no_work_or_pydantic_ai_dependency() -> None:
     violations: list[str] = []
     for path in _production_python(BACK_ROOT / "app" / "agent"):
         for module in _imports(path):
-            if module == "app.task" or module.startswith("app.task."):
+            if module == "app.work" or module.startswith("app.work."):
                 violations.append(f"{path.relative_to(BACK_ROOT)} -> {module}")
             if module == "pydantic_ai" or module.startswith("pydantic_ai."):
                 violations.append(f"{path.relative_to(BACK_ROOT)} -> {module}")
     assert violations == []
 
 
-def test_concrete_drivers_never_import_task_domain() -> None:
+def test_concrete_drivers_never_import_work_domain() -> None:
     violations: list[str] = []
     for root in (
         BACK_ROOT / "app" / "harness",
@@ -45,7 +45,7 @@ def test_concrete_drivers_never_import_task_domain() -> None:
     ):
         for path in _production_python(root):
             for module in _imports(path):
-                if module == "app.task" or module.startswith("app.task."):
+                if module == "app.work" or module.startswith("app.work."):
                     violations.append(f"{path.relative_to(BACK_ROOT)} -> {module}")
     assert violations == []
 

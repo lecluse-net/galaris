@@ -51,7 +51,7 @@ async def _analyze(ctx: McpToolContext, operation: MediaOperation, uri: str, pro
     selected = await resolve_media_resource(ctx.agent_id, operation)
     request = MediaRequest(operation=operation, model=selected.model, prompt=prompt)
     selected.provider.validate(request)
-    resource_ctx = ResourceContext(ctx.agent_id, ctx.runtime, ctx.task_id, ctx.resource("console"))
+    resource_ctx = ResourceContext(ctx.agent_id, ctx.runtime, ctx.work_id, ctx.resource("console"))
     with TemporaryDirectory(prefix="galaris-media-") as directory:
         path = Path(directory) / "source"
         materialized = await materialize_resource(resource_ctx, uri, path, max_bytes=_MAX_ANALYSIS_BYTES)
@@ -97,7 +97,7 @@ async def _analyze(ctx: McpToolContext, operation: MediaOperation, uri: str, pro
                 cached = await analysis.read()
                 if cached is None:
                     transcript = await prepare_video_transcript(
-                        path, Path(directory), context=resource_ctx, materialized=materialized, task_id=ctx.task_id,
+                        path, Path(directory), context=resource_ctx, materialized=materialized, work_id=ctx.work_id,
                         has_audio=any(stream.get("codec_type") == "audio" for stream in probe.get("streams", [])),
                         tracks=[SubtitleTrack(int(stream["index"]), str(stream.get("codec_name", "")),
                                               str(stream.get("tags", {}).get("language", "")),
@@ -128,7 +128,7 @@ async def _analyze(ctx: McpToolContext, operation: MediaOperation, uri: str, pro
                     provider_path = path.with_suffix(".mp3")
                     await encode_audio_mp3(path, provider_path, max_bytes=_MAX_ANALYSIS_BYTES)
                     media_type = "audio/mpeg"
-                call_id = await start_media_call(selected, request, agent_id=ctx.agent_id, task_id=ctx.task_id)
+                call_id = await start_media_call(selected, request, agent_id=ctx.agent_id, work_id=ctx.work_id)
                 try:
                     result = await selected.provider.analyze(selected.connection, request, provider_path, media_type)
                 except Exception:

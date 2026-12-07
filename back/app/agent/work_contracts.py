@@ -72,14 +72,14 @@ class WorkPlan(WorkPlanInput):
 
 
 def work_plan_progress(data: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Expose declared milestone progress without changing the Task outcome."""
+    """Expose declared milestone progress without changing the work item outcome."""
     raw = data.get("work_plan")
     if not isinstance(raw, dict):
         return None
     try:
         plan = WorkPlan.model_validate(raw)
     except ValidationError:
-        # Tracking is an optional projection; older readers must still expose the Task.
+        # Tracking is an optional projection; older readers must still expose the work item.
         return None
     done = sum(item.state == "done" for item in plan.milestones)
     skipped = sum(item.is_omitted for item in plan.milestones)

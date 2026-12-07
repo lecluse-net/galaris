@@ -12,7 +12,7 @@ from sqlalchemy import DateTime, and_, cast, func, or_, select
 from app.services.facade import (RestEffectIntent, RestRequest, RestRequestRejected, authorization_status,
                                  execute_rest_request, execute_workflow_tool, find_rest_effect,
                                  has_completed_workflow_tool_receipt)
-from app.task import TaskCreate, TaskStatus, task_service
+from app.work import WorkCreate, WorkStatus, work_service
 from core.database import get_db
 
 from .bpmn import Node
@@ -54,8 +54,8 @@ async def stage_call(run: ProcessRun, occurrence: ProcessNodeRun, node: Node, ha
         if attempt.status == "broker_authorization":
             from .native_actors import execution_agent
             from .native_engine import local_graph
-            task = await task_service.get_by_id(attempt.task_id) if attempt.task_id else None
-            if task is not None and not task_service.is_held_by_user(task):
+            work = await work_service.get_by_id(attempt.work_id) if attempt.work_id else None
+            if work is not None and not work_service.is_held_by_user(work):
                 status = await authorization_status(UUID(receipt["authorization"]["request_id"]),
                     agent_id=execution_agent(local_graph(run, occurrence), node, run.launcher_agent_id))
                 if status != "pending":
@@ -73,7 +73,7 @@ async def stage_call(run: ProcessRun, occurrence: ProcessNodeRun, node: Node, ha
     capability = declared[name]
     arguments = (RestRequest.model_validate(call.arguments).model_dump(mode="json", exclude_unset=True)
                  if capability.kind == "rest" else call.arguments)
-    attempt.task_id = None
+    attempt.work_id = None
     attempt.status = "broker_ready"
     attempt.receipt = {"call": str(call.id), "signature": signature, "calls": [*seen, str(call.id)],
                        "capability": name, "arguments": arguments}
@@ -101,19 +101,19 @@ async def execute_code_capability(attempt_id: UUID) -> None:
         return run, locked
 
     async def settle(saved: ProcessNodeAttempt) -> None:
-        task_id = saved.task_id
+        work_id = saved.work_id
         receipt = dict(saved.receipt or {})
         # The tool already returned. A retry here can only finalize the
-        # context Task, even if its resource journal advanced its revision.
+        # context Work, even if its resource journal advanced its revision.
         await db.commit()
-        if task_id is None:
-            raise RuntimeError("A broker receipt is missing its context Task")
+        if work_id is None:
+            raise RuntimeError("A broker receipt is missing its context Work")
         waiting = "reply" not in receipt
         if waiting:
-            await task_service.suspend_workflow_operation(task_id)
+            await work_service.suspend_workflow_operation(work_id)
         else:
             error = receipt["reply"].get("error") if receipt["reply"]["status"] == "rejected" else None
-            await task_service.complete_workflow_operation(task_id, {}, error=error)
+            await work_service.complete_workflow_operation(work_id, {}, error=error)
         _, current = await lock()
         if (current is not None and current.status == "broker_settling"
                 and (current.receipt or {}).get("call") == receipt["call"]):
@@ -175,7 +175,7 @@ async def execute_code_capability(attempt_id: UUID) -> None:
         rejection = ("Capability expired"
             if _now() >= datetime.fromisoformat(job["created"]) + timedelta(minutes=15) else None)
     if rejection:
-        attempt.status = "broker_settling" if attempt.task_id is not None else "broker_returned"
+        attempt.status = "broker_settling" if attempt.work_id is not None else "broker_returned"
         attempt.receipt = {**receipt, "reply": {"status": "rejected", "error": rejection}}
         await db.commit()
         if attempt.status == "broker_settling":
@@ -184,30 +184,30 @@ async def execute_code_capability(attempt_id: UUID) -> None:
     assigned_agent = execution_agent(graph, node, run.launcher_agent_id)
     capability = capabilities.validate_python(node.config.get("capabilities", {}))[receipt["capability"]]
     call_id = uuid5(attempt.id, receipt["call"])
-    task_id = attempt.task_id
+    work_id = attempt.work_id
     # A durable claim precedes any service call. A lost receipt can never enqueue this operation again.
     attempt.status = "started"
     attempt.receipt = {**receipt, "deadline": (_now() + timedelta(minutes=6)).isoformat()}
     await db.commit()
     admission_rejected = False
-    if capability.kind == "mcp" and task_id is None:
+    if capability.kind == "mcp" and work_id is None:
         try:
-            task = await task_service.create(TaskCreate(label=(node.title or node.id)[:400],
-                agent_id=assigned_agent, requester_agent_id=run.launcher_agent_id, status=TaskStatus.DISPATCH, ai=False,
-                paused=True, source_task_id=run.task_id,
+            work = await work_service.create(WorkCreate(label=(node.title or node.id)[:400],
+                agent_id=assigned_agent, requester_agent_id=run.launcher_agent_id, status=WorkStatus.DISPATCH, ai=False,
+                paused=True, source_work_id=run.work_id,
                 data={"process_run_id": str(run.id), "workflow_operation": True, "pause_reasons": ["workflow_operation"]}),
                 idempotency_key=f"process-python:{call_id}", requester_user_id=run.requester_user_id)
         except PermissionError:
             await db.rollback()
             admission_rejected = True
         else:
-            task_id = task.id
+            work_id = work.id
             current, attempt = await lock()
             if current is None or attempt is None:
                 await db.rollback()
-                await task_service.complete_workflow_operation(task_id, {}, error="Process no longer exists")
+                await work_service.complete_workflow_operation(work_id, {}, error="Process no longer exists")
                 return
-            attempt.task_id = task_id
+            attempt.work_id = work_id
             await db.commit()
 
     async def admit_rest_effect(effect: RestEffectIntent) -> bool:
@@ -231,18 +231,18 @@ async def execute_code_capability(attempt_id: UUID) -> None:
             except PermissionError:
                 return {"status": "rejected", "error": "Service rejected the capability call"}
             return {"status": "completed", "output": result.model_dump(mode="json")}
-        assert task_id is not None
-        async with task_service.workflow_operation(task_id) as admitted:
+        assert work_id is not None
+        async with work_service.workflow_operation(work_id) as admitted:
             if not admitted:
                 return None
-            # Recheck cancellation after task admission and before invoking the Service.
+            # Recheck cancellation after work admission and before invoking the Service.
             current, pending = await lock()
             stopped = (current is None or pending is None or current.status in TERMINAL_STATUSES or occurrence.stopping
                 or bool(current.engine_metadata["native"].get("cancel_requested")))
             await db.commit()
             if stopped:
                 return {"status": "rejected", "error": "Process cancelled"}
-            return await execute_workflow_tool(agent_id=assigned_agent, task_id=task_id,
+            return await execute_workflow_tool(agent_id=assigned_agent, work_id=work_id,
                 tool_name=capability.operation, arguments=receipt["arguments"], operation_id=call_id,
                 continuation=receipt.get("authorization", {}).get("continuation"))
 
@@ -257,7 +257,7 @@ async def execute_code_capability(attempt_id: UUID) -> None:
         attempt.status = "broker_settling"
         attempt.receipt = {**receipt, "authorization": result["authorization"]}
     else:
-        attempt.status = "broker_settling" if attempt.task_id is not None else "broker_returned"
+        attempt.status = "broker_settling" if attempt.work_id is not None else "broker_returned"
         public = {"status": result["status"]}
         if result["status"] == "completed":
             public["output"] = sanitize(result["output"], max_bytes=MAX_ARGUMENT_BYTES)
@@ -284,7 +284,7 @@ async def reconcile_stopping_file_creation(run_id: UUID, attempt_id: UUID) -> No
     if run is None or run.status in TERMINAL_STATUSES:
         return
     attempt = await db.get(ProcessNodeAttempt, attempt_id, with_for_update=True, populate_existing=True)
-    if attempt is None or attempt.status != "started" or attempt.task_id is None or not attempt.receipt:
+    if attempt is None or attempt.status != "started" or attempt.work_id is None or not attempt.receipt:
         return
     receipt = attempt.receipt
     authorization = receipt.get("authorization", {})
@@ -303,7 +303,7 @@ async def reconcile_stopping_file_creation(run_id: UUID, attempt_id: UUID) -> No
     if capability is None or capability.kind != "mcp" or capability.operation != "file_create":
         return
     if not await has_completed_workflow_tool_receipt(request_id=UUID(authorization["request_id"]),
-            agent_id=execution_agent(graph, node, run.launcher_agent_id), task_id=attempt.task_id,
+            agent_id=execution_agent(graph, node, run.launcher_agent_id), work_id=attempt.work_id,
             tool_name=capability.operation, operation_id=uuid5(attempt.id, receipt["call"])):
         return
     attempt.status = "broker_settling"

@@ -39,7 +39,7 @@ role never replaces this delegation.
 | Group creation/update/deletion | `TEAM_ACCESS`, `TEAM_EDIT`, `AGENT_MANAGE_ALL` |
 | Title creation/update/deletion | `AGENT_MANAGE_ALL` |
 | Manager changes | `AGENT_MANAGE_ALL` |
-| Harness blockers | `TASK_EDIT` |
+| Harness blockers | `WORK_EDIT` |
 
 The caller cannot delete itself or change its own manager. System connections are protected.
 Connections granting administrative capabilities are human-controlled: Agent cannot
@@ -82,7 +82,7 @@ Omitting it restores Pydantic AI.
 Actions require support from
 the current provider and runtime state. Results distinguish `completed`, `in_progress` and
 `error`. Logs are limited to 5,000 lines, 2,000 characters per line and 200,000 characters total,
-with credentials and paths redacted. Blocking Tasks have complete URIs; no Task-stop command
+with credentials and paths redacted. Blocking work items have complete URIs; no Work-stop command
 is provided.
 
 ## Generated portraits
@@ -113,7 +113,7 @@ Before registration, delegation, manager, target profile and Agent modification 
 Provider errors, revoked rights and concurrent changes preserve the current state; the
 function does not automatically resubmit generation.
 DbAdmin purges obsolete `agent_admin:<agent>:avatar` definitions and their runs, jobs
-and events, after settling any waiting Tasks.
+and events, after settling any waiting work items.
 
 `agent_avatar_set` materializes an authorized canonical URI through `app.file_share` into
 a bounded temporary file, then cleans it up. Upload, URI and generation share actual
@@ -137,7 +137,7 @@ and direct generation without Processes with failure outcomes. `e2e/specs/agent-
 the assembled API/UI with a synthetic provider: creation, generation, replacement, reopening
 through Vue navigation without a full reload, renamed titles and refusal after revocation.
 Persistence tests also exercise real URI materialization behind a synthetic provider boundary,
-temporary cleanup and the Harness MCP journey with blocking Tasks.
+temporary cleanup and the Harness MCP journey with blocking work items.
 These tests do not measure a real provider’s photographic quality.
 
 Commands: `make tests ARGS='app/agent/tests app/connection/tests app/harnesses/tests app/services/tests app/image/tests app/process/tests core/team/tests'`,

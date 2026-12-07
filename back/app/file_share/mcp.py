@@ -53,7 +53,7 @@ async def _resource_context(ctx: McpToolContext) -> ResourceContext:
     return ResourceContext(
         agent_id=ctx.agent_id,
         runtime=ctx.runtime,
-        task_id=ctx.task_id,
+        work_id=ctx.work_id,
         console_resource=ctx.resource("console"),
         language=await _context_language(ctx),
         skill_management=await can_manage_skill_resources(ctx.agent_id),
@@ -149,7 +149,7 @@ async def file_schemes(ctx: McpToolContext) -> str:
     description=(
         "List a resource collection by URI, for example console://reports/, "
         "document://<uuid>/attachments/, nextcloud://Shared/, telegram://<room-id>/, or "
-        "galaris://task/, galaris://calendar/, galaris://topic/, galaris://processes/ or galaris://processes/runs/. "
+        "galaris://work/, galaris://calendar/, galaris://topic/, galaris://processes/ or galaris://processes/runs/. "
         "Calendar objects expose stable references and safe metadata; "
         "use calendar tools for events. With Gestion des compétences access, galaris://skill/ lists managed "
         "skill packages and galaris://skill/<code>/ lists their files. "
@@ -220,9 +220,9 @@ async def file_info(
         "to investigate further; one exact-file result contains selected passages, has no pagination, "
         "and does not create a memory. Access is rechecked for each query. "
         "For exact-file RAG, index_coverage describes retrieval; indexing_status refers to the separate file catalogue. "
-        "Use galaris:// to find calendars, tasks, conversation rounds, goals, goal cycles, and assigned "
+        "Use galaris:// to find calendars, work_items, conversation rounds, goals, goal cycles, and assigned "
         "processes; authorized skill files are searched below galaris://skill/. "
-        "galaris:// supports name and text search on collections such as galaris://task/. "
+        "galaris:// supports name and text search on collections such as galaris://work/. "
         "Use file_read for an exact galaris:// resource and memory:// for "
         "semantic recall. On document://, mode='name' matches titles and filenames only and "
         "returns compact metadata without body excerpts; use mode='text' or 'semantic' to "
@@ -444,10 +444,10 @@ def _validate_file_create_arguments(_ctx: McpToolContext, arguments: dict[str, A
         "Markdown starting with YAML frontmatter name: <code> and description. File Sharing delegates "
         "to Skills validation and live permissions; a new personal package is enabled for its owner only. "
         "This private creation needs no pre-existing exact URI grant. Generic creation below "
-        "galaris://skill/<code>/ requires global Skills management and a sourced Task target. "
+        "galaris://skill/<code>/ requires global Skills management and a sourced Work target. "
         "For galaris://processes/runs/<uuid>/attachments/ plus name, a sourced grant for that exact "
         "run or its attachments collection is required, along with live Process write access. "
-        "Goal, Task and Process definition snapshots remain read-only: use goal_create, task_run "
+        "Goal, Work and Process definition snapshots remain read-only: use goal_create, work_run "
         "or process_create for those business operations. "
         "Existing resources are never overwritten."
     ),
@@ -466,7 +466,7 @@ async def create_file(
 
     payload = _file_create_payload(path, content, encoding, document_format)
     execution = current_tool_execution()
-    operation_id = execution.operation_id if execution is not None and ctx.task_id is not None else None
+    operation_id = execution.operation_id if execution is not None and ctx.work_id is not None else None
     try:
         created = await resource_create(
             await _resource_context(ctx),
@@ -560,7 +560,7 @@ async def append_file(ctx: McpToolContext, uri: str, content: str, expected_revi
         "for a format-defined edit with no line range. For a mind map, selector='/nodes' "
         "accepts content containing a JSON array of 1 to 50 add, edit, move or remove operations. "
         "Each operation supplies node_id, and add requires parent_id and title. Use the exact URI "
-        "returned by file_read. Task edits require write authorization for that target. "
+        "returned by file_read. Work edits require write authorization for that target. "
         "For HTML documents, "
         "start_line/end_line identify complete blocks returned by file_read, content is valid HTML, "
         "and expected_revision is mandatory. Use this for focused prose corrections or consolidation. "

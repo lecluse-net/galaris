@@ -16,7 +16,7 @@ from sqlalchemy.sql.elements import ColumnElement
 class MemorySourceTargets:
     """Canonical foreign keys represented by one source identity."""
 
-    task_id: UUID | None = None
+    work_id: UUID | None = None
     conversation_round_id: UUID | None = None
 
 
@@ -35,8 +35,8 @@ def source_targets(source_kind: str, source_ref: str) -> MemorySourceTargets:
 
     normalized_kind = source_kind.strip()
     normalized_ref = source_ref.strip()
-    if normalized_kind in {"task", "task_outcome"}:
-        return MemorySourceTargets(task_id=_uuid_prefix(normalized_ref, "task:"))
+    if normalized_kind in {"work", "work_outcome"}:
+        return MemorySourceTargets(work_id=_uuid_prefix(normalized_ref, "work:"))
     if normalized_kind == "conversation_round":
         return MemorySourceTargets(
             conversation_round_id=_uuid_prefix(
@@ -54,13 +54,13 @@ def source_origin_expression(
     """Group canonical source revisions/receipts without inventing corroboration.
 
     A late transcription and the first extraction of the same round count once.
-    Task and task-outcome references also share the same origin. Unknown source
+    Work and work-outcome references also share the same origin. Unknown source
     vocabularies retain their exact identity rather than guessing equivalence.
     """
     normalized = func.regexp_replace(source_ref, r"^document_summary:", "document:")
     canonical = func.regexp_replace(normalized,
-        r"^((task|conversation_round|document):[0-9a-fA-F-]{36})(:.*)?$", r"\1")
-    fallback = case((source_kind.in_(("task", "task_outcome", "conversation_round", "document", "document_summary")),
+        r"^((work|conversation_round|document):[0-9a-fA-F-]{36})(:.*)?$", r"\1")
+    fallback = case((source_kind.in_(("work", "work_outcome", "conversation_round", "document", "document_summary")),
                      canonical), else_=source_kind + ":" + source_ref)
     if metadata is None:
         return fallback

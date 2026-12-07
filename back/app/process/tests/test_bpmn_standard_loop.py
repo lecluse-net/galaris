@@ -11,13 +11,13 @@ from app.process.native_definitions import create
 from app.process.native_runs import inspect_run
 from app.process.values import Variable
 
-from .test_bpmn_multi_instance import integer, subprocess_xml, task_xml
+from .test_bpmn_multi_instance import integer, subprocess_xml, work_xml
 from .test_native_bpmn import finish_run, native as native, tick_run
 
 
 @pytest.mark.parametrize("subprocess", [False, True])
 def test_standard_loop_round_trips_on_the_bpmn_activity(subprocess):
-    build = subprocess_xml if subprocess else task_xml
+    build = subprocess_xml if subprocess else work_xml
     xml = build('<standardLoopCharacteristics testBefore="true" loopMaximum="3">'
         '<loopCondition>$loopCounter &lt; 5</loopCondition></standardLoopCharacteristics>')
     graph = compile_bpmn(xml)
@@ -41,7 +41,7 @@ def test_standard_loop_round_trips_on_the_bpmn_activity(subprocess):
 ])
 def test_invalid_standard_loop_configuration_is_rejected_at_import(marker):
     with pytest.raises(ValueError, match="standard loop|multi-instance|XPath"):
-        compile_bpmn(task_xml(marker))
+        compile_bpmn(work_xml(marker))
 
 
 def test_xpath_conditions_expose_process_scalars_and_structured_data():
@@ -75,9 +75,9 @@ def repeated_workflow(*, subprocess, condition, test_before, maximum):
         flows=[Flow(id="enter", source="start", target=activity.id), Flow(id="leave", source=activity.id, target="end")])
 
 
-def admitted_tasks(run_id):
+def admitted_work_items(run_id):
     return select(ProcessNodeAttempt.id).join(ProcessNodeRun).where(
-        ProcessNodeRun.run_id == run_id, ProcessNodeAttempt.task_id.is_not(None))
+        ProcessNodeRun.run_id == run_id, ProcessNodeAttempt.work_id.is_not(None))
 
 
 @pytest.mark.asyncio
@@ -101,11 +101,11 @@ async def test_standard_loop_tests_at_the_selected_boundary_and_resumes(db, nati
     for _ in range(5):
         await process_service.refresh_run(launched.run_id)
     if expected > 1:
-        first = await db.scalar(admitted_tasks(launched.run_id))
+        first = await db.scalar(admitted_work_items(launched.run_id))
         assert first is not None
         for _ in range(8):
             await tick_run(db, launched.run_id, result=result, complete_attempt=lambda attempt: attempt.id == first)
-            if await db.scalar(admitted_tasks(launched.run_id).where(ProcessNodeAttempt.id != first)):
+            if await db.scalar(admitted_work_items(launched.run_id).where(ProcessNodeAttempt.id != first)):
                 break
         else:
             pytest.fail("The next iteration did not start before recreating the engine")
@@ -121,7 +121,7 @@ async def test_standard_loop_tests_at_the_selected_boundary_and_resumes(db, nati
 
 
 @pytest.mark.asyncio
-async def test_standard_loop_cancellation_stops_the_active_task_and_its_continuation(db, native):
+async def test_standard_loop_cancellation_stops_the_active_work_and_its_continuation(db, native):
     owner, _ = native
     graph = repeated_workflow(subprocess=False, condition="true()", test_before=True, maximum=None)
     definition = await create(actor_agent_id=owner.id, title="Synthetic stoppable repetition", graph=graph)
@@ -129,10 +129,10 @@ async def test_standard_loop_cancellation_stops_the_active_task_and_its_continua
     await process_service.process_start_jobs(engine_code="galaris")
     for _ in range(8):
         await process_service.refresh_run(launched.run_id)
-        if await db.scalar(admitted_tasks(launched.run_id)):
+        if await db.scalar(admitted_work_items(launched.run_id)):
             break
     else:
-        pytest.fail("The first task iteration was not admitted")
+        pytest.fail("The first work iteration was not admitted")
 
     await process_service.cancel_run(launched.run_id)
     finished = await finish_run(db, launched.run_id)

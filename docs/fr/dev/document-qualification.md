@@ -40,7 +40,7 @@ Le nombre de pages source ne prouve pas que le modèle a correctement lu chaque 
 En développement, `make qualify-document-rag` utilise le modèle de conversation configuré,
 les vrais outils MCP de lecture et un provider de fichiers temporaire isolé. Le corpus est
 entièrement synthétique : deux PDF de 20 pages, dont une dernière page scannée, questions
-sur la fin d'un fichier, plusieurs fichiers et une information absente. Aucun Agent, Task,
+sur la fin d'un fichier, plusieurs fichiers et une information absente. Aucun Agent, Work,
 Document ou souvenir n'est créé ; seules les traces techniques des appels réels sont enregistrées.
 
 ```bash
@@ -116,7 +116,7 @@ les conclusions publiées ne contiennent que mesures agrégées et constats tech
 
 ## Portée actuelle
 
-Chat/tâches, Messenger/Hermès et Dream partagent le lecteur local. Les contextes inline
+Chat/travaux, Messenger/Hermès et Dream partagent le lecteur local. Les contextes inline
 restent bornés ; les notices renvoient à `document_analyze` pour les grandes sources.
 Responses replie les fichiers incorporés des messages ; les items stateful et les
 identifiants de fichiers hébergés chez le fournisseur conservent leur transport natif.

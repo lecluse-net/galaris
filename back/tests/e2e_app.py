@@ -45,8 +45,8 @@ from app.agent.models import Agent, Title
 from app.connection import Connection
 from app.conversation import ConversationOutcome, ConversationTurn, register_controller
 from app.conversation.contracts import ConversationExecutionError
-from app.conversation.task_objective import PreparedTaskFields
-from app.conversation.task_objective import generate_task_fields as original_task_fields
+from app.conversation.work_objective import PreparedWorkFields
+from app.conversation.work_objective import generate_work_fields as original_work_fields
 from app.conversation.models import ConversationRound
 from app.messenger import create_internal_room
 from app.services.models import Service
@@ -61,7 +61,7 @@ from tests import e2e_conversation_control
 from tests import e2e_process_conversations
 from tests import e2e_document_authorization
 from tests import e2e_plugin_archives
-from app.harness.executor import stream as internal_task_stream
+from app.harness.executor import stream as internal_work_stream
 from app.harness.runtime import build_model_for_llm as original_model_builder
 from app.llm import LLMCallPurpose
 
@@ -104,11 +104,11 @@ class ScriptedController:
                         pass
         else:
             await asyncio.wait_for(gates[turn.room_id].wait(), timeout=45)
-        if modes.get(turn.room_id) in {"task", "task-tools", "call-recovery"}:
-            assert turn.admit_background_task is not None
+        if modes.get(turn.room_id) in {"work", "work-tools", "call-recovery"}:
+            assert turn.admit_background_work is not None
             async with get_db_session():
-                await turn.admit_background_task(
-                    "Produire le résultat de la tâche de test",
+                await turn.admit_background_work(
+                    "Produire le résultat de le travail de test",
                     forced_route="EXEC", forced_effort="standard",
                 )
         if modes.get(turn.room_id) == "error":
@@ -128,21 +128,21 @@ class ScriptedController:
         )
 
 
-async def task_fields(_turn, *, label_hint, objective_hint):
+async def work_fields(_turn, *, label_hint, objective_hint):
     if _turn.agent_id in e2e_document_authorization.states:
-        return await original_task_fields(_turn, label_hint=label_hint, objective_hint=objective_hint)
-    return PreparedTaskFields(label_hint, objective_hint, 0.0)
+        return await original_work_fields(_turn, label_hint=label_hint, objective_hint=objective_hint)
+    return PreparedWorkFields(label_hint, objective_hint, 0.0)
 
 
-async def task_model(_agent, effort, _language, _reasoning):
+async def work_model(_agent, effort, _language, _reasoning):
     if _agent.id in e2e_document_authorization.states:
         return await original_execution_model(_agent, effort, _language, _reasoning)
     return ResolvedModel(id=1, code="fixture", model_name="fixture", label="Fixture", requested_effort=effort)
 
 
-async def task_stream(request):
+async def work_stream(request):
     if request.agent.id in e2e_call_recovery.states or request.agent.id in e2e_document_authorization.states:
-        async for event in internal_task_stream(request):
+        async for event in internal_work_stream(request):
             yield event
         return
     messages = []
@@ -154,23 +154,23 @@ async def task_stream(request):
                 owner_agent_id=request.agent.id, title="Synthetic first mission summary",
                 payload=DocumentPayload(text="<h1>Workshop summary</h1><p>The venue is booked.</p><p>Confirm speakers and invitations.</p>"),
                 media_type="text/html", source=DocumentSourceCreate(
-                    source_kind="task", source_ref=f"task:{request.task_id}",
+                    source_kind="work", source_ref=f"work:{request.work_id}",
                 ),
-            ), actor_task_id=request.task_id, deduplicate=False)
+            ), actor_work_id=request.work_id, deduplicate=False)
             uri = f"document://{document.id}"
         yield AgentEvent.from_result(ExecutionResult(prompt=request.objective, result=f"Saved: {uri}"))
         return
     if request.agent.id in tool_trace_gates:
         for name, success in (("fixture_lookup", True), ("fixture_denied", False)):
             message = AIMessage(type="tool", tool_name=name, tool_call_external_id=f"{name}-1",
-                tool_arguments={"query": "Synthetic Task query", "secret": "synthetic-task-secret"},
+                tool_arguments={"query": "Synthetic Work query", "secret": "synthetic-work-secret"},
                 tool_result={"value": 42} if success else {"error": "Synthetic denial"},
                 content="Synthetic lookup complete" if success else "Synthetic denial", success=success)
             messages.append(message)
             yield AgentEvent.from_message(message)
         await asyncio.wait_for(tool_trace_gates[request.agent.id].wait(), timeout=60)
-    yield AgentEvent.from_message(AIMessage(type="text", content="Résultat durable de la tâche."))
-    yield AgentEvent.from_result(ExecutionResult(prompt=request.objective, messages=messages, result="Résultat durable de la tâche."))
+    yield AgentEvent.from_message(AIMessage(type="text", content="Résultat durable de le travail."))
+    yield AgentEvent.from_result(ExecutionResult(prompt=request.objective, messages=messages, result="Résultat durable de le travail."))
 
 
 async def harness_model(llm, **kwargs):
@@ -232,9 +232,9 @@ async def lifespan(_app: FastAPI):
         patches.enter_context(patch("bridge.openai.codex_quota._USAGE_URL",
                                     "http://127.0.0.1:8000/api/__test/chatgpt/usage"))
         patches.enter_context(patch.object(websocket, "emit", emit))
-        patches.enter_context(patch("app.conversation.mcp.generate_task_fields", task_fields))
-        patches.enter_context(patch("app.agent.facade.resolve_execution_model", task_model))
-        patches.enter_context(patch("app.harness.executor.stream", task_stream))
+        patches.enter_context(patch("app.conversation.mcp.generate_work_fields", work_fields))
+        patches.enter_context(patch("app.agent.facade.resolve_execution_model", work_model))
+        patches.enter_context(patch("app.harness.executor.stream", work_stream))
         patches.enter_context(patch("app.harness.runtime.build_model_for_llm", harness_model))
         patches.enter_context(patch("app.llm.structured_service.build_model_for_llm", harness_model))
         patches.enter_context(patch("app.llm.protocol_inference.OpenAIChatModel", e2e_conversation_control.EmbeddedFixtureChatModel))
@@ -252,9 +252,9 @@ async def lifespan(_app: FastAPI):
             async with service_admin_remote.router.lifespan_context(service_admin_remote):
                 # Keep durable approval/outbox behavior, with a short isolated-test
                 # cadence instead of the production maintenance interval.
-                from app.task import scheduler as task_scheduler
+                from app.work import scheduler as work_scheduler
                 from app.services.authorization_notifications import reconcile_authorizations
-                task_scheduler.register_periodic_job("action-authorization-reconciliation", reconcile_authorizations, interval=.5)
+                work_scheduler.register_periodic_job("action-authorization-reconciliation", reconcile_authorizations, interval=.5)
                 register_controller(ScriptedController())
                 yield
 
@@ -385,7 +385,7 @@ async def elevenlabs_voices():
 
 @app.post("/api/__test/seed")
 async def seed(mode: str = "normal", mfa: bool = False, llm_configured: bool = True):
-    if mode not in {"normal", "tools", "error", "task", "task-tools", "call-recovery", "conversation-control", "load-dialogue", "process-human", "document-authorization", "first-mission", "missing-terminal", "interruptible", "mail", "mail-common", "mail-inbound", "file-catalogue", "personal-skills", "lab-repeatability", "contact-authorization", "incident-purge", *EMBEDDED_CONVERSATION_MODES}:
+    if mode not in {"normal", "tools", "error", "work", "work-tools", "call-recovery", "conversation-control", "load-dialogue", "process-human", "document-authorization", "first-mission", "missing-terminal", "interruptible", "mail", "mail-common", "mail-inbound", "file-catalogue", "personal-skills", "lab-repeatability", "contact-authorization", "incident-purge", *EMBEDDED_CONVERSATION_MODES}:
         raise HTTPException(400, "Unknown scenario")
     suffix = uuid4().hex[:12]
     async with get_db_session() as db:
@@ -505,7 +505,7 @@ async def seed(mode: str = "normal", mfa: bool = False, llm_configured: bool = T
                     markdown=f"---\nname: {code}\ndescription: Synthetic private instructions.\n---\nOriginal private procedure\n"), actor_agent_id=agent.id)
                 packages.append({**package.model_dump(mode="json"), "label": label})
             fixture.update({"personal_skills": packages, "agent_label": f"Browser {suffix}"})
-        if mode == "task-tools":
+        if mode == "work-tools":
             tool_trace_gates[agent.id] = asyncio.Event()
         if mode == "call-recovery":
             e2e_call_recovery.register(agent.id)
@@ -591,10 +591,10 @@ async def otp():
 
 @app.post("/api/__test/notifications/{round_id}")
 async def unknown_notifications(round_id: UUID):
-    from app.conversation.models import ConversationTaskLink, ConversationProcessLink
+    from app.conversation.models import ConversationWorkLink, ConversationProcessLink
     from app.messenger.models import Room
     from app.process.models import ProcessDefinition, ProcessRun
-    from app.task.models import Task, TaskStatus
+    from app.work.models import Work, WorkStatus
 
     async with get_db_session() as db:
         round_ = await db.get(ConversationRound, round_id)
@@ -604,50 +604,50 @@ async def unknown_notifications(round_id: UUID):
         assert room is not None
         connection = await db.get(Connection, room.connection_id)
         assert connection is not None
-        task = Task(agent_id=connection.agent_id, label="Notification E2E", status=TaskStatus.SUCCESS)
+        work = Work(agent_id=connection.agent_id, label="Notification E2E", status=WorkStatus.SUCCESS)
         definition = ProcessDefinition(agent_id=connection.agent_id, service_id=connection.service_id,
                                        engine_process_id=uuid4().hex, label="Notification E2E")
-        db.add_all([task, definition])
+        db.add_all([work, definition])
         await db.flush()
         process = ProcessRun(process_id=definition.id, launcher_agent_id=connection.agent_id,
                              engine_code="test", correlation_id=uuid4().hex, callback_token=uuid4().hex,
                              status="error", input={}, engine_metadata={}, error_message="Preserved")
         db.add(process)
         await db.flush()
-        links = [ConversationTaskLink(round_id=round_id, task_id=task.id, action_key="e2e-task"),
+        links = [ConversationWorkLink(round_id=round_id, work_id=work.id, action_key="e2e-work"),
                  ConversationProcessLink(round_id=round_id, process_run_id=process.id, action_key="e2e-process")]
         for link in links:
             link.notification_state = "UNKNOWN"
             link.notification_attempt_count = 1
         db.add_all(links)
         await db.commit()
-        return {"task_id": str(task.id), "process_id": str(process.id)}
+        return {"work_id": str(work.id), "process_id": str(process.id)}
 
 
 @app.get("/api/__test/notification-resolutions/{round_id}")
 async def notification_resolutions(round_id: UUID):
     from app.conversation.models import (
-        ConversationTaskLink, ConversationProcessLink, ConversationNotificationResolution,
+        ConversationWorkLink, ConversationProcessLink, ConversationNotificationResolution,
     )
     from app.messenger.models import Message
-    from app.task.models import Task
+    from app.work.models import Work
     from app.process.models import ProcessRun
     from sqlalchemy import func, or_
 
     async with get_db_session() as db:
         round_ = await db.get(ConversationRound, round_id)
         assert round_ is not None
-        task = (await db.execute(select(ConversationTaskLink, Task).join(Task).where(
-            ConversationTaskLink.round_id == round_id))).one()
+        work = (await db.execute(select(ConversationWorkLink, Work).join(Work).where(
+            ConversationWorkLink.round_id == round_id))).one()
         process = (await db.execute(select(ConversationProcessLink, ProcessRun).join(ProcessRun).where(
             ConversationProcessLink.round_id == round_id))).one()
         receipts = list(await db.scalars(select(ConversationNotificationResolution).where(or_(
-            ConversationNotificationResolution.task_link_id == task[0].id,
+            ConversationNotificationResolution.work_link_id == work[0].id,
             ConversationNotificationResolution.process_link_id == process[0].id,
         ))))
         return {
-            "states": [task[0].notification_state, process[0].notification_state],
-            "work_states": [task[1].status.value, process[1].status],
+            "states": [work[0].notification_state, process[0].notification_state],
+            "work_states": [work[1].status.value, process[1].status],
             "evidence": [receipt.evidence for receipt in receipts],
             "messages": await db.scalar(select(func.count(Message.id)).where(Message.messenger_room_id == round_.room_id)),
         }
@@ -675,46 +675,46 @@ async def rounds(room_id: UUID):
         return [{"id": str(row.id), "status": row.status, "delivery_state": row.delivery_state} for row in rows]
 
 
-@app.post("/api/__test/task-tools/{agent_id}/release")
+@app.post("/api/__test/work-tools/{agent_id}/release")
 async def release_tool_trace(agent_id: int):
     tool_trace_gates[agent_id].set()
     return {"released": True}
 
 
-@app.get("/api/__test/tasks")
-async def pending_tasks():
+@app.get("/api/__test/work")
+async def pending_work_items():
     return [
-        {"name": task.get_name(), "stack": [f"{frame.f_code.co_name}:{frame.f_lineno}" for frame in task.get_stack()]}
-        for task in asyncio.all_tasks()
-        if "conversation" in task.get_name() or task.get_name().startswith("task-")
+        {"name": work.get_name(), "stack": [f"{frame.f_code.co_name}:{frame.f_lineno}" for frame in work.get_stack()]}
+        for work in asyncio.all_tasks()
+        if "conversation" in work.get_name() or work.get_name().startswith("work-")
     ]
 
 
 @app.post("/api/__test/load/counts")
 async def load_counts(agent_ids: list[int], room_ids: list[UUID]):
-    from app.conversation.models import ConversationTaskLink
-    from app.task.models import Task
+    from app.conversation.models import ConversationWorkLink
+    from app.work.models import Work
     from sqlalchemy import func
 
     async with get_db_session() as db:
-        tasks = await db.execute(select(Task.status, func.count()).where(
-            Task.agent_id.in_(agent_ids)).group_by(Task.status))
+        work_items = await db.execute(select(Work.status, func.count()).where(
+            Work.agent_id.in_(agent_ids)).group_by(Work.status))
         rounds = await db.execute(select(ConversationRound.status, func.count()).where(
             ConversationRound.room_id.in_(room_ids)).group_by(ConversationRound.status))
-        notifications = await db.execute(select(ConversationTaskLink.notification_state, func.count())
-            .join(Task, Task.id == ConversationTaskLink.task_id).where(Task.agent_id.in_(agent_ids))
-            .group_by(ConversationTaskLink.notification_state))
+        notifications = await db.execute(select(ConversationWorkLink.notification_state, func.count())
+            .join(Work, Work.id == ConversationWorkLink.work_id).where(Work.agent_id.in_(agent_ids))
+            .group_by(ConversationWorkLink.notification_state))
         return {"worker_slots": settings.CONVERSATION_WORKER_CONCURRENCY,
                 "notifications": dict(notifications.all()),
-                "tasks": {status.value: count for status, count in tasks},
+                "work_items": {status.value: count for status, count in work_items},
                 "rounds": {status: count for status, count in rounds}}
 
 
 @app.post("/api/__test/load/timings")
 async def load_timings(agent_ids: list[int], browser_room_ids: list[UUID], room_ids: list[UUID]):
-    from app.conversation.models import ConversationRoundAttempt, ConversationTaskLink
+    from app.conversation.models import ConversationRoundAttempt, ConversationWorkLink
     from app.messenger import Message
-    from app.task.models import Task, TaskAttempt
+    from app.work.models import Work, WorkAttempt
 
     async with get_db_session() as db:
         rounds = await db.execute(select(
@@ -725,17 +725,17 @@ async def load_timings(agent_ids: list[int], browser_room_ids: list[UUID], room_
         ).join_from(ConversationRound, ConversationRoundAttempt)
             .where(ConversationRound.room_id.in_(room_ids)))
         missions = await db.execute(select(
-            TaskAttempt.started_at - Task.created_at, Message.created_at - TaskAttempt.finished_at,
-        ).join_from(Task, TaskAttempt).join(ConversationTaskLink, ConversationTaskLink.task_id == Task.id)
-            .outerjoin(Message, Message.id == ConversationTaskLink.notification_message_id)
-            .where(Task.agent_id.in_(agent_ids), TaskAttempt.attempt_number == 1))
+            WorkAttempt.started_at - Work.created_at, Message.created_at - WorkAttempt.finished_at,
+        ).join_from(Work, WorkAttempt).join(ConversationWorkLink, ConversationWorkLink.work_id == Work.id)
+            .outerjoin(Message, Message.id == ConversationWorkLink.notification_message_id)
+            .where(Work.agent_id.in_(agent_ids), WorkAttempt.attempt_number == 1))
         round_rows, mission_rows = rounds.all(), missions.all()
 
     timings = {key: [round(row[column].total_seconds() * 1000) for row in mission_rows if row[column] is not None]
                for key, column in (("mission_queue", 0), ("notification", 1))}
     timings.update(browser_queue=[], browser_execution=[])
     attempts = {"dialogue": [], "mission": [], "stop": []}
-    roles = {"load-dialogue": "dialogue", "task": "mission", "conversation-control": "stop"}
+    roles = {"load-dialogue": "dialogue", "work": "mission", "conversation-control": "stop"}
     for room_id, number, queued, execution, elapsed in round_rows:
         if room_id in browser_room_ids and number == 1:
             timings["browser_queue"].append(round(queued.total_seconds() * 1000))
@@ -749,22 +749,22 @@ async def load_timings(agent_ids: list[int], browser_room_ids: list[UUID], room_
 
 @app.get("/api/__test/call-recovery/{agent_id}")
 async def call_recovery_state(agent_id: int):
-    from app.task.models import Task, TaskAttempt
+    from app.work.models import Work, WorkAttempt
     from core.params import runtime_settings
     from app.harness.run_control import is_active
     async with get_db_session() as db:
-        task = await db.scalar(select(Task).where(Task.agent_id == agent_id))
-        attempt = await db.scalar(select(TaskAttempt).where(TaskAttempt.task_id == task.id)
-            .order_by(TaskAttempt.attempt_number.desc()).limit(1)) if task else None
-        return {**e2e_call_recovery.states[agent_id], "task_id": str(task.id) if task else None,
-                "status": task.status.value if task else None,
-                "attempts": task.attempt_count if task else 0,
-                "cancel_requested": task.cancel_requested if task else False,
-                "debug": {"lease_seconds": runtime_settings.TASK_SCHEDULER_LEASE_SECONDS,
-                    "lease_expires_at": str(task.lease_expires_at) if task else None,
+        work = await db.scalar(select(Work).where(Work.agent_id == agent_id))
+        attempt = await db.scalar(select(WorkAttempt).where(WorkAttempt.work_id == work.id)
+            .order_by(WorkAttempt.attempt_number.desc()).limit(1)) if work else None
+        return {**e2e_call_recovery.states[agent_id], "work_id": str(work.id) if work else None,
+                "status": work.status.value if work else None,
+                "attempts": work.attempt_count if work else 0,
+                "cancel_requested": work.cancel_requested if work else False,
+                "debug": {"lease_seconds": runtime_settings.WORK_SCHEDULER_LEASE_SECONDS,
+                    "lease_expires_at": str(work.lease_expires_at) if work else None,
                     "recovery": (attempt.data or {}).get("call_recovery") if attempt else None,
-                    "runtime_active": is_active(UUID(task.data["_agent_run_identity"]["request_run_id"]))
-                        if task and (task.data or {}).get("_agent_run_identity") else False}}
+                    "runtime_active": is_active(UUID(work.data["_agent_run_identity"]["request_run_id"]))
+                        if work and (work.data or {}).get("_agent_run_identity") else False}}
 
 
 @app.get("/api/__test/subscription/{room_id}")
@@ -786,7 +786,7 @@ async def topic_usage_fixture(topic_id: UUID, agent_id: int, room_id: UUID):
     from app.conversation.models import ConversationRound
     from app.llm import LLMCall
     from app.messenger import Room
-    from app.task import Task, TaskStatus
+    from app.work import Work, WorkStatus
     from app.topic import Topic
 
     async with get_db_session() as db:
@@ -794,17 +794,17 @@ async def topic_usage_fixture(topic_id: UUID, agent_id: int, room_id: UUID):
             .where(Room.id == room_id, Connection.agent_id == agent_id))
         if room is None or await db.get(Topic, topic_id) is None:
             raise HTTPException(422, "Synthetic Topic and room must exist in this agent's scope")
-        task = Task(label="Synthetic monthly accounting", status=TaskStatus.SUCCESS,
+        work = Work(label="Synthetic monthly accounting", status=WorkStatus.SUCCESS,
             agent_id=agent_id, topic_id=topic_id)
         round_ = ConversationRound(room_id=room_id, topic_id=topic_id, status="SUCCEEDED")
-        db.add_all([task, round_])
+        db.add_all([work, round_])
         await db.flush()
         db.add_all([
-            LLMCall(task_id=task.id, cost=99.0, inference_cost=0.125, status="success",
+            LLMCall(work_id=work.id, cost=99.0, inference_cost=0.125, status="success",
                 started_at=datetime(2026, 7, 15, 12, tzinfo=timezone.utc)),
             LLMCall(conversation_round_id=round_.id, cost=99.0, inference_cost=0.25, status="success",
                 started_at=datetime(2026, 7, 16, 12, tzinfo=timezone.utc)),
-            LLMCall(task_id=task.id, cost=99.0, inference_cost=0.5, status="success",
+            LLMCall(work_id=work.id, cost=99.0, inference_cost=0.5, status="success",
                 started_at=datetime(2026, 8, 15, 12, tzinfo=timezone.utc)),
         ])
     return {"july": {"llm_calls": 2, "inference_cost": 0.375},

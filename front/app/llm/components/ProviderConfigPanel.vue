@@ -7,7 +7,7 @@
           <div class="col">
             <div class="row items-center q-gutter-sm">
               <div class="text-h6 text-weight-bold">{{ item.display_name }}</div>
-              <q-badge :color="draft.is_active ? 'positive' : 'grey-7'" outline>
+              <q-badge v-if="!isChatGptSubscription" :color="draft.is_active ? 'positive' : 'grey-7'" outline>
                 {{ draft.is_active ? t('llm.active') : t('llm.inactive') }}
               </q-badge>
             </div>
@@ -26,29 +26,56 @@
             {{ guideText }}
           </q-banner>
 
-          <q-banner
-            v-if="isChatGptSubscription"
-            rounded
-            class="subscription-policy bg-solaire-yellow-light"
-          >
-            <template #avatar><q-icon name="policy" color="solaire-yellow" /></template>
-            <div class="text-weight-bold">{{ t('llm.chatGptPolicyTitle') }}</div>
-            <div>{{ t('llm.chatGptPolicyBody') }}</div>
-            <div class="q-mt-sm">{{ t('llm.chatGptPolicyThirdParties') }}</div>
-            <div class="q-mt-sm text-caption">{{ t('llm.chatGptResponsibility') }}</div>
-            <div class="q-mt-xs text-caption">
-              <a
-                href="https://openai.com/policies/terms-of-use/"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {{ t('llm.chatGptTermsLink') }}
-                <q-icon name="open_in_new" size="14px" />
-              </a>
+          <template v-if="isChatGptSubscription">
+            <q-banner rounded class="subscription-policy bg-solaire-yellow-light">
+              <template #avatar><q-icon name="policy" color="solaire-yellow" /></template>
+              <div class="text-weight-bold">{{ t('llm.chatGptPolicyTitle') }}</div>
+              <div>{{ t('llm.chatGptPolicyBody') }}</div>
+              <div class="q-mt-sm">{{ t('llm.chatGptPolicyThirdParties') }}</div>
+              <div class="q-mt-sm text-caption">{{ t('llm.chatGptResponsibility') }}</div>
+              <div class="q-mt-xs text-caption">
+                <a href="https://openai.com/policies/sign-in-with-chatgpt-terms/" target="_blank" rel="noopener noreferrer">
+                  {{ t('llm.chatGptTermsLink') }}
+                  <q-icon name="open_in_new" size="14px" />
+                </a>
+              </div>
+            </q-banner>
+            <div class="row items-start q-gutter-sm">
+              <q-input v-model.number="sharedLimit" type="number" outlined dense min="0" step="1" class="col"
+                :label="t('llm.chatGptConnections.sharedLimit')" :hint="t('llm.chatGptConnections.sharedLimitHint')"
+                :readonly="!canEdit" :error="!sharedLimitValid" :error-message="t('llm.maxConcurrentCallsInvalid')" />
+              <q-btn v-if="canEdit" color="primary" icon="save" :label="t('llm.chatGptConnections.saveLimit')"
+                :loading="chatGptLimitSaving" :disable="!sharedLimitValid || sharedLimit === savedSharedLimit"
+                @click="saveSharedLimit" />
             </div>
-          </q-banner>
+            <ChatGptConnectionCards
+              :rows="chatGptRows" :users="users" :own-user-id="item.connection?.user_id ?? null"
+              :current-user-id="auth.user?.id ?? null" :can-edit="canEdit"
+              :show-quotas="item.supports_quota && canReadProviderQuotas"
+              :can-add="!addingChatGpt && !saving && !chatGptRemoving"
+              :busy="saving || oauthLoading || chatGptRemoving"
+              :refreshing="chatGptConnectionsRefreshing" :removing="chatGptRemoving"
+              @add="addingChatGpt = true" @discard="addingChatGpt = false" @remove="emit('remove-chatgpt-connection', $event)"
+              @save-assignment="(id, userId) => emit('save-chatgpt-assignment', id, userId)"
+              @stage-oauth="(id, userId) => emit('stage-chatgpt-oauth', id, userId)"
+              @delegate-oauth="(id, owner) => emit('delegate-chatgpt-oauth', id, owner)"
+              @set-active="(id, active) => emit('set-chatgpt-active', id, active)"
+              @refresh="emit('refresh-chatgpt-connections')"
+            >
+              <q-checkbox v-model="draft.subscription_acknowledged" dense class="chatgpt-card-control"
+                :label="t('llm.chatGptAcknowledge')" color="primary" :disable="!canEdit || chatGptRemoving" />
+              <div v-if="canEdit && !subscriptionReady" class="text-caption">{{ t('llm.chatGptAcknowledgeRequired') }}</div>
+              <template #actions>
+                <q-btn no-caps color="primary" icon="login"
+                  :label="t(oauthConnected ? 'llm.chatGptConnections.reconnect' : 'llm.connectExternalAccount')"
+                  :loading="oauthLoading" :disable="!subscriptionReady || saving || chatGptRemoving" @click="connectOauth" />
+                <q-btn no-caps color="primary" icon="save" :label="t('common.save')" :loading="saving"
+                  :disable="!subscriptionReady || oauthLoading || chatGptRemoving" @click="submit" />
+              </template>
+            </ChatGptConnectionCards>
+          </template>
 
-          <div class="row items-center justify-between rounded-borders provider-activation q-pa-sm">
+          <div v-if="!isChatGptSubscription" class="row items-center justify-between rounded-borders provider-activation q-pa-sm">
             <div>
               <div class="text-weight-medium">{{ t('llm.providerEnabled') }}</div>
               <div class="text-caption text-grey-7">{{ t('llm.providerEnabledHint') }}</div>
@@ -65,40 +92,6 @@
             :rules="[requiredRule(t('llm.nameRequired'))]"
           />
 
-          <template v-if="isChatGptSubscription">
-            <q-select
-              :model-value="draft.user_id"
-              :options="users"
-              option-value="id"
-              option-label="label"
-              emit-value
-              map-options
-              outlined
-              dense
-              :label="t('llm.chatGptOwner')"
-              :hint="t('llm.chatGptOwnerHint')"
-              :rules="[ownerRule]"
-              :disable="!canEdit"
-              @update:model-value="selectSubscriptionOwner"
-            >
-              <template #prepend><q-icon name="person" /></template>
-            </q-select>
-            <q-banner rounded class="bg-grey-2 text-grey-9">
-              {{ activeUserCount === 1
-                ? t('llm.chatGptSingleUserMode')
-                : t('llm.chatGptMultiUserMode', { count: activeUserCount }) }}
-            </q-banner>
-            <q-checkbox
-              v-model="draft.subscription_acknowledged"
-              :label="t('llm.chatGptAcknowledge')"
-              color="primary"
-              :disable="!canEdit"
-            />
-            <div class="text-caption text-grey-7 q-ml-sm">
-              {{ t('llm.chatGptAcknowledgeRequired') }}
-            </div>
-          </template>
-
           <q-input
             v-if="item.is_custom"
             v-model="draft.base_url"
@@ -111,6 +104,7 @@
           </q-input>
 
           <q-input
+            v-if="!isChatGptSubscription"
             v-model.number="draft.max_concurrent_calls"
             type="number"
             min="0"
@@ -230,7 +224,7 @@
             </template>
           </div>
 
-          <q-card v-else flat bordered>
+          <q-card v-else-if="!isChatGptSubscription" flat bordered>
             <q-card-section class="row items-center justify-between q-gutter-sm">
               <div class="col">
                 <div class="text-weight-medium">{{ t('llm.externalAccount') }}</div>
@@ -252,7 +246,7 @@
           </q-card>
 
           <ProviderQuotaPanel
-            v-if="item.code !== 'fireworks' && item.supports_quota && item.connection && (item.connection.api_key_configured || item.connection.management_api_key_configured || oauthConnected)"
+            v-if="!isChatGptSubscription && item.code !== 'fireworks' && item.supports_quota && item.connection && (item.connection.api_key_configured || item.connection.management_api_key_configured || oauthConnected)"
             :provider-id="item.connection.id"
             :refresh-key="item.connection.updated_at"
             :unavailable-hint="item.code === 'elevenlabs' ? t('llm.quota.elevenlabsPermissionHint') : undefined"
@@ -273,7 +267,7 @@
         </q-form>
       </component>
 
-      <div class="provider-actions row items-center q-gutter-sm q-pa-md">
+      <div v-if="!isChatGptSubscription" class="provider-actions row items-center q-gutter-sm q-pa-md">
         <q-btn
           v-if="canEdit && item.is_custom"
           flat
@@ -337,7 +331,9 @@ import { computed, reactive, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { QScrollArea, useQuasar, type QForm } from 'quasar'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
+import { useAuthStore } from '@/core/user'
 import type {
+  ChatGptConnectionSummary,
   LLMProvider,
   LLMProviderTestResponse,
   ProviderCatalogItem,
@@ -345,6 +341,7 @@ import type {
 } from '../services/llmProviderService'
 import type { ProviderConfigurationDraft } from '../providerUi'
 import { customProviderType } from '../customProviderTypes'
+import ChatGptConnectionCards from './ChatGptConnectionCards.vue'
 import ProviderAvatar from './ProviderAvatar.vue'
 import ProviderQuotaPanel from './ProviderQuotaPanel.vue'
 
@@ -356,9 +353,11 @@ const props = defineProps<{
   saving?: boolean
   testing?: boolean
   oauthLoading?: boolean
+  chatGptConnectionsRefreshing?: boolean
+  chatGptLimitSaving?: boolean
+  chatGptRemoving?: boolean
   testResult?: LLMProviderTestResponse | null
   users: ProviderUserOption[]
-  activeUserCount: number
 }>()
 
 const emit = defineEmits<{
@@ -368,11 +367,20 @@ const emit = defineEmits<{
   test: [draft: ProviderConfigurationDraft]
   'connect-oauth': [draft: ProviderConfigurationDraft]
   'disconnect-oauth': []
+  'refresh-chatgpt-connections': []
+  'remove-chatgpt-connection': [id: number]
+  'save-chatgpt-assignment': [id: number | null, userId: number | null]
+  'stage-chatgpt-oauth': [id: number | null, userId: number | null]
+  'delegate-chatgpt-oauth': [id: number | null, owner: { id: number; label: string }]
+  'set-chatgpt-active': [id: number, active: boolean]
+  'save-chatgpt-limit': [limit: number]
   delete: []
 }>()
 
 const privilegeStore = usePrivilegeStore()
+const auth = useAuthStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.LLM_PROVIDER_EDIT))
+const canReadProviderQuotas = computed(() => privilegeStore.hasAnyPrivilege([privileges.LLM_PROVIDER_ACCESS, privileges.LLM_PROVIDER_EDIT]))
 
 const { t, te } = useI18n()
 const providerForm = useTemplateRef<QForm>('providerForm')
@@ -401,10 +409,39 @@ let resettingDraft = false
 
 const oauthConnected = computed(() => Boolean(props.item?.connection?.oauth_connected))
 const isChatGptSubscription = computed(() => props.item?.code === 'openai-codex')
+const addingChatGpt = defineModel<boolean>('addingChatGpt', { default: false })
+const savedSharedLimit = computed(() => props.item?.chatgpt_max_concurrent_calls ?? 10)
+const sharedLimit = ref<number | string>(savedSharedLimit.value)
+const sharedLimitValid = computed(() => typeof sharedLimit.value === 'number'
+  && Number.isInteger(sharedLimit.value) && sharedLimit.value >= 0 && sharedLimit.value <= 2_147_483_647)
+watch(savedSharedLimit, (value, previous) => {
+  if (sharedLimit.value === previous || props.chatGptLimitSaving) sharedLimit.value = value
+})
 const subscriptionReady = computed(() => (
   !isChatGptSubscription.value
   || (draft.user_id !== null && draft.subscription_acknowledged)
 ))
+const chatGptRows = computed(() => {
+  const serverRows = props.item?.chatgpt_connections ?? []
+  const saved = props.item?.connection
+  const rows: ChatGptConnectionSummary[] = [...serverRows]
+  if (saved?.user_id != null) {
+    const ownRow: ChatGptConnectionSummary = {
+      provider_id: saved.id, user_id: saved.user_id,
+      label: props.users.find(user => user.id === saved.user_id)?.label ?? null,
+      is_active: saved.is_active, oauth_connected: saved.oauth_connected, updated_at: saved.updated_at,
+      status: !saved.oauth_connected ? 'not_connected'
+        : saved.is_active && saved.subscription_acknowledged ? 'connected' : 'disabled',
+    }
+    const index = rows.findIndex(row => row.user_id === saved.user_id)
+    if (index >= 0) rows.splice(index, 1)
+    rows.unshift(ownRow)
+  }
+  return addingChatGpt.value
+    ? [...rows, { provider_id: null, user_id: null, label: null, status: 'not_connected',
+      is_active: false, oauth_connected: false, updated_at: null } as const]
+    : rows
+})
 const effectiveTokenUrl = computed(() => (
   props.item?.is_custom ? null : (props.item?.token_url || null)
 ))
@@ -435,26 +472,19 @@ function apiKeyRule(value: string | null | undefined): true | string {
   return t('llm.apiKeyRequired')
 }
 
-function ownerRule(value: number | null): true | string {
-  return value !== null || t('llm.chatGptOwnerRequired')
-}
 
 function concurrencyRule(value: unknown): true | string {
   return (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
     || t('llm.maxConcurrentCallsInvalid')
 }
 
-function selectSubscriptionOwner(userId: number | null): void {
-  if (draft.user_id !== userId) draft.subscription_acknowledged = false
-  draft.user_id = userId
-}
 
-function resetDraft(): void {
+function resetDraft(force = false): void {
   const item = props.item
   if (!item) return
   resettingDraft = true
-  const connection = props.detail || item.connection
-  const sameItem = loadedItemKey.value === item.key
+  const connection = props.detail?.id === item.connection?.id ? props.detail || item.connection : item.connection
+  const sameItem = !force && loadedItemKey.value === item.key
   if (!sameItem) {
     keyToRemove.value = null
     editedFields.clear()
@@ -495,6 +525,12 @@ function resetDraft(): void {
   Object.assign(draft, next, preserved, { configuration: configurationValues })
   loadedItemKey.value = item.key
   resettingDraft = false
+}
+
+function saveSharedLimit(): void {
+  if (canEdit.value && sharedLimitValid.value && typeof sharedLimit.value === 'number') {
+    emit('save-chatgpt-limit', sharedLimit.value)
+  }
 }
 
 function snapshot(): ProviderConfigurationDraft {
@@ -561,9 +597,18 @@ async function connectOauth(): Promise<void> {
 
 watch(
   () => [props.item?.key, props.detail] as const,
-  resetDraft,
+  () => resetDraft(),
   { immediate: true },
 )
+watch(() => props.item?.connection?.id, (id, previous) => {
+  if (isChatGptSubscription.value && id !== previous) {
+    resetDraft(true)
+  }
+})
+watch(() => props.item?.key, () => {
+  addingChatGpt.value = false
+  sharedLimit.value = savedSharedLimit.value
+})
 </script>
 
 <style scoped>
@@ -589,6 +634,12 @@ watch(
 
 .provider-guide {
   font-size: 0.82rem;
+}
+
+.chatgpt-card-control {
+  min-block-size: 28px;
+  min-inline-size: 0;
+  line-height: 1.35;
 }
 
 .subscription-policy {

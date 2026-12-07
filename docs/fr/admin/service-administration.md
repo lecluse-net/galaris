@@ -29,13 +29,13 @@ de `contact_list`, `contact_get`, `contact_create` et `contact_update` s’appli
 connexion Contact de l’appelant. Une adresse créée pour un autre agent entre dans le carnet
 utilisé par la politique Mail entrante de cet agent.
 
-Dans **Permissions → Documents** et **Permissions → Tâches**, le même réglage est
+Dans **Permissions → Documents** et **Permissions → Travaux**, le même réglage est
 indépendant pour chaque connexion. La portée personnelle est la valeur par défaut.
 Les outils Documents vérifient le propriétaire d'un document natif et ses droits de lecture
 ou d'écriture. Un agent délégué peut administrer le partage d'un document d'agent dans
 son périmètre s'il détient un droit d'écriture sur ce document.
-Les outils Tâches et les vues agentiques `galaris://task/` utilisent la portée Tâches.
-L'agent peut lire les tâches qu'il a demandées. Une cible distincte pour `task_run` exige la
+Les outils Travaux et les vues agentiques `galaris://work/` utilisent la portée Travaux.
+L'agent peut lire les travaux qu'il a demandées. Une cible distincte pour `work_run` exige la
 portée équipe ou globale.
 
 Dans **Services → Connexions**, le bouton **Tester** vérifie les paramètres enregistrés de la
@@ -103,7 +103,7 @@ L'ancien code `mail` conserve les URI `mail://` et ne peut pas héberger un part
 fichiers ou une autre messagerie : créer un Service fournisseur nommé pour ces combinaisons.
 
 Le service **Services** (`service`) démarre actif en mode `usage` pour chaque agent et expose
-`services_list` dans les tâches. L’administration du catalogue, des paramètres et des connexions
+`services_list` dans les travaux. L’administration du catalogue, des paramètres et des connexions
 exige une délégation explicite. Elle suit la portée locale `services.management_scope` et les
 autorisations de chaque fonction. L’assistant Galaris proposé par l’installation reçoit la portée
 globale sur Services à sa création. Le service **Agent** applique sa propre délégation.
@@ -127,7 +127,7 @@ s'appliquent séparément.
 | Partage de fichiers (`file_sharing`) | Système | Droits de la ressource source | Fonctions `file_*` et URI canoniques |
 | Agenda (`calendar`) | Système | `personal` | Agendas, événements, disponibilité et actions |
 | Contact (`contact`) | Système | `personal` | Recherche et gestion des carnets |
-| Tâches (`task`) | Système | `personal` | Délégation, suivi et commandes `task_*` |
+| Travaux (`work`) | Système | `personal` | Délégation, suivi et commandes `work_*` |
 | Agent (`agent`) | Active | `usage` | Annuaire, équipes et administration d'agents |
 | Services (`service`) | Active | `usage` | Inventaire, administration des services et portée des inspections d'exécution |
 | Objectifs (`goal`), Processus (`process`), Compétences (`skills`) | Active | `personal` | Commandes propres à chaque domaine |
@@ -149,7 +149,7 @@ Agent propose seulement `usage`, `team`, `all` et intersecte la délégation ave
 droits et le périmètre du responsable humain ; il interdit les modifications de l'appelant.
 Services exige `all` pour les définitions, paramètres et permissions partagés ; `personal`
 et `team` délèguent les connexions et les inspections des agents couverts. Objectifs suit
-l'agent responsable et Processus les règles de son domaine. Tâches applique sa propre portée.
+l'agent responsable et Processus les règles de son domaine. Travaux applique sa propre portée.
 Les [compétences](../user/skills.md) conservent leur propre distinction entre usage et gestion.
 
 Le registre MCP rattache chaque outil natif à son Service. Une permission enregistrée
@@ -205,7 +205,7 @@ doit être rechargé avant de pouvoir confirmer.
 
 La suppression confirmée est définitive et transactionnelle. Si son périmètre a changé depuis
 l’ouverture du bilan, le serveur refuse cette confirmation ; l’interface actualise le bilan
-et demande de confirmer à nouveau. Les tâches, objectifs et autres ressources indépendantes
+et demande de confirmer à nouveau. Les travaux, objectifs et autres ressources indépendantes
 liés par une référence facultative sont conservés sans cette référence. Les données d’autres
 services sont conservées. Les données du service externe et les actions déjà lancées chez lui
 ne sont pas supprimées ou annulées par cette opération.
@@ -343,7 +343,7 @@ Service pour régler cette fonction sur **Actif**, **Bloqué** ou **Sur demande*
 défaut). Pour l'utiliser directement dans une conversation, activez-la aussi dans les
 outils de conversation du Service. L'API distante applique les droits du compte sur chaque
 endpoint. L'agent trouve sa connexion dans la description de l'outil ou dans
-`services_list` en tâche, puis fournit son `service_code`
+`services_list` en travail, puis fournit son `service_code`
 avec la requête. Si plusieurs comptes Mail partagent ce Service, il précise aussi `account_email`.
 Il reçoit le statut HTTP, les en-têtes et le corps JSON ou texte, y compris
 pour une erreur HTTP. Une redirection est renvoyée à l'agent. Après un échec de transport,
@@ -570,12 +570,12 @@ une relecture des règles. Leur sauvegarde n’attend pas une découverte MCP di
 Chaque fonction native déclare son défaut logiciel. `chat_round_get`, `voice_turn_get`,
 `chat_screenshot`, `browser_open` et `browser_navigate` sont **Sur demande**. L’autorisation
 de `chat_screenshot` précède la sélection et le consentement de partage sur le poste d’origine.
-L’arrêt d’une tâche (`task_cancel`, anciennement `task_stop`) est **Actif** par défaut.
-`task_run` est **Sur demande** par défaut. Le même réglage couvre la soumission dans le
-Chat et la délégation. `task_resume` couvre la reprise après une pause utilisateur et la
+L’arrêt d’un travail (`work_cancel`, anciennement `work_stop`) est **Actif** par défaut.
+`work_run` est **Sur demande** par défaut. Le même réglage couvre la soumission dans le
+Chat et la délégation. `work_resume` couvre la reprise après une pause utilisateur et la
 relance des échecs stabilisés ou des blocages relançables. À la mise à niveau, DbAdmin retient l'autorisation
 la plus restrictive pour les outils fusionnés, transfère les réglages de suivi vers
-`task_update` et invalide les confirmations en attente pour les noms retirés.
+`work_update` et invalide les confirmations en attente pour les noms retirés.
 Les capacités MCP tierces sont **Actives** par défaut. Un refus global peut donc être surchargé par une autorisation locale explicite ;
 `service_function_set` signale ces surcharges. `effective` décrit la permission résolue,
 tandis que `available` tient aussi compte de l’activation, du runtime et du contexte conversationnel.
@@ -616,12 +616,12 @@ et restent liés au responsable et à la configuration courante.
 Seul le responsable habilité peut répondre ; les droits de consultation ou de gestion ne
 permettent pas de répondre à sa place. Sans canal privé disponible, la demande reste consultable
 ici et l’échec de notification est signalé. Une demande attend au plus 24 heures, sous réserve
-de la durée de vie de son contexte. La tâche libère son worker pendant l’attente et conserve
+de la durée de vie de son contexte. Le travail libère son worker pendant l’attente et conserve
 son appel pour la reprise. Une réponse dupliquée, expirée ou liée à une configuration modifiée
 ne lance pas une deuxième opération. **Résultat incertain** exige une réconciliation, jamais
 un nouvel envoi automatique. Annuler une demande n’annule pas un effet déjà envoyé.
 
-Une expiration libère l’attente de la tâche, même lorsqu’elle est constatée par une réponse
+Une expiration libère l’attente du travail, même lorsqu’elle est constatée par une réponse
 tardive. Une décision reçue avant la mise en attente d’un tour vocal reste à traiter jusqu’à
 sa suspension. Une interruption après l’envoi d’une action place son résultat en état incertain ;
 elle ne permet pas de renvoyer automatiquement cette action.
@@ -678,7 +678,7 @@ de 20 secondes et une validation des droits avant et après chaque agent. Les r�
 chaque agent sont enregistrés séparément. Un résultat partiel précise `failed_agent_ids` et
 `remaining_agent_ids`. Passer ces agents à `service_catalog_refresh(agent_ids=[...])` pour reprendre le rafraîchissement.
 La convergence DbAdmin supprime les anciennes définitions techniques `catalog_refresh`
-et leurs runs, après résolution des éventuelles tâches en attente.
+et leurs runs, après résolution des éventuelles travaux en attente.
 
 Les anciennes sessions natives et externes revalident les permissions. Les appels externes
 suivants utilisent les nouveaux credentials. Un effet distant déjà envoyé n’est pas annulé

@@ -21,7 +21,7 @@ async def test_galaris_root_lists_the_supported_business_collections(db) -> None
 
     assert {entry.uri for entry in result.entries} == {
         "galaris://contact/",
-        "galaris://task/",
+        "galaris://work/",
         "galaris://voice/",
         "galaris://text/",
         "galaris://goal/",
@@ -38,8 +38,8 @@ async def test_galaris_root_lists_the_supported_business_collections(db) -> None
         kind = entry.uri.removeprefix("galaris://").strip("/")
         code = f"collection_{'process' if kind == 'processes' else kind}"
         assert entry.label_code == code
-    info = await resource_service.resource_info(ResourceContext(agent_id=7, runtime="internal"), "galaris://task/")
-    assert info.label_code == "collection_task"
+    info = await resource_service.resource_info(ResourceContext(agent_id=7, runtime="internal"), "galaris://work/")
+    assert info.label_code == "collection_work"
 
 
 @pytest.mark.asyncio
@@ -78,35 +78,35 @@ async def test_galaris_root_exposes_the_skills_usage_collection(
 
 
 @pytest.mark.asyncio
-async def test_large_galaris_task_collection_uses_bounded_cursor_pages(
+async def test_large_galaris_work_collection_uses_bounded_cursor_pages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import app.task as task
+    import app.work as work
 
     identifiers = [uuid4() for _ in range(1_201)]
     observed: list[tuple[int, int]] = []
 
-    async def list_tasks(**kwargs: object) -> list[dict[str, Any]]:
+    async def list_work_items(**kwargs: object) -> list[dict[str, Any]]:
         offset = int(kwargs["offset"])
         limit = int(kwargs["limit"])
         observed.append((offset, limit))
         return [
             {
                 "id": str(identifier),
-                "label": f"Task {offset + index}",
+                "label": f"Work {offset + index}",
                 "status": "SUCCESS",
             }
             for index, identifier in enumerate(identifiers[offset : offset + limit])
         ]
 
-    monkeypatch.setattr(task, "list_task_resources", list_tasks)
+    monkeypatch.setattr(work, "list_work_resources", list_work_items)
     ctx = ResourceContext(agent_id=17, runtime="internal")
     pages = []
     cursor: str | None = None
     while True:
         page = await resource_service.resource_list(
             ctx,
-            "galaris://task/",
+            "galaris://work/",
             max_entries=500,
             cursor=cursor,
         )
@@ -128,28 +128,28 @@ async def test_galaris_listing_rejects_invalid_cursor() -> None:
     with pytest.raises(ValueError, match="cursor"):
         await resource_service.resource_list(
             ResourceContext(agent_id=7, runtime="internal"),
-            "galaris://task/",
+            "galaris://work/",
             cursor="not-a-cursor",
         )
 
 
 @pytest.mark.asyncio
-async def test_galaris_task_is_a_scoped_read_only_json_file(
+async def test_galaris_work_is_a_scoped_read_only_json_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import app.task as task
+    import app.work as work
 
     identifier = uuid4()
     observed: dict[str, object] = {}
 
-    async def read_task_resource(
-        task_id: object,
+    async def read_work_resource(
+        work_id: object,
         *,
         actor_agent_id: int,
         allow_delegation: bool,
     ) -> dict[str, Any]:
         assert allow_delegation
-        observed.update(task_id=task_id, actor_agent_id=actor_agent_id)
+        observed.update(work_id=work_id, actor_agent_id=actor_agent_id)
         return {
             "id": str(identifier),
             "revision": 3,
@@ -159,18 +159,18 @@ async def test_galaris_task_is_a_scoped_read_only_json_file(
             "updated_at": "2026-01-03T04:05:06+00:00",
         }
 
-    monkeypatch.setattr(task, "read_task_resource", read_task_resource)
+    monkeypatch.setattr(work, "read_work_resource", read_work_resource)
     ctx = ResourceContext(agent_id=7, runtime="internal")
-    uri = f"galaris://task/{identifier}"
+    uri = f"galaris://work/{identifier}"
 
     descriptor = await resource_service.resource_info(ctx, uri)
     content = await resource_service.resource_read(ctx, uri, max_chars=10_000)
 
-    assert observed == {"task_id": identifier, "actor_agent_id": 7}
+    assert observed == {"work_id": identifier, "actor_agent_id": 7}
     assert descriptor.uri == uri
-    assert descriptor.name == f"task-{identifier}.json"
+    assert descriptor.name == f"work-{identifier}.json"
     assert descriptor.label_code is None  # Resource titles are never system labels.
-    assert descriptor.media_type == "application/vnd.galaris.task+json"
+    assert descriptor.media_type == "application/vnd.galaris.work+json"
     assert descriptor.metadata["label"] == "Prepare release"
     assert descriptor.metadata["created_at"] == "2026-01-02T03:04:05+00:00"
     assert descriptor.modified_at == "2026-01-03T04:05:06+00:00"
@@ -368,14 +368,14 @@ async def test_conversation_collections_route_to_the_canonical_medium(
 async def test_galaris_resources_reject_generic_mutations() -> None:
     ctx = ResourceContext(agent_id=7, runtime="internal")
     identifier = uuid4()
-    uri = f"galaris://task/{identifier}"
+    uri = f"galaris://work/{identifier}"
 
     with pytest.raises(PermissionError, match="read-only"):
         await resource_service.resource_write_text(ctx, uri, "changed")
     with pytest.raises(PermissionError, match="read-only business snapshots"):
         await resource_service.resource_delete(ctx, uri)
     with pytest.raises(PermissionError, match="cannot be moved"):
-        await resource_service.resource_move(ctx, uri, "console://task.json")
+        await resource_service.resource_move(ctx, uri, "console://work.json")
 
 
 

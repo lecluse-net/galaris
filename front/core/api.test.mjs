@@ -47,7 +47,7 @@ function setup({ refreshError, requestError, refresh, locale = 'fr' } = {}) {
     storage,
     get refreshes() { return refreshes },
     get requests() { return requests },
-    expiredRequest: () => rejectResponse({ response: { status: 401 }, config: { url: '/tasks', headers: {} } }),
+    expiredRequest: () => rejectResponse({ response: { status: 401 }, config: { url: '/work', headers: {} } }),
     rejectRequest: error => rejectResponse(error),
   }
 }
@@ -169,9 +169,9 @@ test('the underlying cause and the response remain available to diagnostic consu
 test('absolute request URLs omit credentials and query parameters', async () => {
   const client = setup()
   const error = networkFailure()
-  error.config.url = 'https://user:password@example.test/api/tasks?token=secret'
+  error.config.url = 'https://user:password@example.test/api/work?token=secret'
   await assert.rejects(client.rejectRequest(error))
-  assert.match(error.message, /GET \/api\/tasks/)
+  assert.match(error.message, /GET \/api\/work/)
   assert.doesNotMatch(error.message, /password|token|secret|example.test/)
 })
 

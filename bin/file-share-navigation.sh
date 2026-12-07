@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fresh runtimes, synthetic corpus, no Task creation and no messages to any user.
+# Fresh runtimes, synthetic corpus, no Work creation and no messages to any user.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source_root=$PWD

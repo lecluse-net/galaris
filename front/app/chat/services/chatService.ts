@@ -3,12 +3,12 @@ import { createSessionReadCache, invalidateSessionReads, saveBlobAsResource } fr
 import { agentDialogueService } from '@/app/agent/facade'
 import type { DocumentFocus } from '@/core/util'
 import type { DraftContent, DraftFile, DraftSnapshot, DraftSend } from '../drafts'
-import type { MessengerInteraction } from '../types'
+import type { ChatParticipant, MessengerInteraction } from '../types'
 import type { McpTable } from '../mcpApps'
 import { isAxiosError } from 'axios'
 import type { CodeWorkspace } from '../code/types'
 import type { ComposerTextFormat, DeepEvent, DeepRoom } from '../types'
-import type { ChatEditorContext, ActiveCall, ChatCommandCatalog, ChatIdentityMapping, ChatInboxSummary, ChatViewerAgent, ConversationActivityPage, ConversationActivityDetail, ConversationDocumentDetail, ConversationDocumentList, ConversationDocumentReference, ConversationDocumentUpdate, ConversationProcessList, ConversationTaskTree, DictationResult, FrequentEmojiList, MessagePage, MessageResourcePreview, MessageSpeechStatus, MessageTopicChangeScope, MessageTopicUpdateResult, MessengerMessage, MessengerRoom, MessengerStatus, Page, PushConfiguration, PushSubscriptionPayload, PushSubscriptionRead, ReasoningEffort, RecipientCatalog, VoiceCallStatus, WebRtcIceCandidate } from '../types'
+import type { ChatEditorContext, ActiveCall, ChatCommandCatalog, ChatIdentityMapping, ChatInboxSummary, ChatViewerAgent, ConversationActivityPage, ConversationActivityDetail, ConversationDocumentDetail, ConversationDocumentList, ConversationDocumentReference, ConversationDocumentUpdate, ConversationProcessList, ConversationWorkTree, DictationResult, FrequentEmojiList, MessagePage, MessageResourcePreview, MessageSpeechStatus, MessageTopicChangeScope, MessageTopicUpdateResult, MessengerMessage, MessengerRoom, MessengerStatus, Page, PushConfiguration, PushSubscriptionPayload, PushSubscriptionRead, ReasoningEffort, RecipientCatalog, VoiceCallStatus, WebRtcIceCandidate } from '../types'
 
 const base = '/chat'
 const previewReads = createSessionReadCache<MessageResourcePreview[]>({
@@ -93,7 +93,15 @@ export const chatService = {
   async recipients(search = '', documentId: string | null = null): Promise<RecipientCatalog> { return (await api.get<RecipientCatalog>(`${base}/recipients`, { params: { search, ...(documentId ? { document_id: documentId } : {}) } })).data },
   recipientPage: agentDialogueService.page,
   agentAvatarBlob: agentDialogueService.avatarBlob,
-  async rooms(page = 1, pageSize = 50, search = '', agentId: number | null = null, includeExternal = false, includeArchived = false, recentDays: number | null = null, documentId: string | null = null, unreadOnly = false): Promise<Page<MessengerRoom>> { return (await api.get<Page<MessengerRoom>>(`${base}/rooms`, { params: { page, page_size: pageSize, search, agent_id: agentId, include_external: includeExternal, include_archived: includeArchived, ...(recentDays === null ? {} : { recent_days: recentDays }), ...(documentId ? { document_id: documentId } : {}), ...(unreadOnly ? { unread_only: true } : {}) } })).data },
+  async rooms(page = 1, pageSize = 50, search = '', agentId: number | null = null, includeExternal = false, includeArchived = false, recentDays: number | null = null, documentId: string | null = null, unreadOnly = false, participant?: string): Promise<Page<MessengerRoom>> { return (await api.get<Page<MessengerRoom>>(`${base}/rooms`, { params: { page, page_size: pageSize, search, agent_id: agentId, include_external: includeExternal, include_archived: includeArchived, ...(recentDays === null ? {} : { recent_days: recentDays }), ...(documentId ? { document_id: documentId } : {}), ...(unreadOnly ? { unread_only: true } : {}), ...(participant ? { participant } : {}) } })).data },
+  async participants(search: string, viewerAgentId: number | null, signal: AbortSignal): Promise<ChatParticipant[]> {
+    return (await api.get<ChatParticipant[]>(`${base}/rooms/participants`, {
+      params: { search, agent_id: viewerAgentId }, signal,
+    })).data
+  },
+  async activeAgentIds(signal: AbortSignal): Promise<number[]> {
+    return (await api.get<number[]>(`${base}/rooms/active-agents`, { signal })).data
+  },
   async room(roomId: string, agentId: number | null = null, documentId: string | null = null): Promise<MessengerRoom> { return (await api.get<MessengerRoom>(`${base}/rooms/${roomId}`, { params: { agent_id: agentId, ...(documentId ? { document_id: documentId } : {}) } })).data },
   async updateRoomPreferences(roomId: string, label: string, showLastMessage: boolean): Promise<MessengerRoom> { return (await api.patch<MessengerRoom>(`${base}/rooms/${roomId}`, { label, show_last_message: showLastMessage })).data },
   async setArchived(roomId: string, archived: boolean): Promise<MessengerRoom> { return (await api.patch<MessengerRoom>(`${base}/rooms/${roomId}/archive`, { archived })).data },
@@ -134,20 +142,20 @@ export const chatService = {
   async controlResponse(roomId: string, roundId: string, action: import('../types').ConversationControlAction, expectedAttempt: number): Promise<import('../types').ConversationControlResult> {
     return (await api.post<import('../types').ConversationControlResult>(`${base}/rooms/${roomId}/activity/${roundId}/control`, { action, expected_attempt: expectedAttempt })).data
   },
-  async tasks(roomId: string, fromMessageId: string | null | undefined, page = 1, pageSize = 10, agentId: number | null = null): Promise<ConversationTaskTree> { return (await api.get<ConversationTaskTree>(`${base}/rooms/${roomId}/tasks`, { params: { from_message_id: fromMessageId, page, page_size: pageSize, agent_id: agentId } })).data },
+  async work_items(roomId: string, fromMessageId: string | null | undefined, page = 1, pageSize = 10, agentId: number | null = null): Promise<ConversationWorkTree> { return (await api.get<ConversationWorkTree>(`${base}/rooms/${roomId}/work`, { params: { from_message_id: fromMessageId, page, page_size: pageSize, agent_id: agentId } })).data },
   async documents(roomId: string, fromMessageId: string, page = 1, pageSize = 10, agentId: number | null = null): Promise<ConversationDocumentList> { return (await api.get<ConversationDocumentList>(`${base}/rooms/${roomId}/documents`, { params: { from_message_id: fromMessageId, page, page_size: pageSize, agent_id: agentId } })).data },
   async createDocument(roomId: string, title: string): Promise<ConversationDocumentReference> { return (await api.post<ConversationDocumentReference>(`${base}/rooms/${roomId}/documents`, { title })).data },
   async document(documentId: string, agentId: number): Promise<ConversationDocumentDetail> { return (await api.get<ConversationDocumentDetail>(`/memory/items/${documentId}`, { params: { agent_id: agentId } })).data },
   async updateDocument(documentId: string, agentId: number, data: ConversationDocumentUpdate): Promise<void> { await api.put(`/memory/items/${documentId}`, data, { headers: { 'X-Editorial-Profile-Version': '1' }, params: { actor_agent_id: agentId } }) },
   async processes(roomId: string, fromMessageId: string, page = 1, pageSize = 50, agentId: number | null = null): Promise<ConversationProcessList> { return (await api.get<ConversationProcessList>(`${base}/rooms/${roomId}/processes`, { params: { from_message_id: fromMessageId, page, page_size: pageSize, agent_id: agentId } })).data },
-  async send(roomId: string, text: string, replyToMessageId: string | null = null, topicId: string | null = null, clientMessageId: string = crypto.randomUUID(), reasoningEffortOverride: ReasoningEffort | null = null, taskRequested = false, displayedDocumentId: string | null = null, language = '', documentFocus: DocumentFocus | null = null, displayedRepositoryId: string | null = null, resourceUris: readonly string[] = [], draft?: DraftSend, editor: ChatEditorContext | null = null, textFormat?: ComposerTextFormat, expectedDeep?: boolean): Promise<MessengerMessage> {
+  async send(roomId: string, text: string, replyToMessageId: string | null = null, topicId: string | null = null, clientMessageId: string = crypto.randomUUID(), reasoningEffortOverride: ReasoningEffort | null = null, workRequested = false, displayedDocumentId: string | null = null, language = '', documentFocus: DocumentFocus | null = null, displayedRepositoryId: string | null = null, resourceUris: readonly string[] = [], draft?: DraftSend, editor: ChatEditorContext | null = null, textFormat?: ComposerTextFormat, expectedDeep?: boolean): Promise<MessengerMessage> {
     const generation = sessionGeneration()
     try {
-      return (await api.post<MessengerMessage>(`${base}/rooms/${roomId}/messages`, { client_message_id: draft?.clientMessageId ?? clientMessageId, ...(draft ? { draft_revision: draft.revision, draft_file_keys: draft.fileKeys } : {}), text, ...(textFormat ? { text_format: textFormat } : {}), ...(expectedDeep === undefined ? {} : { expected_deep: expectedDeep }), language, ...(resourceUris.length ? { resource_uris: resourceUris } : {}), topic_id: topicId, reply_to_message_id: draft ? draft.replyToMessageId ?? replyToMessageId : replyToMessageId, reasoning_effort_override: reasoningEffortOverride, task_requested: taskRequested, ...(displayedRepositoryId ? { displayed_repository_id: displayedRepositoryId } : {}), ...(displayedDocumentId ? { displayed_document_id: displayedDocumentId, ...(documentFocus ? { document_focus: documentFocus } : {}) } : {}), ...editor })).data
+      return (await api.post<MessengerMessage>(`${base}/rooms/${roomId}/messages`, { client_message_id: draft?.clientMessageId ?? clientMessageId, ...(draft ? { draft_revision: draft.revision, draft_file_keys: draft.fileKeys } : {}), text, ...(textFormat ? { text_format: textFormat } : {}), ...(expectedDeep === undefined ? {} : { expected_deep: expectedDeep }), language, ...(resourceUris.length ? { resource_uris: resourceUris } : {}), topic_id: topicId, reply_to_message_id: draft ? draft.replyToMessageId ?? replyToMessageId : replyToMessageId, reasoning_effort_override: reasoningEffortOverride, work_requested: workRequested, ...(displayedRepositoryId ? { displayed_repository_id: displayedRepositoryId } : {}), ...(displayedDocumentId ? { displayed_document_id: displayedDocumentId, ...(documentFocus ? { document_focus: documentFocus } : {}) } : {}), ...editor })).data
     } catch (error) {
       if (!draft?.fallbackFiles?.length || !draftFileUnavailable(error) || generation !== sessionGeneration()) throw error
       return chatService.upload(roomId, draft.fallbackFiles, text, replyToMessageId, topicId, clientMessageId,
-        reasoningEffortOverride, taskRequested, displayedDocumentId, language, documentFocus, displayedRepositoryId,
+        reasoningEffortOverride, workRequested, displayedDocumentId, language, documentFocus, displayedRepositoryId,
         resourceUris, { ...draft, fileKeys: [], fallbackFiles: undefined }, editor, textFormat, expectedDeep)
     }
   },
@@ -166,7 +174,7 @@ export const chatService = {
       throw error
     }
   },
-  async upload(roomId: string, files: readonly File[], text = '', replyToMessageId: string | null = null, topicId: string | null = null, clientMessageId: string = crypto.randomUUID(), reasoningEffortOverride: ReasoningEffort | null = null, taskRequested = false, displayedDocumentId: string | null = null, language = '', documentFocus: DocumentFocus | null = null, displayedRepositoryId: string | null = null, resourceUris: readonly string[] = [], draft?: DraftSend, editor: ChatEditorContext | null = null, textFormat?: ComposerTextFormat, expectedDeep?: boolean): Promise<MessengerMessage> {
+  async upload(roomId: string, files: readonly File[], text = '', replyToMessageId: string | null = null, topicId: string | null = null, clientMessageId: string = crypto.randomUUID(), reasoningEffortOverride: ReasoningEffort | null = null, workRequested = false, displayedDocumentId: string | null = null, language = '', documentFocus: DocumentFocus | null = null, displayedRepositoryId: string | null = null, resourceUris: readonly string[] = [], draft?: DraftSend, editor: ChatEditorContext | null = null, textFormat?: ComposerTextFormat, expectedDeep?: boolean): Promise<MessengerMessage> {
     const generation = sessionGeneration()
     const form = new FormData()
     if (draft) { form.append('draft_revision', String(draft.revision)); for (const key of draft.fileKeys ?? []) form.append('draft_file_keys', key) }
@@ -187,7 +195,7 @@ export const chatService = {
     const reply = draft?.replyToMessageId ?? replyToMessageId
     if (reply) form.append('reply_to_message_id', reply)
     if (reasoningEffortOverride) form.append('reasoning_effort_override', reasoningEffortOverride)
-    if (taskRequested) form.append('task_requested', 'true')
+    if (workRequested) form.append('work_requested', 'true')
     if (displayedDocumentId) { form.append('displayed_document_id', displayedDocumentId); if (documentFocus) form.append('document_focus', JSON.stringify(documentFocus)) }
     if (editor) {
       if ('document_editor' in editor) form.append('document_editor', 'true')
@@ -198,7 +206,7 @@ export const chatService = {
     } catch (error) {
       if (!draft?.fallbackFiles?.length || !draftFileUnavailable(error) || generation !== sessionGeneration()) throw error
       return chatService.upload(roomId, draft.fallbackFiles, text, replyToMessageId, topicId, clientMessageId,
-        reasoningEffortOverride, taskRequested, displayedDocumentId, language, documentFocus, displayedRepositoryId,
+        reasoningEffortOverride, workRequested, displayedDocumentId, language, documentFocus, displayedRepositoryId,
         resourceUris, { ...draft, fileKeys: [], fallbackFiles: undefined }, editor, textFormat, expectedDeep)
     }
   },

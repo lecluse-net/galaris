@@ -76,7 +76,7 @@ async def _resource_context(ctx: McpToolContext, language: str) -> ResourceConte
     return ResourceContext(
         agent_id=ctx.agent_id,
         runtime=ctx.runtime,
-        task_id=ctx.task_id,
+        work_id=ctx.work_id,
         console_resource=ctx.resource("console"),
         language=language,
     )
@@ -129,7 +129,7 @@ async def _notify_long_processing(
     chunks: int,
     message_key: str = "long_processing",
 ) -> None:
-    """Warn the room once without marking the task's final answer as delivered."""
+    """Warn the room once without marking the work's final answer as delivered."""
     message = _message(
         language,
         message_key,
@@ -137,7 +137,7 @@ async def _notify_long_processing(
         chunks=chunks,
         minutes=audio_service.TRANSCRIPTION_CHUNK_SECONDS // 60,
     )
-    from app.messenger import current_context, send_task_progress
+    from app.messenger import current_context, send_work_progress
 
     messaging = current_context()
     if messaging is not None and messaging.messenger is not None and messaging.room_id:
@@ -146,8 +146,8 @@ async def _notify_long_processing(
             return
         except Exception:
             logger.exception("Could not send in-context long-audio progress message")
-    if ctx.task_id is not None:
-        await send_task_progress(ctx.agent_id, ctx.task_id, message)
+    if ctx.work_id is not None:
+        await send_work_progress(ctx.agent_id, ctx.work_id, message)
 
 
 async def _transcribe_youtube_url(
@@ -212,7 +212,7 @@ async def _transcribe_youtube_url(
                 chunks=len(segments),
                 message_key="youtube_long_processing",
             )
-            summary_llm = await summary_service.resolve_summary_llm(ctx.agent_id, ctx.task_id)
+            summary_llm = await summary_service.resolve_summary_llm(ctx.agent_id, ctx.work_id)
             summaries: list[str] = []
             for segment in segments:
                 summaries.append(
@@ -225,7 +225,7 @@ async def _transcribe_youtube_url(
                         ),
                         llm=summary_llm,
                         language=language or tool_language,
-                        task_id=ctx.task_id,
+                        work_id=ctx.work_id,
                         agent_id=ctx.agent_id,
                         content_kind="video",
                     )
@@ -235,7 +235,7 @@ async def _transcribe_youtube_url(
                 summaries,
                 llm=summary_llm,
                 language=language or tool_language,
-                task_id=ctx.task_id,
+                work_id=ctx.work_id,
                 agent_id=ctx.agent_id,
             )
             summary_path.write_text(
@@ -304,7 +304,7 @@ async def _transcribe_segments(
     for chunk in chunks:
         transcript = await transcription_service.transcribe_audio_file(
             chunk.path, filename=f"{source_stem}-part-{chunk.index:04d}.mp3", mime_type="audio/mpeg",
-            language=language, task_id=ctx.task_id, agent_id=ctx.agent_id,
+            language=language, work_id=ctx.work_id, agent_id=ctx.agent_id,
         )
         segments.append(summary_service.TranscriptSegment(chunk.index, chunk.start_seconds, chunk.end_seconds, transcript))
     return segments
@@ -414,12 +414,12 @@ async def transcribe_audio_file(
                                          language, max_duration_seconds, summary_language) as analysis:
                 summary = await analysis.read()
                 if summary is None:
-                    summary_llm = await summary_service.resolve_summary_llm(ctx.agent_id, ctx.task_id)
+                    summary_llm = await summary_service.resolve_summary_llm(ctx.agent_id, ctx.work_id)
                     summaries = [await summary_service.summarize_segment(
-                        segment, llm=summary_llm, language=summary_language, task_id=ctx.task_id, agent_id=ctx.agent_id,
+                        segment, llm=summary_llm, language=summary_language, work_id=ctx.work_id, agent_id=ctx.agent_id,
                     ) for segment in segments]
                     summary = await summary_service.synthesize_meeting(
-                        summaries, llm=summary_llm, language=summary_language, task_id=ctx.task_id, agent_id=ctx.agent_id,
+                        summaries, llm=summary_llm, language=summary_language, work_id=ctx.work_id, agent_id=ctx.agent_id,
                     )
                     await analysis.save(summary)
             summary_path.write_text(summary.rstrip() + "\n", encoding="utf-8")

@@ -24,7 +24,7 @@ responsable du `MissingGreenlet` historique reste à identifier avec son traceba
 ## Frontière cible
 
 - `app.llm` garde la responsabilité de l’admission, des appels physiques, du journal,
-  des coûts et des commandes d’inférence. `app.task` et `app.conversation` restent
+  des coûts et des commandes d’inférence. `app.work` et `app.conversation` restent
   propriétaires de leurs transitions, de leurs baux et des checkpoints de leurs exécutions.
   `app.agent` et les harnais passent par les façades et ports existants.
 - La qualification sans Greenlet couvre à terme les chemins exécutés depuis l’admission

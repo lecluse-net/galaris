@@ -1,7 +1,7 @@
 """Public agent contracts that are independent from concrete runtimes.
 
 This module is the shared data boundary between the Galaris orchestrator and its
-drivers. It must never import Pydantic AI, Hermes, or the ``Task`` ORM model.
+drivers. It must never import Pydantic AI, Hermes, or the ``Work`` ORM model.
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ ReasoningEffort: TypeAlias = Annotated[
     BeforeValidator(_legacy_reasoning_effort),
 ]
 ForcedRoute = Literal["EXEC", "PLAN"]
-# ``END`` remains accepted when historical dispatch traces are deserialized. New task
+# ``END`` remains accepted when historical dispatch traces are deserialized. New work item
 # dispatch decisions use ``ActiveDispatchRoute`` and can only execute or plan work.
 DispatchRoute = Literal["EXEC", "PLAN", "END"]
 ActiveDispatchRoute = Literal["EXEC", "PLAN"]
@@ -95,7 +95,7 @@ def _attachment_uri(service_code: str, room_locator: str, file_id: UUID) -> str:
     return f"{scheme}://{encoded_room}/{file_id}"
 
 
-class TaskMessageAttachment(BaseModel):
+class WorkMessageAttachment(BaseModel):
     """Stable metadata for one file carried by a conversation message."""
 
     id: UUID
@@ -125,10 +125,10 @@ class TaskMessageAttachment(BaseModel):
         }
 
 
-def _normalize_task_message_files(
+def _normalize_work_message_files(
     raw_file_ids: object,
     raw_attachments: object,
-) -> tuple[list[UUID], list[TaskMessageAttachment | dict[str, Any]]]:
+) -> tuple[list[UUID], list[WorkMessageAttachment | dict[str, Any]]]:
     """Recover only locally identifiable files from historical snapshots."""
 
     file_id_slots: list[UUID | None] = []
@@ -145,12 +145,12 @@ def _normalize_task_message_files(
         if isinstance(raw_attachments, list)
         else []
     )
-    attachments: list[TaskMessageAttachment | dict[str, Any]] = []
+    attachments: list[WorkMessageAttachment | dict[str, Any]] = []
     seen_attachment_ids: set[UUID] = set()
     for index, item in enumerate(raw_items):
-        if isinstance(item, TaskMessageAttachment):
+        if isinstance(item, WorkMessageAttachment):
             attachment_id = item.id
-            normalized: TaskMessageAttachment | dict[str, Any] = item
+            normalized: WorkMessageAttachment | dict[str, Any] = item
         elif isinstance(item, dict):
             source = dict(cast(dict[str, Any], item))
             attachment_id = _uuid(source.get("local_id")) or _uuid(source.get("id"))
@@ -174,7 +174,7 @@ def _normalize_task_message_files(
     return file_ids, attachments
 
 
-class TaskMessage(BaseModel):
+class WorkMessage(BaseModel):
     """Bounded conversation snapshot passed to an agent runtime."""
 
     messenger_message_id: UUID | None = None
@@ -197,8 +197,8 @@ class TaskMessage(BaseModel):
     text: str = ""
     resource_uris: list[str] = Field(default_factory=list[str])
     file_ids: list[UUID] = Field(default_factory=list[UUID])
-    attachments: list[TaskMessageAttachment] = Field(
-        default_factory=list[TaskMessageAttachment]
+    attachments: list[WorkMessageAttachment] = Field(
+        default_factory=list[WorkMessageAttachment]
     )
     reply_to_external_id: str | None = None
     timestamp: int = 0
@@ -207,7 +207,7 @@ class TaskMessage(BaseModel):
 
     @model_validator(mode="after")
     def normalize_attachment_references(self) -> Self:
-        """Backfill canonical references for historical Task snapshots."""
+        """Backfill canonical references for historical Work snapshots."""
 
         ordered_ids = list(
             dict.fromkeys(
@@ -216,9 +216,9 @@ class TaskMessage(BaseModel):
         )
         self.file_ids = ordered_ids
         by_id = {item.id: item for item in self.attachments}
-        normalized: list[TaskMessageAttachment] = []
+        normalized: list[WorkMessageAttachment] = []
         for file_id in ordered_ids:
-            item = by_id.get(file_id) or TaskMessageAttachment(id=file_id)
+            item = by_id.get(file_id) or WorkMessageAttachment(id=file_id)
             canonical_uri = _attachment_uri(
                 self.service_code,
                 self.room_external_id,
@@ -238,12 +238,12 @@ class TaskMessage(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def read_legacy_message_json(cls, value: object) -> object:
-        """Read historical task JSON without recreating the retired DTO graph."""
+        """Read historical work JSON without recreating the retired DTO graph."""
 
         if not isinstance(value, dict):
             return value
         source = cast(dict[str, Any], value)
-        file_ids, normalized_attachments = _normalize_task_message_files(
+        file_ids, normalized_attachments = _normalize_work_message_files(
             source.get("file_ids"), source.get("attachments")
         )
         if any(
@@ -334,7 +334,7 @@ class TaskMessage(BaseModel):
             resource_uris=(cast(list[str], references) if isinstance(references := getattr(message, "resource_uris", None), list) else []),
             file_ids=[file.id for file in message.files],
             attachments=[
-                TaskMessageAttachment(
+                WorkMessageAttachment(
                     id=file.id,
                     uri=_attachment_uri(
                         message.service_code,
@@ -372,7 +372,7 @@ class TaskMessage(BaseModel):
         return self.timestamp
 
 
-class TaskPhase(str, Enum):
+class WorkPhase(str, Enum):
     CREATE = "CREATE"
     DISPATCH = "DISPATCH"
     EXEC = "EXEC"
@@ -381,7 +381,7 @@ class TaskPhase(str, Enum):
     ERROR = "ERROR"
 
 
-class TaskTransition(str, Enum):
+class WorkTransition(str, Enum):
     REASSESS_ORGANIZATION = "reassess_organization"
     ROUTE_TO_EXECUTION = "route_to_execution"
     ROUTE_TO_PLAN = "route_to_plan"
@@ -723,7 +723,7 @@ WorkingResourceState = Literal["active", "superseded", "stale", "failed"]
 
 
 class WorkingResource(BaseModel):
-    """One durable, server-verified resource used by a Task tree."""
+    """One durable, server-verified resource used by a work item tree."""
 
     resource_type: str = Field(min_length=1, max_length=80)
     role: str = Field(min_length=1, max_length=160)
@@ -731,7 +731,7 @@ class WorkingResource(BaseModel):
     label: str = Field(default="", max_length=500)
     revision: int | None = Field(default=None, ge=1)
     state: WorkingResourceState = "active"
-    producer_task_id: UUID | None = None
+    producer_work_id: UUID | None = None
     metadata: dict[str, Any] = Field(default_factory=dict[str, Any])
     updated_at: datetime = Field(default_factory=datetime.now)
 
@@ -747,7 +747,7 @@ class WorkingResource(BaseModel):
 
 
 class WorkingSet(BaseModel):
-    """Versioned resource ledger shared by one complete Task tree."""
+    """Versioned resource ledger shared by one complete Work tree."""
 
     schema_version: Literal["galaris.working-set/v1"] = "galaris.working-set/v1"
     version: int = Field(default=0, ge=0)
@@ -854,20 +854,20 @@ class DispatchDecision(_DispatchDecisionFields):
 
 
 class ActiveDispatchDecision(_DispatchDecisionFields):
-    """Structured decision emitted by the current Task dispatcher."""
+    """Structured decision emitted by the current work item dispatcher."""
 
     route: ActiveDispatchRoute = Field(
         description=(
-            "Active Task routing path. EXEC high is preferred for one cohesive outcome; "
+            "Active Work routing path. EXEC high is preferred for one cohesive outcome; "
             "PLAN requires several independently executable units needing durable coordination."
         )
     )
 
 
-class TaskDispatchDecision(_DispatchDecisionFields):
-    """Task routing constrained by the selected harness's available choices."""
+class WorkDispatchDecision(_DispatchDecisionFields):
+    """Work routing constrained by the selected harness's available choices."""
 
-    route: ForcedRoute = Field(description="Select one available Task execution path.")
+    route: ForcedRoute = Field(description="Select one available Work execution path.")
     organization: Literal["direct", "tracked", "clarify"] = Field(
         default="direct",
         description=(
@@ -901,11 +901,11 @@ class ConversationDispatchDecision(BaseModel):
 class ConversationWorkTarget(BaseModel):
     """A server-supplied candidate; the decision model never invents identifiers."""
 
-    kind: Literal["interaction", "task", "process_run"]
+    kind: Literal["interaction", "work", "process_run"]
     relation: Literal["answer", "related"]
     reference: str
     label: str = ""
-    task_uri: str | None = None
+    work_uri: str | None = None
     run_id: str | None = None
     question: str = ""
     summary: str = ""
@@ -921,7 +921,7 @@ ConversationAnalysisStatus = Literal["not_evaluated", "uncertain", "none", "sele
 
 
 class ConversationWorkAnalysis(BaseModel):
-    """Advisory conversation routing, separate from the Task execution route."""
+    """Advisory conversation routing, separate from the work item execution route."""
 
     continuity_status: ConversationAnalysisStatus = "not_evaluated"
     continuity: ConversationWorkTarget | None = None
@@ -1000,7 +1000,7 @@ class HarnessExecutionPolicy(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     disabled_capabilities: frozenset[HarnessCapability] = frozenset()
-    max_parallel_tasks: int | None = Field(default=None, ge=1, le=100)
+    max_parallel_work_items: int | None = Field(default=None, ge=1, le=100)
     stream_close_timeout_seconds: float = Field(default=5.0, gt=0, le=120, allow_inf_nan=False)
     execution_timeout_seconds: float | None = Field(default=None, gt=0, le=86400, allow_inf_nan=False)
     idle_timeout_seconds: float | None = Field(default=None, gt=0, le=3600, allow_inf_nan=False)
@@ -1102,7 +1102,7 @@ class ConfiguredHarnessSelection:
     driver_code: str
     revision: int
     status: str
-    max_parallel_tasks: int | None = 1
+    max_parallel_work_items: int | None = 1
     model: str | None = None
     capabilities: frozenset[str] = frozenset()
     metadata: Mapping[str, str | int | float | bool | None] = field(
@@ -1169,7 +1169,7 @@ class AgentDriverSpec:
     management_capabilities: frozenset[str] = frozenset()
     # Applies to every driver, including embedded and third-party contributions.
     stream_close_timeout_seconds: float = 5.0
-    max_parallel_tasks: int | None = 1
+    max_parallel_work_items: int | None = 1
     transport: str = ""
     checkpoint_policy_path: str | None = None
     deep_model_source: Literal["galaris", "harness", "managed_gateway"] | None = None
@@ -1179,8 +1179,8 @@ class AgentDriverSpec:
     def __post_init__(self) -> None:
         if not math.isfinite(self.stream_close_timeout_seconds) or self.stream_close_timeout_seconds <= 0:
             raise ValueError("stream_close_timeout_seconds must be finite and positive.")
-        if self.max_parallel_tasks is not None and self.max_parallel_tasks < 1:
-            raise ValueError("max_parallel_tasks must be positive or None.")
+        if self.max_parallel_work_items is not None and self.max_parallel_work_items < 1:
+            raise ValueError("max_parallel_work_items must be positive or None.")
         # These flags own dispatch. The published capability set must agree with them.
         capabilities = set(self.execution_capabilities) - {"streaming", "cancellation"}
         if self.supports_streaming:
@@ -1241,7 +1241,7 @@ class AgentModelConfigurationError(AgentDriverError):
 
 
 class StaleAgentRunError(RuntimeError):
-    """Raised when a run tries to persist work for a superseded Task objective."""
+    """Raised when a run tries to persist work for a superseded Work objective."""
 
 
 class ChildWaitRequested(RuntimeError):
@@ -1275,7 +1275,7 @@ class ResolvedModel:
 
     @property
     def executor_profile_effort(self) -> ExecutionEffort:
-        """The configured executor tier selected during Task model admission."""
+        """The configured executor tier selected during Work model admission."""
         return "standard" if self.fallback_used else self.requested_effort
 
 
@@ -1336,7 +1336,7 @@ class DriverCheckpointRetryPolicy(Protocol):
 
 @runtime_checkable
 class DriverCheckpointToolHistory(Protocol):
-    """Project recorded tool outcomes for task activity readers."""
+    """Project recorded tool outcomes for work activity readers."""
 
     def tool_history(self, checkpoint: AgentRunCheckpoint, *, limit: int) -> list[AIMessage]: ...
 
@@ -1348,7 +1348,7 @@ ToolConcurrencyPolicy = Literal["safe", "exclusive"]
 class AgentRunIdentityV1(BaseModel):
     """Stable identifiers that correlate orchestration, runtime, LLM and tools."""
 
-    task_id: UUID | None = None
+    work_id: UUID | None = None
     attempt_id: UUID | None = None
     run_id: UUID
     runtime_run_id: str | None = Field(default=None, max_length=300)
@@ -1538,7 +1538,7 @@ class DeepMemoryScope:
 class AgentContextRequest:
     """Driver-neutral input offered to registered context providers."""
 
-    task_id: UUID | None
+    work_id: UUID | None
     agent: AgentSnapshot
     objective: str
     stage: Literal["planning", "execution"] = "execution"
@@ -1548,7 +1548,7 @@ class AgentContextRequest:
     message_group_id: str | None = None
     topic_id: UUID | None = None
     contact_memory_item_id: UUID | None = None
-    task_data: Mapping[str, Any] = field(default_factory=dict[str, Any])
+    work_data: Mapping[str, Any] = field(default_factory=dict[str, Any])
     include_historical_context: bool = True
     fallback_history: tuple[Mapping[str, Any], ...] = ()
     available_history: tuple[Mapping[str, Any], ...] = ()
@@ -1560,7 +1560,7 @@ class AgentContextCandidate(BaseModel):
     """One sourced, bounded fragment eligible for interlocutor continuity."""
 
     key: str = Field(min_length=1, max_length=500)
-    kind: Literal["conversation", "task", "resource", "memory"]
+    kind: Literal["conversation", "work", "resource", "memory"]
     reference: str = Field(min_length=1, max_length=2_000)
     title: str = Field(default="", max_length=500)
     excerpt: str = Field(default="", max_length=12_000)
@@ -1572,7 +1572,7 @@ class AgentContextCandidate(BaseModel):
 
 
 class AgentContextCapsule(BaseModel):
-    """Frozen, contact-scoped continuity manifest shared by one Task tree."""
+    """Frozen, contact-scoped continuity manifest shared by one work item tree."""
 
     version: Literal[1] = 1
     contact_memory_item_id: UUID
@@ -1631,7 +1631,7 @@ class AgentRunRequest:
     """Immutable request passed to a concrete driver."""
 
     run_id: UUID
-    task_id: UUID | None
+    work_id: UUID | None
     agent: AgentSnapshot
     driver_code: str
     effort: ExecutionEffort
@@ -1644,11 +1644,11 @@ class AgentRunRequest:
     messenger_connection_id: int | None = None
     message_platform: str | None = None
     message_group_id: str | None = None
-    parent_task_id: UUID | None = None
-    source_task_id: UUID | None = None
+    parent_work_id: UUID | None = None
+    source_work_id: UUID | None = None
     requester_agent_id: int | None = None
     sender_is_ai: bool = False
-    task_data: Mapping[str, Any] = field(default_factory=dict[str, Any])
+    work_data: Mapping[str, Any] = field(default_factory=dict[str, Any])
     dispatch_result: DispatchResult | None = None
     last_error: str | None = None
     consecutive_failures: int = 0
@@ -1676,7 +1676,7 @@ class AgentRunRequest:
 
     @property
     def id(self) -> UUID:
-        return self.task_id or self.run_id
+        return self.work_id or self.run_id
 
     @property
     def agent_id(self) -> int:
@@ -1684,11 +1684,11 @@ class AgentRunRequest:
 
     @property
     def parent_id(self) -> UUID | None:
-        return self.parent_task_id
+        return self.parent_work_id
 
     @property
     def data(self) -> Mapping[str, Any]:
-        return self.task_data
+        return self.work_data
 
     @property
     def messages(self) -> tuple[Mapping[str, Any], ...]:
@@ -1734,7 +1734,7 @@ class AgentRunRequest:
             else None
         )
         resources: list[str] = []
-        working_set = self.task_data.get("working_set")
+        working_set = self.work_data.get("working_set")
         if isinstance(working_set, Mapping):
             working_set_data = cast(Mapping[str, object], working_set)
             raw_resources = working_set_data.get("resources")
@@ -1757,8 +1757,8 @@ class AgentRunRequest:
                 str(value).strip()
                 for value in (
                     self.metadata.get("tool_catalog_version"),
-                    self.task_data.get("plan_catalog_version"),
-                    self.task_data.get("tool_catalog_version"),
+                    self.work_data.get("plan_catalog_version"),
+                    self.work_data.get("tool_catalog_version"),
                 )
                 if value not in (None, "")
             ),
@@ -1774,34 +1774,34 @@ class AgentRunRequest:
             for key, value in self.messaging_context.items()
             if value not in (None, "", False)
         }
-        task_context_aliases = {
+        work_context_aliases = {
             "connection_id": self.messenger_connection_id,
             "platform": self.message_platform,
             "room_id": self.message_group_id,
-            "room_locator": self.task_data.get("room_locator"),
-            "room_label": self.task_data.get("room_label"),
-            "message_type": self.task_data.get("message_type"),
-            "message_id": self.task_data.get("message_id"),
-            "conversation_round_id": self.task_data.get("conversation_round_id"),
+            "room_locator": self.work_data.get("room_locator"),
+            "room_label": self.work_data.get("room_label"),
+            "message_type": self.work_data.get("message_type"),
+            "message_id": self.work_data.get("message_id"),
+            "conversation_round_id": self.work_data.get("conversation_round_id"),
             "user_id": (
-                self.task_data.get("sender.user_id")
-                or self.task_data.get("sender.id")
+                self.work_data.get("sender.user_id")
+                or self.work_data.get("sender.id")
             ),
             "user_name": (
-                self.task_data.get("sender.nickname")
-                or self.task_data.get("sender.display_name")
+                self.work_data.get("sender.nickname")
+                or self.work_data.get("sender.display_name")
             ),
-            "sender_is_ai": self.task_data.get("sender_is_ai"),
-            "language": self.task_data.get("language"),
+            "sender_is_ai": self.work_data.get("sender_is_ai"),
+            "language": self.work_data.get("language"),
         }
-        for key, value in task_context_aliases.items():
+        for key, value in work_context_aliases.items():
             if key not in messaging_context and value not in (None, ""):
                 messaging_context[key] = str(value)
         return AgentRunEnvelopeV1(
-            execution_scope=(ExecutionScopeV1.model_validate(self.task_data["execution_scope"])
-                if self.task_data.get("execution_scope") is not None else None),
+            execution_scope=(ExecutionScopeV1.model_validate(self.work_data["execution_scope"])
+                if self.work_data.get("execution_scope") is not None else None),
             identity=AgentRunIdentityV1(
-                task_id=self.task_id,
+                work_id=self.work_id,
                 attempt_id=self.attempt_id,
                 run_id=self.run_id,
                 runtime_run_id=runtime_run_id,
@@ -1831,28 +1831,28 @@ class AgentRunRequest:
             fingerprints=fingerprints,
             metadata={
                 "driver_code": self.driver_code,
-                "planner_used": self.parent_task_id is not None,
+                "planner_used": self.parent_work_id is not None,
             },
         )
 
 
 @dataclass(frozen=True, slots=True)
-class AgentTaskState:
-    """Content-free state of an already authorized durable Task."""
+class AgentWorkState:
+    """Content-free state of an already authorized durable Work."""
 
-    task_id: UUID
+    work_id: UUID
     agent_id: int | None
     status: str
     operational_state: str
 
 
 @dataclass(frozen=True)
-class AgentTaskDraft:
-    """Generic durable creation request sent to ``app.task``."""
+class AgentWorkDraft:
+    """Generic durable creation request sent to ``app.work``."""
 
     label: str
     objective: str | None = None
-    status: TaskPhase = TaskPhase.CREATE
+    status: WorkPhase = WorkPhase.CREATE
     paused: bool = False
     ai: bool = False
     effort: ExecutionEffort = "standard"
@@ -1865,30 +1865,30 @@ class AgentTaskDraft:
     data: Mapping[str, Any] | None = None
     messages: tuple[Mapping[str, Any], ...] | None = None
     parent_id: UUID | None = None
-    source_task_id: UUID | None = None
+    source_work_id: UUID | None = None
     plan: Mapping[str, Any] | None = None
     idempotency_key: str | None = None
 
 
 @dataclass(frozen=True)
-class AgentTaskBlocker:
-    """Bounded task identity exposed to Harness configuration workflows."""
+class AgentWorkBlocker:
+    """Bounded work identity exposed to Harness configuration workflows."""
 
     id: UUID
     label: str
 
 
 @dataclass(frozen=True)
-class AgentTaskBlockers:
-    """Open root Tasks that currently prevent an agent Harness change."""
+class AgentWorkBlockers:
+    """Open root WorkItems that currently prevent an agent Harness change."""
 
-    paused_tasks: tuple[AgentTaskBlocker, ...] = ()
+    paused_work_items: tuple[AgentWorkBlocker, ...] = ()
     active_count: int = 0
-    active_tasks: tuple[AgentTaskBlocker, ...] = ()
+    active_work_items: tuple[AgentWorkBlocker, ...] = ()
 
 
-class AgentTask(Protocol):
-    """Runtime-neutral task view consumed by the agentic domain.
+class AgentWork(Protocol):
+    """Runtime-neutral work view consumed by the agentic domain.
 
     Persistence adapters may expose richer ORM objects, but drivers, routing and
     planning only depend on this stable surface.
@@ -1897,7 +1897,7 @@ class AgentTask(Protocol):
     id: UUID
     label: str
     objective: str | None
-    status: TaskPhase
+    status: WorkPhase
     paused: bool
     ai: bool
     feedback: str | None
@@ -1918,7 +1918,7 @@ class AgentTask(Protocol):
     data: dict[str, Any] | None
     messages: Sequence[object] | None
     parent_id: UUID | None
-    source_task_id: UUID | None
+    source_work_id: UUID | None
     plan: dict[str, Any] | None
     consecutive_failures: int
     last_error: str | None

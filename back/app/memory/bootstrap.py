@@ -49,7 +49,7 @@ async def on_memory_parameter_change(name: str, _value: str | None) -> None:
 def _contact_terms(request: AgentContextRequest) -> tuple[str, ...]:
     """Return exact, server-owned contact terms without importing Messenger."""
 
-    data = request.task_data
+    data = request.work_data
     if bool(data.get("sender_is_ai")):
         return ()
     user_id = str(
@@ -112,7 +112,7 @@ async def memory_context_provider(
     if personal_record_kind(query) is not None:
         personal_scope = {"personal_record_scope": True}
     human_messenger = bool(request.messenger_connection_id) and not bool(
-        request.task_data.get("sender_is_ai")
+        request.work_data.get("sender_is_ai")
     )
     # The continuity capsule for a human excludes memories owned by another
     # contact, but keeps ordinary unscoped memories available. Dream may
@@ -125,11 +125,11 @@ async def memory_context_provider(
     )
     try:
         brief = await build_memory_brief(
-            conversational=request.task_id is None,
+            conversational=request.work_id is None,
             agent_id=request.agent.id,
             query=query,
             semantic_query=semantic_query,
-            task_id=request.task_id,
+            work_id=request.work_id,
             topic_item_id=topic_item_id,
             contact_item_id=request.contact_memory_item_id,
             # Ordinary recall includes this contact and unscoped memories.

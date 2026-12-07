@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connection.models import Connection
 from app.messenger.models import Message
-from app.task.models import Task
+from app.work.models import Work
 from bridge.hermes.config_service import (
     encrypt_persisted_data_env,
 )
@@ -112,7 +112,7 @@ def _snapshot_identifier(value: str) -> str:
 
 def _memory_snapshot_row_filter(table: str) -> str:
     if table == "dream_receipts":
-        return "mechanism_key IN ('memory.extract_task', 'memory.extract_conversation_round', 'memory.reflect_task_outcome')"
+        return "mechanism_key IN ('memory.extract_work', 'memory.extract_conversation_round', 'memory.reflect_work_outcome')"
     if table == "lab_evaluation_datasets":
         return "mechanism = 'memory_extraction'"
     if table in {"lab_evaluation_cases", "lab_evaluation_runs"}:
@@ -172,7 +172,7 @@ async def _memory_snapshots_normalized(
 
 
 def _retires_execution_preparation(transitions: SchemaTransitionSet) -> bool:
-    return "tasks.briefing_result" in transitions.removed_columns
+    return "work.briefing_result" in transitions.removed_columns
 
 
 _RETIRED_KEYS = frozenset({
@@ -204,7 +204,7 @@ async def _preparation_snapshots(session: AsyncSession) -> list[tuple[str, str]]
         SELECT table_name, column_name FROM information_schema.columns
         WHERE table_schema = 'public' AND data_type = 'jsonb'
           AND column_name <> 'briefing_result'
-          AND (table_name IN ('tasks', 'task_attempts', 'harnesses', 'agent_harnesses',
+          AND (table_name IN ('work_items', 'work_attempts', 'harnesses', 'agent_harnesses',
                               'harness_execution_configurations')
                OR left(table_name, 4) IN ('lab_', 'llm_'))
         ORDER BY table_name, column_name
@@ -217,8 +217,8 @@ async def _purge_execution_preparation(
 ) -> None:
     """One transactional cutover, explicitly discarding the retired feature's archives."""
     statements = (
-        "UPDATE tasks SET forced_route = 'EXEC' WHERE forced_route = 'BRIEFING'",
-        "UPDATE task_attempts SET phase = 'DISPATCH' WHERE phase = 'BRIEFING'",
+        "UPDATE work SET forced_route = 'EXEC' WHERE forced_route = 'BRIEFING'",
+        "UPDATE work_attempts SET phase = 'DISPATCH' WHERE phase = 'BRIEFING'",
         "DELETE FROM lab_evaluation_datasets WHERE mechanism = 'briefing'",
         # Old structured requests must not be replayed under a different contract.
         """CREATE TEMP TABLE retired_execution_inferences ON COMMIT DROP AS
@@ -274,8 +274,8 @@ async def _execution_preparation_is_purged(
     session: AsyncSession, _transitions: SchemaTransitionSet,
 ) -> bool:
     remains = await session.scalar(text("""
-        SELECT EXISTS(SELECT 1 FROM tasks WHERE forced_route = 'BRIEFING')
-            OR EXISTS(SELECT 1 FROM task_attempts WHERE phase = 'BRIEFING')
+        SELECT EXISTS(SELECT 1 FROM work WHERE forced_route = 'BRIEFING')
+            OR EXISTS(SELECT 1 FROM work_attempts WHERE phase = 'BRIEFING')
             OR EXISTS(SELECT 1 FROM lab_evaluation_datasets WHERE mechanism = 'briefing')
             OR EXISTS(SELECT 1 FROM llm_calls WHERE purpose = 'agent.briefing'
                       OR system_prompt ILIKE '%you prepare a concise execution briefing%')
@@ -302,8 +302,8 @@ async def _execution_preparation_is_purged(
     return True
 
 
-def _adds_durable_messenger_task_key(transitions: SchemaTransitionSet) -> bool:
-    return transitions.column_added("tasks", "messenger_message_id")
+def _adds_durable_messenger_work_key(transitions: SchemaTransitionSet) -> bool:
+    return transitions.column_added("work_items", "messenger_message_id")
 
 
 async def _backfill_messenger_admissions(
@@ -315,16 +315,16 @@ async def _backfill_messenger_admissions(
     Older releases persisted inbound messages as ``received`` even after their business effect
     completed. They must be treated as admitted at the schema cutover; replaying them is less safe
     than accepting the historical receipt because the old workflow had no durable effect key.
-    UUID-shaped Task snapshots are also linked to one canonical message, preferring the oldest
-    Task when historical duplicates exist.
+    UUID-shaped Work snapshots are also linked to one canonical message, preferring the oldest
+    Work when historical duplicates exist.
     """
 
-    # Repair the rollout incident before listeners start. A Task or conversation round created
+    # Repair the rollout incident before listeners start. A work item or conversation round created
     # more than one hour after its canonical input is not a delayed worker attempt: admission is
     # synchronous, so this gap proves that a provider history item was replayed as new work. Keep
     # terminal outcomes for audit, but quarantine unfinished effects and their live attempts.
     await session.execute(
-        text("DROP TABLE IF EXISTS pg_temp.galaris_replayed_task_ids")
+        text("DROP TABLE IF EXISTS pg_temp.galaris_replayed_work_ids")
     )
     await session.execute(
         text("DROP TABLE IF EXISTS pg_temp.galaris_replayed_round_ids")
@@ -348,34 +348,34 @@ async def _backfill_messenger_admissions(
     await session.execute(
         text(
             """
-            CREATE TEMP TABLE galaris_replayed_task_ids ON COMMIT DROP AS
-            SELECT DISTINCT task.id
-              FROM tasks AS task
+            CREATE TEMP TABLE galaris_replayed_work_ids ON COMMIT DROP AS
+            SELECT DISTINCT work.id
+              FROM work AS work
               JOIN messenger_messages AS message
-                ON (task.data ->> 'message_id')
+                ON (work.data ->> 'message_id')
                    ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
-               AND message.id = (task.data ->> 'message_id')::uuid
-             WHERE task.status IN ('CREATE', 'PAUSE', 'DISPATCH', 'EXEC', 'PLAN')
-               AND task.created_at > message.created_at + interval '1 hour'
+               AND message.id = (work.data ->> 'message_id')::uuid
+             WHERE work.status IN ('CREATE', 'PAUSE', 'DISPATCH', 'EXEC', 'PLAN')
+               AND work.created_at > message.created_at + interval '1 hour'
             UNION
-            SELECT link.task_id
-              FROM conversation_task_links AS link
+            SELECT link.work_id
+              FROM conversation_work_links AS link
               JOIN galaris_replayed_round_ids AS replayed ON replayed.id = link.round_id
-              JOIN tasks AS task ON task.id = link.task_id
-             WHERE task.status IN ('CREATE', 'PAUSE', 'DISPATCH', 'EXEC', 'PLAN')
+              JOIN work AS work ON work.id = link.work_id
+             WHERE work.status IN ('CREATE', 'PAUSE', 'DISPATCH', 'EXEC', 'PLAN')
             """
         )
     )
     await session.execute(
         text(
             """
-            UPDATE task_attempts AS attempt
+            UPDATE work_attempts AS attempt
                SET status = 'CANCELLED',
                    retryable = false,
                    error = COALESCE(attempt.error, 'Quarantined historical Messenger replay.'),
                    finished_at = COALESCE(attempt.finished_at, now())
-              FROM galaris_replayed_task_ids AS replayed
-             WHERE attempt.task_id = replayed.id
+              FROM galaris_replayed_work_ids AS replayed
+             WHERE attempt.work_id = replayed.id
                AND attempt.status IN ('CLAIMED', 'RETRY', 'WAITING_CHILDREN')
             """
         )
@@ -383,7 +383,7 @@ async def _backfill_messenger_admissions(
     await session.execute(
         text(
             """
-            UPDATE tasks AS task
+            UPDATE work AS work
                SET status = 'ERROR',
                    paused = false,
                    cancel_requested = true,
@@ -393,16 +393,16 @@ async def _backfill_messenger_admissions(
                    next_attempt_at = NULL,
                    last_error = 'Quarantined historical Messenger replay during idempotency cutover.',
                    feedback = COALESCE(
-                       task.feedback,
+                       work.feedback,
                        'Historical Messenger replay quarantined before execution.'
                    ),
-                   data = COALESCE(task.data, '{}'::jsonb)
+                   data = COALESCE(work.data, '{}'::jsonb)
                        || jsonb_build_object('quarantined_messenger_replay', true),
-                   revision = task.revision + 1,
+                   revision = work.revision + 1,
                    updated_at = now()
-              FROM galaris_replayed_task_ids AS replayed
-             WHERE task.id = replayed.id
-               AND task.status IN ('CREATE', 'PAUSE', 'DISPATCH', 'EXEC', 'PLAN')
+              FROM galaris_replayed_work_ids AS replayed
+             WHERE work.id = replayed.id
+               AND work.status IN ('CREATE', 'PAUSE', 'DISPATCH', 'EXEC', 'PLAN')
             """
         )
     )
@@ -453,30 +453,30 @@ async def _backfill_messenger_admissions(
             """
             WITH ranked AS (
                 SELECT
-                    task.id AS task_id,
+                    work.id AS work_id,
                     message.id AS message_id,
                     row_number() OVER (
                         PARTITION BY message.id
                         ORDER BY
-                            (task.messenger_message_id IS NOT NULL) DESC,
-                            task.created_at ASC,
-                            task.id ASC
+                            (work.messenger_message_id IS NOT NULL) DESC,
+                            work.created_at ASC,
+                            work.id ASC
                     ) AS ordinal
-                FROM tasks AS task
+                FROM work AS work
                 JOIN messenger_messages AS message
-                  ON (task.data ->> 'message_id')
+                  ON (work.data ->> 'message_id')
                      ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
-                 AND message.id = (task.data ->> 'message_id')::uuid
-                WHERE task.deleted_at IS NULL
+                 AND message.id = (work.data ->> 'message_id')::uuid
+                WHERE work.deleted_at IS NULL
             )
-            UPDATE tasks AS task
+            UPDATE work AS work
                SET messenger_message_id = ranked.message_id,
-                   revision = task.revision + 1,
+                   revision = work.revision + 1,
                    updated_at = now()
               FROM ranked
-             WHERE task.id = ranked.task_id
+             WHERE work.id = ranked.work_id
                AND ranked.ordinal = 1
-               AND task.messenger_message_id IS NULL
+               AND work.messenger_message_id IS NULL
             """
         )
     )
@@ -507,13 +507,13 @@ async def _legacy_messenger_admissions_are_closed(
         text(
             """
             SELECT count(*)
-              FROM tasks AS task
+              FROM work AS work
               JOIN messenger_messages AS message
-                ON (task.data ->> 'message_id')
+                ON (work.data ->> 'message_id')
                    ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
-               AND message.id = (task.data ->> 'message_id')::uuid
-             WHERE task.status IN ('CREATE', 'PAUSE', 'DISPATCH', 'EXEC', 'PLAN')
-               AND task.created_at > message.created_at + interval '1 hour'
+               AND message.id = (work.data ->> 'message_id')::uuid
+             WHERE work.status IN ('CREATE', 'PAUSE', 'DISPATCH', 'EXEC', 'PLAN')
+               AND work.created_at > message.created_at + interval '1 hour'
             """
         )
     )
@@ -545,27 +545,27 @@ async def _encrypt_hermes_data_env(_session: AsyncSession) -> None:
 async def _legacy_session_binding_routes(
     session: AsyncSession,
 ) -> tuple[SessionBindingRoute, ...]:
-    """Collect exact routes from durable Tasks and the canonical message journal."""
+    """Collect exact routes from durable WorkItems and the canonical message journal."""
 
     routes: set[SessionBindingRoute] = set()
-    task_rows = (
+    work_rows = (
         await session.execute(
             select(
-                Task.agent_id,
-                Task.message_platform,
-                Task.message_group_id,
-                Task.messenger_connection_id,
+                Work.agent_id,
+                Work.message_platform,
+                Work.message_group_id,
+                Work.messenger_connection_id,
             )
             .where(
-                Task.agent_id.is_not(None),
-                Task.message_platform.is_not(None),
-                Task.message_group_id.is_not(None),
-                Task.messenger_connection_id.is_not(None),
+                Work.agent_id.is_not(None),
+                Work.message_platform.is_not(None),
+                Work.message_group_id.is_not(None),
+                Work.messenger_connection_id.is_not(None),
             )
             .execution_options(include_historized=True)
         )
     ).all()
-    for agent_id, platform, room_id, connection_id in task_rows:
+    for agent_id, platform, room_id, connection_id in work_rows:
         routes.add(
             SessionBindingRoute(
                 agent_id=int(agent_id),
@@ -623,7 +623,7 @@ async def _keep_open_action_authorizations(session: AsyncSession) -> None:
         FROM service_action_authorizations AS approval
         WHERE run_grant.id = approval.runtime_grant_id
           AND run_grant.active
-          AND run_grant.context_key LIKE 'task:%'
+          AND run_grant.context_key LIKE 'work:%'
           AND run_grant.expires_at > now()
           AND approval.status IN ('pending', 'approved')
           AND approval.expires_at > now()
@@ -654,7 +654,7 @@ def register_dbadmin(registry: DbAdminRegistry) -> None:
         postcondition=_memory_snapshots_normalized,
     ))
 
-    registry.register_enum_mapping(DbAdminEnumMapping("taskstatus", {"BRIEFING": "DISPATCH"}))
+    registry.register_enum_mapping(DbAdminEnumMapping("workstatus", {"BRIEFING": "DISPATCH"}))
     registry.register_action(DbAdminAction(
         key="app.agent.retire_execution_preparation",
         phase=DbAdminPhase.BEFORE_EXPAND,
@@ -668,7 +668,7 @@ def register_dbadmin(registry: DbAdminRegistry) -> None:
             key="app.messenger.close_legacy_inbound_admissions",
             phase=DbAdminPhase.AFTER_EXPAND,
             checksum="v1-quarantine-replays-and-durable-task-key",
-            predicate=_adds_durable_messenger_task_key,
+            predicate=_adds_durable_messenger_work_key,
             handler=_backfill_messenger_admissions,
             postcondition=_legacy_messenger_admissions_are_closed,
         )

@@ -55,7 +55,7 @@ To delegate configuration, read [service administration](../admin/service-admini
 
 ## Choose functions and their scope
 
-Every agent has **Contact** and **Tasks** connections. In **Authorizations**, select the Service
+Every agent has **Contact** and **Work** connections. In **Authorizations**, select the Service
 that owns the tool you want to configure. **Multimedia** includes audio, image and video tools.
 **Browser** also includes `search_web`. Find team tools in **Agent**, `document_*` in
 **Documents**, and `process_*` in **Processes**. **Chat** groups the internal
@@ -77,12 +77,12 @@ Contact tools access the agent's own address book by default. A global manager c
 the scope to agents in its teams or to all agents in **Permissions → Contact**. Each tool has
 its own permission. Use Contact functions to read or edit a delegated address book.
 
-The **Documents** and **Tasks** connections also have their own scopes. Documents tools
+The **Documents** and **Work** connections also have their own scopes. Documents tools
 require the document's permissions as well as the connection scope.
-In **Permissions → Tasks**, select **Team** to let the agent delegate work to teammates.
-In **Authorizations**, `task_get` controls access to Task status and `task_cancel`
-controls cancellation, both in conversation and during Task execution.
-`task_run` covers submission in Chat and delegation to a colleague during execution.
+In **Permissions → Work**, select **Team** to let the agent delegate work to teammates.
+In **Authorizations**, `work_get` controls access to Work status and `work_cancel`
+controls cancellation, both in conversation and during Work execution.
+`work_run` covers submission in Chat and delegation to a colleague during execution.
 
 ## Authenticate an MCP connection
 
@@ -97,9 +97,9 @@ When you add the REST protocol, the editor selects **No authentication**. If the
 credentials, link them to declared connection parameters.
 See [Enable a REST API](../admin/service-administration.md#rest-api).
 
-In a saved Service’s **REST** tab, **Generate a skill** assigns a task to the Galaris agent.
+In a saved Service’s **REST** tab, **Generate a skill** assigns a work item to the Galaris agent.
 It researches the provider’s public documentation, including OpenAPI or Swagger if available,
-and creates a generic skill with examples for using the Service. **Track the task** opens its
+and creates a generic skill with examples for using the Service. **Track the work** opens its
 progress and result. Find the generated skill in **Skills** and assign it to the relevant agents.
 Generation uses the Galaris agent’s web research and skill creation permissions.
 
@@ -138,6 +138,6 @@ the [`rest_request` reference](../admin/service-administration.md#rest-request).
 | Symptom | Where to check |
 |---|---|
 | The preset exists but the agent cannot find the Service | Under **Connections**, select the agent and check that its connection is active. |
-| The tool works in a Task but is missing in Chat | Check **Conversation tools** on the Service card, then check the effective authorization on the connection. |
+| The tool works in a work item but is missing in Chat | Check **Conversation tools** on the Service card, then check the effective authorization on the connection. |
 | The request reaches the API but access is denied | Verify the selected account and its access to the resource at the provider. |
-| The agent is waiting for your approval | [Review the authorization request](tasks.md#action-approval) and check its target before answering. |
+| The agent is waiting for your approval | [Review the authorization request](work.md#action-approval) and check its target before answering. |

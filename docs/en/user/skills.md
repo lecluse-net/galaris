@@ -42,8 +42,8 @@ are managed separately. [Plugin authoring guide](../dev/plugin-authoring.md)
 
 A self-learning cycle can create a personal package or revise an existing procedure from
 observed results. The package contains its canonical `SKILL.md` and shows
-its evidence, distinct confirming Tasks and reliability. Candidates can be read and edited, but
-become usable only after meeting the learned-skill thresholds (three Tasks and a score of 0.75 by
+its evidence, distinct confirming work items and reliability. Candidates can be read and edited, but
+become usable only after meeting the learned-skill thresholds (three work items and a score of 0.75 by
 default), within the learned-skill cap. Negative evidence can make them ineligible again.
 Manually authored personal packages retain their ordinary activation policy.
 
@@ -123,7 +123,7 @@ personal package uses an explicit view and never grants usage. Only a human web 
 Connection editing and global agent management can change this delegation. Activating a
 connection alone grants no global scope.
 
-In conversation and embedded Claude Agent tasks, agents use `skills_list` and `skill_read` to
+In conversation and embedded Claude Agent work items, agents use `skills_list` and `skill_read` to
 discover their authorized skills and read their `SKILL.md`. The modes configured on the Skills
 Service determine when approval is required. Files use `file_*`
 on `galaris://skill/`; personal packages use `galaris://skill/personnal/<agent>/<code>/`
@@ -139,7 +139,7 @@ settings. Disabled connections stay disabled.
 
 Before a new execution, managed harnesses reconcile authorized packages and assignments,
 including only the owner's personal packages. Projection failure blocks starting with a
-stale copy and remains retryable. An already running Task keeps its loaded context; a
+stale copy and remains retryable. An already running Work keeps its loaded context; a
 checkpoint resume keeps the context of the operation being reconciled. Future reads and
 mutations still recheck current rights.
 

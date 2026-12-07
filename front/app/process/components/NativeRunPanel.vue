@@ -42,8 +42,8 @@
                   :label="t('nativeProcesses.humanWait.open')" :to="{ path: '/chat', query: { room: activity.conversation_room_id } }"
                   @click.stop />
               </div>
-              <div v-for="(wait, index) in activity.task?.waits.filter(wait => wait.question)" :key="index" class="q-mt-xs">{{ wait.question }}</div>
-              <div v-if="activity.task?.last_error" class="q-mt-xs">{{ t('nativeProcesses.lastTaskError', { error: activity.task.last_error }) }}</div>
+              <div v-for="(wait, index) in activity.work?.waits.filter(wait => wait.question)" :key="index" class="q-mt-xs">{{ wait.question }}</div>
+              <div v-if="activity.work?.last_error" class="q-mt-xs">{{ t('nativeProcesses.lastWorkError', { error: activity.work.last_error }) }}</div>
             </q-item-section>
           </q-item>
         </q-list>

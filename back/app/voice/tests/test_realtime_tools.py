@@ -38,9 +38,9 @@ def test_realtime_voice_exposes_only_conversation_control_tools() -> None:
         "voice_call_stop",
         "memory_search",
         "memory_remember",
-        "task_list",
-        "task_run",
-        "task_get",
+        "work_list",
+        "work_run",
+        "work_get",
         "file_list",
         "file_read",
         "process_start_conversation",
@@ -229,13 +229,13 @@ async def test_realtime_voice_starts_process_as_background_work(
         workflow_id="daily-report",
         input_data={"date": "today"},
         wait_for_completion=False,
-        task_id=None,
+        work_id=None,
         runtime="internal",
     )
 
 
 @pytest.mark.asyncio
-async def test_realtime_task_list_reuses_the_canonical_room_projection(
+async def test_realtime_work_list_reuses_the_canonical_room_projection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import app.conversation as conversation
@@ -243,7 +243,7 @@ async def test_realtime_task_list_reuses_the_canonical_room_projection(
     room_id = uuid4()
     projection = (
         {
-            "task_id": str(uuid4()),
+            "work_id": str(uuid4()),
             "objective": "O" * 250,
             "operational_state": "PAUSED",
             "state_since": "2026-08-24T10:00+02:00",
@@ -261,7 +261,7 @@ async def test_realtime_task_list_reuses_the_canonical_room_projection(
 
     output = await realtime_tools_module.execute_realtime_tool(
         tools,
-        name="task_list",
+        name="work_list",
         arguments="{}",
     )
 

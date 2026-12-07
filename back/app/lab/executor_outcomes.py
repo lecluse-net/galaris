@@ -29,7 +29,7 @@ class OutcomeChecks(BaseModel):
 
 
 def selected_call(call: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
-    """Normalize the Task recorder and native foreground calls for the same oracle."""
+    """Normalize the work item recorder and native foreground calls for the same oracle."""
     raw_arguments = call.get("arguments", {})
     if not isinstance(raw_arguments, dict):
         return "", {}

@@ -12,16 +12,16 @@ from uuid import UUID
 from core.util import as_dict as _as_dict, as_list as _as_list
 
 
-# Task correlation lives inside the prompt's JSON message context and is forwarded unchanged to
+# Work correlation lives inside the prompt's JSON message context and is forwarded unchanged to
 # the provider. Legacy text-line and HTML-marker formats remain supported for active sessions.
-TASK_URI_JSON_RE = re.compile(
-    r'"task_uri"\s*:\s*"galaris://task/([0-9a-fA-F-]{36})"'
+WORK_URI_JSON_RE = re.compile(
+    r'"work_uri"\s*:\s*"galaris://work/([0-9a-fA-F-]{36})"'
 )
-TASK_ID_JSON_RE = re.compile(r'"task_id"\s*:\s*"([0-9a-fA-F-]{36})"')
+WORK_ID_JSON_RE = re.compile(r'"work_id"\s*:\s*"([0-9a-fA-F-]{36})"')
 AGENT_RUN_ID_JSON_RE = re.compile(r'"run_id"\s*:\s*"([0-9a-fA-F-]{36})"')
 LLM_ID_JSON_RE = re.compile(r'"llm_id"\s*:\s*"?(\d+)"?')
-TASK_ID_LINE_RE = re.compile(r"Task id\s*:\s*`?([0-9a-fA-F-]{36})`?")
-TASK_MARKER_RE = re.compile(r"<!--\s*galaris-task-id:([0-9a-fA-F-]{36})\s*-->")
+WORK_ID_LINE_RE = re.compile(r"Work id\s*:\s*`?([0-9a-fA-F-]{36})`?")
+WORK_MARKER_RE = re.compile(r"<!--\s*galaris-work-id:([0-9a-fA-F-]{36})\s*-->")
 PROCESS_CONTEXT_PREFIX = "galaris_process_context:"
 MCP_GALARIS_TOOL_PREFIX = "mcp__galaris__"
 
@@ -132,7 +132,7 @@ def infer_call_purpose(messages: Any, system_prompt: str = "") -> str | None:
     system_markers = (
         ("same_topic_probability", "dream.topic_continuity"),
         ("high-precision durable-memory detector", "dream.memory_extraction"),
-        ("produce cautious, reusable lessons", "dream.task_outcome_reflection"),
+        ("produce cautious, reusable lessons", "dream.work_outcome_reflection"),
         ("you are the main dispatcher", "agent.dispatch"),
         ("you are the planner", "agent.planning"),
         ("you synthesize the overall result", "agent.synthesis"),
@@ -183,18 +183,18 @@ def _correlation_texts(messages: Any) -> Iterator[str]:
             yield content_to_text(message.get("content"))
 
 
-def task_id_from_messages(messages: Any) -> UUID | None:
-    """Extract the current task from the latest prompt message context.
+def work_id_from_messages(messages: Any) -> UUID | None:
+    """Extract the current work item from the latest prompt message context.
 
-    Search backwards because every user turn carries its own task ID. Legacy text-line and HTML
+    Search backwards because every user turn carries its own work ID. Legacy text-line and HTML
     marker formats are fallback options.
     """
     for text in _correlation_texts(messages):
         match = (
-            TASK_URI_JSON_RE.search(text)
-            or TASK_ID_JSON_RE.search(text)
-            or TASK_ID_LINE_RE.search(text)
-            or TASK_MARKER_RE.search(text)
+            WORK_URI_JSON_RE.search(text)
+            or WORK_ID_JSON_RE.search(text)
+            or WORK_ID_LINE_RE.search(text)
+            or WORK_MARKER_RE.search(text)
         )
         if match:
             return UUID(match.group(1))

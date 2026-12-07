@@ -41,7 +41,7 @@ class CasePatch(BaseModel):
 class SourceImport(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_kind: Literal[
-        "task", "llm_call", "messenger_message", "conversation_round", "voice_turn"
+        "work", "llm_call", "messenger_message", "conversation_round", "voice_turn"
     ]
     source_id: UUID
     name: str | None = Field(default=None, max_length=400)

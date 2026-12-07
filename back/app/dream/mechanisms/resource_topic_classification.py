@@ -103,7 +103,7 @@ class ResourceTopicClassificationMechanism:
             decision, cost = await classify(
                 activity=activity,
                 candidates=candidates,
-                task_id=None,
+                work_id=None,
                 agent_id=agent_id,
                 language=language,
             )

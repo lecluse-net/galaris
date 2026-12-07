@@ -63,7 +63,7 @@ async def test_file_search_rejects_galaris_semantic_mode_with_actionable_guidanc
     with pytest.raises(RuntimeError, match="Retry with mode='text'"):
         await file_share_mcp.search_files(
             McpToolContext(agent_id=7, runtime="internal"),
-            "galaris://task/",
+            "galaris://work/",
             "deployment",
             mode="semantic",
         )
@@ -106,7 +106,7 @@ async def test_file_list_forwards_and_returns_the_pagination_cursor(
 
     result = await file_share_mcp.list_files(
         McpToolContext(agent_id=7, runtime="hermes"),
-        "galaris://task/",
+        "galaris://work/",
         recursive=False,
         max_entries=500,
         cursor="500",
@@ -114,7 +114,7 @@ async def test_file_list_forwards_and_returns_the_pagination_cursor(
 
     assert captured == {
         "ctx": resource_context,
-        "uri": "galaris://task/",
+        "uri": "galaris://work/",
         "recursive": False,
         "max_entries": 500,
         "cursor": "500",

@@ -16,7 +16,7 @@ from sqlalchemy import select, func, update
 from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.task import TaskCreate, TaskStatus, task_service, get_task_outcome_observation
+from app.work import WorkCreate, WorkStatus, work_service, get_work_outcome_observation
 from core.database import get_db
 
 from . import process_service
@@ -88,7 +88,7 @@ class EscalationEmission(BaseModel):
 
 
 def has_bpmn_caller(run: ProcessRun) -> bool:
-    return run.parent_run_id is not None and run.caller_node_attempt_id is not None and run.task_id is None
+    return run.parent_run_id is not None and run.caller_node_attempt_id is not None and run.work_id is None
 
 
 def error_boundary(graph: Workflow, activity: str, code: str) -> Flow | None:
@@ -687,7 +687,7 @@ class NativeProcessEngine:
                 console = await build_run_resource(record.launcher_agent_id) if parse_resource_uri(item["uri"]).scheme == "console" else None
                 try:
                     context = ResourceContext(agent_id=record.launcher_agent_id, runtime=item.get("runtime", "internal"),
-                        task_id=record.task_id, console_resource=console)
+                        work_id=record.work_id, console_resource=console)
                     with TemporaryDirectory(prefix="galaris_process_input_") as directory:
                         path = Path(directory) / "source"
                         source = await materialize_resource(context, item["uri"], path, max_bytes=process_service.PROCESS_FILE_MAX_BYTES)
@@ -801,7 +801,7 @@ class NativeProcessEngine:
                 return snapshot(current)
             return snapshot(await self._lock(record.id))
         except Exception:
-            # A committed intent is deliberately retained. Task admission is
+            # A committed intent is deliberately retained. Work admission is
             # idempotent; ambiguous tool effects are never blindly repeated.
             await get_db().rollback()
             current = await self._fenced(reference.id, claim)
@@ -1215,8 +1215,8 @@ class NativeProcessEngine:
             raise BoundaryActivityError(code, attempt.error or "Child process failed", payload=(attempt.receipt or {}).get("bpmn_error_payload"))
         if attempt is not None and attempt.status == "failed" and local_graph(run, occurrence).typed:
             raise ProcessEngineError("node_failed", attempt.error or "Activity failed")
-        if attempt is not None and attempt.status == "failed" and node.tool_activity and attempt.task_id:
-            await task_service.complete_workflow_operation(attempt.task_id, attempt.receipt or {},
+        if attempt is not None and attempt.status == "failed" and node.tool_activity and attempt.work_id:
+            await work_service.complete_workflow_operation(attempt.work_id, attempt.receipt or {},
                 error=attempt.error or "Tool activity failed")
         if attempt is None or attempt.status == "failed":
             # Recheck live sharing before admitting another effect. Already
@@ -1306,9 +1306,9 @@ class NativeProcessEngine:
             if node.human_activity:
                 from .native_actors import human_assignee
                 user_id = await human_assignee(local_graph(run, occurrence), node, prepared_inputs)
-                task = node.global_user_task
+                work = node.global_user_task
                 occurrence.context = {**occurrence.context, "human_user_id": user_id,
-                    "human_title": node.title or (task.name if task is not None else None) or node.id, "human_request_sent": None,
+                    "human_title": node.title or (work.name if work is not None else None) or node.id, "human_request_sent": None,
                     "human_request_delivery": None, "human_request_retry_at": None, "human_request_closed": None}
                 if human_question is not None:
                     occurrence.context = {**occurrence.context, "human_question_text": human_question}
@@ -1318,8 +1318,8 @@ class NativeProcessEngine:
             get_db().add(attempt)
             await get_db().commit()
         if attempt.status == "completed":
-            if node.tool_activity and attempt.task_id:
-                await task_service.complete_workflow_operation(attempt.task_id, attempt.receipt or {})
+            if node.tool_activity and attempt.work_id:
+                await work_service.complete_workflow_operation(attempt.work_id, attempt.receipt or {})
             return (attempt.receipt or {})["output"] if node.global_user_task is not None else attempt.receipt
         return await self._execute_effect(run, occurrence, node, attempt, claim)
 
@@ -1328,9 +1328,9 @@ class NativeProcessEngine:
         prompt += f"\nShared run data: galaris://processes/runs/{run.id}/data"
         prompt += f"\nShared attachments: galaris://processes/runs/{run.id}/attachments/"
         if node.kind == "human_task":
-            prompt += "\nAll tasks in this run share its data and attachments. Submit the activity result through the process response."
+            prompt += "\nAll work_items in this run share its data and attachments. Submit the activity result through the process response."
         else:
-            prompt += "\nAll tasks in this run use this same workspace. Read its current JSON with file_read and update it with file_write or file_edit, using expected_revision. If a revision conflicts, reread and preserve other tasks' changes before retrying. Add or read shared files in the attachments collection. Store your work there; your final message is only a completion summary."
+            prompt += "\nAll work_items in this run use this same workspace. Read its current JSON with file_read and update it with file_write or file_edit, using expected_revision. If a revision conflicts, reread and preserve other work_items' changes before retrying. Add or read shared files in the attachments collection. Store your work there; your final message is only a completion summary."
         prompt += "\nCurrent shared data (JSON):\n" + json.dumps(inputs, ensure_ascii=False)
         prompt += "\nCurrent files (canonical URIs):\n" + json.dumps(workspace["files"], ensure_ascii=False)
         if "item" in workspace or "index" in workspace:
@@ -1353,7 +1353,7 @@ class NativeProcessEngine:
                 error_type = BoundaryActivityError if 400 <= status < 500 and status not in {408, 425, 429} else ProcessEngineError
                 raise error_type("rest_http_error", f"REST API returned HTTP {status}")
             if node.global_rule_task is not None:
-                result = self._global_task_result(graph, node, occurrence, attempt, raw_output, external=True)
+                result = self._global_work_result(graph, node, occurrence, attempt, raw_output, external=True)
             else:
                 mapped = resolve(node.config.get("external_output", {"$expr": "result"}), {"result": raw_output})
                 result = external_patch(activity_variables(graph, node), mapped, path=f"{node.id}.output",
@@ -1362,8 +1362,8 @@ class NativeProcessEngine:
             attempt.receipt = result
             attempt.finished_at = now()
             await get_db().commit()
-            if node.tool_activity and attempt.task_id:
-                await task_service.complete_workflow_operation(attempt.task_id, result)
+            if node.tool_activity and attempt.work_id:
+                await work_service.complete_workflow_operation(attempt.work_id, result)
             return result
         if node.human_activity:
             return None
@@ -1383,18 +1383,18 @@ class NativeProcessEngine:
                 authorization = (attempt.receipt or {}).get("authorization", {})
                 if await authorization_status(UUID(str(authorization["request_id"])), agent_id=assigned_agent) == "pending":
                     return None
-                task = await task_service.get_by_id(attempt.task_id) if attempt.task_id else None
-                if task is not None and task_service.is_held_by_user(task):
+                work = await work_service.get_by_id(attempt.work_id) if attempt.work_id else None
+                if work is not None and work_service.is_held_by_user(work):
                     return None
-            if attempt.task_id is None:
-                task = await task_service.create(TaskCreate(label=(node.title or node.id)[:400],
+            if attempt.work_id is None:
+                work = await work_service.create(WorkCreate(label=(node.title or node.id)[:400],
                     agent_id=assigned_agent, requester_agent_id=run.launcher_agent_id, ai=False, paused=True,
-                    status=TaskStatus.DISPATCH, source_task_id=run.task_id,
+                    status=WorkStatus.DISPATCH, source_work_id=run.work_id,
                     data={"process_run_id": str(run.id), "workflow_operation": True, "pause_reasons": ["workflow_operation"]}),
                     idempotency_key=f"process-tool:{attempt.id}", requester_user_id=run.requester_user_id)
                 if await self._fenced(run.id, claim) is None:
                     return None
-                attempt.task_id = task.id
+                attempt.work_id = work.id
             plain_input = {key: unwrap(value) for key, value in attempt.input.items()}
             arguments = (plain_input if node.global_rule_task is not None
                 else resolve(node.config.get("tool_arguments", {"$expr": "input"}), {"input": plain_input}))
@@ -1412,45 +1412,45 @@ class NativeProcessEngine:
         elif node.kind == "task":
             question = occurrence.context.get("activity_question", {})
             if question.get("status") == "pending":
-                task = await task_service.get_by_id(attempt.task_id) if attempt.task_id else None
-                if task is None or task.agent_id is None or task.status == TaskStatus.ERROR:
+                work = await work_service.get_by_id(attempt.work_id) if attempt.work_id else None
+                if work is None or work.agent_id is None or work.status == WorkStatus.ERROR:
                     raise ProcessEngineError("human_input_cancelled", "The activity awaiting human input was stopped")
-                if question.get("wait_task_id"):
-                    from app.task.facade import replace_legacy_input_wait
-                    await replace_legacy_input_wait(task_id=task.id, agent_id=task.agent_id,
-                        request_key=question["id"], wait_task_id=UUID(question["wait_task_id"]))
+                if question.get("wait_work_id"):
+                    from app.work.facade import replace_legacy_input_wait
+                    await replace_legacy_input_wait(work_id=work.id, agent_id=work.agent_id,
+                        request_key=question["id"], wait_work_id=UUID(question["wait_work_id"]))
                     occurrence.context = {**occurrence.context, "activity_question": {
-                        key: value for key, value in question.items() if key != "wait_task_id"}}
+                        key: value for key, value in question.items() if key != "wait_work_id"}}
                     await get_db().commit()
                 return None
-            if attempt.task_id is None:
+            if attempt.work_id is None:
                 from .native_actors import execution_agent
                 assigned_agent = execution_agent(local_graph(run, occurrence), node, run.launcher_agent_id)
-                task = await task_service.create(TaskCreate(label=(node.title or node.id)[:400],
+                work = await work_service.create(WorkCreate(label=(node.title or node.id)[:400],
                     objective="<p>" + escape(attempt.prompt or "") + "</p>", agent_id=assigned_agent,
-                    requester_agent_id=run.launcher_agent_id, status=TaskStatus.DISPATCH, ai=True,
-                    forced_route="EXEC", source_task_id=run.task_id,
+                    requester_agent_id=run.launcher_agent_id, status=WorkStatus.DISPATCH, ai=True,
+                    forced_route="EXEC", source_work_id=run.work_id,
                     data={"process_run_id": str(run.id), "process_node_run_id": str(occurrence.id)}),
                     idempotency_key=f"process-node:{attempt.id}", requester_user_id=run.requester_user_id)
                 if await self._fenced(run.id, claim) is None:
                     return None
-                attempt.task_id = task.id
+                attempt.work_id = work.id
                 attempt.status = "accepted"
                 await get_db().commit()
-            observation = await get_task_outcome_observation(attempt.task_id)
+            observation = await get_work_outcome_observation(attempt.work_id)
             if observation is None or observation.status not in {"SUCCESS", "ERROR"}:
                 return None
             if observation.status == "ERROR" or observation.objective_blocker is not None:
-                task = await task_service.get_by_id(attempt.task_id)
-                if task is not None and task.lease_owner:
+                work = await work_service.get_by_id(attempt.work_id)
+                if work is not None and work.lease_owner:
                     return None
                 attempt.status = "failed"
                 attempt.error = observation.objective_blocker or observation.error
                 attempt.finished_at = now()
                 await get_db().commit()
                 if observation.objective_blocker is not None:
-                    raise ProcessEngineError("task_objective_blocked", observation.objective_blocker)
-                raise ValueError(observation.error or "Task failed")
+                    raise ProcessEngineError("work_objective_blocked", observation.objective_blocker)
+                raise ValueError(observation.error or "Work failed")
             if graph.typed:
                 submitted = occurrence.context.get("activity_result")
                 if submitted is not None:
@@ -1477,7 +1477,7 @@ class NativeProcessEngine:
                 if computed is None:
                     return None
                 raw = computed.get("output", {})
-            result = self._global_task_result(graph, node, occurrence, attempt, raw)
+            result = self._global_work_result(graph, node, occurrence, attempt, raw)
         elif node.kind == "call":
             if attempt.child_run_id is None:
                 if node.direct_call and occurrence.context.get("activity_question", {}).get("status") == "pending":
@@ -1593,21 +1593,21 @@ class NativeProcessEngine:
                 authorization = (attempt.receipt or {}).get("authorization", {})
                 if await authorization_status(UUID(str(authorization["request_id"])), agent_id=assigned_agent) == "pending":
                     return None
-            if attempt.task_id is None:
-                task = await task_service.create(TaskCreate(label=(node.title or node.id)[:400],
+            if attempt.work_id is None:
+                work = await work_service.create(WorkCreate(label=(node.title or node.id)[:400],
                     agent_id=assigned_agent, requester_agent_id=run.launcher_agent_id,
-                    ai=False, paused=True, status=TaskStatus.DISPATCH,
-                    source_task_id=run.task_id,
+                    ai=False, paused=True, status=WorkStatus.DISPATCH,
+                    source_work_id=run.work_id,
                     data={"process_run_id": str(run.id), "workflow_operation": True,
                         "pause_reasons": ["workflow_operation"]}),
                     idempotency_key=f"process-tool:{attempt.id}", requester_user_id=run.requester_user_id)
                 if await self._fenced(run.id, claim) is None:
                     return None
-                attempt.task_id = task.id
+                attempt.work_id = work.id
             if run.engine_metadata.get("native", {}).get("cancel_requested"):
                 await get_db().commit()
                 return None
-            async with task_service.workflow_operation(attempt.task_id) as admitted:
+            async with work_service.workflow_operation(attempt.work_id) as admitted:
                 if not admitted:
                     return None
                 attempt.status = "started"
@@ -1618,7 +1618,7 @@ class NativeProcessEngine:
                     arguments = resolve(node.config.get("tool_arguments", {"$expr": "input"}), {"input": plain_input})
                     if not isinstance(arguments, dict):
                         raise ValueError(f"{node.id}: Tool arguments must be an object")
-                receipt = await execute_workflow_tool(agent_id=assigned_agent, task_id=attempt.task_id,
+                receipt = await execute_workflow_tool(agent_id=assigned_agent, work_id=attempt.work_id,
                     tool_name=str(node.config.get("tool", "")), arguments=cast(dict[str, Any], arguments), operation_id=attempt.id,
                     continuation=(attempt.receipt or {}).get("authorization", {}).get("continuation"))
                 if await self._fenced(run.id, claim) is None:
@@ -1627,7 +1627,7 @@ class NativeProcessEngine:
                     attempt.status = "authorization"
                     attempt.receipt = receipt
                     await get_db().commit()
-                    await task_service.suspend_workflow_operation(attempt.task_id)
+                    await work_service.suspend_workflow_operation(attempt.work_id)
                     return None
                 if receipt["status"] == "rejected":
                     attempt.status = "failed"
@@ -1635,7 +1635,7 @@ class NativeProcessEngine:
                     attempt.error = str(receipt.get("error", "Tool authorization was denied or expired"))
                     attempt.finished_at = now()
                     await get_db().commit()
-                    await task_service.complete_workflow_operation(attempt.task_id, receipt, error=attempt.error)
+                    await work_service.complete_workflow_operation(attempt.work_id, receipt, error=attempt.error)
                     raise PermissionError(attempt.error)
             result = receipt["output"]
             if graph.typed:
@@ -1704,12 +1704,12 @@ class NativeProcessEngine:
         attempt.receipt = result
         attempt.finished_at = now()
         await get_db().commit()
-        if node.tool_activity and attempt.task_id:
-            await task_service.complete_workflow_operation(attempt.task_id, result)
+        if node.tool_activity and attempt.work_id:
+            await work_service.complete_workflow_operation(attempt.work_id, result)
         return result
 
     @staticmethod
-    def _global_task_result(graph: Workflow, node: Node, occurrence: ProcessNodeRun,
+    def _global_work_result(graph: Workflow, node: Node, occurrence: ProcessNodeRun,
                             attempt: ProcessNodeAttempt, raw: object, *, external: bool = False) -> dict[str, Any]:
         assert node.global_task is not None
         output = node.global_task.output_values(raw, external=external)
@@ -3937,25 +3937,25 @@ class NativeProcessEngine:
             occurrence.context = {**occurrence.context, "code_jobs": jobs}
         await get_db().commit()
         for attempt in attempts:
-            if attempt.task_id is None:
+            if attempt.work_id is None:
                 occurrence = by_id[attempt.node_run_id]
                 graph = local_graph(record, occurrence)
                 node = graph.node(occurrence.node_key)
                 if (node.tool_activity or decision_activity(node).kind == "task") and not simple_llm(node):
                     prefix = "process-tool" if node.tool_activity else "process-node"
-                    admitted = await task_service.get_submission(execution_agent(graph, node, record.launcher_agent_id),
+                    admitted = await work_service.get_submission(execution_agent(graph, node, record.launcher_agent_id),
                         f"{prefix}:{attempt.id}")
                     if admitted is not None:
-                        attempt.task_id = admitted.id
+                        attempt.work_id = admitted.id
                         await get_db().commit()
-            if attempt.task_id:
+            if attempt.work_id:
                 if attempt.status == "started" and (attempt.receipt or {}).get("call"):
                     await reconcile_stopping_file_creation(record.id, attempt.id)
                     await get_db().commit()
-                stopped = await task_service.stop_activity_task(attempt.task_id) and stopped
+                stopped = await work_service.stop_activity_work(attempt.work_id) and stopped
             if attempt.status == "started":
                 stopped = False
-        # Tasks may launch processes through MCP as well as call activities.
+        # WorkItems may launch processes through MCP as well as call activities.
         # The persisted run lineage is the complete cancellation authority.
         query = select(ProcessRun).where(ProcessRun.parent_run_id == record.id)
         if scoped:

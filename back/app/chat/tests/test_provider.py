@@ -13,7 +13,7 @@ def test_internal_provider_is_registered_with_native_capabilities() -> None:
     assert spec is not None
     assert spec.availability == "global"
     assert spec.inbound_admission == "conversation"
-    assert not spec.deliver_task_result
+    assert not spec.deliver_work_result
     assert {
         Capability.SEND,
         Capability.HISTORY,

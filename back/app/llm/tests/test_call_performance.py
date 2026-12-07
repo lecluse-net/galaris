@@ -13,7 +13,7 @@ from sqlalchemy import event, insert, select
 
 from app.llm import llm_call_service
 from app.llm.models import LLMCall
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 
 
 def measurement(name, value):
@@ -25,14 +25,14 @@ def measurement(name, value):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reused", [False, True])
 async def test_tool_results_read_full_payloads_only_for_matching_calls(db, monkeypatch, reused):
-    task = Task(label="Synthetic tool result owner")
-    db.add(task)
+    work = Work(label="Synthetic tool result owner")
+    db.add(work)
     await db.flush()
-    task_id = task.id
+    work_id = work.id
     payload = "synthetic trace " * 20000
     ids = [uuid4() for _ in range(24)]
     await db.execute(insert(LLMCall), [dict(
-        id=call_id, task_id=task_id, status="completed", prompt=payload, raw_response=payload,
+        id=call_id, work_id=work_id, status="completed", prompt=payload, raw_response=payload,
         response_text="preserved response", request_messages=[{"role": "user", "content": f"root-{index}"}],
         tool_calls=[{"id": "target" if index == 0 or (reused and index == 1) else f"other-{index}",
                      "name": "synthetic_read", "arguments": {"index": index}}],
@@ -47,7 +47,7 @@ async def test_tool_results_read_full_payloads_only_for_matching_calls(db, monke
         await llm_call_service.attach_tool_results(
             messages=[{"role": "user", "content": "root-0"},
                       {"role": "tool", "tool_call_id": "target", "content": "synthetic result"}],
-            agent_id=None, task_id=task_id,
+            agent_id=None, work_id=work_id,
         )
         _, peak = tracemalloc.get_traced_memory()
     finally:
@@ -76,17 +76,17 @@ async def test_supervision_preserves_order_context_and_costs_with_bulk_reads(db)
         engine_process_id="synthetic-supervision", label="Synthetic process")
     db.add(definition)
     await db.flush()
-    tasks = [Task(label=f"Synthetic task {n}", objective=f"<p>Objective {n}</p>",
-                  agent_id=agent.id, status=TaskStatus.SUCCESS) for n in range(500)]
+    work_items = [Work(label=f"Synthetic work {n}", objective=f"<p>Objective {n}</p>",
+                  agent_id=agent.id, status=WorkStatus.SUCCESS) for n in range(500)]
     runs = [ProcessRun(process_id=definition.id, launcher_agent_id=agent.id, engine_code="synthetic",
-                       correlation_id=uuid4().hex, callback_token="unused", status="success") for _ in tasks]
-    db.add_all([*tasks, *runs])
+                       correlation_id=uuid4().hex, callback_token="unused", status="success") for _ in work_items]
+    db.add_all([*work_items, *runs])
     await db.flush()
-    calls = [LLMCall(task_id=task.id, agent_id=agent.id, process_run_id=run.id, status="completed",
+    calls = [LLMCall(work_id=work.id, agent_id=agent.id, process_run_id=run.id, status="completed",
                      purpose="agent.exec", prompt="Original trace", total_tokens=42, cost=0.125)
-             for task, run in zip(tasks, runs, strict=True)]
+             for work, run in zip(work_items, runs, strict=True)]
     db.add_all(calls)
-    tasks[0].soft_delete()
+    work_items[0].soft_delete()
     runs[1].soft_delete()
     await db.commit()
     ordered = list(reversed(calls))
@@ -108,9 +108,9 @@ async def test_supervision_preserves_order_context_and_costs_with_bulk_reads(db)
         event.remove(connection.sync_connection, "before_cursor_execute", capture)
     assert [call.id for call in serialized] == [call.id for call in ordered]
     for index, call in enumerate(reversed(serialized)):
-        assert call.task_label == (f"Synthetic task {index}" if index else None)
+        assert call.work_label == (f"Synthetic work {index}" if index else None)
         assert call.prompt == (f"<p>Objective {index}</p>" if index else "Original trace")
-        assert call.task_status == (TaskStatus.SUCCESS.value if index else None)
+        assert call.work_status == (WorkStatus.SUCCESS.value if index else None)
         assert call.process_label == ("Synthetic process" if index != 1 else None)
         assert call.agent_name == f"{agent.first_name} {agent.last_name}".strip()
         assert call.agent_code == agent.code

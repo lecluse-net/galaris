@@ -32,7 +32,7 @@ d'application. La configuration détaillée est décrite dans le [parcours Agend
 de l'agent. `CALENDAR_EDIT` autorise les commandes ; les capacités distantes restent
 contraignantes. Les fonctions MCP gardent leurs politiques globales/locales et leur connexion
 active. Un calendrier explicite est recoupé avec son agent et sa connexion, avant l'exécution.
-Une désactivation exclut la source et ses actions des workers. Le détail d'une Task conserve
+Une désactivation exclut la source et ses actions des workers. Le détail d'une Work conserve
 ses droits propres. Lire une ressource ne donne pas ses droits d'écriture.
 
 Les URL, identifiants, contenus et instantanés sont chiffrés au repos. Seules les métadonnées
@@ -50,13 +50,13 @@ redirection, limites de réponse et absence de transfert d'identifiants vers une
 - `calendar_occurrences` et `calendar_projection_windows` : projections locales reconstruisibles,
   indexées par agenda et plage temporelle. Les longs textes ne sont pas dupliqués par occurrence.
 - `calendar_actions` : consigne locale, ancrage début/fin, décalage signé, portée et retard maximal.
-- `calendar_triggers` : exécution d'une action pour une occurrence, échéance et lien vers sa Task.
+- `calendar_triggers` : exécution d'une action pour une occurrence, échéance et lien vers sa Work.
 - `calendar_sync_operations` : outbox des écritures/suppressions, état, version et essais.
 - `calendar_sync_runs` : journal durable des passages, étapes et échecs, y compris les lectures.
 
 Agendas et événements utilisent `HistoryMixin` et la suppression logique. Les exceptions sont
 incluses dans les instantanés de l'événement. Les projections se reconstruisent et se purgent,
-sans suppression des événements, révisions, reçus ou Tasks. DbAdmin fait converger le schéma et
+sans suppression des événements, révisions, reçus ou WorkItems. DbAdmin fait converger le schéma et
 les données système ; la synchronisation des rendez-vous reste une opération métier.
 Aucune migration de données d'agenda n'est requise : cette refonte précède leur première utilisation.
 
@@ -124,31 +124,31 @@ sa résolution explicite est elle-même contrôlée par révision. Les erreurs c
 un recul progressif des tentatives, et une trace locale structurée : agenda, passage,
 opération, étape, catégorie, statut HTTP et emplacement de code, sans URL ni contenu privé.
 
-## Actions, Tasks et Process
+## Actions, WorkItems et Process
 
 Une action peut se déclencher avant le début, au début ou après la fin de l'événement. Plusieurs
 actions peuvent partager une heure tout en conservant des identités distinctes. Les alarmes et
 actions configurées remplacent l'échéance au début de l'événement. Le choix facultatif d'un Process
 est une donnée locale de l'événement et de sa série. À l'échéance, l'Agenda admet ce Process via
-`app.process.facade` ou une Task via `app.agent` si le choix est vide. Les nouveaux agendas internes et synchronisés activent les actions par défaut,
+`app.process.facade` ou une Work via `app.agent` si le choix est vide. Les nouveaux agendas internes et synchronisés activent les actions par défaut,
 en conservant les désactivations explicites. Une source en lecture seule peut porter des
-consignes locales. Les Tasks restent soumises aux droits et politiques de leurs outils.
+consignes locales. Les WorkItems restent soumises aux droits et politiques de leurs outils.
 
 Le worker local examine les échéances toutes les dix secondes, indépendamment du réseau et
 des vues ouvertes. Il vérifie activation, révision, occurrence et politique de retard ; une
-échéance trop tardive est marquée `skipped`. L'admission utilise une clé stable. Une Task déjà
+échéance trop tardive est marquée `skipped`. L'admission utilise une clé stable. Une Work déjà
 créée dont le reçu a été perdu est retrouvée avant modification, reprise ou relance, sans
-nouvelle admission. Le contexte complet est figé à l'admission pour la Task et le reçu.
+nouvelle admission. Le contexte complet est figé à l'admission pour la Work et le reçu.
 L'admission d'un Process enregistre l'exécution, sa demande de démarrage et le reçu de l'Agenda
 dans une transaction. Les droits de l'agent sont vérifiés au déclenchement et au démarrage du
-Process. Un refus est conservé comme échec du lancement. L'état `submitted` indique que la Task
+Process. Un refus est conservé comme échec du lancement. L'état `submitted` indique que la Work
 ou le Process a été admis. L'action est traitée lorsque cette exécution réussit.
 
-Le journal se filtre par événement et occurrence et expose la référence de la Task ou du Process
+Le journal se filtre par événement et occurrence et expose la référence de la Work ou du Process
 exécuté. Une relance manuelle possède sa propre clé et un nouveau numéro de lancement. Un
 événement annulé ne produit pas de nouvelle action.
 
 L'Agenda porte les engagements datés et rappels. Goal possède les résultats durables et leurs
-cycles : ne pas recopier un prochain cycle de Goal dans l'Agenda. Les Tasks de rappel ne
-reçoivent aucun `goal_id` implicite. Une Task peut ensuite lancer un Process sous ses droits
+cycles : ne pas recopier un prochain cycle de Goal dans l'Agenda. Les WorkItems de rappel ne
+reçoivent aucun `goal_id` implicite. Une Work peut ensuite lancer un Process sous ses droits
 ordinaires ; aucun Process ne sert à envelopper la synchronisation ou le rappel technique.

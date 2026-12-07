@@ -1,14 +1,14 @@
 export default {
   fr: {
     contextHelpPages: {
-      "topics": "Les dossiers thématiques relient les activités qui parlent d’un même sujet, même si elles proviennent de conversations, de tâches ou d’appels différents. Dream analyse ces activités en arrière-plan pour les rapprocher des sujets existants et, selon les réglages, en proposer de nouveaux. Vous pouvez ainsi retrouver l’historique d’un projet ou d’une question sans vous souvenir de l’endroit où chaque échange a eu lieu. Ouvrez un dossier pour explorer les éléments associés et corrigez leur classement si nécessaire. Ce regroupement facilite la recherche de contexte tout en conservant les droits d’accès propres à chaque élément."
+      "topics": "Les dossiers thématiques relient les activités qui parlent d’un même sujet, même si elles proviennent de conversations, de travaux ou d’appels différents. Dream analyse ces activités en arrière-plan pour les rapprocher des sujets existants et, selon les réglages, en proposer de nouveaux. Vous pouvez ainsi retrouver l’historique d’un projet ou d’une question sans vous souvenir de l’endroit où chaque échange a eu lieu. Ouvrez un dossier pour explorer les éléments associés et corrigez leur classement si nécessaire. Ce regroupement facilite la recherche de contexte tout en conservant les droits d’accès propres à chaque élément."
     },
     nav: {
       topics: 'Sujets',
       topics_desc: 'Parcourir les sujets durables organisés par Dream',
     },
     topic: {
-      subtitle: 'Chaque tâche ou conversation Voice terminée est classée dans un sujet global avant la projection de ses liens mémoire.',
+      subtitle: 'Chaque travail ou conversation Voice terminée est classée dans un sujet global avant la projection de ses liens mémoire.',
       search: 'Rechercher un sujet',
       month: 'Mois',
       refresh: 'Actualiser les coûts',
@@ -77,21 +77,21 @@ export default {
         moreMessages: 'Charger les messages précédents',
         recentLimit: 'Les {count} éléments les plus récents sont affichés sur {total}.',
         rooms: 'Conversations',
-        tasks: 'Tâches',
+        work_items: 'Travaux',
         conversationRounds: 'Rounds texte',
         voiceTurns: 'Tours audio',
         memories: 'Mémoires',
         documents: 'Documents',
         participants: 'Contenus liés',
         noRooms: 'Aucune conversation associée.',
-        noTasks: 'Aucune tâche associée.',
+        noWorkItems: 'Aucun travail associé.',
         noConversationRounds: 'Aucun round texte associé.',
         noVoiceTurns: 'Aucun tour audio associé.',
         noMemories: 'Aucune mémoire liée.',
         noDocuments: 'Aucun document lié.',
         datasets: 'Jeux de données',
         noDatasets: 'Aucun jeu de données associé.',
-        openTask: 'Ouvrir la tâche',
+        openWork: 'Ouvrir le travail',
         request: 'Demande',
         response: 'Réponse',
         noPreview: 'Aucun aperçu enregistré',
@@ -108,7 +108,7 @@ export default {
       merge: 'Fusionner',
       mergeTitle: 'Fusionner « {title} »',
       mergeTarget: 'Sujet de destination',
-      mergeHelp: 'Les tâches, sessions Voice et liens mémoire seront transférés vers le sujet de destination. Le sujet source sera supprimé.',
+      mergeHelp: 'Les travaux, sessions Voice et liens mémoire seront transférés vers le sujet de destination. Le sujet source sera supprimé.',
       split: 'Scinder',
       splitTitle: 'Scinder « {title} »',
       splitHelp: 'Créez un nouveau sujet puis cochez les mémoires à y déplacer. Les mémoires non cochées restent ici ; leur contenu, propriétaire et droits d’accès ne changent pas.',
@@ -140,14 +140,14 @@ export default {
   },
   en: {
     contextHelpPages: {
-      "topics": "Topics connect activities about the same subject, even when they come from different conversations, tasks or calls. Dream analyzes them in the background to match existing topics and, depending on settings, propose new ones. You can find a project’s or question’s history without remembering where each exchange happened. Open a topic to explore related items and correct their classification when needed. This grouping helps retrieve context while preserving each item’s access rights."
+      "topics": "Topics connect activities about the same subject, even when they come from different conversations, work_items or calls. Dream analyzes them in the background to match existing topics and, depending on settings, propose new ones. You can find a project’s or question’s history without remembering where each exchange happened. Open a topic to explore related items and correct their classification when needed. This grouping helps retrieve context while preserving each item’s access rights."
     },
     nav: {
       topics: 'Thematic dossiers',
       topics_desc: 'Browse durable themes organized by Dream',
     },
     topic: {
-      subtitle: 'Each completed task or Voice conversation is classified into a global dossier before its memory links are projected.',
+      subtitle: 'Each completed work or Voice conversation is classified into a global dossier before its memory links are projected.',
       search: 'Search thematic dossiers',
       month: 'Month',
       refresh: 'Refresh costs',
@@ -216,21 +216,21 @@ export default {
         moreMessages: 'Load earlier messages',
         recentLimit: 'The {count} most recent items are shown out of {total}.',
         rooms: 'Rooms',
-        tasks: 'Tasks',
+        work_items: 'Work',
         conversationRounds: 'Text rounds',
         voiceTurns: 'Voice rounds',
         memories: 'Memories',
         documents: 'Documents',
         participants: 'Linked content',
         noRooms: 'No associated room.',
-        noTasks: 'No associated task.',
+        noWorkItems: 'No associated work.',
         noConversationRounds: 'No associated text round.',
         noVoiceTurns: 'No associated voice round.',
         noMemories: 'No linked memory.',
         noDocuments: 'No linked document.',
         datasets: 'Datasets',
         noDatasets: 'No associated datasets.',
-        openTask: 'Open task',
+        openWork: 'Open work',
         request: 'Request',
         response: 'Response',
         noPreview: 'No preview recorded',
@@ -247,7 +247,7 @@ export default {
       merge: 'Merge',
       mergeTitle: 'Merge “{title}”',
       mergeTarget: 'Destination dossier',
-      mergeHelp: 'Tasks, Voice sessions, and memory links will move to the destination dossier. The source dossier will be deleted.',
+      mergeHelp: 'Work, Voice sessions, and memory links will move to the destination dossier. The source dossier will be deleted.',
       split: 'Split',
       splitTitle: 'Split “{title}”',
       splitHelp: 'Create a new dossier, then select the memories to move into it. Unselected memories stay here; their content, owner, and access rights do not change.',
@@ -279,11 +279,11 @@ export default {
   },
   zh: {
     contextHelpPages: {
-      "topics": "主题将围绕同一事项的活动关联起来，即使它们来自不同的对话、任务或通话。梦境 会在后台分析活动，将其归入已有主题，并按设置提出新主题。这样，您无需记住每次交流的位置，也能找回项目或问题的历史。打开主题可查看相关内容，并在需要时修正分类。这种归类便于检索上下文，同时保留各项内容原有的访问权限。"
+      "topics": "主题将围绕同一事项的活动关联起来，即使它们来自不同的对话、工作事项或通话。梦境 会在后台分析活动，将其归入已有主题，并按设置提出新主题。这样，您无需记住每次交流的位置，也能找回项目或问题的历史。打开主题可查看相关内容，并在需要时修正分类。这种归类便于检索上下文，同时保留各项内容原有的访问权限。"
     },
     nav: { topics: '主题档案', topics_desc: '浏览由梦境整理的长期主题' },
     topic: {
-      subtitle: '每个已完成的任务或语音对话都会先归入一个全局档案，然后再投射其记忆链接。', search: '搜索主题档案', month: '月份', refresh: '刷新费用',
+      subtitle: '每个已完成的工作事项或语音对话都会先归入一个全局档案，然后再投射其记忆链接。', search: '搜索主题档案', month: '月份', refresh: '刷新费用',
       title: '档案', memoryExcerpt: '记忆摘录', keywords: '关键词', activity: '活动', relations: '参与者与团队', teams: '团队', agents: '智能体', users: '用户', documents: '文档',
       noRelations: '没有相关参与者或团队', moreItems: '另有 {count} 项', updated: '最后更改', inferenceCost: '推理费用',
       participantCounts: { agents: '{count} 个智能体', users: '{count} 个用户', teams: '{count} 个团队' },
@@ -301,13 +301,13 @@ export default {
       noOptions: '没有符合搜索条件的主题档案。',
       detail: {
         title: '档案内容', subtitle: '此主题档案中所归类活动的概览。', loadError: '无法加载此档案的内容。', targetLoadError: '无法加载此项目。请检查权限或重试。', moreMessages: '加载更早的消息', recentLimit: '显示最近 {count} 项，共 {total} 项。',
-        rooms: '对话', tasks: '任务', conversationRounds: '文字轮次', voiceTurns: '语音轮次', memories: '记忆', documents: '文档', participants: '关联内容',
-        noRooms: '没有相关对话。', noTasks: '没有相关任务。', noConversationRounds: '没有相关文字轮次。', noVoiceTurns: '没有相关语音轮次。',
-        noMemories: '没有关联记忆。', noDocuments: '没有关联文档。', datasets: '数据集', noDatasets: '没有关联数据集。', openTask: '打开任务', request: '请求', response: '回复', noPreview: '没有记录预览',
+        rooms: '对话', work_items: '工作事项', conversationRounds: '文字轮次', voiceTurns: '语音轮次', memories: '记忆', documents: '文档', participants: '关联内容',
+        noRooms: '没有相关对话。', noWorkItems: '没有相关工作事项。', noConversationRounds: '没有相关文字轮次。', noVoiceTurns: '没有相关语音轮次。',
+        noMemories: '没有关联记忆。', noDocuments: '没有关联文档。', datasets: '数据集', noDatasets: '没有关联数据集。', openWork: '打开工作事项', request: '请求', response: '回复', noPreview: '没有记录预览',
         voiceTurn: '第 {sequence} 轮', roomKind: '{kind} · {type}', updatedAt: '更新于 {date}',
       },
       loadError: '无法加载主题档案。', publicMemory: '公共记忆', create: '新建档案', createTitle: '创建主题档案', edit: '编辑', editTitle: '编辑档案',
-      merge: '合并', mergeTitle: '合并“{title}”', mergeTarget: '目标档案', mergeHelp: '任务、语音会话和记忆链接将移至目标档案，源档案会被删除。',
+      merge: '合并', mergeTitle: '合并“{title}”', mergeTarget: '目标档案', mergeHelp: '工作事项、语音会话和记忆链接将移至目标档案，源档案会被删除。',
       split: '拆分', splitTitle: '拆分“{title}”', splitHelp: '创建新档案，然后选择要移入其中的记忆。未选记忆保留在此，其内容、所有者和访问权限不变。',
       splitSelection: '要移动的记忆', splitEmpty: '此档案没有可分配的记忆链接。', delete: '删除', deleteTitle: '删除“{title}”？',
       deleteHelp: '该档案及其公共投射将被删除，其记忆链接会被移除，其中归类的活动将变为未分类。', description: '描述',

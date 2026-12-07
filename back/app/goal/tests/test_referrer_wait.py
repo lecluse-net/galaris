@@ -20,8 +20,8 @@ from app.messenger.models import (
     Room,
     MessengerUser,
 )
-from app.task import collab, task_service
-from app.task.models import Task, TaskStatus
+from app.work import collab, work_service
+from app.work.models import Work, WorkStatus
 from app.services.models import Service
 
 
@@ -110,10 +110,10 @@ async def test_human_question_reminds_once_pauses_then_answer_resumes(
         cycle_delay_seconds=0,
         status=GoalStatus.ACTIVE,
     )
-    parent = Task(
+    parent = Work(
         label="Goal cycle",
         objective="Advance the Goal",
-        status=TaskStatus.EXEC,
+        status=WorkStatus.EXEC,
         agent_id=agent.id,
         goal=goal,
         data={"language": "en"},
@@ -128,10 +128,10 @@ async def test_human_question_reminds_once_pauses_then_answer_resumes(
         AsyncMock(return_value=messenger),
     )
     monkeypatch.setattr(goal_service, "assert_referrer_available", AsyncMock())
-    monkeypatch.setattr("app.task.runner.go_next", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("app.work.runner.go_next", lambda *_args, **_kwargs: None)
 
     result = await referrer_wait.ask_human_referrer(
-        task_id=parent.id,
+        work_id=parent.id,
         agent_id=agent.id,
         question="Which delivery option should I use?",
         language="en",
@@ -139,7 +139,7 @@ async def test_human_question_reminds_once_pauses_then_answer_resumes(
 
     assert "Question sent" in result
     assert len(messenger.sent) == 1
-    wait = await db.scalar(select(Task).where(Task.parent_id == parent.id))
+    wait = await db.scalar(select(Work).where(Work.parent_id == parent.id))
     assert wait is not None
     marker = collab.await_marker(wait)
     assert marker is not None
@@ -160,11 +160,11 @@ async def test_human_question_reminds_once_pauses_then_answer_resumes(
     service_id = tool.id
     agent_id = agent.id
 
-    # Executor finalization discovers the awaited child and suspends the Goal Task.
-    assert parent.status == TaskStatus.EXEC
+    # Executor finalization discovers the awaited child and suspends the Goal Work.
+    assert parent.status == WorkStatus.EXEC
     assert await collab.suspend_on_pending_children(parent) is True
-    await task_service.save(parent)
-    assert task_service.is_paused_for(parent, task_service.PAUSE_AWAIT)
+    await work_service.save(parent)
+    assert work_service.is_paused_for(parent, work_service.PAUSE_AWAIT)
 
     first_due = datetime.now(timezone.utc)
     marker = {
@@ -172,13 +172,13 @@ async def test_human_question_reminds_once_pauses_then_answer_resumes(
         "next_action_at": (first_due - timedelta(seconds=1)).isoformat(),
     }
     wait.data = {**(wait.data or {}), collab.AWAIT_KEY: marker}
-    await task_service.save(wait)
+    await work_service.save(wait)
 
     assert await referrer_wait.process_due_referrer_wait(first_due) is True
     assert len(messenger.sent) == 2
     assert "Reminder 1/1" in messenger.sent[-1][1]
     db.expire_all()
-    wait = await db.get(Task, wait_id)
+    wait = await db.get(Work, wait_id)
     assert wait is not None
     marker = collab.await_marker(wait)
     assert marker is not None and marker["reminders_sent"] == 1
@@ -189,17 +189,17 @@ async def test_human_question_reminds_once_pauses_then_answer_resumes(
         "next_action_at": (final_due - timedelta(seconds=1)).isoformat(),
     }
     wait.data = {**(wait.data or {}), collab.AWAIT_KEY: marker}
-    await task_service.save(wait)
+    await work_service.save(wait)
 
     assert await referrer_wait.process_due_referrer_wait(final_due) is True
     assert len(messenger.sent) == 2
     db.expire_all()
     goal = await db.get(Goal, goal_id)
-    parent = await db.get(Task, parent_id)
+    parent = await db.get(Work, parent_id)
     assert goal is not None and parent is not None
     assert goal.status == GoalStatus.PAUSED
     assert goal.pause_reason == referrer_wait.REFERRER_NO_RESPONSE_PAUSE_REASON
-    assert task_service.is_paused_for(parent, task_service.PAUSE_USER)
+    assert work_service.is_paused_for(parent, work_service.PAUSE_USER)
 
     incoming = Message(
         id=uuid4(),
@@ -237,15 +237,15 @@ async def test_human_question_reminds_once_pauses_then_answer_resumes(
     assert resolution is not None
     db.expire_all()
     goal = await db.get(Goal, goal_id)
-    parent = await db.get(Task, parent_id)
-    wait = await db.get(Task, wait_id)
+    parent = await db.get(Work, parent_id)
+    wait = await db.get(Work, wait_id)
     interaction = await db.get(Interaction, interaction_id)
     assert goal is not None and parent is not None and wait is not None
     assert interaction is not None
     assert goal.status == GoalStatus.ACTIVE
     assert goal.pause_reason is None
     assert parent.paused is False
-    assert wait.status == TaskStatus.SUCCESS
+    assert wait.status == WorkStatus.SUCCESS
     assert interaction.status == "RESOLVED"
     assert "Use option B" in collab.collab_context(parent)
     assert len(messenger.sent) == 3

@@ -16,7 +16,7 @@ function setup(t) {
     '@/core/api': { AUTH_TOKEN_CHANGED_EVENT: 'token', sessionGeneration: () => session },
     '@/core/user': { useAuthStore: () => auth },
     '@/core/authorize': { useAuthorizeStore: () => authorize, usePrivilegeStore: () => access,
-      privileges: { DASHBOARD_ACCESS: 'DASHBOARD_ACCESS', TASK_EDIT: 'TASK_EDIT' } },
+      privileges: { DASHBOARD_ACCESS: 'DASHBOARD_ACCESS', WORK_EDIT: 'WORK_EDIT' } },
     '../services/dashboardService': { dashboardService: { getDashboard(month) {
       const response = deferred(); requests.push({ month, ...response }); return response.promise
     } } },
@@ -26,10 +26,10 @@ function setup(t) {
   return { store, auth, authorize, access, requests,
     switchSession() { session = 'second'; window.dispatchEvent(new Event('token')) } }
 }
-const payload = (month, tasks = 1) => ({ month, totals: { tasks }, available_months: [month], agents: [], daily_usage: [] })
+const payload = (month, work_items = 1) => ({ month, totals: { work_items }, available_months: [month], agents: [], daily_usage: [] })
 
-async function finish(state, index, tasks = 1) {
-  state.requests[index].resolve(payload(state.requests[index].month, tasks))
+async function finish(state, index, work_items = 1) {
+  state.requests[index].resolve(payload(state.requests[index].month, work_items))
   await vue.nextTick()
 }
 
@@ -46,7 +46,7 @@ test('dashboard consumers share requests and reuse a visited month; refresh read
   assert.equal(s.requests.length, 2)
   assert.equal(s.store.data.month, '2026-07')
   const refresh = s.store.fetchDashboard(); await finish(s, 2, 9); await refresh
-  assert.equal(s.store.data.totals.tasks, 9)
+  assert.equal(s.store.data.totals.work_items, 9)
 })
 
 test('dashboard cache expires and evicts the least recently visited month', async t => {
@@ -98,9 +98,9 @@ for (const change of ['session', 'role', 'privileges', 'logout', 'dispose']) {
     assert.equal(s.store.data, null, 'old account data must not reappear')
     if (change === 'session' || change === 'role') {
       await finish(s, 2, 2)
-      assert.equal(s.store.data.totals.tasks, 2)
+      assert.equal(s.store.data.totals.work_items, 2)
       const revisit = s.store.selectMonth('2026-06'); await finish(s, 3, 3); await revisit
-      assert.equal(s.store.data.totals.tasks, 3)
+      assert.equal(s.store.data.totals.work_items, 3)
     } else {
       assert.equal(s.requests.length, 2)
     }

@@ -16,7 +16,7 @@ Une occurrence de référence conserve une URI et son mode d’affichage dans le
 | Processus natif et son exécution | Lien, Carte, Intégré | Lien en Texte, Carte en carte mentale |
 | Documents Texte et Carte mentale | Lien, Carte, Intégré | Lien en Texte, Carte en carte mentale |
 | Document Données, dossier ou contact | Lien, Carte | Carte dans le sélecteur de ressources |
-| Agent, tâche, objectif, sujet, discussion, échange texte, appel, tour vocal, agenda | Lien, Carte | Lien en Texte, Carte en carte mentale |
+| Agent, travail, objectif, sujet, discussion, échange texte, appel, tour vocal, agenda | Lien, Carte | Lien en Texte, Carte en carte mentale |
 | Souvenir privé, référence reconnue avec navigation seulement | Lien | Lien |
 | Autre format documentaire | Lien, Carte, Intégré si un lecteur compatible est déclaré | Lien en Texte, Carte en carte mentale |
 

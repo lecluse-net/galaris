@@ -59,28 +59,28 @@ Agent runtime
       └── fake engine de test
    → callback ou refresh périodique
    → transition durable + output/error nettoyé
-   → résolution de la tâche d’attente éventuelle
+   → résolution du travail d’attente éventuelle
 ```
 
 ## Découverte par l’agent
 
 Le serveur MCP écarte avant validation les arguments sans effet dans le contexte de
-l’appel. Par exemple, le Chat lance `task_run` sans les options de délégation et
+l’appel. Par exemple, le Chat lance `work_run` sans les options de délégation et
 `file_create` tire son nom d’une URI de fichier exacte. La portée et l’autorisation
 s’appuient sur les arguments applicables. Les paramètres requis, les cibles ambiguës
 et les préconditions d’écriture restent validés. Un refus avant l’exécution de l’outil
 permet à l’agent de poursuivre. Claude compare les arguments applicables et les valeurs
 par défaut lors d’une reprise. Un appel rejeté sans effet peut être soumis de nouveau
-sous les droits courants. Dans une tâche Pydantic AI ou Claude, le serveur MCP enregistre
+sous les droits courants. Dans un travail Pydantic AI ou Claude, le serveur MCP enregistre
 un accusé durable pour les opérations non idempotentes, y compris celles des services
-MCP externes. Il le lie à l’agent, à la tâche, à l’outil et à l’identifiant de l’opération.
+MCP externes. Il le lie à l’agent, au travail, à l’outil et à l’identifiant de l’opération.
 Il le valide avec la transaction de l’outil lorsqu’il la contrôle, ou dès réception d’une
 réponse MCP sans erreur avant de la transmettre au harnais. Après une interruption,
 le harnais vérifie l’autorisation de la tentative et consulte l’accusé avant toute inférence.
 L’accusé confirme la réponse et permet de poursuivre. Pour vérifier l’état de la ressource,
 l’agent utilise une lecture sous ses droits courants. Pour les appels autorisés au point
 de passage commun, l’admission de l’envoi est enregistrée dans la transaction qui vérifie
-le bail de la tâche et consomme, le cas échéant, l’accord humain. Après remplacement du
+le bail du travail et consomme, le cas échéant, l’accord humain. Après remplacement du
 bail, le harnais reprend l’appel original dont l’envoi n’a pas été admis. Il réutilise
 son identifiant et ses arguments, vérifie l’autorisation courante et retrouve la demande
 d’accord existante avant toute nouvelle requête au modèle. Les outils dont l’autorisation se
@@ -98,16 +98,16 @@ d’envoi ajoute cette liaison à l’écriture existante, sans requête SQL ou 
 Si un worker s’arrête après la création d’un Document ou d’un Dataset natif, Pydantic AI
 et Claude retrouvent le reçu de la première révision par la clé enregistrée avec la ressource.
 Les deux harnais comparent les arguments applicables et leurs valeurs par défaut si le modèle
-repropose cette création. La clé lie l’agent, la tâche et l’opération MCP. La reprise revérifie
-`file_create` et le droit de lecture avant de restituer ce reçu et de rattacher la ressource à la tâche
+repropose cette création. La clé lie l’agent, le travail et l’opération MCP. La reprise revérifie
+`file_create` et le droit de lecture avant de restituer ce reçu et de rattacher la ressource au travail
 si nécessaire. Une création introuvable ou inaccessible laisse l’effet incertain.
 Si une erreur survient après l’appel de création alors que le worker est actif,
 le serveur MCP vérifie le même reçu avant de répondre. Il restitue l’URI vérifiée
-et retente le rattachement à la tâche. Si le reçu reste introuvable ou inaccessible,
+et retente le rattachement au travail. Si le reçu reste introuvable ou inaccessible,
 la création reste en suspens et le harnais empêche une seconde écriture.
 La création native et la demande de rattachement sont enregistrées ensemble. Si
-le rattachement échoue durablement, le scheduler des tâches reprend la demande
-sous les droits courants, y compris après la fin de la tâche. La réparation
+le rattachement échoue durablement, le scheduler des travaux reprend la demande
+sous les droits courants, y compris après la fin du travail. La réparation
 conserve l’URI d’origine et respecte les ressources retirées ou remplacées.
 
 Pour un processus natif v2, `process_prepare` conserve les entrées collectées
@@ -143,7 +143,7 @@ Le service `process` regroupe les fonctions de découverte, lancement et suivi e
 natives de définition, activités et débogage, sous les droits propres du processus.
 Voir le [profil BPMN](../../dev/native-processes.md). L’inventaire du prompt est produit depuis la même
 projection que le serveur MCP ; il ne cite donc aucune fonction inactive, incompatible avec le
-runtime, désactivée ou retirée du scope de la tâche.
+runtime, désactivée ou retirée du scope du travail.
 
 Si `file_list`, `file_read` et `process_start` sont toutes autorisées, le prompt ajoute les
 identifiants, libellés et descriptions des seules définitions affectées à l’agent. Jusqu’à dix
@@ -159,19 +159,19 @@ Partage de fichiers liste les définitions sous `galaris://processes/` et les ex
 `file_read` prend une URI retournée par le catalogue. Pour une définition native,
 l’URI est `galaris://processes/<code>`. Pour un workflow externe, elle conserve la forme
 `galaris://process/<workflow-id>`. La lecture fournit le `workflow_id` de lancement.
-Le lancement relève de `process_start` en tâche ou de `process_start_conversation` dans le Chat.
+Le lancement relève de `process_start` en travail ou de `process_start_conversation` dans le Chat.
 
 Le contrôleur conversationnel utilise la même projection avec son lanceur spécialisé
 `process_start_conversation`. Le catalogue est donc injecté lorsque `file_list`, `file_read`
 et ce lanceur sont effectivement visibles. Le lanceur spécialisé force l’exécution asynchrone,
 lie le run au round et confie sa notification terminale au lien durable de conversation.
 Un Process affecté qui correspond à l’action demandée a une priorité absolue sur la création ou
-l’amendement d’une tâche. Lorsque plus de dix définitions sont affectées et qu’un doute subsiste sur
-la projection, le modèle consulte `file_list` et `file_read` avant d’utiliser une tâche.
+l’amendement d’un travail. Lorsque plus de dix définitions sont affectées et qu’un doute subsiste sur
+la projection, le modèle consulte `file_list` et `file_read` avant d’utiliser un travail.
 
 Dans l'interface Chat, la liste latérale des exécutions ne parcourt pas tous les runs historiques
 de la room. Elle part du plus ancien message actuellement chargé, résout les rounds visibles, puis
-réunit leurs `ConversationProcessLink` et les runs liés à l'arbre de tâches issu de ces rounds.
+réunit leurs `ConversationProcessLink` et les runs liés à l'arbre de travaux issu de ces rounds.
 
 Les feuilles planifiées gardent les opérations de lancement et d’analyse. Quand le plan
 sélectionne `process_start`, il inclut `file_list` et `file_read` pour retrouver le processus.
@@ -184,7 +184,7 @@ Le planner reçoit toujours le manifeste exhaustif des noms. `app.services.catal
 depuis le même serveur MCP effectif. `app.services.tool_search_service` enrichit ce manifeste par une
 recherche hybride FTS + pgvector sur des métadonnées publiques bornées. Les embeddings sont
 mutualisés par empreinte de définition, jamais par agent ; à chaque requête, les empreintes
-candidates proviennent exclusivement du catalogue effectif de l’agent, du runtime et de la tâche.
+candidates proviennent exclusivement du catalogue effectif de l’agent, du runtime et du travail.
 Une fiche vectorielle périmée ne confère donc aucun droit. Sans modèle vectoriel ou en cas de
 panne sémantique, la recherche devient lexicale ; le manifeste exhaustif reste disponible.
 
@@ -247,7 +247,7 @@ sorties et erreurs passent par le sanitizer et sa limite de taille.
 
 Les états `success`, `error` et `cancelled` sont terminaux. Un callback tardif est journalisé
 mais ne rouvre pas le run. Un `event_id` externe rend la redelivery idempotente. Lorsqu’une
-tâche attend le process, seule l’entrée dans un état terminal résout cette attente.
+travail attend le process, seule l’entrée dans un état terminal résout cette attente.
 La garde précède toute mutation du résultat, y compris pour un nouveau callback portant
 le même statut terminal. Un rafraîchissement recharge l'état sous verrou après l'appel réseau.
 
@@ -259,13 +259,13 @@ Anthropic doit identifier son `ProcessRun`. Le contrat accepte, par ordre d'auto
 1. le UUID canonique dans `X-Galaris-Process-Run-Id` ou `galaris_process_run_id` ;
 2. le couple externe `galaris_workflow_id` + `galaris_engine_run_id`, résolu par `app.process`
    sous le scope Agent de l'appelant ;
-3. le `process_run_id` figé dans les données de la tâche lorsque le Process a déclenché un appel
-   d'Agent et que les appels LLM bas niveau proviennent ensuite de cette tâche.
+3. le `process_run_id` figé dans les données du travail lorsque le Process a déclenché un appel
+   d'Agent et que les appels LLM bas niveau proviennent ensuite de ce travail.
 
 Chaque appel direct porte `purpose=process.exec` et une FK `LLMCall.process_run_id`. Un appel LLM
-appartenant à la tâche déclenchée par le Process conserve cumulativement sa tâche, sa tentative et son
-ProcessRun ; son purpose reste alors `agent.exec`, car la tâche possède l'inférence tandis que le
-ProcessRun en exprime la provenance. Le service LLM redérive le ProcessRun depuis la tâche pour le
+appartenant au travail déclenchée par le Process conserve cumulativement son travail, sa tentative et son
+ProcessRun ; son purpose reste alors `agent.exec`, car le travail possède l'inférence tandis que le
+ProcessRun en exprime la provenance. Le service LLM redérive le ProcessRun depuis le travail pour le
 harnais interne comme pour les runtimes externes et refuse un identifiant explicite divergent.
 
 Avant de contacter le provider, les routes API vérifient que le ProcessRun appartient au scope
@@ -292,7 +292,7 @@ canoniques. Les suppressions et réaffectations sont réconciliées par les reç
 - Une nouvelle demande sur un état terminal retourne l’état existant.
 
 Les runs `cancelling` restent dans le polling, y compris après une erreur réseau lors
-de la demande d'annulation. Toute sortie terminale résout son éventuelle tâche d'attente.
+de la demande d'annulation. Toute sortie terminale résout son éventuelle travail d'attente.
 Le marqueur durable `await_resolved_at` n'est écrit qu'après cette résolution et le fan-in
 du parent. Un callback dupliqué, un refresh ou le passage périodique reprend une résolution
 interrompue sans modifier le résultat terminal ni réexécuter le Process.
@@ -302,7 +302,7 @@ interrompue sans modifier le résultat terminal ni réexécuter le Process.
 Le bridge Calendar enregistre dans une transaction le curseur et tous les reçus découverts.
 Chaque reçu contient un snapshot chiffré de l'action et utilise un lease récupérable pour
 son dispatch. Chaque échéance utilise une clé d’idempotence stable et admet le processus choisi
-ou une tâche si l’événement n’a pas de processus. Les outils agenda prennent le `process_code`
+ou un travail si l’événement n’a pas de processus. Les outils agenda prennent le `process_code`
 pour programmer un processus natif. Le serveur résout ce code dans les processus accessibles à
 l’agent et conserve la référence interne. La reprise utilise les reçus locaux. Voir l’ADR 0067
 pour les limites de reprise historiques et le [flux Agenda](calendar.md) pour l’admission et le suivi.
@@ -332,7 +332,7 @@ règles d'idempotence, d'annulation et d'état terminal que les autres engines.
 ## Preuve d'arrêt pour un remplacement
 
 Le propriétaire Process enregistre un bloqueur et un coordinateur auprès du propriétaire
-Tâche. `coordinate_replacement` demande l'arrêt des runs du périmètre admis et relit ceux
+Travail. `coordinate_replacement` demande l'arrêt des runs du périmètre admis et relit ceux
 en cours d'annulation. Un échec ne dispense pas de tenter l'arrêt des autres runs.
 Un terminal logique avec `remote_may_continue=true` bloque toujours le successeur.
 La lecture `refresh_run(..., confirm_terminal_stop=True)` peut confirmer tardivement le

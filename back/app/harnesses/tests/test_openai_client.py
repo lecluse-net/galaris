@@ -38,7 +38,7 @@ def _passthrough_envelope() -> AgentRunEnvelopeV1:
         update={
             "reasoning_effort": "xhigh",
             "identity": AgentRunIdentityV1(
-                task_id=uuid4(),
+                work_id=uuid4(),
                 run_id=uuid4(),
             ),
         }
@@ -113,7 +113,7 @@ def test_deep_network_harness_receives_the_profile_history_and_input_once() -> N
     uri = "document://synthetic-resource"
     base = _envelope()
     envelope = base.model_copy(update={
-        "system_instructions": "Synthetic profile", "shared_context": "Task context",
+        "system_instructions": "Synthetic profile", "shared_context": "Work context",
         "resource_uris": (uri,), "messaging_context": {"room_id": "synthetic"},
         "conversation_history": (
             {"text": "Previous request", "sender_is_ai": False},
@@ -135,15 +135,15 @@ async def test_child_wait_requires_a_drained_actor_and_is_not_a_terminal_failure
     def handler(request):
         polls.append(request.method)
         return httpx.Response(200, json={"status": "waiting_for_children", "stopped": len(polls) > 1,
-            "success": False, "result": "", "messages": [{"type": "tool", "tool_name": "task_run",
-                "content": "galaris://task/00000000-0000-0000-0000-000000000001", "success": True}]})
+            "success": False, "result": "", "messages": [{"type": "tool", "tool_name": "work_run",
+                "content": "galaris://work/00000000-0000-0000-0000-000000000001", "success": True}]})
     client = OpenAIHarnessClient(base_url="http://harness.example.test/v1", token="synthetic",
         run_context="synthetic-authority", transport=httpx.MockTransport(handler))
     result = await client.control_run(_envelope(), runtime_run_id="a" * 64, start=False)
     assert polls == ["GET", "GET"]
     assert result.disposition == "waiting_for_children"
     assert result.success is False and result.failure is None
-    assert result.messages[0].tool_name == "task_run"
+    assert result.messages[0].tool_name == "work_run"
 
 
 @pytest.mark.asyncio
@@ -194,7 +194,7 @@ async def test_client_reads_final_assistant_message_and_usage() -> None:
 async def test_client_reads_optional_non_streamed_galaris_telemetry() -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
         assert _request.headers["X-Galaris-Reasoning-Effort"] == "xhigh"
-        assert _request.headers["X-Galaris-Task-Id"]
+        assert _request.headers["X-Galaris-Work-Id"]
         assert "X-Galaris-Conversation-Round-Id" not in _request.headers
         return httpx.Response(
             200,

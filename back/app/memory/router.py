@@ -326,7 +326,7 @@ async def _ranked_memory_search(data: MemoryRecallRequest) -> list[MemorySearchI
         limit=data.limit,
         node_kinds=data.node_kinds,
         memory_role=data.memory_role,
-        task_id=data.task_id,
+        work_id=data.work_id,
         topic_item_id=data.topic_item_id,
         contact_item_id=data.contact_item_id,
         strict_contact_scope=data.strict_contact_scope,

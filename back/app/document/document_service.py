@@ -28,7 +28,7 @@ from .schemas import (
 )
 
 if TYPE_CHECKING:
-    from app.task.facade import TaskFileLink
+    from app.work.facade import WorkFileLink
 
 
 DocumentAccess = Literal["read", "edit", "none"]
@@ -135,13 +135,13 @@ async def _is_immediate_append_retry(
     item: Document,
     *,
     actor_agent_id: int,
-    task_id: UUID | None,
+    work_id: UUID | None,
     current: str,
     content: str,
 ) -> bool:
     """Recognize the exact last append without mistaking a pre-existing suffix."""
 
-    if task_id is None or item.revision < 2:
+    if work_id is None or item.revision < 2:
         return False
     from .models import DocumentAutomationJob
     from .revision_batching import job_key
@@ -149,18 +149,18 @@ async def _is_immediate_append_retry(
         DocumentAutomationJob.idempotency_key == job_key(item.id)))
     if pending is not None and pending.get("revision") == item.revision:
         return bool(pending.get("document_append") and pending.get("author_agent_id") == actor_agent_id
-            and pending.get("task_id") == str(task_id) and current.endswith(content))
+            and pending.get("work_id") == str(work_id) and current.endswith(content))
     latest = (await get_db().execute(select(
-        DocumentRevision.document_append, DocumentRevision.author_agent_id, DocumentRevision.task_id,
+        DocumentRevision.document_append, DocumentRevision.author_agent_id, DocumentRevision.work_id,
     ).where(DocumentRevision.document_id == item.id, DocumentRevision.revision == item.revision))).tuples().one_or_none()
     if (
         latest is None
         or not latest[0]
         or latest[1] != actor_agent_id
-        or latest[2] != task_id
+        or latest[2] != work_id
     ):
         return False
-    # The latest content row identifies the exact append and task. Metadata,
+    # The latest content row identifies the exact append and work. Metadata,
     # sharing and attachment writes never create competing document revisions.
     return current.endswith(content)
 
@@ -170,7 +170,7 @@ async def create_document(
     owner_agent_id: int,
     title: str,
     content: str,
-    task_id: UUID | None,
+    work_id: UUID | None,
     folder: str = "",
     keywords: list[str] | None = None,
     metadata: dict[str, object] | None = None,
@@ -183,7 +183,7 @@ async def create_document(
     defer_commit: bool = False,
     agent_authored: bool = False,
     creation_key: str | None = None,
-    task_file_link: TaskFileLink | None = None,
+    work_file_link: WorkFileLink | None = None,
 ) -> Document:
     """Create a private, mutable, non-deduplicated working document."""
     if document_format in {"data", "dataset"}:
@@ -197,7 +197,7 @@ async def create_document(
         workflow_key = values.pop("creation_command", None) if workflow_metadata else None
         created = await create(owner_agent_id, title=title, content=content or "[]", metadata=values,
             creation_key=creation_key or (str(workflow_key) if workflow_key else None), keywords=keywords,
-            task_file_link=task_file_link)
+            work_file_link=work_file_link)
         if document_format == "dataset":
             from .data.models import DatasetAlias
             if creation_key is None or await get_db().scalar(select(DatasetAlias.id).where(
@@ -217,12 +217,12 @@ async def create_document(
     normalized_folder = _normalize_document_path(folder)
     source = (
         DocumentSourceCreate(
-            source_kind="task",
-            source_ref=f"task:{task_id}",
+            source_kind="work",
+            source_ref=f"work:{work_id}",
             excerpt=content[:1_000],
             metadata={"node_kind": "document"},
         )
-        if task_id is not None
+        if work_id is not None
         else None
     )
     item, _created = await service.create_item(
@@ -245,7 +245,7 @@ async def create_document(
             visibility="private",
             source=source,
         ),
-        actor_task_id=task_id,
+        actor_work_id=work_id,
         deletion_protected=deletion_protected,
         deduplicate=False,
         workflow_metadata=workflow_metadata,
@@ -254,7 +254,7 @@ async def create_document(
         defer_commit=defer_commit,
         agent_authored=agent_authored,
         creation_key=creation_key,
-        task_file_link=task_file_link,
+        work_file_link=work_file_link,
     )
     return item
 
@@ -315,7 +315,7 @@ async def read_document(
     document_id: UUID,
     *,
     actor_agent_id: int,
-    task_id: UUID | None,
+    work_id: UUID | None,
     query: str = "",
     offset: int = 0,
     max_chars: int = 20_000,
@@ -326,7 +326,7 @@ async def read_document(
         document_id,
         agent_id=actor_agent_id,
         record_llm_access=True,
-        task_id=task_id,
+        work_id=work_id,
         include_revisions=False,
     )
     _assert_document(item)
@@ -366,7 +366,7 @@ async def edit_document(
     document_id: UUID,
     *,
     actor_agent_id: int,
-    task_id: UUID | None,
+    work_id: UUID | None,
     old_text: str,
     new_text: str,
 ) -> dict[str, object]:
@@ -409,7 +409,7 @@ async def edit_document(
                 payload=DocumentPayload(text=updated_content),
             ),
             actor_agent_id=actor_agent_id,
-            actor_task_id=task_id,
+            actor_work_id=work_id,
             document_revision_author_agent_id=actor_agent_id,
             include_revisions=False,
         )
@@ -424,7 +424,7 @@ async def append_document(
     document_id: UUID,
     *,
     actor_agent_id: int,
-    task_id: UUID | None,
+    work_id: UUID | None,
     content: str,
     expected_revision: int | None = None,
 ) -> dict[str, object]:
@@ -450,7 +450,7 @@ async def append_document(
     if await _is_immediate_append_retry(
         item,
         actor_agent_id=actor_agent_id,
-        task_id=task_id,
+        work_id=work_id,
         current=current,
         content=content,
     ):
@@ -465,7 +465,7 @@ async def append_document(
                 payload=DocumentPayload(text=current + content),
             ),
             actor_agent_id=actor_agent_id,
-            actor_task_id=task_id,
+            actor_work_id=work_id,
             document_revision_author_agent_id=actor_agent_id,
             document_append=True,
             include_revisions=False,
@@ -483,7 +483,7 @@ async def share_document(
     owner_agent_id: int,
     target_agent_id: int,
     access: DocumentAccess,
-    task_id: UUID | None,
+    work_id: UUID | None,
 ) -> dict[str, object]:
     """Set or remove one collaborator grant; only the owner may call it."""
 
@@ -507,7 +507,7 @@ async def share_document(
             document_id,
             target_agent_id,
             actor_agent_id=owner_agent_id,
-            actor_task_id=task_id,
+            actor_work_id=work_id,
             include_revisions=False,
         )
     else:
@@ -516,7 +516,7 @@ async def share_document(
             target_agent_id,
             DocumentGrantUpdate(can_write=access == "edit"),
             actor_agent_id=owner_agent_id,
-            actor_task_id=task_id,
+            actor_work_id=work_id,
             include_revisions=False,
         )
     return {

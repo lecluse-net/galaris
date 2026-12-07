@@ -160,13 +160,13 @@ async def conversation_evidence_readable_batch(
         if any(part.uri for part in parts)
         else {}
     )
-    document_tasks: set[UUID] = set()
+    document_work_items: set[UUID] = set()
     document_uris: set[str] = set()
     analysis_ids: set[UUID] = set()
     for part in parts:
         if part.kind in {"document_extraction", "document_interpretation"}:
             try:
-                document_tasks.add(UUID(str(part.version["task_ref"])))
+                document_work_items.add(UUID(str(part.version["work_ref"])))
                 analysis_ids.add(UUID(str(part.version["analysis_ref"])))
             except KeyError, ValueError:
                 continue
@@ -174,7 +174,7 @@ async def conversation_evidence_readable_batch(
                 document_uris.add(part.uri)
     documents = await acquired_document_evidence(
         agent_id,
-        tuple(document_tasks),
+        tuple(document_work_items),
         tuple(document_uris),
         analysis_ids=tuple(analysis_ids),
     )

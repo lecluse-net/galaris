@@ -1,5 +1,5 @@
 import type { LLMCall } from '@/app/llm/types'
-import type { ExecutionResult } from '@/app/task/types'
+import type { ExecutionResult } from '@/app/work/types'
 
 export type VoiceConversationStatus = 'ACTIVE' | 'COMPLETED' | 'CANCELLED' | 'ERROR'
 export type VoiceTurnStatus = 'RUNNING' | 'COMPLETED' | 'INTERRUPTED' | 'FAILED'

@@ -28,22 +28,22 @@ async def page_items(client: httpx.AsyncClient, path: str, params: dict[str, Any
 
 async def snapshot(client: httpx.AsyncClient, manifest: dict[str, Any], *, full: bool) -> dict[str, Any]:
     room = manifest["room_id"]
-    tasks = await page_items(client, f"/api/chat/rooms/{room}/tasks")
+    work_items = await page_items(client, f"/api/chat/rooms/{room}/work")
     rounds = await page_items(client, f"/api/chat/rooms/{room}/activity")
     messages = await page_items(client, f"/api/chat/rooms/{room}/messages")
-    result: dict[str, Any] = {"tasks": tasks, "rounds": rounds, "messages": messages}
+    result: dict[str, Any] = {"work_items": work_items, "rounds": rounds, "messages": messages}
     if full:
         result["physical_model_calls"] = await page_items(client, "/api/llm-calls/history")
-        result["task_details"] = []
+        result["work_details"] = []
         result["round_details"] = []
         result["round_inspections"] = []
         result["budgets"] = []
-        for task in tasks:
-            response = await client.get(f"/api/tasks/{task['id']}/full")
+        for work in work_items:
+            response = await client.get(f"/api/work/{work['id']}/full")
             response.raise_for_status()
-            result["task_details"].append(response.json())
-            if task.get("parent_id") is None:
-                response = await client.get(f"/api/tasks/{task['id']}/budget")
+            result["work_details"].append(response.json())
+            if work.get("parent_id") is None:
+                response = await client.get(f"/api/work/{work['id']}/budget")
                 response.raise_for_status()
                 result["budgets"].append(response.json())
         for round_ in rounds:
@@ -83,7 +83,7 @@ async def round_inspections(client: httpx.AsyncClient, rounds: list[dict[str, An
 
 
 def pending_amendments(inspections: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [item for inspection in inspections for item in inspection.get("task_amendments", [])
+    return [item for inspection in inspections for item in inspection.get("work_amendments", [])
             if item.get("applied_at") is None]
 
 
@@ -111,9 +111,9 @@ async def login(client: httpx.AsyncClient, session: dict[str, Any]) -> str:
 
 
 def finished(observation: dict[str, Any]) -> bool:
-    rounds, tasks = observation["rounds"], observation["tasks"]
+    rounds, work_items = observation["rounds"], observation["work_items"]
     return bool(rounds) and all(round_.get("finished_at") for round_ in rounds) and all(
-        task.get("status") in TERMINAL for task in tasks)
+        work.get("status") in TERMINAL for work in work_items)
 
 
 def deliveries_settled(links: list[dict[str, Any]]) -> bool:
@@ -146,7 +146,7 @@ async def observe(directory: Path, base_url: str, *, preflight: bool = False) ->
             if members != {manifest["leader_id"], *manifest["peer_ids"]}:
                 raise RuntimeError("Pilot team must authorize exactly the three synthetic agents before submission")
             observed = await snapshot(client, manifest, full=True)
-            if observed["tasks"] or observed["rounds"] or observed["physical_model_calls"]:
+            if observed["work_items"] or observed["rounds"] or observed["physical_model_calls"]:
                 raise RuntimeError("Preparation unexpectedly created agent work or a model call")
             write_json(directory / "preflight.json", redact({"status": "prepared", "model_calls_requested": False,
                         "document_count": len(observed["documents"]), "physical_model_calls": 0, "leader_id": manifest["leader_id"],
@@ -169,12 +169,12 @@ async def observe(directory: Path, base_url: str, *, preflight: bool = False) ->
                         timeline.write(json.dumps(redact(event, secrets), ensure_ascii=False) + "\n")
                     previous = fingerprint
                     write_json(directory / "evidence.json", redact(evidence, secrets))
-                delegation = delegation_observations(observed["tasks"], manifest["leader_id"], set(manifest["peer_ids"]))
+                delegation = delegation_observations(observed["work_items"], manifest["leader_id"], set(manifest["peer_ids"]))
                 if manifest.get("amendment") and not evidence["amendment_sent"] and len(delegation["active_contributor_agents"]) >= 2:
                     # The trigger is persisted work, not an arbitrary delay or a forged peer output.
                     message_id = str(uuid4())
                     evidence["amendment_attempt"] = {"client_message_id": message_id,
-                        "trigger_tasks": delegation["contribution_tasks"],
+                        "trigger_work_items": delegation["contribution_work_items"],
                         "trigger_observed_at": datetime.now(timezone.utc).isoformat()}
                     write_json(directory / "evidence.json", redact(evidence, secrets))
                     response = await client.post(f"/api/chat/rooms/{manifest['room_id']}/messages", json={
@@ -187,8 +187,8 @@ async def observe(directory: Path, base_url: str, *, preflight: bool = False) ->
                     continue
                 if manifest.get("followup_amendment") and evidence["amendment_sent"] and not evidence.get("followup_amendment_sent"):
                     inspections = await round_inspections(client, observed["rounds"])
-                    admitted = [item for inspection in inspections for item in inspection.get("task_amendments", [])]
-                    if admitted and any(task.get("status") not in TERMINAL for task in observed["tasks"]):
+                    admitted = [item for inspection in inspections for item in inspection.get("work_amendments", [])]
+                    if admitted and any(work.get("status") not in TERMINAL for work in observed["work_items"]):
                         message_id = str(uuid4())
                         evidence["followup_amendment_attempt"] = {"client_message_id": message_id,
                             "preceding_amendment_ids": [item["id"] for item in admitted],
@@ -201,13 +201,13 @@ async def observe(directory: Path, base_url: str, *, preflight: bool = False) ->
                         evidence["followup_amendment_message"] = response.json()
                         continue
                 if manifest.get("restart_after_amendment") and evidence["amendment_sent"] and not evidence.get("restart_requested"):
-                    completed_peers = [task for task in observed["tasks"] if task.get("agent_id") in manifest["peer_ids"]
-                                       and task.get("status") == "SUCCESS"]
+                    completed_peers = [work for work in observed["work_items"] if work.get("agent_id") in manifest["peer_ids"]
+                                       and work.get("status") == "SUCCESS"]
                     inspections = await round_inspections(client, observed["rounds"])
                     write_phase = manifest.get("restart_phase") == "committed_write"
                     if completed_peers and (write_phase or pending_amendments(inspections)):
                         response = await client.get("/api/llm-calls", params={
-                            "task_ids": [task["id"] for task in completed_peers], "limit": 500})
+                            "work_ids": [work["id"] for work in completed_peers], "limit": 500})
                         response.raise_for_status()
                         calls = response.json()
                         if len(calls) >= 500:
@@ -230,7 +230,7 @@ async def observe(directory: Path, base_url: str, *, preflight: bool = False) ->
                             if body["has_more"]:
                                 raise RuntimeError("Pre-fault history exceeds its collection limit")
                             history = body["items"]
-                        links = [link for inspection in latest for link in inspection.get("task_links", [])]
+                        links = [link for inspection in latest for link in inspection.get("work_links", [])]
                         committed = bool(history) and not any(link.get("notification_state") == "DELIVERED" for link in links)
                         if committed if write_phase else pending:
                             before = {**observed, "physical_model_calls": calls, "round_inspections": latest,
@@ -239,7 +239,7 @@ async def observe(directory: Path, base_url: str, *, preflight: bool = False) ->
                             write_json(directory / "before-restart.json", redact(before, secrets))
                             request = {"run_id": manifest["run_id"], "requested_at": datetime.now(timezone.utc).isoformat(),
                                        "phase": manifest.get("restart_phase", "pending_amendment"),
-                                       "pending_amendments": pending, "completed_peer_tasks": [task["id"] for task in completed_peers],
+                                       "pending_amendments": pending, "completed_peer_work_items": [work["id"] for work in completed_peers],
                                        "evidence_sha256": digest(redact(before, secrets))}
                             evidence["restart_requested"] = True
                             evidence["restart_request"] = request
@@ -254,13 +254,13 @@ async def observe(directory: Path, base_url: str, *, preflight: bool = False) ->
                             write_json(directory / "after-restart.json", redact(after, secrets))
                             continue
                 if finished(observed):
-                    # Task terminality can precede the final Chat notification.
+                    # Work terminality can precede the final Chat notification.
                     # Wait for the application's durable delivery decision.
                     links = []
                     for round_ in observed["rounds"]:
                         response = await client.get(f"/api/conversations/rounds/{round_['id']}/dataset")
                         response.raise_for_status()
-                        links.extend(response.json().get("task_links", []))
+                        links.extend(response.json().get("work_links", []))
                     evidence["delivery_links"] = links
                     if deliveries_settled(links):
                         evidence["termination"] = "completed"

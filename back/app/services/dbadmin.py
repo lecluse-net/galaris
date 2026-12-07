@@ -17,7 +17,7 @@ from core.dbadmin import DbAdminAction, DbAdminDataSource, DbAdminDataset, DbAdm
 from .mandatory_services import (
     AGENT_DISCOVERY_TOOLS,
     AUTO_CONNECTED_INTEGRATED_SERVICE_CODES,
-    CONTACT_TOOLS, TASK_TOOLS, DOCUMENT_ANALYSIS_TOOLS, CONVERSATION_TASK_TOOLS, CONVERSATION_PROCESS_TOOLS,
+    CONTACT_TOOLS, WORK_TOOLS, DOCUMENT_ANALYSIS_TOOLS, CONVERSATION_WORK_TOOLS, CONVERSATION_PROCESS_TOOLS,
     DEFAULT_ACTIVE_INTEGRATED_SERVICE_CODES,
     GOAL_SELF_SERVICE_TOOLS,
     PROCESS_SELF_SERVICE_TOOLS,
@@ -152,11 +152,11 @@ async def move_galaris_function_policies(session: AsyncSession) -> None:
     transfers = {
         "agent": AGENT_DISCOVERY_TOOLS, "service": SERVICE_DISCOVERY_TOOLS,
         "goal": GOAL_SELF_SERVICE_TOOLS, "process": PROCESS_SELF_SERVICE_TOOLS,
-        "contact": CONTACT_TOOLS, "task": (*TASK_TOOLS, "task_stop", "task_work_update"), "document": DOCUMENT_ANALYSIS_TOOLS,
+        "contact": CONTACT_TOOLS, "work": (*WORK_TOOLS, "work_stop", "work_progress_update"), "document": DOCUMENT_ANALYSIS_TOOLS,
     }
     moves = {"galaris": transfers, "conversation": {
         "document": ("document_show",),
-        "task": (*CONVERSATION_TASK_TOOLS, "task_retry", "task_submit", "task_status", "task_stop_conversation", *BUILTIN_TOOL_RENAMES["task"]),
+        "work": (*CONVERSATION_WORK_TOOLS, "work_retry", "work_submit", "work_status", "work_stop_conversation", *BUILTIN_TOOL_RENAMES["work"]),
         "process": (*CONVERSATION_PROCESS_TOOLS, *BUILTIN_TOOL_RENAMES["process"]),
     }}
     from .builtin_merge import rebind_action_history
@@ -249,7 +249,7 @@ async def _service_rows(
             row.pop("messenger_config", None)
         code = str(row["code"])
         if code in existing:
-            if code in {"contact", "task"} and existing[code].can_disable:
+            if code in {"contact", "work"} and existing[code].can_disable:
                 raise ValueError(f"Cannot install the mandatory {code} Service over an existing custom Service")
             row["global_params"] = _legacy_indexing_defaults(existing[code], cast(dict[str, object], row["connection_schema"]))
         rows.append(row)
@@ -357,7 +357,7 @@ def datasets(*, agent_id: int | None = None) -> tuple[DbAdminDataset, ...]:
                 "listener_config",
                 "connection_schema",
                 "global_params",
-                "task_config",
+                "work_config",
             ),
             column_mergers={"global_params": _merge_global_defaults},
             depends_on=("core.params.declarations", "app.services.builtin_names"),

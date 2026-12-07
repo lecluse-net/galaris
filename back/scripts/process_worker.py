@@ -54,7 +54,7 @@ class WorkerChannel:
 class ProcessWorker:
     def __init__(self) -> None:
         self.process: asyncio.subprocess.Process | None = None
-        self.reader_task: asyncio.Task[None] | None = None
+        self.reader_work: asyncio.Task[None] | None = None
         self.publisher: asyncio.Task[None] | None = None
         self.channel: WorkerChannel | None = None
         self.last_heartbeat = 0.0
@@ -62,7 +62,7 @@ class ProcessWorker:
 
     def is_running(self) -> bool:
         return (self.process is not None and self.process.returncode is None
-                and self.reader_task is not None and not self.reader_task.done()
+                and self.reader_work is not None and not self.reader_work.done()
                 and self.last_heartbeat > 0 and time.monotonic() - self.last_heartbeat < 15)
 
     async def start(self) -> None:
@@ -85,7 +85,7 @@ class ProcessWorker:
         ready = asyncio.Event()
         events = asyncio.Queue[WorkerMessage](maxsize=128)
         self.publisher = asyncio.create_task(self._publish(events), name="process-worker-events")
-        self.reader_task = asyncio.create_task(self._read(reader, ready, events), name="process-worker-channel")
+        self.reader_work = asyncio.create_task(self._read(reader, ready, events), name="process-worker-channel")
         try:
             await ready.wait()
             if not self.is_running():
@@ -117,11 +117,11 @@ class ProcessWorker:
 
     @staticmethod
     async def _publish(events: asyncio.Queue[WorkerMessage]) -> None:
-        from app.task import scheduler
+        from app.work import scheduler
 
         while True:
             message = await events.get()
-            if message.subject == "task":
+            if message.subject == "work":
                 scheduler.wake()
             try:
                 async with asyncio.timeout(5):
@@ -150,11 +150,11 @@ class ProcessWorker:
                         process.kill()
                     await process.wait()
         finally:
-            for task in (self.reader_task, self.publisher):
-                if task is not None:
-                    task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
-            self.reader_task = self.publisher = None
+            for work in (self.reader_work, self.publisher):
+                if work is not None:
+                    work.cancel()
+                    await asyncio.gather(work, return_exceptions=True)
+            self.reader_work = self.publisher = None
             self.last_heartbeat = 0.0
 
 
@@ -167,7 +167,7 @@ async def run_worker(fd: int) -> None:
         RUNTIME_RECONCILE_INTERVAL, generation_fingerprint, reconcile_executable_plugins, restore_executable_plugins,
     )
     from app.process import ProcessEffectWorkers, configure_default_engine, register_scheduler_jobs
-    from app.task import register_runtime_settings, scheduler
+    from app.work import register_runtime_settings, scheduler
     from core.database import engine, get_db_session, wait_for_db
     from core.observability import configure_runtime_observability
     from core.params import params_service

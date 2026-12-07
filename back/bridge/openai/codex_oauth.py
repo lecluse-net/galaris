@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
+import hmac
 import json
 import time
 from dataclasses import replace
@@ -20,6 +22,7 @@ from sqlalchemy import select
 
 from core.database import get_db
 from core.i18n import current_language, render_prompt, t
+from core.user import get_current_user_id
 from core.util import as_dict, as_list, get_encryption_service
 from app.llm.handlers import LLMModelInfo
 from app.llm.provider_facade import ProviderAuthenticationError
@@ -229,10 +232,48 @@ def _credentials_from_token_payload(
     }
 
 
-async def start_device_login(provider_id: int) -> dict[str, Any]:
+def _challenge_digest(device_auth_id: str, user_code: str) -> str:
+    return hashlib.sha256(f"{device_auth_id}\0{user_code}".encode()).hexdigest()
+
+
+def _require_active_login(provider: LLMProvider, language: str, on_behalf_of: int | None = None) -> None:
+    actor_id = get_current_user_id()
+    if on_behalf_of is not None:
+        if actor_id not in (None, on_behalf_of) and provider.user_id == on_behalf_of and provider.chatgpt_connection_present:
+            return
+        raise CodexOAuthError(_message("login_expired", language), code="device_code_inactive", status_code=409)
+    assigned = provider.user_id is not None and provider.is_active and actor_id in (None, provider.user_id)
+    if not provider.subscription_acknowledged or not (assigned or provider.can_stage_chatgpt_login(actor_id)):
+        raise CodexOAuthError(
+            _message("login_expired", language), code="device_code_inactive", status_code=409,
+        )
+
+
+def _delegation(on_behalf_of: int | None) -> dict[str, int | None] | None:
+    return {"actor": get_current_user_id(), "owner": on_behalf_of} if on_behalf_of is not None else None
+
+
+def _require_challenge(
+    provider: LLMProvider, digest: str, language: str, on_behalf_of: int | None = None,
+) -> None:
+    _require_active_login(provider, language, on_behalf_of)
+    challenge = provider.oauth_device_challenge or {}
+    expected, expires = challenge.get("digest"), challenge.get("expires")
+    if (
+        not isinstance(expected, str) or not hmac.compare_digest(expected, digest)
+        or not isinstance(expires, (int, float)) or expires <= time.time()
+        or challenge.get("delegation") != _delegation(on_behalf_of)
+        or (challenge.get("actor") is not None and challenge["actor"] != get_current_user_id())
+    ):
+        raise CodexOAuthError(
+            _message("login_expired", language), code="device_code_expired", status_code=409,
+        )
+
+
+async def start_device_login(provider_id: int, *, on_behalf_of: int | None = None) -> dict[str, Any]:
     """Create a Codex device challenge for a saved provider."""
     language = await current_language()
-    _assert_codex_provider(await _get_provider(provider_id), language)
+    _require_active_login(_assert_codex_provider(await _get_provider(provider_id), language), language, on_behalf_of)
     try:
         async with httpx.AsyncClient(timeout=_OAUTH_TIMEOUT) as client:
             response = await client.post(
@@ -273,13 +314,22 @@ async def start_device_login(provider_id: int) -> dict[str, Any]:
     interval = payload.get("interval")
     expires_in = payload.get("expires_in")
     interval_value = int(str(interval)) if str(interval or "").isdigit() else 5
-    expires_in_value = int(str(expires_in)) if str(expires_in or "").isdigit() else 900
+    expires_in_value = max(60, int(str(expires_in))) if str(expires_in or "").isdigit() else 900
+    provider = _assert_codex_provider(await _get_provider(provider_id, for_update=True), language)
+    _require_active_login(provider, language, on_behalf_of)
+    provider.oauth_device_challenge = {
+        "digest": _challenge_digest(device_auth_id, user_code),
+        "expires": time.time() + expires_in_value,
+        "delegation": _delegation(on_behalf_of),
+        "actor": get_current_user_id(),
+    }
+    await get_db().commit()
     return {
         "verification_uri": CODEX_DEVICE_VERIFICATION_URI,
         "user_code": user_code,
         "device_auth_id": device_auth_id,
         "interval": max(3, interval_value),
-        "expires_in": max(60, expires_in_value),
+        "expires_in": expires_in_value,
     }
 
 
@@ -288,10 +338,13 @@ async def poll_device_login(
     *,
     device_auth_id: str,
     user_code: str,
+    on_behalf_of: int | None = None,
 ) -> dict[str, Any]:
     """Poll a device challenge and persist encrypted tokens once authorized."""
     language = await current_language()
     provider = _assert_codex_provider(await _get_provider(provider_id), language)
+    digest = _challenge_digest(device_auth_id, user_code)
+    _require_challenge(provider, digest, language, on_behalf_of)
     try:
         async with httpx.AsyncClient(timeout=_OAUTH_TIMEOUT) as client:
             response = await client.post(
@@ -374,7 +427,12 @@ async def poll_device_login(
         await _get_provider(provider.id, for_update=True),
         language,
     )
+    _require_challenge(provider, digest, language, on_behalf_of)
     _save_credentials(provider, credentials)
+    if on_behalf_of is not None or provider.user_id is None:
+        provider.subscription_acknowledged = True
+        provider.is_active = True
+    provider.oauth_device_challenge = None
     await get_db().commit()
     return {"status": "connected", "oauth_connected": True}
 
@@ -386,7 +444,11 @@ async def disconnect(provider_id: int) -> None:
         await _get_provider(provider_id, for_update=True),
         language,
     )
+    actor_id = get_current_user_id()
+    if actor_id is not None and provider.user_id != actor_id and not provider.can_stage_chatgpt_login(actor_id):
+        raise CodexOAuthError(_message("login_expired", language), code="device_code_inactive", status_code=409)
     provider.oauth_credentials = None
+    provider.oauth_device_challenge = None
     await get_db().commit()
 
 
@@ -458,8 +520,23 @@ async def get_access_token(
     language: str | None = None,
 ) -> str:
     """Return a valid Codex access token, refreshing and persisting it when required."""
+    return await _get_access_token(provider_id, force_refresh=force_refresh, language=language, quota_only=False)
+
+
+async def get_quota_access_token(
+    provider_id: int, *, force_refresh: bool = False, language: str | None = None,
+) -> str:
+    """Read usage even before assignment. Only the account usage endpoint consumes this path."""
+    return await _get_access_token(provider_id, force_refresh=force_refresh, language=language, quota_only=True)
+
+
+async def _get_access_token(
+    provider_id: int, *, force_refresh: bool, language: str | None, quota_only: bool,
+) -> str:
     language = language or await current_language()
     provider = _assert_codex_provider(await _get_provider(provider_id), language)
+    if provider.user_id is None and not quota_only:
+        raise CodexOAuthError(_message("not_connected", language), code="codex_not_connected", status_code=401)
     credentials = _load_credentials(provider, language)
     if not force_refresh and _credentials_are_fresh(credentials):
         return str(credentials["access_token"])
@@ -477,6 +554,8 @@ async def get_access_token(
         await _get_provider(provider_id, for_update=True),
         language,
     )
+    if provider.user_id is None and not quota_only:
+        raise CodexOAuthError(_message("not_connected", language), code="codex_not_connected", status_code=401)
     credentials = _load_credentials(provider, language)
     if not force_refresh and _credentials_are_fresh(credentials):
         return str(credentials["access_token"])

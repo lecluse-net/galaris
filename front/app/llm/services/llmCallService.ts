@@ -7,9 +7,9 @@ class LLMCallService {
     return (await api.get<LLMCall>(`/llm-calls/${encodeURIComponent(id)}`, { signal })).data
   }
 
-  async getByRuns(taskIds: string[], runIds: string[]): Promise<LLMCall[]> {
+  async getByRuns(workIds: string[], runIds: string[]): Promise<LLMCall[]> {
     const params = new URLSearchParams({ limit: '500' })
-    taskIds.forEach(id => params.append('task_ids', id))
+    workIds.forEach(id => params.append('work_ids', id))
     runIds.forEach(id => params.append('agent_run_ids', id))
     return (await api.get<LLMCall[]>(`/llm-calls?${params}`)).data
   }
@@ -54,8 +54,8 @@ class LLMCallService {
     return response.data
   }
 
-  async getByTask(taskId: string): Promise<LLMCall[]> {
-    const response = await api.get(`/llm-calls?task_id=${encodeURIComponent(taskId)}`)
+  async getByWork(workId: string): Promise<LLMCall[]> {
+    const response = await api.get(`/llm-calls?work_id=${encodeURIComponent(workId)}`)
     return response.data
   }
 

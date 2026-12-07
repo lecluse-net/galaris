@@ -29,8 +29,8 @@ def generated_content(mechanism):
         variable = {"terminal_status": "SUCCESS", "final_result": "Schedule checked against supplied evidence."}
     elif mechanism == "goal_tracking":
         variable = {"status": "SUCCESS", "result": "<p>The schedule is ready.</p>"}
-    elif mechanism == "task_analysis":
-        variable = {"selected_task": {"objective": "Summarize the observatory schedule", "status": "SUCCESS"}}
+    elif mechanism == "work_analysis":
+        variable = {"selected_work": {"objective": "Summarize the observatory schedule", "status": "SUCCESS"}}
     output = deepcopy(get_mechanism(mechanism).default_output)
     if mechanism == "planner":
         output = {"brief": {"objective": "Check the supplied schedule before summarizing it."}, "steps": [
@@ -81,7 +81,7 @@ async def test_every_lab_generates_reviewable_cases_with_its_own_contract(db, mo
     cases = await experiments.list_cases(mechanism, result.dataset.id)
     assert cases[0].readiness == "draft"
     assert cases[0].source_capture["source_kind"] == "synthetic"
-    assert cases[0].source_task_id is None
+    assert cases[0].source_work_id is None
     # Reviewing through the real editor contract makes a generated case usable.
     saved = await experiments.update_case(mechanism, cases[0].id, MechanismCaseUpdate(
         revision=cases[0].revision, input_data=cases[0].input_data, expected_output=cases[0].expected_output,
@@ -113,7 +113,7 @@ async def test_invalid_last_case_or_provider_failure_never_publishes_partial_dat
 
 @pytest.mark.parametrize("change", ["count", "duplicate", "coverage", "topic_alignment", "memory_links", "tools"])
 def test_synthetic_references_must_be_consistent_with_the_experiment(change):
-    mechanism = "topic_classification" if change == "topic_alignment" else "memory_extraction" if change == "memory_links" else "task_executor" if change == "tools" else "planner"
+    mechanism = "topic_classification" if change == "topic_alignment" else "memory_extraction" if change == "memory_links" else "work_executor" if change == "tools" else "planner"
     content = generated_content(mechanism)
     request = SyntheticDatasetRequest(name="Invalid experiment", count=1, categories=["nominal"])
     if change == "count":
@@ -193,7 +193,7 @@ async def test_generation_uses_selected_experiment_context_without_copying_cases
     if mechanism == "planner":
         source.parameters = {**source.parameters, "max_leaves": 4, "can_clarify": False}
     if mechanism == "memory_extraction":
-        source.parameters = {**source.parameters, "source_kind": "task"}
+        source.parameters = {**source.parameters, "source_kind": "work"}
     if get_mechanism(mechanism).executor:
         source.prompt_suffix = "Only confirm deliveries supported by a receipt."
     db.add(source)
@@ -206,7 +206,7 @@ async def test_generation_uses_selected_experiment_context_without_copying_cases
     content.parameters = deepcopy(source.parameters)
     if mechanism == "memory_extraction":
         content.cases[0].input_data.variable_value = {
-            "task_trace": {"status": "SUCCESS", "final_result": "Schedule summarized"},
+            "work_trace": {"status": "SUCCESS", "final_result": "Schedule summarized"},
             "messages": ["Please keep the schedule brief."],
         }
     infer = fake_generator(monkeypatch, content)
@@ -246,7 +246,7 @@ async def test_invalid_context_never_creates_a_misleading_experiment(db, monkeyp
         await db.commit()
     infer = fake_generator(monkeypatch, generated_content("planner"))
     with pytest.raises((LookupError, RevisionConflictError, ValueError)):
-        await service.generate_dataset("task_executor" if invalid == "wrong_lab" else "planner", SyntheticDatasetRequest(
+        await service.generate_dataset("work_executor" if invalid == "wrong_lab" else "planner", SyntheticDatasetRequest(
             name="Rejected context", count=1, categories=["nominal"],
             source_dataset_id=source.id, source_revision=revision,
         ))
@@ -256,7 +256,7 @@ async def test_invalid_context_never_creates_a_misleading_experiment(db, monkeyp
 
 
 def test_synthetic_reference_cannot_replace_a_configured_tool_failure_with_success():
-    content = generated_content("task_executor")
+    content = generated_content("work_executor")
     failure = {"success": False, "error": "Destination unavailable"}
     content.parameters = {"available_tools": ["deliver_report"], "tool_responses": {"executor_tool_call": [failure]}}
     call = {"name": "executor_tool_call", "arguments": {"tool_name": "deliver_report", "arguments": {}}}
@@ -266,6 +266,6 @@ def test_synthetic_reference_cannot_replace_a_configured_tool_failure_with_succe
     }
     request = SyntheticDatasetRequest(name="Tool evidence", count=1, categories=["nominal"])
     with pytest.raises(ValueError, match="configured response fixtures"):
-        service.validate_content("task_executor", request, content)
+        service.validate_content("work_executor", request, content)
     content.cases[0].expected_output["tool_results"][0]["result"] = failure
-    service.validate_content("task_executor", request, content)
+    service.validate_content("work_executor", request, content)

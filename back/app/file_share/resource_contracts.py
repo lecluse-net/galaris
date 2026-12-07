@@ -55,7 +55,7 @@ class ResourceContext:
 
     agent_id: int
     runtime: RuntimeName
-    task_id: UUID | None = None
+    work_id: UUID | None = None
     console_resource: Any | None = None
     language: str | None = None
     skill_management: bool = False

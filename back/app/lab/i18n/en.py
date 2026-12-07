@@ -1,4 +1,4 @@
-"""English task-analysis Lab messages."""
+"""English work-analysis Lab messages."""
 
 default = {
     "evaluation_api": {
@@ -12,14 +12,14 @@ default = {
             "review_dimensions": "Score every rubric dimension exactly once",
             "budget_exhausted": "Benchmark budget exhausted; create a new benchmark",
             "suite_not_found": "Suite not found",
-            "task_not_found": "Task not found",
-            "lab_task_not_found": "This task is not registered in the AI Lab",
+            "work_not_found": "Work not found",
+            "lab_work_not_found": "This work item is not registered in the AI Lab",
             "conversation_turn_not_found": "This conversation turn does not exist",
             "dataset_not_found": "This evaluation dataset does not exist",
             "case_not_found": "This evaluation case does not exist",
             "run_not_found": "This evaluation run does not exist",
             "revision_conflict": "This item was modified by another user; reload it before saving",
-            "dispatch_result_missing": "This task has no dispatcher result to capture",
+            "dispatch_result_missing": "This work item has no dispatcher result to capture",
             "source_capture_missing": "This case has no original capture to restore",
             "message_range_empty": "No message matches this AI, person and time range",
             "message_range_too_large": "This selection exceeds 500 messages; reduce the range before importing",

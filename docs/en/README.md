@@ -18,16 +18,16 @@
 
 [Find a screen, menu or tab](user/navigation.md)
 
-[Assigning and following a Task](user/tasks.md)
+[Assigning and following a work item](user/work.md)
 
 | Workflow | Guide |
 |---|---|
 | Accept an invitation, find your team and open an agent profile | [Home and accounts](user/navigation.md), [teams](user/teams.md) |
 | Understand an inference limit and request credit | [Usage and renewals](user/usage.md#request-credit) |
-| Choose the harness for Tasks and Deep mode | [Embedded Claude Agent](components/claude-agent.md) |
+| Choose the harness for work items and Deep mode | [Embedded Claude Agent](components/claude-agent.md) |
 | Share a local MCP or a screenshot from your computer | [Windows/Linux client](user/desktop.md) |
 | Find a document mentioned in Chat and get access | [Document results](user/documents.md#find-deliverable) |
-| Answer an agent or understand a waiting Task | [Questions and resumption](user/tasks.md#reply-to-task) |
+| Answer an agent or understand a waiting Work | [Questions and resumption](user/work.md#reply-to-work) |
 | Find a file or retrieve an email attachment | [Agent files](user/files.md#browse-files), [mailboxes](user/files.md#browse-mail) |
 | Connect an API or find out why a tool is missing | [Connect the Service](user/services.md#connect-service), [check access](user/services.md#service-access) |
 | Write, cite an object, share or export | [Rich content](user/rich-content.md) |
@@ -42,13 +42,13 @@ This path explains, with examples:
 - how to [install Galaris as an application](user/pwa.md) on Android or iPhone and keep
   your session;
 - how to chat, request an action, and start background work;
-- how to separately track text conversations, voice calls, Tasks, and background processes;
+- how to separately track text conversations, voice calls, work items, and background processes;
 - how to have a meeting or YouTube video summarized from a file or URL;
 - how to use memory, Working Set documents, and thematic folders;
-- the difference between `standard`/`high` effort, milestone tracking and Task plans;
-- how to interpret a task, step, question, or failure;
+- the difference between `standard`/`high` effort, milestone tracking and Work plans;
+- how to interpret a work item, step, question, or failure;
 - how to obtain a reliable result without learning technical vocabulary;
-- how to use the [AI Lab](user/lab-ai.md) to analyze a task, build a dataset, and
+- how to use the [AI Lab](user/lab-ai.md) to analyze a work item, build a dataset, and
   interpret a benchmark.
 
 ## 2. Administrator
@@ -80,7 +80,7 @@ This path covers installation and operations:
 This path describes the code contract:
 
 - `core`, `app`, and `bridge` modularity;
-- separation of `app.agent`, `app.harness`, `bridge.hermes`, and `app.task`;
+- separation of `app.agent`, `app.harness`, `bridge.hermes`, and `app.work`;
 - control planes for text and voice conversations, governed memory, Dream, and AI Lab;
 - creation of a module and a future `AgentDriver`;
 - SQLAlchemy, Atlas, RBAC, API, MCP toolsets, Vue, Pinia, and i18n;

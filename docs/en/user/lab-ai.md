@@ -2,19 +2,19 @@
 
 # Using the AI Lab
 
-To qualify conversation-to-Task behaviour, the v2 `latency-fr` and `latency-en` corpora each
+To qualify conversation-to-Work behaviour, the v2 `latency-fr` and `latency-en` corpora each
 include twelve fictional scenarios. Import a corpus, then compare prompts under
 **Lab → Conversation → Benchmarks**: inspect actual admissions, respected prohibitions,
 clarifications and direct answers. Tools are simulated; this qualification runs only when
 you request it in the Lab and adds no extra checks to ordinary conversations.
 
 To evaluate Planner granularity, the public `planner-boundaries` corpus provides 24 synthetic
-cases: complete per-file treatment, ordered collections and recovery, complex coherent tasks
+cases: complete per-file treatment, ordered collections and recovery, complex coherent work items
 that must stay whole, small mechanical batches and ambiguous requests.
 After importing it with `scripts/import_lab_reference.py --corpus planner-boundaries --install`
 inside the backend container, open **Lab → Planner**, select the dataset and run multiple
 repetitions with the same candidate and judge. Inspect actual plans for empty results,
-fragmented coherent tasks and hidden loops inside a leaf, alongside scores. The Lab applies
+fragmented coherent work items and hidden loops inside a leaf, alongside scores. The Lab applies
 its current server contract to both base prompts: an old prompt alone does not reproduce
 an old runtime.
 A plan without a brief or executable steps, or mixing a plan with clarification, is a
@@ -33,13 +33,13 @@ its context and expected output, with a name and optional provenance.
 | Dispatcher | Request | Route, effort, action, language and rationale |
 | Planner | Objective | Plan or clarification |
 | Topic detection | Ordered exchange | Topic for each message |
-| Memory extraction | Exchange or Task report | CREATE, LINK or IGNORE |
+| Memory extraction | Exchange or Work report | CREATE, LINK or IGNORE |
 | Learning | Execution outcome | Supported lessons |
 | Goal tracking | Cycle result | Native CONTINUE/STOP choice |
-| Task executor | Request | Response and tool calls |
+| Work executor | Request | Response and tool calls |
 | Conversation executor | Current request | Response and actions |
 | Voice executor | Transcribed request | Spoken response and actions |
-| Task analysis | Execution dossier | Structured diagnosis |
+| Work analysis | Execution dossier | Structured diagnosis |
 
 A Topic sequence is one item. History and catalogs do not add tests. The voice lab
 evaluates transcribed text, not speech recognition or audio synthesis.
@@ -54,9 +54,9 @@ cover all ten labs: discover contracts, create and clone datasets, edit experime
 prompts, start, monitor, cancel, resume, rejudge and compare benchmarks, and submit
 attributed agent assessments.
 
-Capturing real Tasks, messages, conversations, voice turns or LLM calls also requires
+Capturing real work items, messages, conversations, voice turns or LLM calls also requires
 the inspection functions on **Galaris** and **Chat**. Documentation-only access
-does not grant this permission. Real Task diagnoses require the same additional access.
+does not grant this permission. Real Work diagnoses require the same additional access.
 
 The agent operates the same datasets and results as the Workbench. Synthetic datasets
 remain drafts to review. Long operations return durable references whose results can
@@ -99,7 +99,7 @@ memory corpora, planning dependencies and deliverables, outcome evidence, cycles
 goal, conversational history and delegation, or voice transcripts and interruptions. Reference
 outputs must respect available tools and configured response fixtures.
 
-Generation does not import real conversations or Tasks. Executor tool calls are
+Generation does not import real conversations or work items. Executor tool calls are
 simulated. Contract and reference consistency checks precede atomic publication: a failure
 creates no partial dataset, and existing datasets remain intact.
 
@@ -209,13 +209,13 @@ it does not prove real business effects. Cost medians and deltas also exclude am
 without usable provenance. Historical costs are not repriced using current tariffs;
 Markdown analysis remains separate.
 
-## Tasks
+## Work items
 
-Interactive Task analysis remains available: select a Task, optionally supply human
-context, and request a diagnosis. It reads canonical evidence without replaying the Task.
+Interactive Work analysis remains available: select a work item, optionally supply human
+context, and request a diagnosis. It reads canonical evidence without replaying the work item.
 
 **Test and judge diagnoses** on the same page opens dataset-based diagnosis evaluation.
-The Task capture menu also offers diagnosis capture.
+The work item capture menu also offers diagnosis capture.
 
 ## Interpret results
 

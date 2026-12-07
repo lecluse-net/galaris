@@ -76,7 +76,7 @@ async def test_claude_continues_after_a_read_error_but_stops_on_an_unknown_effec
         checkpoints.append(checkpoint)
 
     monkeypatch.setattr(mcp_loader, "build_agent_mcp", mount_external_service)
-    mounted = await build_mounted_mcp_client(1, task_id=uuid4(), include_effects=True)
+    mounted = await build_mounted_mcp_client(1, work_id=uuid4(), include_effects=True)
     if policy == "withdrawn":
         # Exercise the live check between the frozen catalog and provider dispatch.
         live_tool = await server.get_tool("synthetic_lookup")

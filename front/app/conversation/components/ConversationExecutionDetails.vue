@@ -1,8 +1,8 @@
 <template>
-  <q-card tag="section" flat bordered class="q-pa-sm" :aria-label="t('task.detail.detailedState')">
+  <q-card tag="section" flat bordered class="q-pa-sm" :aria-label="t('work.detail.detailedState')">
     <h3 class="text-subtitle2 q-mt-none q-mb-sm text-primary">
       <q-icon name="monitor_heart" size="xs" class="q-mr-xs" />
-      {{ t('task.detail.detailedState') }}
+      {{ t('work.detail.detailedState') }}
     </h3>
     <StatusBadge :tone="statusTone" :label="statusLabel" />
     <q-spinner v-if="loading" color="primary" class="q-ml-sm" />
@@ -12,23 +12,23 @@
     <div v-if="round?.effect_started" class="text-caption">
       {{ t('conversation.history.detail.effectStarted') }}
     </div>
-    <TaskStartupTimingPanel
-      v-for="timing in round?.task_startup_timings || []"
-      :key="timing.task_id"
+    <WorkStartupTimingPanel
+      v-for="timing in round?.work_startup_timings || []"
+      :key="timing.work_id"
       :timing="timing"
-      show-task
+      show-work
     />
     <LlmExecutionTiming v-if="round?.execution_timing" :timing="round.execution_timing" />
   </q-card>
-  <q-card tag="section" flat bordered class="q-pa-sm q-mt-md" :aria-label="t('task.budget.recorded')">
+  <q-card tag="section" flat bordered class="q-pa-sm q-mt-md" :aria-label="t('work.budget.recorded')">
     <h3 class="text-subtitle2 q-mt-none q-mb-sm text-primary">
       <q-icon name="account_balance_wallet" size="xs" class="q-mr-xs" />
-      {{ t('task.budget.recorded') }}
+      {{ t('work.budget.recorded') }}
     </h3>
     <q-spinner v-if="callsLoading" color="primary" />
     <p v-if="callsError" role="alert">{{ callsError }}</p>
     <p v-if="calls.length">
-      {{ t('task.budget.usage', { tokens: recordedUsage.tokens, cost: recordedUsage.cost.toFixed(4) }) }}
+      {{ t('work.budget.usage', { tokens: recordedUsage.tokens, cost: recordedUsage.cost.toFixed(4) }) }}
     </p>
     <p v-else-if="!callsLoading && !callsError">{{ t('conversation.history.detail.noLlmCalls') }}</p>
   </q-card>
@@ -38,7 +38,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { LlmExecutionTiming, type LLMCall } from '@/app/llm'
-import { TaskStartupTimingPanel } from '@/app/task'
+import { WorkStartupTimingPanel } from '@/app/work'
 import { StatusBadge, type StatusBadgeTone } from '@/core/util'
 import type { ConversationRoundDetail } from '../types'
 

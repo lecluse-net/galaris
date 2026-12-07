@@ -63,7 +63,7 @@ _HTML_MEDIA_TYPES = {"text/html", "application/xhtml+xml"}
 _RESOURCE_KINDS = {
     "calendar",
     "code",
-    "task",
+    "work",
     "text",
     "voice",
     "goal",
@@ -76,7 +76,7 @@ ResourcePreviewKind = Literal[
     "code",
     "document",
     "memory",
-    "task",
+    "work",
     "text",
     "voice",
     "goal",

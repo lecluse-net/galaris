@@ -52,6 +52,8 @@ class NativeMessengerAgent(BaseModel):
     connection_id: int
     code: str
     display_name: str
+    job_title: str | None = None
+    personality_preview: str = ""
     suggested_room_label: str = ""
     active: bool
 
@@ -169,6 +171,11 @@ class NativeMessengerRoomPage(BaseModel):
     page_size: int = Field(ge=1, le=500)
 
 
+class ChatParticipant(BaseModel):
+    value: str
+    label: str
+
+
 class NativeMessengerMessagePage(BaseModel):
     items: list[NativeMessengerMessage]
     total: int = Field(ge=0)
@@ -186,7 +193,7 @@ class MessageResourcePreview(BaseModel):
         "code",
         "document",
         "memory",
-        "task",
+        "work",
         "text",
         "voice",
         "goal",

@@ -29,7 +29,7 @@ class StreamUpdates:
         self.call_id = call_id
         self.snapshot = snapshot
         self.has_viewer = has_viewer or (lambda: websocket.has_event_interest("llm_call", "progress"))
-        self._task: asyncio.Task[None] | None = None
+        self._work: asyncio.Task[None] | None = None
         self._last_update = 0.0
         self._dirty = False
         self._closed = False
@@ -38,9 +38,9 @@ class StreamUpdates:
         if self._closed or not self.has_viewer():
             return
         self._dirty = True
-        if self._task is not None and not self._task.done():
+        if self._work is not None and not self._work.done():
             return
-        self._task = asyncio.create_task(self._update(), name=f"llm-progress:{self.call_id}")
+        self._work = asyncio.create_task(self._update(), name=f"llm-progress:{self.call_id}")
 
     async def _update(self) -> None:
         while self._dirty:
@@ -59,8 +59,8 @@ class StreamUpdates:
     async def close(self) -> None:
         self._closed = True
         self._dirty = False
-        if self._task is not None:
-            self._task.cancel()
+        if self._work is not None:
+            self._work.cancel()
             with anyio.CancelScope(shield=True):
-                await asyncio.gather(self._task, return_exceptions=True)
-            self._task = None
+                await asyncio.gather(self._work, return_exceptions=True)
+            self._work = None

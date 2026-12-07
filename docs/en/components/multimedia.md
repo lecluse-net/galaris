@@ -62,7 +62,7 @@ Generation accepts a `prompt` and a writable binary-file collection `destination
 Use a collection returned by `file_list`. The `document://` root is unsuitable; a document
 attachment collection is suitable. A console requires an active connection.
 It returns a durable `generation_id` and `run_id`. Poll `multimedia_get_run`; completed files appear in
-`output.files[].uri` and the Task working set. A run only succeeds after canonical file creation.
+`output.files[].uri` and the work item working set. A run only succeeds after canonical file creation.
 Up to four files of 100 MiB each are supported.
 
 Use the same `invocation_key` only to retry one invocation. A new invocation creates a new

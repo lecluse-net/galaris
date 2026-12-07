@@ -18,7 +18,7 @@ def test_live_activity_source_is_explicit_and_strict(schema, kwargs):
 
 
 def test_agent_selects_a_reusable_catalogue_harness() -> None:
-    column = Agent.__table__.c.task_harness_id
+    column = Agent.__table__.c.work_harness_id
 
     assert column.nullable is True
     assert column.unique is not True

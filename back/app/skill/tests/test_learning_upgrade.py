@@ -59,7 +59,7 @@ async def test_transfer_preserves_files_provenance_scores_and_disabled_state(db,
     await db.execute(text('''INSERT INTO learned_skill_evidences
         (id,learned_skill_id,source_ref,source_fingerprint,operation,polarity,weight,confidence,evidence_refs,rationale,instruction_digest)
         VALUES (:key,:target,:source,:fingerprint,'CREATE','positive',1,0.9,'["tool:0:check"]','Synthetic proof',:digest)'''),
-        dict(key=proof, target=identity, source=f'galaris://task/{uuid4()}', fingerprint='a'*64,
+        dict(key=proof, target=identity, source=f'galaris://work/{uuid4()}', fingerprint='a'*64,
              digest=hashlib.sha256(markdown.encode()).hexdigest()))
     migration = action()
     delta = SchemaTransitionSet(removed_tables=frozenset({'learned_skills', 'learned_skill_evidences'}))
@@ -90,7 +90,7 @@ async def test_transfer_preserves_files_provenance_scores_and_disabled_state(db,
             evidence_refs=['tool:0:check'], rationale='Synthetic replayed proposal', confidence=.9),
     ):
         await learning_service.apply_learning_decision(agent_id=owner.id,
-            source_ref=f'galaris://task/{uuid4()}', source_fingerprint=uuid4().hex * 2,
+            source_ref=f'galaris://work/{uuid4()}', source_fingerprint=uuid4().hex * 2,
             allowed_evidence_refs={'tool:0:check'}, evidence_weight=1,
             decision=LearnedSkillDecision(operations=[op]))
     assert target.learning_evidence_count == 5

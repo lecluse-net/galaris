@@ -5,14 +5,14 @@
       :description="t(currentSection.descriptionKey)"
     >
       <template #actions>
-        <q-btn v-if="labTab === 'tasks'" color="primary" icon="refresh" :label="t('evaluation.refresh')" :loading="store.loading" @click="load" />
+        <q-btn v-if="labTab === 'work_items'" color="primary" icon="refresh" :label="t('evaluation.refresh')" :loading="store.loading" @click="load" />
       </template>
     </PageHeader>
 
     <div class="lab-tab-content">
-      <template v-if="labTab === 'tasks'">
+      <template v-if="labTab === 'work_items'">
     <q-expansion-item :label="t('evaluation.contract.diagnosisBenchmarks')" icon="science" class="q-mb-md">
-      <LabWorkbench mechanism="task_analysis" :can-edit="canEdit" class="q-pa-md" />
+      <LabWorkbench mechanism="work_analysis" :can-edit="canEdit" class="q-pa-md" />
     </q-expansion-item>
     <q-banner v-if="store.error" rounded class="bg-solaire-red-light text-negative q-mb-md">
       <template #avatar><q-icon name="error_outline" /></template>
@@ -20,47 +20,47 @@
     </q-banner>
 
     <div class="lab-layout">
-      <q-card flat bordered class="task-list-card">
-        <q-card-section class="task-list-header">
+      <q-card flat bordered class="work-list-card">
+        <q-card-section class="work-list-header">
           <div class="row items-center no-wrap q-gutter-sm">
             <q-icon name="fact_check" color="solaire-iris" size="24px" />
-            <div class="text-subtitle1 text-weight-medium">{{ t('evaluation.savedTasks') }}</div>
+            <div class="text-subtitle1 text-weight-medium">{{ t('evaluation.savedWorkItems') }}</div>
             <q-space />
-            <q-badge outline color="solaire-iris" :label="store.tasks.length" />
+            <q-badge outline color="solaire-iris" :label="store.work_items.length" />
           </div>
-          <div class="text-caption text-grey-7 q-mt-xs">{{ t('evaluation.savedTasksHelp') }}</div>
+          <div class="text-caption text-grey-7 q-mt-xs">{{ t('evaluation.savedWorkItemsHelp') }}</div>
         </q-card-section>
         <q-separator />
-        <q-card-section class="task-list-controls">
-          <q-btn v-if="canEdit" outline color="solaire-iris" icon="add" :label="t('evaluation.addTask')" @click="openCandidates" />
-          <q-input v-model="taskFilter" dense outlined clearable :placeholder="t('evaluation.searchTasks')">
+        <q-card-section class="work-list-controls">
+          <q-btn v-if="canEdit" outline color="solaire-iris" icon="add" :label="t('evaluation.addWork')" @click="openCandidates" />
+          <q-input v-model="workFilter" dense outlined clearable :placeholder="t('evaluation.searchWorkItems')">
             <template #prepend><q-icon name="search" /></template>
           </q-input>
         </q-card-section>
         <q-separator />
 
-        <q-scroll-area v-if="filteredTasks.length" class="task-list-scroll">
+        <q-scroll-area v-if="filteredWorkItems.length" class="work-list-scroll">
           <q-list separator>
             <q-item
-              v-for="reference in filteredTasks"
-              :key="reference.task_id"
+              v-for="reference in filteredWorkItems"
+              :key="reference.work_id"
               clickable
-              :active="reference.task_id === store.selectedTaskId"
-              active-class="selected-task"
-              @click="selectTask(reference.task_id)"
+              :active="reference.work_id === store.selectedWorkId"
+              active-class="selected-work"
+              @click="selectWork(reference.work_id)"
             >
               <q-item-section avatar>
-                <q-avatar :color="statusColor(reference.task?.status)" text-color="white" size="36px">
-                  <q-icon :name="statusIcon(reference.task?.status)" />
+                <q-avatar :color="statusColor(reference.work?.status)" text-color="white" size="36px">
+                  <q-icon :name="statusIcon(reference.work?.status)" />
                 </q-avatar>
               </q-item-section>
               <q-item-section>
-                <q-item-label lines="2">{{ reference.task?.label ?? t('evaluation.unavailableTask') }}</q-item-label>
+                <q-item-label lines="2">{{ reference.work?.label ?? t('evaluation.unavailableWork') }}</q-item-label>
                 <q-item-label caption>
-                  {{ reference.task?.agent_name ?? t('evaluation.noAgent') }}
-                  <template v-if="reference.task"> · {{ reference.task.status }}</template>
+                  {{ reference.work?.agent_name ?? t('evaluation.noAgent') }}
+                  <template v-if="reference.work"> · {{ reference.work.status }}</template>
                 </q-item-label>
-                <q-item-label caption class="task-uuid">{{ taskResourceUri(reference.task_id) }}</q-item-label>
+                <q-item-label caption class="work-uuid">{{ workResourceUri(reference.work_id) }}</q-item-label>
               </q-item-section>
               <q-item-section side>
                 <q-btn
@@ -70,11 +70,11 @@
                   dense
                   icon="delete_outline"
                   color="negative"
-                  :aria-label="t('evaluation.removeTask')"
-                  :loading="removingTaskId === reference.task_id"
-                  @click.stop="confirmRemove(reference.task_id)"
+                  :aria-label="t('evaluation.removeWork')"
+                  :loading="removingWorkId === reference.work_id"
+                  @click.stop="confirmRemove(reference.work_id)"
                 >
-                  <q-tooltip>{{ t('evaluation.removeTask') }}</q-tooltip>
+                  <q-tooltip>{{ t('evaluation.removeWork') }}</q-tooltip>
                 </q-btn>
               </q-item-section>
             </q-item>
@@ -83,45 +83,45 @@
 
         <q-card-section v-else class="empty-list text-center text-grey-7">
           <q-icon name="science" size="48px" color="grey-5" />
-          <div class="q-mt-sm">{{ taskFilter ? t('evaluation.noMatchingTasks') : t('evaluation.noTasks') }}</div>
+          <div class="q-mt-sm">{{ workFilter ? t('evaluation.noMatchingWorkItems') : t('evaluation.noWorkItems') }}</div>
         </q-card-section>
       </q-card>
 
       <div class="analysis-workspace">
-        <q-card v-if="selectedTask" flat bordered>
+        <q-card v-if="selectedWork" flat bordered>
           <q-card-section>
             <div class="row items-start q-col-gutter-md">
               <div class="col">
                 <div class="row items-center q-gutter-sm q-mb-xs">
                   <q-icon name="task_alt" color="solaire-iris" size="md" />
-                  <div class="text-h6">{{ selectedTask.label }}</div>
-                  <q-badge :color="statusColor(selectedTask.status)" :label="selectedTask.status" />
-                  <q-badge v-if="selectedTask.paused" color="solaire-orange" :label="t('evaluation.paused')" />
+                  <div class="text-h6">{{ selectedWork.label }}</div>
+                  <q-badge :color="statusColor(selectedWork.status)" :label="selectedWork.status" />
+                  <q-badge v-if="selectedWork.paused" color="solaire-orange" :label="t('evaluation.paused')" />
                 </div>
-                <div class="text-caption text-grey-7">{{ taskResourceUri(selectedTask.task_id) }}</div>
+                <div class="text-caption text-grey-7">{{ workResourceUri(selectedWork.work_id) }}</div>
               </div>
               <div class="row q-gutter-xs">
-                <q-chip dense icon="person">{{ selectedTask.agent_name ?? t('evaluation.noAgent') }}</q-chip>
-                <q-chip dense icon="speed">{{ t('evaluation.effortValue', { value: selectedTask.effort }) }}</q-chip>
-                <q-chip dense icon="payments">${{ selectedTask.cost.toFixed(4) }}</q-chip>
-                <q-chip dense icon="history">{{ t('evaluation.attemptCount', { count: selectedTask.attempt_count }) }}</q-chip>
+                <q-chip dense icon="person">{{ selectedWork.agent_name ?? t('evaluation.noAgent') }}</q-chip>
+                <q-chip dense icon="speed">{{ t('evaluation.effortValue', { value: selectedWork.effort }) }}</q-chip>
+                <q-chip dense icon="payments">${{ selectedWork.cost.toFixed(4) }}</q-chip>
+                <q-chip dense icon="history">{{ t('evaluation.attemptCount', { count: selectedWork.attempt_count }) }}</q-chip>
               </div>
             </div>
           </q-card-section>
 
           <q-separator />
-          <q-card-section class="task-context-grid">
+          <q-card-section class="work-context-grid">
             <section>
               <div class="context-label">{{ t('evaluation.objective') }}</div>
-              <EditorialContent :content="selectedTask.objective || t('evaluation.notProvided')" media-type="text/html" />
+              <EditorialContent :content="selectedWork.objective || t('evaluation.notProvided')" media-type="text/html" />
             </section>
-            <section v-if="selectedTask.feedback">
+            <section v-if="selectedWork.feedback">
               <div class="context-label">{{ t('evaluation.feedback') }}</div>
-              <div class="pre-wrap">{{ selectedTask.feedback }}</div>
+              <div class="pre-wrap">{{ selectedWork.feedback }}</div>
             </section>
-            <section v-if="selectedTask.last_error">
+            <section v-if="selectedWork.last_error">
               <div class="context-label text-negative">{{ t('evaluation.lastError') }}</div>
-              <div class="pre-wrap text-negative">{{ selectedTask.last_error }}</div>
+              <div class="pre-wrap text-negative">{{ selectedWork.last_error }}</div>
             </section>
           </q-card-section>
 
@@ -145,8 +145,8 @@
                 v-if="canEdit"
                 color="solaire-iris"
                 icon="manage_search"
-                :label="store.selectedDiagnoses.length ? t('evaluation.analyzeAgain') : t('evaluation.analyzeTask')"
-                :loading="store.analyzingTaskId === selectedTask.task_id"
+                :label="store.selectedDiagnoses.length ? t('evaluation.analyzeAgain') : t('evaluation.analyzeWork')"
+                :loading="store.analyzingWorkId === selectedWork.work_id"
                 :disable="store.config?.lab_llm_id == null"
                 @click="analyzeSelected"
               >
@@ -159,16 +159,16 @@
         <q-card v-else-if="selectedReference" flat bordered>
           <q-card-section class="empty-workspace text-center text-negative">
             <q-icon name="link_off" size="56px" />
-            <div class="text-h6 q-mt-sm">{{ t('evaluation.unavailableTask') }}</div>
-            <div>{{ t('evaluation.unavailableTaskHelp') }}</div>
+            <div class="text-h6 q-mt-sm">{{ t('evaluation.unavailableWork') }}</div>
+            <div>{{ t('evaluation.unavailableWorkHelp') }}</div>
           </q-card-section>
         </q-card>
 
         <q-card v-else flat bordered>
           <q-card-section class="empty-workspace text-center text-grey-7">
             <q-icon name="manage_search" size="64px" color="grey-5" />
-            <div class="text-h6 q-mt-sm">{{ t('evaluation.selectTask') }}</div>
-            <div>{{ t('evaluation.selectTaskHelp') }}</div>
+            <div class="text-h6 q-mt-sm">{{ t('evaluation.selectWork') }}</div>
+            <div>{{ t('evaluation.selectWorkHelp') }}</div>
           </q-card-section>
         </q-card>
 
@@ -195,7 +195,7 @@
                 :label="t('evaluation.savedDiagnosis')"
                 @update:model-value="selectDiagnosis"
               />
-              <div v-else-if="store.diagnosesLoadingTaskId === store.selectedTaskId" class="row items-center q-gutter-sm text-grey-7">
+              <div v-else-if="store.diagnosesLoadingWorkId === store.selectedWorkId" class="row items-center q-gutter-sm text-grey-7">
                 <q-spinner color="solaire-iris" />
                 <span>{{ t('evaluation.loadingDiagnoses') }}</span>
               </div>
@@ -208,19 +208,19 @@
       </div>
     </div>
 
-    <q-dialog data-confirmation v-model="removeTaskDialog">
+    <q-dialog data-confirmation v-model="removeWorkDialog">
       <q-card class="confirm-dialog galaris-dialog-card">
-        <DialogHeader :title="t('evaluation.removeTask')" :close-label="t('common.close')" />
+        <DialogHeader :title="t('evaluation.removeWork')" :close-label="t('common.close')" />
         <q-separator />
-        <q-card-section class="galaris-dialog-body">{{ t('evaluation.removeTaskConfirm') }}</q-card-section>
+        <q-card-section class="galaris-dialog-body">{{ t('evaluation.removeWorkConfirm') }}</q-card-section>
         <q-card-actions align="right" class="galaris-dialog-actions">
           <q-btn outline color="primary" v-close-popup  :label="t('common.cancel')" />
           <q-btn data-autofocus
             color="negative"
             icon="delete_outline"
             :label="t('common.delete')"
-            :loading="removingTaskId !== null"
-            @click="removeSelectedTask"
+            :loading="removingWorkId !== null"
+            @click="removeSelectedWork"
           />
         </q-card-actions>
       </q-card>
@@ -230,8 +230,8 @@
       <q-card class="candidate-dialog galaris-dialog-card">
         <q-card-section class="galaris-dialog-title row items-center no-wrap">
           <div class="col">
-            <div class="text-h6">{{ t('evaluation.addTask') }}</div>
-            <div class="text-caption text-grey-7">{{ t('evaluation.addTaskHelp') }}</div>
+            <div class="text-h6">{{ t('evaluation.addWork') }}</div>
+            <div class="text-caption text-grey-7">{{ t('evaluation.addWorkHelp') }}</div>
           </div>
           <q-btn v-close-popup flat round dense icon="close" :aria-label="t('common.close')" />
         </q-card-section>
@@ -255,7 +255,7 @@
               <q-spinner color="solaire-iris" size="40px" />
             </div>
             <q-list v-else-if="store.candidates.length" separator>
-              <q-item v-for="candidate in store.candidates" :key="candidate.task_id">
+              <q-item v-for="candidate in store.candidates" :key="candidate.work_id">
                 <q-item-section avatar>
                   <q-avatar :color="statusColor(candidate.status)" text-color="white">
                     <q-icon :name="statusIcon(candidate.status)" />
@@ -272,8 +272,8 @@
                     color="solaire-iris"
                     icon="add"
                     :label="t('evaluation.add')"
-                    :loading="addingTaskId === candidate.task_id"
-                    @click="addCandidate(candidate.task_id)"
+                    :loading="addingWorkId === candidate.work_id"
+                    @click="addCandidate(candidate.work_id)"
                   />
                 </q-item-section>
               </q-item>
@@ -301,7 +301,7 @@ import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { usePrivilegeStore } from '@/core/authorize'
 import { PageHeader, richTextExcerpt, EditorialContent } from '@/core/util'
-import { taskResourceUri } from '@/app/task/interface'
+import { workResourceUri } from '@/app/work/interface'
 import LabWorkbench from '../components/LabWorkbench.vue'
 import EvaluationAnalysisPanel from '../components/EvaluationAnalysisPanel.vue'
 import { labSections, type LabSectionKey } from '../presentation'
@@ -309,7 +309,7 @@ import { labSectionPrivileges } from '../access'
 import { useEvaluationStore } from '../stores/evaluationStore'
 
 type MechanismSection = Exclude<LabSectionKey, 'processes'>
-const { section = 'tasks' } = defineProps<{ section?: MechanismSection }>()
+const { section = 'work_items' } = defineProps<{ section?: MechanismSection }>()
 const { t, locale } = useI18n()
 const $q = useQuasar()
 const store = useEvaluationStore()
@@ -318,30 +318,30 @@ const canEdit = computed(() => (
   privilegeStore.hasPrivilege(labSectionPrivileges[section][1])
 ))
 const labTab = computed<MechanismSection>(() => section)
-const taskFilter = ref('')
-const removeTaskDialog = ref(false)
-const taskToRemove = ref<string | null>(null)
-const removingTaskId = ref<string | null>(null)
+const workFilter = ref('')
+const removeWorkDialog = ref(false)
+const workToRemove = ref<string | null>(null)
+const removingWorkId = ref<string | null>(null)
 const candidateDialog = ref(false)
 const candidateSearch = ref('')
-const addingTaskId = ref<string | null>(null)
+const addingWorkId = ref<string | null>(null)
 const userContext = ref('')
 
 const currentSection = computed(() => labSections.find(item => item.key === labTab.value) ?? labSections[0])
 
 const selectedReference = computed(() => store.selectedReference)
-const selectedTask = computed(() => selectedReference.value?.task ?? null)
+const selectedWork = computed(() => selectedReference.value?.work ?? null)
 const analysis = computed(() => store.selectedAnalysis)
 const diagnosisOptions = computed(() => store.selectedDiagnoses.map(diagnosis => ({
   value: diagnosis.id,
   label: `${formatDate(diagnosis.created_at)} · ${t(`evaluation.verdict.${diagnosis.verdict}`)} · ${diagnosis.model}`,
 })))
-const filteredTasks = computed(() => {
-  const needle = taskFilter.value.trim().toLocaleLowerCase()
-  if (!needle) return store.tasks
-  return store.tasks.filter(reference => {
-    const task = reference.task
-    return [reference.task_id, task?.label, task?.objective, task?.agent_name, task?.status]
+const filteredWorkItems = computed(() => {
+  const needle = workFilter.value.trim().toLocaleLowerCase()
+  if (!needle) return store.work_items
+  return store.work_items.filter(reference => {
+    const work = reference.work
+    return [reference.work_id, work?.label, work?.objective, work?.agent_name, work?.status]
       .some(value => String(value ?? '').toLocaleLowerCase().includes(needle))
   })
 })
@@ -349,19 +349,19 @@ const filteredTasks = computed(() => {
 watch(candidateSearch, search => {
   if (candidateDialog.value) void store.loadCandidates(search)
 })
-watch(() => store.selectedTaskId, () => {
+watch(() => store.selectedWorkId, () => {
   userContext.value = ''
 })
 
 watch([() => section, () => privilegeStore.loaded], ([active, loaded]) => {
-  if (active === 'tasks' && loaded && privilegeStore.hasAnyPrivilege(labSectionPrivileges.tasks)) void load()
+  if (active === 'work_items' && loaded && privilegeStore.hasAnyPrivilege(labSectionPrivileges.work_items)) void load()
 }, { immediate: true })
 
 async function load(): Promise<void> {
   try {
     await store.loadAll()
   } catch (error) {
-    console.error('Failed to load the task analysis Lab:', error)
+    console.error('Failed to load the work item analysis Lab:', error)
   }
 }
 
@@ -371,55 +371,55 @@ async function openCandidates(): Promise<void> {
   try {
     await store.loadCandidates(candidateSearch.value)
   } catch (error) {
-    console.error('Failed to load Lab task candidates:', error)
+    console.error('Failed to load Lab work candidates:', error)
     $q.notify({ color: 'negative', icon: 'error', message: t('evaluation.candidatesError') })
   }
 }
 
-async function addCandidate(taskId: string): Promise<void> {
+async function addCandidate(workId: string): Promise<void> {
   if (!canEdit.value) return
-  addingTaskId.value = taskId
+  addingWorkId.value = workId
   try {
-    await store.addTask(taskId)
-    $q.notify({ color: 'positive', icon: 'science', message: t('evaluation.taskAdded') })
+    await store.addWork(workId)
+    $q.notify({ color: 'positive', icon: 'science', message: t('evaluation.workAdded') })
   } catch (error) {
-    console.error('Failed to add task to the Lab:', error)
-    $q.notify({ color: 'negative', icon: 'error', message: t('evaluation.taskAddError') })
+    console.error('Failed to add work to the Lab:', error)
+    $q.notify({ color: 'negative', icon: 'error', message: t('evaluation.workAddError') })
   } finally {
-    addingTaskId.value = null
+    addingWorkId.value = null
   }
 }
 
-function confirmRemove(taskId: string): void {
+function confirmRemove(workId: string): void {
   if (!canEdit.value) return
-  taskToRemove.value = taskId
-  removeTaskDialog.value = true
+  workToRemove.value = workId
+  removeWorkDialog.value = true
 }
 
-async function removeSelectedTask(): Promise<void> {
-  const taskId = taskToRemove.value
-  if (!taskId || removingTaskId.value !== null) return
-  removingTaskId.value = taskId
+async function removeSelectedWork(): Promise<void> {
+  const workId = workToRemove.value
+  if (!workId || removingWorkId.value !== null) return
+  removingWorkId.value = workId
   try {
-    const selected = store.selectedTaskId === taskId
-    await store.removeTask(taskId)
-    if (selected && store.selectedTaskId) await store.loadDiagnoses(store.selectedTaskId)
-    removeTaskDialog.value = false
-    taskToRemove.value = null
+    const selected = store.selectedWorkId === workId
+    await store.removeWork(workId)
+    if (selected && store.selectedWorkId) await store.loadDiagnoses(store.selectedWorkId)
+    removeWorkDialog.value = false
+    workToRemove.value = null
   } catch (error) {
-    console.error('Failed to remove task from the Lab:', error)
-    $q.notify({ color: 'negative', icon: 'error', message: t('evaluation.removeTaskError') })
+    console.error('Failed to remove work from the Lab:', error)
+    $q.notify({ color: 'negative', icon: 'error', message: t('evaluation.removeWorkError') })
   } finally {
-    removingTaskId.value = null
+    removingWorkId.value = null
   }
 }
 
-async function selectTask(taskId: string): Promise<void> {
-  store.selectTask(taskId)
+async function selectWork(workId: string): Promise<void> {
+  store.selectWork(workId)
   try {
-    await store.loadDiagnoses(taskId)
+    await store.loadDiagnoses(workId)
   } catch (error) {
-    console.error('Failed to load saved task diagnoses:', error)
+    console.error('Failed to load saved work diagnoses:', error)
     $q.notify({ color: 'negative', icon: 'error', message: t('evaluation.diagnosisHistoryError') })
   }
 }
@@ -430,14 +430,14 @@ function selectDiagnosis(diagnosisId: string | null): void {
 
 async function analyzeSelected(): Promise<void> {
   if (!canEdit.value) return
-  if (!selectedTask.value) return
+  if (!selectedWork.value) return
   const normalizedLocale = locale.value.toLowerCase()
   const language = normalizedLocale.startsWith('fr') ? 'fr' : normalizedLocale.startsWith('zh') ? 'zh' : 'en'
   try {
-    await store.analyzeTask(selectedTask.value.task_id, language, userContext.value)
+    await store.analyzeWork(selectedWork.value.work_id, language, userContext.value)
     $q.notify({ color: 'positive', icon: 'save', message: t('evaluation.diagnosisSaved') })
   } catch (error) {
-    console.error('Task analysis failed:', error)
+    console.error('Work analysis failed:', error)
     $q.notify({ color: 'negative', icon: 'error', message: t('evaluation.analysisError') })
   }
 }
@@ -467,17 +467,17 @@ function formatDate(value?: string | null): string {
 .lab-page { min-width: 0; max-width: 100%; }
 .lab-tab-content { min-width: 0; max-width: 100%; }
 .lab-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
-.task-list-header { padding-bottom: 14px; }
-.task-list-controls { display: grid; grid-template-columns: auto minmax(240px, 1fr); align-items: center; gap: 12px; padding-top: 14px; padding-bottom: 14px; }
-.task-list-controls .q-btn { justify-self: start; }
-.task-list-scroll { height: min(340px, calc(100vh - 420px)); min-height: 240px; }
-.selected-task { background: color-mix(in srgb, #673ab7 12%, transparent); color: inherit; }
-.task-uuid { font-family: monospace; overflow-wrap: anywhere; }
+.work-list-header { padding-bottom: 14px; }
+.work-list-controls { display: grid; grid-template-columns: auto minmax(240px, 1fr); align-items: center; gap: 12px; padding-top: 14px; padding-bottom: 14px; }
+.work-list-controls .q-btn { justify-self: start; }
+.work-list-scroll { height: min(340px, calc(100vh - 420px)); min-height: 240px; }
+.selected-work { background: color-mix(in srgb, #673ab7 12%, transparent); color: inherit; }
+.work-uuid { font-family: monospace; overflow-wrap: anywhere; }
 .empty-list { min-height: 260px; display: flex; flex-direction: column; justify-content: center; }
 .analysis-workspace { display: grid; gap: 16px; min-width: 0; }
 .diagnosis-history-card { border-left: 4px solid color-mix(in srgb, #673ab7 65%, white); }
 .empty-workspace { min-height: 360px; display: flex; flex-direction: column; align-items: center; justify-content: center; }
-.task-context-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.work-context-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 .context-label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; color: #616161; font-weight: 600; margin-bottom: 4px; }
 body.body--dark .context-label { color: #bdbdbd; }
 .pre-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -487,10 +487,10 @@ body.body--dark .context-label { color: #bdbdbd; }
 .galaris-dialog-title > .col, .galaris-dialog-title > .text-h6 { min-width: 0; overflow-wrap: anywhere; }
 .candidate-scroll { height: min(620px, 72vh); }
 @media (max-width: 900px) {
-  .task-list-controls { grid-template-columns: 1fr; }
-  .task-list-scroll { height: 300px; min-height: 0; }
+  .work-list-controls { grid-template-columns: 1fr; }
+  .work-list-scroll { height: 300px; min-height: 0; }
 }
-@media (max-width: 700px) { .task-context-grid { grid-template-columns: 1fr; } }
+@media (max-width: 700px) { .work-context-grid { grid-template-columns: 1fr; } }
 @media (max-width: 599px) {
   .candidate-scroll :deep(.q-item) { flex-wrap: wrap; gap: 8px; }
   .candidate-scroll :deep(.q-item__section--side) { width: 100%; padding-left: 0; align-items: flex-start; }

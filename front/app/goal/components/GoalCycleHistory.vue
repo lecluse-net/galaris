@@ -17,12 +17,12 @@
               v-for="cycle in cycles"
               :key="cycle.id"
               :title="t('goal.cycleNumber', { number: cycle.sequence })"
-              :subtitle="formatDate(cycle.process_finished_at || cycle.task_finished_at || cycle.created_at)"
+              :subtitle="formatDate(cycle.process_finished_at || cycle.work_finished_at || cycle.created_at)"
               :icon="cycle.verdict === 'STOP' ? 'stop_circle' : cycle.verdict === 'CONTINUE' ? 'play_circle' : 'hourglass_top'"
               :color="cycleColor(cycle)"
             >
               <div class="goal-cycle-mobile-date text-caption text-grey-7">
-                {{ formatDate(cycle.process_finished_at || cycle.task_finished_at || cycle.created_at) }}
+                {{ formatDate(cycle.process_finished_at || cycle.work_finished_at || cycle.created_at) }}
               </div>
               <q-card flat bordered>
                 <q-card-section>
@@ -34,18 +34,18 @@
                       {{ t('goal.cycleProcess.label') }}
                     </span>
                     <span v-else class="goal-cycle-costs text-caption text-grey-7">
-                      {{ t('goal.taskCost') }} {{ formatCost(cycle.task_cost) }} ·
+                      {{ t('goal.workCost') }} {{ formatCost(cycle.work_cost) }} ·
                       {{ t('goal.evaluationCost') }} {{ formatCost(cycle.judge_cost) }}
                     </span>
                     <q-space />
                     <GoalProcessRunButton v-if="cycle.process_run_reference" :run-reference="cycle.process_run_reference" :engine="cycle.process_run_engine" />
                     <q-btn
-                      v-else-if="cycle.task_id && canViewTasks"
+                      v-else-if="cycle.work_id && canViewWorkItems"
                       outline
                       color="primary"
                       icon="task_alt"
-                      :label="t('goal.cycleTask', { number: cycle.sequence })"
-                      @click="emit('openTask', cycle.task_id)"
+                      :label="t('goal.cycleWork', { number: cycle.sequence })"
+                      @click="emit('openWork', cycle.work_id)"
                     />
                   </div>
                   <div v-if="cycle.verdict && !cycle.process_run_reference" class="text-caption text-grey-7 q-mb-sm">
@@ -113,10 +113,10 @@ import { useQuasar } from 'quasar'
 import type { GoalCycle } from '../types'
 import { useGoalFormatting } from '../presentation'
 import GoalProcessRunButton from './GoalProcessRunButton.vue'
-const { cycles, loading, error, total, page, pageSize, timezone, canViewTasks } = defineProps<{
-  cycles: GoalCycle[]; loading: boolean; error: unknown; total: number; page: number; pageSize: number; timezone?: string; canViewTasks: boolean
+const { cycles, loading, error, total, page, pageSize, timezone, canViewWorkItems } = defineProps<{
+  cycles: GoalCycle[]; loading: boolean; error: unknown; total: number; page: number; pageSize: number; timezone?: string; canViewWorkItems: boolean
 }>()
-const emit = defineEmits<{ retry: []; page: [value: number]; pageSize: [value: number | null]; openTask: [id: string] }>()
+const emit = defineEmits<{ retry: []; page: [value: number]; pageSize: [value: number | null]; openWork: [id: string] }>()
 const { t } = useI18n(), $q = useQuasar()
 const { formatCost, formatDate } = useGoalFormatting(() => timezone)
 const displayCyclePage = computed({ get: () => page, set: value => emit('page', value) })

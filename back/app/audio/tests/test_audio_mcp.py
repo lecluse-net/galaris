@@ -39,7 +39,7 @@ async def _resource_context(
     return ResourceContext(
         agent_id=ctx.agent_id,
         runtime=ctx.runtime,
-        task_id=ctx.task_id,
+        work_id=ctx.work_id,
         language=language,
     )
 
@@ -235,7 +235,7 @@ async def test_audio_transcribe_summarizes_long_youtube_captions_as_video(
         assert chunks == 2
         notifications.append(message_key)
 
-    async def fake_resolve(_agent_id: int, _task_id: object) -> object:
+    async def fake_resolve(_agent_id: int, _work_id: object) -> object:
         return object()
 
     async def fake_summarize(_segment: object, **kwargs: object) -> str:
@@ -296,7 +296,7 @@ async def test_audio_transcribe_materializes_only_bounded_temporary_files(
         filename: str,
         mime_type: str,
         language: str,
-        task_id: UUID | None,
+        work_id: UUID | None,
         agent_id: int,
     ) -> str:
         assert agent_id == file_analysis_agent
@@ -456,7 +456,7 @@ async def test_long_audio_is_chunked_notified_and_hierarchically_summarized(
     async def fake_transcribe(path: Path, **_kwargs: object) -> str:
         return f"Transcript for {path.read_text()}"
 
-    async def fake_resolve(_agent_id: int, _task_id: object) -> object:
+    async def fake_resolve(_agent_id: int, _work_id: object) -> object:
         assert minutes is None
         return object()
 

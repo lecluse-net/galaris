@@ -167,7 +167,7 @@ def skill_guide_instructions(code: str, instructions: str, tool_name: str, *, sk
         f"# {code} capability\n\n"
         "The complete guide is intentionally kept out of the recurring model context because "
         f"it is large ({len(instructions)} characters). Read only the section needed for the "
-        "current task; do not request the complete SKILL.md unless no targeted section can "
+        "current work item; do not request the complete SKILL.md unless no targeted section can "
         "answer the question. The capability's tools remain available after loading.\n\n"
         "## Guide sections\n\n"
         f"{heading_index}\n\n"

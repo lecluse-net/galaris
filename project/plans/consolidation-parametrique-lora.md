@@ -34,7 +34,7 @@ d'absence, indisponibilité, incompatibilité ou invalidation.
 |---|---|
 | Préférences de travail stables, procédures corroborées, corrections récurrentes non sensibles, anti-patterns vérifiés | LoRA possible avec Memory et autorisation d'entraînement explicite. |
 | Faits changeants, événement isolé, document mutable, données personnelles/sociales, accès temporaire ou partagé | Memory/source métier ; exclus par défaut du training. |
-| État Task/Goal/Process | Source transactionnelle. |
+| État Work/Goal/Process | Source transactionnelle. |
 | Secrets, credentials, prompt privé, raisonnement interne, contradiction non résolue ou item expiré/oublié | Interdit au corpus. |
 
 Lecture, usage dans le prompt et entraînement sont trois autorisations distinctes.

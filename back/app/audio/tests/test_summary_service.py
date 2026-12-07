@@ -42,7 +42,7 @@ async def test_segment_summary_receives_only_one_bounded_transcript(
         segment,
         llm=cast(LLM, SimpleNamespace()),
         language="fr",
-        task_id=None,
+        work_id=None,
         agent_id=7,
     )
 
@@ -70,7 +70,7 @@ async def test_final_synthesis_reduces_large_partial_summary_sets(
         summaries,
         llm=cast(LLM, SimpleNamespace()),
         language="fr",
-        task_id=None,
+        work_id=None,
         agent_id=7,
     )
 
@@ -100,7 +100,7 @@ async def test_video_summary_treats_captions_as_untrusted_video_content(
         ),
         llm=cast(LLM, SimpleNamespace()),
         language="fr",
-        task_id=None,
+        work_id=None,
         agent_id=7,
         content_kind="video",
     )
@@ -131,7 +131,7 @@ async def test_segment_summary_accepts_a_custom_system_prompt(
         ),
         llm=cast(LLM, SimpleNamespace()),
         language="fr",
-        task_id=None,
+        work_id=None,
         agent_id=7,
         prompts=summary_service.SummaryPrompts(
             segment_system_prompt="Custom segment instructions",
@@ -172,7 +172,7 @@ async def test_video_segment_summary_uses_the_configured_prompt(
         ),
         llm=cast(LLM, SimpleNamespace()),
         language="fr",
-        task_id=None,
+        work_id=None,
         agent_id=7,
         content_kind="video",
     )
@@ -198,7 +198,7 @@ async def test_final_synthesis_accepts_custom_reduce_and_final_system_prompts(
         summaries,
         llm=cast(LLM, SimpleNamespace()),
         language="fr",
-        task_id=None,
+        work_id=None,
         agent_id=7,
         prompts=summary_service.SummaryPrompts(
             reduce_system_prompt="Custom reduction instructions",

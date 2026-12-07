@@ -23,7 +23,7 @@ def connection(code):
 async def test_suno_submission_and_two_track_completion(monkeypatch):
     from bridge.sunoapi import media
     transport = AsyncMock(side_effect=[
-        {"code": 200, "data": {"taskId": "job-1"}},
+        {"code": 200, "data": {"workId": "job-1"}},
         {"code": 200, "data": {"status": "SUCCESS", "response": {"sunoData": [
             {"id": "a", "audioUrl": "https://cdn.test/a.mp3"},
             {"id": "b", "audio_url": "https://cdn.test/b.mp3"},

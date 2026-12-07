@@ -20,7 +20,7 @@ from mcp.types import CONNECTION_CLOSED, TextContent
 from core import settings
 
 from app.agent.contracts import ToolEffectPolicy, normalize_tool_name
-from app.llm.facade import EmbeddedTaskInference
+from app.llm.facade import EmbeddedWorkInference
 from app.services.contracts import (
     EXECUTION_META_KEY, McpDispatchClaim, TOOL_ARGUMENTS_META_KEY, current_tool_execution, mcp_declares_read_only,
 )
@@ -33,14 +33,14 @@ from app.services.agent_registry import (
 
 
 _MCP_TOOL_MAX_RETRIES = 3
-_task_mount_slots = RunVar[anyio.CapacityLimiter]("galaris_task_mcp_mount_slots")
+_work_mount_slots = RunVar[anyio.CapacityLimiter]("galaris_work_mcp_mount_slots")
 _conversation_mount_slots = RunVar[anyio.CapacityLimiter]("galaris_conversation_mcp_mount_slots")
 
 
-def task_mcp_dispatch_claim(origin: EmbeddedTaskInference) -> McpDispatchClaim:
-    from app.services.facade import claim_task_mcp_dispatch
+def work_mcp_dispatch_claim(origin: EmbeddedWorkInference) -> McpDispatchClaim:
+    from app.services.facade import claim_work_mcp_dispatch
 
-    return partial(claim_task_mcp_dispatch, origin.agent_id, origin.task_id, origin.authorize_tool_dispatch)
+    return partial(claim_work_mcp_dispatch, origin.agent_id, origin.work_id, origin.authorize_tool_dispatch)
 
 
 @asynccontextmanager
@@ -184,7 +184,7 @@ def build_galaris_toolset(agent_id: int) -> Any:
 async def build_agent_galaris_toolset(
     agent_id: int,
     *,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
 ) -> Any:
     from pydantic_ai.mcp import MCPToolset
 
@@ -193,7 +193,7 @@ async def build_agent_galaris_toolset(
             await build_agent_galaris_fastmcp(
                 agent_id,
                 runtime="internal",
-                task_id=task_id,
+                work_id=work_id,
             )
         ),
         id=f"galaris-{agent_id}",
@@ -215,7 +215,7 @@ class MountedMcpTools:
 
 
 async def build_mounted_mcp_client(
-    agent_id: int, *, task_id: UUID | None = None, resources: dict[str, Any] | None = None,
+    agent_id: int, *, work_id: UUID | None = None, resources: dict[str, Any] | None = None,
     include_effects: bool = False,
     conversation_only: bool | None = None,
     excluded_tool_names: Collection[str] = (),
@@ -231,12 +231,12 @@ async def build_mounted_mcp_client(
     async def mounted_names() -> frozenset[str]:
         return frozenset(definitions)
 
-    conversation_only = task_id is None if conversation_only is None else conversation_only
-    slots = _conversation_mount_slots if conversation_only else _task_mount_slots
+    conversation_only = work_id is None if conversation_only is None else conversation_only
+    slots = _conversation_mount_slots if conversation_only else _work_mount_slots
     limit = settings.AGENT_MCP_CONVERSATION_MOUNT_CONCURRENCY if conversation_only else settings.AGENT_MCP_MOUNT_CONCURRENCY
     async with _mount_session(slots, limit):
         server = await mcp_loader.build_agent_mcp(
-            agent_id, task_id=task_id, conversation_only=conversation_only,
+            agent_id, work_id=work_id, conversation_only=conversation_only,
             resources={**(resources or {}), "run_tool_names": mounted_names},
             allowed_tool_names=allowed_native, include_external=include_effects,
         )
@@ -264,14 +264,14 @@ async def build_conversation_toolset(
 
     async with _mount_session(_conversation_mount_slots, settings.AGENT_MCP_CONVERSATION_MOUNT_CONCURRENCY):
         server = await mcp_loader.build_agent_mcp(
-            agent_id, runtime="internal", task_id=None, resources=resources,
-            conversation_only=True, allowed_tool_names=allowed_tool_names, include_task_context=True,
+            agent_id, runtime="internal", work_id=None, resources=resources,
+            conversation_only=True, allowed_tool_names=allowed_tool_names, include_work_context=True,
         )
         names = server.initial_conversation_names
         advertisement = await build_agent_tool_advertisement(
-            agent_id, runtime="internal", conversation_only=True, include_task_only_tools=True,
+            agent_id, runtime="internal", conversation_only=True, include_work_only_tools=True,
             mounted_native_tool_names=names if names is not None else await server.native_tool_names(),
-            mounted_task_context=server.initial_task_context,
+            mounted_work_context=server.initial_work_context,
         )
     toolset = MCPToolset(
         ExecutionEvidenceClient(server),
@@ -285,7 +285,7 @@ async def build_conversation_toolset(
 async def build_agent_mcp_toolset(
     agent_id: int,
     *,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     eager_tool_names: set[str] | None = None,
     expected_catalog_version: str | None = None,
     resources: dict[str, Any] | None = None,
@@ -293,11 +293,11 @@ async def build_agent_mcp_toolset(
     from pydantic_ai.mcp import MCPToolset
     from app.services import mcp_loader
 
-    async with _mount_session(_task_mount_slots, settings.AGENT_MCP_MOUNT_CONCURRENCY):
+    async with _mount_session(_work_mount_slots, settings.AGENT_MCP_MOUNT_CONCURRENCY):
         mcp = await mcp_loader.build_agent_mcp(
             agent_id,
             runtime="internal",
-            task_id=task_id,
+            work_id=work_id,
             resources=resources,
         )
     toolset = MCPToolset(

@@ -1,6 +1,6 @@
 # Galaris — development agent guide
 
-Galaris is a self-hosted platform that orchestrates autonomous AI agents, their tasks,
+Galaris is a self-hosted platform that orchestrates autonomous AI agents, their work_items,
 tools, goals, workspaces, and messaging channels. This file is the lasting entry point
 for any agent modifying the repository.
 
@@ -55,7 +55,7 @@ before acting, then load only the references you need.
 | Data migrations, permanent datasets, or actions triggered by model deltas | `core-dbadmin` with `database` and `back-conventions` |
 | Vue/Quasar | `front-ui-conventions`, `vue-skilld`, `quasar-skilld` |
 | Pinia, routes, or translations | `pinia-skilld`, `vue-router-skilld`, `vue-i18n-skilld` depending on imports |
-| Agent, task, driver, planner | `galaris-agent-execution`; add `building-pydantic-ai-agents` for the internal harness |
+| Agent, work, driver, planner | `galaris-agent-execution`; add `building-pydantic-ai-agents` for the internal harness |
 | Messaging or conversational bridges | `galaris-messaging-bridges`; add `onebot-11` for OneBot |
 | MCP, tools, processes, n8n, files | `galaris-process-services` |
 | Logfire | The `logfire-*` skill matching instrumentation, querying, or UI work |
@@ -97,7 +97,7 @@ a small change does not require a separate planning document.
 ### Bound the change and preserve consumers
 
 - Work in the current checkout. Never create or switch to a separate Git worktree for a
-  task. Keep each change scoped and preserve existing edits.
+  work. Keep each change scoped and preserve existing edits.
 - When several outcomes are in scope, finish the next verifiable one before starting an
   optional extension. If it is blocked, record the next observable outcome and the specific
   missing evidence in the existing plan, PR, or handoff so another session can resume it.
@@ -125,7 +125,7 @@ a small change does not require a separate planning document.
   inform, the improvement sought over the baseline, and the behavior to preserve. Identify
   what evidence would justify adopting the candidate, revising it, or ending the trial.
 - For asynchronous work, consider duplicate calls, concurrent updates, out-of-order or late
-  responses, cancellation, interruption, and recovery. Verify applicable guarantees for tasks,
+  responses, cancellation, interruption, and recovery. Verify applicable guarantees for work_items,
   streams, callbacks, and caches, including idempotency and immutable terminal states.
 - Before claiming an optimization, compare relevant measurements before and after under the
   same conditions: latency, query counts, transferred data, or resource consumption. Verify
@@ -228,8 +228,8 @@ persistence and API tests whenever resource creation, storage or listing changes
 - `app.agent` is the single facade and contract: drivers, registry, dispatcher, planner,
   model resolution, streaming, and result application.
 - `app.harness` implements the embedded Pydantic AI harness and the Claude Agent driver under qualification.
-- `app.task` owns persistence, transitions, leases, attempts, and the scheduler. It provides
-  a port to `app.agent`; `app.agent` never imports `app.task`.
+- `app.work` owns persistence, transitions, leases, attempts, and the scheduler. It provides
+  a port to `app.agent`; `app.agent` never imports `app.work`.
 - `bridge.hermes` adapts Hermes to the `AgentDriver` contract; a bridge must not bypass the
   agent facade.
 - A stream produces zero or more message events, followed by exactly one terminal result,
@@ -243,7 +243,7 @@ modifying this critical path.
 
 `app.messenger` is the canonical model for conversations, messages, capabilities, the inbound
 journal, and dispatch. Matrix, Nextcloud Talk, OneBot, Telegram, and WhatsApp are bridges:
-they convert their protocol, then call the canonical facade. Do not reimplement the task
+they convert their protocol, then call the canonical facade. Do not reimplement the work item
 workflow inside a bridge.
 
 Incoming files and media retain the URI of the Service that received them. A runtime receives

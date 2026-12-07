@@ -474,7 +474,7 @@ async def _connected_transport(
         return transport, service, "", ""
     source = normalize_source_reference(service, reference.decoded_locator)
     if isinstance(transport, MessengerFileTransport):
-        transport = transport.for_task(ctx.task_id, reference.scheme)
+        transport = transport.for_work(ctx.work_id, reference.scheme)
     return transport, service, source.remote, source.target
 
 
@@ -503,7 +503,7 @@ async def _connected_destination_transport(
         language=ctx.language,
     )
     if isinstance(transport, MessengerFileTransport):
-        transport = transport.for_task(ctx.task_id, reference.scheme)
+        transport = transport.for_work(ctx.work_id, reference.scheme)
     return transport, service
 
 
@@ -633,7 +633,7 @@ async def list_schemes(ctx: ResourceContext) -> list[ResourceSchemeDescription]:
         ResourceSchemeDescription(
             scheme="galaris",
             label="Galaris business resources",
-            example="galaris://task/<uuid>",
+            example="galaris://work/<uuid>",
             capabilities=galaris_capabilities,
             native=True,
         ),
@@ -976,7 +976,7 @@ async def resource_list(
         page_offset = max(0, int(cursor or "0"))
         data = await search_file_resources(
             agent_id=ctx.agent_id,
-            task_id=ctx.task_id,
+            work_id=ctx.work_id,
             conversation_turn=ctx.conversation_turn,
             expected_kind=cast(
                 Literal["memory", "document"], reference.scheme
@@ -1363,12 +1363,12 @@ async def resource_read(
         if reference.scheme == "document":
             from app.document.facade import read_file_resource_text
             data = await read_file_resource_text(UUID(reference.locator), agent_id=ctx.agent_id,
-                task_id=ctx.task_id, expected_kind="document", offset=start, max_chars=limit, revision=revision,
+                work_id=ctx.work_id, expected_kind="document", offset=start, max_chars=limit, revision=revision,
                 selector=selector)
         else:
             from app.memory import read_file_resource_text
             data = await read_file_resource_text(UUID(reference.locator), agent_id=ctx.agent_id,
-                task_id=ctx.task_id, expected_kind="memory", offset=start, max_chars=limit,
+                work_id=ctx.work_id, expected_kind="memory", offset=start, max_chars=limit,
                 conversation_turn=ctx.conversation_turn)
         values = dict(
             uri=str(reference), content=str(data.get("content") or ""),
@@ -1520,7 +1520,7 @@ async def _write_complete_text(
         data = await write_document_resource_text(
             UUID(reference.locator),
             agent_id=ctx.agent_id,
-            task_id=ctx.task_id,
+            work_id=ctx.work_id,
             content=content,
             expected_revision=_as_optional_int(current.get("revision")),
         )
@@ -1609,11 +1609,11 @@ async def resource_create(
 
 
 async def recover_native_file_creation(ctx: ResourceContext, operation_id: UUID) -> ResourceMutation | None:
-    if ctx.task_id is None:
+    if ctx.work_id is None:
         return None
     from app.document.facade import recover_document_file_creation
 
-    receipt = await recover_document_file_creation(ctx.agent_id, ctx.task_id, operation_id)
+    receipt = await recover_document_file_creation(ctx.agent_id, ctx.work_id, operation_id)
     return ResourceMutation.model_validate(receipt) if receipt is not None else None
 
 
@@ -1697,7 +1697,7 @@ async def _create_complete_resource(
             creation_options["runtime"] = ctx.runtime
         data = await create_document_file_resource(
             agent_id=ctx.agent_id,
-            task_id=ctx.task_id,
+            work_id=ctx.work_id,
             title=clean_name or "Document",
             content=text,
             document_format=document_format or "text",
@@ -1849,7 +1849,7 @@ async def _write_complete_resource(
         data = await write_document_resource_text(
             UUID(reference.locator),
             agent_id=ctx.agent_id,
-            task_id=ctx.task_id,
+            work_id=ctx.work_id,
             content=content,
             expected_revision=expected_revision,
             selector=selector,
@@ -1995,7 +1995,7 @@ async def resource_append(
         data = await append_document_resource_text(
             UUID(reference.locator),
             agent_id=ctx.agent_id,
-            task_id=ctx.task_id,
+            work_id=ctx.work_id,
             content=content,
             expected_revision=expected_revision,
         )
@@ -2346,7 +2346,7 @@ async def resource_copy(
             title = (await resource_info(ctx, source_ref)).name
             data = await create_document_file_resource(
                 agent_id=ctx.agent_id,
-                task_id=ctx.task_id,
+                work_id=ctx.work_id,
                 title=title,
                 content=text,
                 document_format="data" if dataset else "text",
@@ -2557,7 +2557,7 @@ async def resource_delete(ctx: ResourceContext, uri: object, *, expected_etag: s
             return await galaris_resource_delete(ctx, reference)
         raise PermissionError(
             "galaris:// resources are read-only business snapshots. Deleting this URI would "
-            "not delete its Task, Process, Goal, cycle, or conversation; use the owning "
+            "not delete its work item, Process, Goal, cycle, or conversation; use the owning "
             "domain tool when that operation exists."
         )
     attachment_ids = _document_attachment_ids(reference)
@@ -2638,7 +2638,7 @@ async def resource_rename(
 
         item = await update_item(UUID(reference.locator),
             DocumentUpdate(title=name, expected_lock_version=expected_lock_version),
-            actor_agent_id=ctx.agent_id, actor_task_id=ctx.task_id, include_revisions=False)
+            actor_agent_id=ctx.agent_id, actor_work_id=ctx.work_id, include_revisions=False)
         return ResourceMutation(uri=str(reference), source_uri=str(reference), operation="rename",
             state="renamed", name=item.title, size=item.size_bytes,
             revision=item.revision, lock_version=item.lock_version)
@@ -2898,7 +2898,7 @@ async def resource_search(
         from .resource_index_query import search_resource_index
 
         personal = subject_kind is not None
-        _, contact = (await resolve_recall_scope(agent_id=ctx.agent_id, task_id=ctx.task_id,
+        _, contact = (await resolve_recall_scope(agent_id=ctx.agent_id, work_id=ctx.work_id,
             conversation_turn=ctx.conversation_turn)) if personal else (None, None)
         indexed = await search_resource_index(ctx, query, mode="semantic" if mode == "semantic" else "text",
             uri=str(reference), limit=1,
@@ -2967,14 +2967,14 @@ async def resource_search(
         if combined:
             from app.memory import federated_candidate_limit, resolve_recall_scope, search_file_resources as search_memories
 
-            recall_scope = await resolve_recall_scope(agent_id=ctx.agent_id, task_id=ctx.task_id,
+            recall_scope = await resolve_recall_scope(agent_id=ctx.agent_id, work_id=ctx.work_id,
                                                        conversation_turn=ctx.conversation_turn)
-            data = await search_memories(agent_id=ctx.agent_id, task_id=ctx.task_id, conversation_turn=ctx.conversation_turn,
+            data = await search_memories(agent_id=ctx.agent_id, work_id=ctx.work_id, conversation_turn=ctx.conversation_turn,
                 expected_kind="memory", query=normalized_query, mode=mode,
                 limit=federated_candidate_limit(offset, limit), offset=0, record_access=False, recall_scope=recall_scope,
                 require_personal_subject=subject_kind is not None)
         else:
-            data = await search_file_resources(agent_id=ctx.agent_id, task_id=ctx.task_id, conversation_turn=ctx.conversation_turn,
+            data = await search_file_resources(agent_id=ctx.agent_id, work_id=ctx.work_id, conversation_turn=ctx.conversation_turn,
                 expected_kind=cast(Literal["memory", "document"], reference.scheme), query=normalized_query, mode=mode,
                 limit=max_results if reference.scheme == "memory" else limit, offset=offset)
         hits = [
@@ -3029,7 +3029,7 @@ async def resource_search(
             fused = await merge_memory_resource_hits(ctx, result, offset=offset, limit=limit,
                 contact_item_id=recall_scope[1], subject_kind=subject_kind)
             by_uri = {str(item["uri"]): UUID(str(item["id"])) for item in cast(list[dict[str, object]], data["hits"])}
-            await record_llm_retrieval(agent_id=ctx.agent_id, task_id=ctx.task_id, query=normalized_query,
+            await record_llm_retrieval(agent_id=ctx.agent_id, work_id=ctx.work_id, query=normalized_query,
                 item_scores=[(identity, hit.score or 0.0) for hit in fused.hits
                     if "resource-index" not in hit.retrieval_sources and (identity := by_uri.get(hit.resource.uri)) is not None])
             return fused

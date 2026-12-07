@@ -34,7 +34,7 @@ allowed_dependencies = ["app.services"]
 max_domain_fan_out = 1
 
 [module."app.services"]
-allowed_dependencies = ["app.agent", "app.connection", "app.console", "app.documentation", "app.file_share", "app.llm", "app.messenger", "app.task", "app.util"]
+allowed_dependencies = ["app.agent", "app.connection", "app.console", "app.documentation", "app.file_share", "app.llm", "app.messenger", "app.work", "app.util"]
 max_domain_fan_out = 9
 
 [module."app.plugin"]
@@ -66,55 +66,55 @@ allowed_dependencies = ["app.agent", "app.connection", "app.services"]
 max_domain_fan_out = 3
 
 [module."app.webhook"]
-allowed_dependencies = ["app.agent", "app.connection", "app.task", "app.services"]
+allowed_dependencies = ["app.agent", "app.connection", "app.work", "app.services"]
 max_domain_fan_out = 4
 
 [module."app.llm"]
-allowed_dependencies = ["app.agent", "app.connection", "app.conversation", "app.file_share", "app.mcp", "app.messenger", "app.process", "app.task", "app.services"]
+allowed_dependencies = ["app.agent", "app.connection", "app.conversation", "app.file_share", "app.mcp", "app.messenger", "app.process", "app.work", "app.services"]
 max_domain_fan_out = 9
 
 [module."app.topic"]
-allowed_dependencies = ["app.agent", "app.connection", "app.conversation", "app.dataset", "app.document", "app.llm", "app.memory", "app.messenger", "app.process", "app.task", "app.services"]
+allowed_dependencies = ["app.agent", "app.connection", "app.conversation", "app.dataset", "app.document", "app.llm", "app.memory", "app.messenger", "app.process", "app.work", "app.services"]
 max_domain_fan_out = 11
 
 # Documentary responsibilities extracted from Memory; reviewed in ADR 0223.
 [module."app.document"]
-allowed_dependencies = ["app.agent", "app.conversation", "app.file_share", "app.goal", "app.llm", "app.memory", "app.process", "app.share", "app.task", "app.services"]
+allowed_dependencies = ["app.agent", "app.conversation", "app.file_share", "app.goal", "app.llm", "app.memory", "app.process", "app.share", "app.work", "app.services"]
 max_domain_fan_out = 10
 
 [module."app.memory"]
-allowed_dependencies = ["app.agent", "app.conversation", "app.document", "app.goal", "app.llm", "app.process", "app.task", "app.services", "app.topic", "app.voice"]
+allowed_dependencies = ["app.agent", "app.conversation", "app.document", "app.goal", "app.llm", "app.process", "app.work", "app.services", "app.topic", "app.voice"]
 max_domain_fan_out = 10
 
 [module."app.contact"]
 # Contact attribution invokes bounded LLM decisions; reviewed in ADR 0256.
 # The self-service MCP adapter uses app.services' public decorator/context; reviewed in ADR 0254.
-allowed_dependencies = ["app.agent", "app.conversation", "app.llm", "app.memory", "app.messenger", "app.task", "app.services"]
+allowed_dependencies = ["app.agent", "app.conversation", "app.llm", "app.memory", "app.messenger", "app.work", "app.services"]
 max_domain_fan_out = 7
 
 [module."app.dream"]
 # Dream consumes the contact facade; Contacts never imports Dream (ADR 0256).
-allowed_dependencies = ["app.agent", "app.connection", "app.contact", "app.conversation", "app.dataset", "app.document", "app.goal", "app.llm", "app.memory", "app.messenger", "app.process", "app.task", "app.topic", "app.voice"]
+allowed_dependencies = ["app.agent", "app.connection", "app.contact", "app.conversation", "app.dataset", "app.document", "app.goal", "app.llm", "app.memory", "app.messenger", "app.process", "app.work", "app.topic", "app.voice"]
 max_domain_fan_out = 14
 
-[module."app.task"]
+[module."app.work"]
 allowed_dependencies = ["app.agent", "app.goal", "app.llm", "app.messenger", "app.services"]
 max_domain_fan_out = 5
 
 [module."app.goal"]
-allowed_dependencies = ["app.agent", "app.connection", "app.llm", "app.messenger", "app.process", "app.task", "app.services"]
+allowed_dependencies = ["app.agent", "app.connection", "app.llm", "app.messenger", "app.process", "app.work", "app.services"]
 max_domain_fan_out = 7
 
 [module."app.dashboard"]
-allowed_dependencies = ["app.agent", "app.llm", "app.task"]
+allowed_dependencies = ["app.agent", "app.llm", "app.work"]
 max_domain_fan_out = 3
 
 [module."app.lab"]
-allowed_dependencies = ["app.agent", "app.connection", "app.conversation", "app.dataset", "app.dream", "app.goal", "app.llm", "app.memory", "app.messenger", "app.process", "app.skill", "app.task", "app.services", "app.topic", "app.voice"]
+allowed_dependencies = ["app.agent", "app.connection", "app.conversation", "app.dataset", "app.dream", "app.goal", "app.llm", "app.memory", "app.messenger", "app.process", "app.skill", "app.work", "app.services", "app.topic", "app.voice"]
 max_domain_fan_out = 15
 
 [module."app.messenger"]
-allowed_dependencies = ["app.agent", "app.connection", "app.conversation", "app.file_share", "app.llm", "app.memory", "app.task", "app.services"]
+allowed_dependencies = ["app.agent", "app.connection", "app.conversation", "app.file_share", "app.llm", "app.memory", "app.work", "app.services"]
 max_domain_fan_out = 8
 
 [module."app.chat"]
@@ -122,7 +122,7 @@ allowed_dependencies = ["app.agent", "app.browser", "app.code", "app.conversatio
 max_domain_fan_out = 10
 
 [module."app.conversation"]
-allowed_dependencies = ["app.agent", "app.code", "app.connection", "app.file_share", "app.llm", "app.messenger", "app.process", "app.task", "app.services"]
+allowed_dependencies = ["app.agent", "app.code", "app.connection", "app.file_share", "app.llm", "app.messenger", "app.process", "app.work", "app.services"]
 max_domain_fan_out = 9
 
 [module."app.browser"]
@@ -134,7 +134,7 @@ allowed_dependencies = ["app.file_share", "app.llm", "app.services"]
 max_domain_fan_out = 3
 
 [module."app.audio"]
-allowed_dependencies = ["app.file_share", "app.llm", "app.messenger", "app.task", "app.services", "bridge.youtube"]
+allowed_dependencies = ["app.file_share", "app.llm", "app.messenger", "app.work", "app.services", "bridge.youtube"]
 max_domain_fan_out = 6
 
 [module."app.onboarding"]
@@ -142,11 +142,11 @@ allowed_dependencies = ["app.agent", "app.connection", "app.llm", "app.messenger
 max_domain_fan_out = 7
 
 [module."app.voice"]
-allowed_dependencies = ["app.agent", "app.connection", "app.conversation", "app.llm", "app.memory", "app.messenger", "app.process", "app.task", "app.services"]
+allowed_dependencies = ["app.agent", "app.connection", "app.conversation", "app.llm", "app.memory", "app.messenger", "app.process", "app.work", "app.services"]
 max_domain_fan_out = 9
 
 [module."app.file_share"]
-allowed_dependencies = ["app.agent", "app.connection", "app.console", "app.conversation", "app.documentation", "app.document", "app.goal", "app.image", "app.memory", "app.messenger", "app.process", "app.skill", "app.task", "app.services", "bridge.affine"]
+allowed_dependencies = ["app.agent", "app.connection", "app.console", "app.conversation", "app.documentation", "app.document", "app.goal", "app.image", "app.memory", "app.messenger", "app.process", "app.skill", "app.work", "app.services", "bridge.affine"]
 max_domain_fan_out = 15
 
 [module."app.console"]
@@ -162,7 +162,7 @@ allowed_dependencies = ["app.agent", "app.code", "app.console", "app.file_share"
 max_domain_fan_out = 4
 
 [module."app.process"]
-allowed_dependencies = ["app.agent", "app.console", "app.dataset", "app.document", "app.file_share", "app.llm", "app.memory", "app.share", "app.task", "app.services"]
+allowed_dependencies = ["app.agent", "app.console", "app.dataset", "app.document", "app.file_share", "app.llm", "app.memory", "app.share", "app.work", "app.services"]
 max_domain_fan_out = 10
 
 [module."app.dataset"]

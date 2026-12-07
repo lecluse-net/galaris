@@ -258,10 +258,10 @@ async def test_rest_selects_the_authorized_mailbox_of_a_shared_service(rest_setu
 async def test_conversation_rest_discovery_respects_each_services_opt_in(rest_setup):
     tool, agents, connections, requests = rest_setup
     agent_id = agents[0].id
-    second = await service.create_service(ServiceCreate(code=f"rest_{uuid4().hex}", label="Task-only API",
+    second = await service.create_service(ServiceCreate(code=f"rest_{uuid4().hex}", label="Work-only API",
         rest_config={"base_url": "https://unused.example.test"}))
-    task_only = await connection_service.get_or_create_connection(second.id, agent_id)
-    await connection_service.set_connection_function_state(task_only.id, "rest_request", "enabled")
+    work_only = await connection_service.get_or_create_connection(second.id, agent_id)
+    await connection_service.set_connection_function_state(work_only.id, "rest_request", "enabled")
     await service.set_conversation_tool(tool.id, "rest_request", source="native", enabled=True)
     server = await mcp_loader.build_agent_galaris_fastmcp(agent_id, conversation_only=True,
         allowed_tool_names={"rest_request"})

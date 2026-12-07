@@ -31,7 +31,7 @@ class HermesHarnessProvider:
     label = "Hermes Agent"
     containerized = True
     enabled_param: str | None = Params.HARNESS_HERMES_ENABLED
-    max_parallel_tasks = 1
+    max_parallel_work_items = 1
 
     def capabilities(self) -> frozenset[HarnessCapability]:
         return frozenset({

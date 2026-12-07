@@ -44,10 +44,10 @@ async def _backfill_selected_harnesses(session: AsyncSession) -> None:
         assignment.capabilities = sorted(provider.capabilities())
         if provider.code == "openai_messages" and harness is not None:
             assignment.harness_id = harness.id
-            agent.task_harness_id = harness.id
+            agent.work_harness_id = harness.id
         else:
             assignment.harness_id = None
-            agent.task_harness_id = None
+            agent.work_harness_id = None
         agent.agent_driver = provider.driver_code
 
     legacy_agents = list(
@@ -64,7 +64,7 @@ async def _backfill_selected_harnesses(session: AsyncSession) -> None:
         provider = providers.get(agent.agent_driver)
         if provider is None or provider.code == "openai_messages":
             agent.agent_driver = "internal"
-            agent.task_harness_id = None
+            agent.work_harness_id = None
             continue
         session.add(
             AgentHarness(
@@ -75,7 +75,7 @@ async def _backfill_selected_harnesses(session: AsyncSession) -> None:
                 capabilities=sorted(provider.capabilities()),
             )
         )
-        agent.task_harness_id = None
+        agent.work_harness_id = None
 
     bridge_rows = list(
         (

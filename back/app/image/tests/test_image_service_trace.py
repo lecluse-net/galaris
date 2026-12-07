@@ -12,14 +12,14 @@ from app.llm import LLMCallPurpose
 async def test_image_proxy_keeps_trace_context_without_executor_routing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    task_id = uuid4()
+    work_id = uuid4()
     received: dict[str, object] = {}
 
     async def fake_proxy(
         body: dict[str, object],
         *,
         purpose: object,
-        task_id: object,
+        work_id: object,
         agent_id: int,
         route_executor_model: bool,
         retain_image_preview: bool,
@@ -27,7 +27,7 @@ async def test_image_proxy_keeps_trace_context_without_executor_routing(
         received.update({
             "body": body,
             "purpose": purpose,
-            "task_id": task_id,
+            "work_id": work_id,
             "agent_id": agent_id,
             "route_executor_model": route_executor_model,
             "retain_image_preview": retain_image_preview,
@@ -45,7 +45,7 @@ async def test_image_proxy_keeps_trace_context_without_executor_routing(
         "provider/image-model",
         "image",
         "fr",
-        task_id=task_id,
+        work_id=work_id,
         agent_id=17,
     )
 
@@ -53,7 +53,7 @@ async def test_image_proxy_keeps_trace_context_without_executor_routing(
     assert received == {
         "body": body,
         "purpose": LLMCallPurpose.IMAGE_GENERATION,
-        "task_id": task_id,
+        "work_id": work_id,
         "agent_id": 17,
         "route_executor_model": False,
         "retain_image_preview": True,
@@ -118,7 +118,7 @@ async def test_generate_image_sends_dimensions_to_native_generation(
     monkeypatch: pytest.MonkeyPatch,
     sources: list[tuple[bytes, str]] | None,
 ) -> None:
-    task_id = uuid4()
+    work_id = uuid4()
     native = AsyncMock(return_value=(b"original-provider-image", "image/jpeg"))
     completion = AsyncMock(side_effect=AssertionError("The chat endpoint must not be used"))
     monkeypatch.setattr(
@@ -129,13 +129,13 @@ async def test_generate_image_sends_dimensions_to_native_generation(
     monkeypatch.setattr(image_service, "generate_image_native", native)
 
     data, result_mime = await image_service.generate_image_bytes(
-        "A blue square", sources, width=1024, height=1024, agent_id=17, task_id=task_id,
+        "A blue square", sources, width=1024, height=1024, agent_id=17, work_id=work_id,
     )
 
     assert (data, result_mime) == (b"original-provider-image", "image/jpeg")
     native.assert_awaited_once_with(
         "image-code", "A blue square", sources or [], width=1024, height=1024,
-        agent_id=17, task_id=task_id,
+        agent_id=17, work_id=work_id,
     )
     completion.assert_not_awaited()
 
@@ -200,7 +200,7 @@ async def test_describe_image_uses_only_the_configured_vision_model(
         kind: str,
         language: str,
         *,
-        task_id: object = None,
+        work_id: object = None,
         agent_id: int | None = None,
         retain_image_preview: bool = True,
     ) -> dict[str, object]:
@@ -209,7 +209,7 @@ async def test_describe_image_uses_only_the_configured_vision_model(
             "model": model,
             "kind": kind,
             "proxy_language": language,
-            "task_id": task_id,
+            "work_id": work_id,
             "agent_id": agent_id,
             "retain_image_preview": retain_image_preview,
         })

@@ -11,7 +11,7 @@ from app.memory.dbadmin import (
     needs_document_append_backfill,
 )
 from app.memory.models import MemoryRevision
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 from core.dbadmin import SchemaTransitionSet
 
 
@@ -31,10 +31,10 @@ async def test_legacy_revisions_keep_append_retry_semantics_after_reason_removal
     db, agents, memory_storage, legacy_reason,
 ):
     owner, _ = agents
-    task = Task(label="Document update", status=TaskStatus.EXEC, agent_id=owner.id)
-    db.add(task)
+    work = Work(label="Document update", status=WorkStatus.EXEC, agent_id=owner.id)
+    db.add(work)
     await db.flush()
-    owner_id, task_id = owner.id, task.id
+    owner_id, work_id = owner.id, work.id
     from app.memory.models import MemoryItem
     from hashlib import sha256
     from uuid import uuid4
@@ -44,7 +44,7 @@ async def test_legacy_revisions_keep_append_retry_semantics_after_reason_removal
         title="Synthetic historical source", provider_code="native", resource_id="", content=payload,
         content_hash=sha256(payload.encode()).hexdigest(), content_type="text", media_type="text/html"))
     await db.flush()
-    db.add(MemoryRevision(item_id=document_id, revision=2, task_id=task.id, provider_code="native",
+    db.add(MemoryRevision(item_id=document_id, revision=2, work_id=work.id, provider_code="native",
         resource_id="", content=payload, content_hash=sha256(payload.encode()).hexdigest(),
         content_type="text", media_type="text/html", title="Synthetic historical source"))
     await db.commit()

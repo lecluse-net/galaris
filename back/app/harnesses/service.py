@@ -14,7 +14,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.agent import (
-    Agent, AgentDriverSpec, agent_has_open_tasks, driver_capabilities, get_agent_record,
+    Agent, AgentDriverSpec, agent_has_open_work_items, driver_capabilities, get_agent_record,
     list_driver_specs, list_driver_statuses, normalize_capabilities,
 )
 from core.database import get_db, get_db_session
@@ -245,7 +245,7 @@ def _catalogue_read(harness: Harness, *, assigned_agents: int) -> HarnessCatalog
         revision=int(harness.revision or 1),
         capabilities=sorted(normalize_capabilities(provider.capabilities())),
         containerized=provider.containerized,
-        max_parallel_tasks=provider.max_parallel_tasks,
+        max_parallel_work_items=provider.max_parallel_work_items,
         assigned_agents=assigned_agents,
         last_error=harness.last_error,
     )
@@ -253,7 +253,7 @@ def _catalogue_read(harness: Harness, *, assigned_agents: int) -> HarnessCatalog
 
 def _assignment_parallel_limit(assignment: AgentHarness, provider: HarnessProvider) -> int | None:
     if (assignment.provider_metadata or {}).get("run_scoped_llm") is True:
-        return provider.max_parallel_tasks
+        return provider.max_parallel_work_items
     return 1
 
 
@@ -279,7 +279,7 @@ def _selection_read(
         revision=assignment.revision,
         capabilities=sorted(_capabilities(assignment, harness)),
         containerized=provider.containerized,
-        max_parallel_tasks=_assignment_parallel_limit(assignment, provider),
+        max_parallel_work_items=_assignment_parallel_limit(assignment, provider),
         last_error=assignment.last_error,
     )
 
@@ -307,7 +307,7 @@ def internal_read(agent_id: int, driver_code: str = "internal") -> HarnessRead:
         lifecycle_status="ready" if status.available else "error",
         capabilities=capabilities if status.available else [],
         containerized=False,
-        max_parallel_tasks=spec.max_parallel_tasks,
+        max_parallel_work_items=spec.max_parallel_work_items,
         last_error=status.reason,
     )
 
@@ -533,9 +533,9 @@ async def get_for_agent(agent_id: int) -> HarnessRead:
         return internal_read(agent_id, code)
     if bool((assignment.provider_metadata or {}).get("target_internal")):
         return internal_read(agent_id, agent.agent_driver)
-    if assignment.harness_id is not None and assignment.harness_id != agent.task_harness_id:
+    if assignment.harness_id is not None and assignment.harness_id != agent.work_harness_id:
         raise HarnessConflictError("The agent Harness selection is inconsistent.")
-    if assignment.harness_id is None and agent.task_harness_id is not None:
+    if assignment.harness_id is None and agent.work_harness_id is not None:
         raise HarnessConflictError("The agent bridge Harness selection is inconsistent.")
     harness = await _harness_for_assignment(assignment)
     if harness is None:
@@ -551,7 +551,7 @@ async def resolve_target(agent: Agent) -> HarnessTarget | None:
         return None
     if bool((assignment.provider_metadata or {}).get("target_internal")):
         return None
-    if assignment.harness_id is not None and assignment.harness_id != agent.task_harness_id:
+    if assignment.harness_id is not None and assignment.harness_id != agent.work_harness_id:
         raise HarnessConflictError("The selected Harness does not exist or belongs elsewhere.")
     harness = await _harness_for_assignment(assignment)
     if harness is None:
@@ -567,7 +567,7 @@ async def resolve_target(agent: Agent) -> HarnessTarget | None:
         model=assignment.runtime_model or harness.model,
         revision=assignment.revision,
         status=cast(HarnessLifecycleStatus, assignment.lifecycle_status),
-        max_parallel_tasks=_assignment_parallel_limit(assignment, get_provider(harness.provider_code)),
+        max_parallel_work_items=_assignment_parallel_limit(assignment, get_provider(harness.provider_code)),
         last_error=assignment.last_error,
         capabilities=_capabilities(assignment, harness),
         metadata={
@@ -606,9 +606,9 @@ async def execution_credentials(harness_id: UUID) -> HarnessCredentials:
 
 
 async def _require_switchable(agent_id: int) -> None:
-    if await agent_has_open_tasks(agent_id):
+    if await agent_has_open_work_items(agent_id):
         raise HarnessConflictError(
-            "The Harness cannot change while this agent has non-terminal Tasks."
+            "The Harness cannot change while this agent has non-terminal WorkItems."
         )
 
 
@@ -632,7 +632,7 @@ async def _destroy_assignment(
         raise HarnessConflictError(
             "The previous Harness could not be destroyed; no replacement was created."
         ) from exc
-    agent.task_harness_id = None
+    agent.work_harness_id = None
     await db.flush()
     await db.delete(assignment)
     await db.commit()
@@ -766,7 +766,7 @@ async def install(
             else {}
         )
         assignment.last_error = None
-        agent.task_harness_id = (
+        agent.work_harness_id = (
             harness.id if harness.provider_code == "openai_messages" else None
         )
         agent.agent_driver = provider.driver_code
@@ -853,7 +853,7 @@ async def select_internal(
                 provider_code=legacy_harness.provider_code,
                 request=_request(legacy_assignment, legacy_harness, agent),
             )
-        agent.task_harness_id = None
+        agent.work_harness_id = None
         agent.agent_driver = selection.driver_code
         await get_db().commit()
         return selection, cleanup

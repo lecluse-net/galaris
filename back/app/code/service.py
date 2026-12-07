@@ -147,13 +147,13 @@ async def human_directory_repository(reference: str, agent_id: int, user_id: int
     return info(workspace, mode)
 
 
-async def link_repository(workspace: CodeWorkspace, room_id: UUID, task_id: UUID | None,
+async def link_repository(workspace: CodeWorkspace, room_id: UUID, work_id: UUID | None,
                           file: str | None = None, view: str = "changes") -> int:
     await get_db().execute(insert(CodeConversationLink).values(
-        workspace_id=workspace.id, room_id=room_id, task_id=task_id, requested_at=now(),
+        workspace_id=workspace.id, room_id=room_id, work_id=work_id, requested_at=now(),
     ).on_conflict_do_update(index_elements=["workspace_id", "room_id"],
-        set_={"requested_at": now(), "task_id": task_id}))
-    request = CodeDisplayRequest(workspace_id=workspace.id, room_id=room_id, task_id=task_id, file=file, view=view)
+        set_={"requested_at": now(), "work_id": work_id}))
+    request = CodeDisplayRequest(workspace_id=workspace.id, room_id=room_id, work_id=work_id, file=file, view=view)
     get_db().add(request)
     await get_db().flush()
     return request.id

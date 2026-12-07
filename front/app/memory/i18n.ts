@@ -1,7 +1,7 @@
 export default {
   fr: {
     contextHelpPages: {
-      "memory": "La mémoire donne aux agents une continuité entre leurs conversations et leurs tâches. Elle conserve des informations utiles, leurs sources et leurs relations pour qu’un agent puisse retrouver un fait ou un contexte sans devoir relire tous ses échanges. Dream peut alimenter cette mémoire à partir des activités passées ; les documents et les autres ressources viennent également l’enrichir. La mémoire est organisée par propriétaire et par droits d’accès : tous les agents ne partagent donc pas automatiquement les mêmes connaissances. Explorez les éléments et leurs liens pour comprendre ce qu’un agent sait, d’où vient une information et à qui elle est accessible.",
+      "memory": "La mémoire donne aux agents une continuité entre leurs conversations et leurs travaux. Elle conserve des informations utiles, leurs sources et leurs relations pour qu’un agent puisse retrouver un fait ou un contexte sans devoir relire tous ses échanges. Dream peut alimenter cette mémoire à partir des activités passées ; les documents et les autres ressources viennent également l’enrichir. La mémoire est organisée par propriétaire et par droits d’accès : tous les agents ne partagent donc pas automatiquement les mêmes connaissances. Explorez les éléments et leurs liens pour comprendre ce qu’un agent sait, d’où vient une information et à qui elle est accessible.",
 
     },
     nav: {
@@ -304,7 +304,7 @@ export default {
       editError: 'Le contact n’a pas pu être modifié.',
       merge: 'Fusionner deux contacts',
       mergeTitle: 'Fusionner les contacts',
-      mergeHelp: 'Choisissez le contact qui restera canonique. Les identités, souvenirs, liens mémoire, messages, rounds et tâches de l’autre contact seront repointés vers celui-ci.',
+      mergeHelp: 'Choisissez le contact qui restera canonique. Les identités, souvenirs, liens mémoire, messages, rounds et travaux de l’autre contact seront repointés vers celui-ci.',
       canonical: 'Contact conservé',
       mergeConfirm: 'Fusionner',
       mergeDone: 'Les contacts ont été fusionnés.',
@@ -338,7 +338,7 @@ export default {
   },
   en: {
     contextHelpPages: {
-      "memory": "Memory gives agents continuity across conversations and tasks. It keeps useful information, sources and relationships so an agent can retrieve a fact or context without rereading every exchange. Dream can populate memory from past activity, while documents and other resources also enrich it. Memory is organized by owner and access rights, so agents do not automatically share all knowledge. Explore entries and links to understand what an agent knows, where information came from and who can access it.",
+      "memory": "Memory gives agents continuity across conversations and work_items. It keeps useful information, sources and relationships so an agent can retrieve a fact or context without rereading every exchange. Dream can populate memory from past activity, while documents and other resources also enrich it. Memory is organized by owner and access rights, so agents do not automatically share all knowledge. Explore entries and links to understand what an agent knows, where information came from and who can access it.",
 
     },
     nav: {
@@ -641,7 +641,7 @@ export default {
       editError: 'The contact could not be updated.',
       merge: 'Merge two contacts',
       mergeTitle: 'Merge contacts',
-      mergeHelp: 'Choose the contact that will remain canonical. Identities, memories, memory links, messages, rounds, and tasks from the other contact will be repointed to it.',
+      mergeHelp: 'Choose the contact that will remain canonical. Identities, memories, memory links, messages, rounds, and work items from the other contact will be repointed to it.',
       canonical: 'Contact to keep',
       mergeConfirm: 'Merge',
       mergeDone: 'The contacts were merged.',
@@ -675,7 +675,7 @@ export default {
   },
   zh: {
     contextHelpPages: {
-      "memory": "记忆让智能体在不同对话和任务之间保持连续性。它保存有用信息、来源及相互关系，让智能体无需重新阅读所有交流就能找回事实或上下文。梦境 可从过去的活动中提取记忆，文档和其他资源也会补充知识。记忆按所有者和访问权限组织，因此各智能体不会自动共享全部知识。查看记录及链接，可了解智能体知道什么、信息来自哪里以及谁有权访问。",
+      "memory": "记忆让智能体在不同对话和工作事项之间保持连续性。它保存有用信息、来源及相互关系，让智能体无需重新阅读所有交流就能找回事实或上下文。梦境 可从过去的活动中提取记忆，文档和其他资源也会补充知识。记忆按所有者和访问权限组织，因此各智能体不会自动共享全部知识。查看记录及链接，可了解智能体知道什么、信息来自哪里以及谁有权访问。",
 
     },
     nav: { memory: '记忆', memory_desc: '存储、检索并管理智能体的长期记忆',   contacts: '联系人', contacts_desc: '统一多渠道身份及其记忆' },
@@ -782,7 +782,7 @@ export default {
       identityNumber: '身份 {number}', identityKind: '身份类型',
       identityMessenger: '消息服务', identityGalaris: 'Galaris 用户', identityChannel: '渠道（matrix、telegram、mail…）', identityIdentifier: '渠道中的标识符',
       identityUser: 'Galaris 用户 ID', identityRequired: '请输入此值。', identityUserRequired: '请输入正整数用户 ID。',
-      mergeHelp: '选择要保留为规范记录的联系人。另一个联系人的身份、记忆、记忆链接、消息、轮次和任务都会重新指向它。', canonical: '要保留的联系人', mergeConfirm: '合并',
+      mergeHelp: '选择要保留为规范记录的联系人。另一个联系人的身份、记忆、记忆链接、消息、轮次和工作事项都会重新指向它。', canonical: '要保留的联系人', mergeConfirm: '合并',
       mergeDone: '联系人已合并。', mergeError: '无法合并联系人。', forget: '遗忘联系人', forgetNamed: '遗忘联系人 {name}', forgetTitle: '永久遗忘联系人',
       forgetHelp: '联系人“{name}”及其 {count} 条关联记忆将被删除。', forgetWarning: '这会不可恢复地删除相关记忆内容、修订和资源。', forgetConfirm: '永久遗忘',
       forgetDone: '已遗忘联系人和 {count} 条记忆。', forgetError: '无法遗忘联系人。', cancel: '取消', close: '关闭', name: '联系人', identities: '身份', memories: '关联记忆',

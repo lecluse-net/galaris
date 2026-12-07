@@ -120,7 +120,7 @@ async def test_permission_refresh_failure_closes_idle_call(monkeypatch, failure)
         await asyncio.wait_for(transport._ended.wait(), timeout=3.0)
         with pytest.raises(ConnectionError, match="inbound track"):
             await asyncio.wait_for(receiving, timeout=0.2)
-        await transport._permission_task
+        await transport._permission_work
         assert transport._peer.connectionState == "closed"
         assert transport._outgoing_track._queue.empty()
     finally:
@@ -155,8 +155,8 @@ async def test_audio_only_requires_call_privilege_and_stops_when_revoked(db):
         await db.commit()
         # Revocation closes even an idle call, without waiting for another frame.
         await asyncio.wait_for(transport._ended.wait(), timeout=2.5)
-        if transport._permission_task is not None:
-            await transport._permission_task
+        if transport._permission_work is not None:
+            await transport._permission_work
         with pytest.raises(PermissionError, match="privilege has been revoked"):
             await transport.send_audio(transport, frames())
         assert transport._peer.connectionState == "closed"

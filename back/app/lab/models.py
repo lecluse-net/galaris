@@ -1,4 +1,4 @@
-"""Persistent task references and diagnostics for the AI analysis Lab."""
+"""Persistent work references and diagnostics for the AI analysis Lab."""
 
 from __future__ import annotations
 
@@ -27,39 +27,39 @@ from sqlalchemy.orm import Mapped, mapped_column, validates
 from core.database import Base, HistoryMixin
 
 
-class LabTask(Base):
-    """A task selected for analysis.
+class LabWork(Base):
+    """A work item selected for analysis.
 
-    The Lab deliberately owns no copy of the task payload or execution trace. PostgreSQL
+    The Lab deliberately owns no copy of the work item payload or execution trace. PostgreSQL
     keeps those facts in their canonical domains and the analyzer reloads them on demand.
     """
 
-    __tablename__ = "lab_tasks"
+    __tablename__ = "lab_work_items"
 
-    task_id: Mapped[UUID] = mapped_column(
+    work_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("tasks.id", ondelete="CASCADE"),
+        ForeignKey("work.id", ondelete="CASCADE"),
         primary_key=True,
     )
 
 
-class LabTaskDiagnosis(HistoryMixin, Base):
-    """Immutable structured diagnosis generated from live task evidence.
+class LabWorkDiagnosis(HistoryMixin, Base):
+    """Immutable structured diagnosis generated from live work evidence.
 
-    The evidence dossier, task payload, and optional human context are deliberately not
-    persisted as source material. Removing a task from ``lab_tasks`` does not remove its
+    The evidence dossier, work payload, and optional human context are deliberately not
+    persisted as source material. Removing a work item from ``lab_work_items`` does not remove its
     diagnosis history.
     """
 
-    __tablename__ = "lab_task_diagnoses"
+    __tablename__ = "lab_work_diagnoses"
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
-    task_id: Mapped[UUID] = mapped_column(
+    work_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("tasks.id", ondelete="CASCADE"),
+        ForeignKey("work.id", ondelete="CASCADE"),
         nullable=False,
     )
-    task_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    work_revision: Mapped[int] = mapped_column(Integer, nullable=False)
     language: Mapped[str] = mapped_column(String(2), nullable=False)
     prompt_version: Mapped[str] = mapped_column(String(100), nullable=False)
     model: Mapped[str] = mapped_column(String(500), nullable=False)
@@ -82,8 +82,8 @@ class LabTaskDiagnosis(HistoryMixin, Base):
 
     __table_args__ = (
         Index(
-            "ix_lab_task_diagnoses_task_created",
-            "task_id",
+            "ix_lab_work_diagnoses_work_created",
+            "work_id",
             "created_at",
         ),
     )
@@ -153,10 +153,10 @@ class LabEvaluationCase(HistoryMixin, Base):
         nullable=True,
         index=True,
     )
-    source_task_id: Mapped[UUID | None] = mapped_column(
+    source_work_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True), nullable=True, index=True
     )
-    source_task_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_work_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
     name: Mapped[str] = mapped_column(String(400), nullable=False)
     enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="true"
@@ -197,7 +197,7 @@ class LabEvaluationRun(HistoryMixin, Base):
     __tablename__ = "lab_evaluation_runs"
 
     requester_agent_id: Mapped[int | None] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"), nullable=True)
-    requester_task_id: Mapped[UUID | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True)
+    requester_work_id: Mapped[UUID | None] = mapped_column(ForeignKey("work.id", ondelete="SET NULL"), nullable=True)
     requester_action: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     repetitions: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
@@ -417,7 +417,7 @@ class LabCommand(HistoryMixin, Base):
     __tablename__ = "lab_commands"
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     agent_id: Mapped[int] = mapped_column(ForeignKey("agents.id"), index=True)
-    task_id: Mapped[UUID | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"))
+    work_id: Mapped[UUID | None] = mapped_column(ForeignKey("work.id", ondelete="SET NULL"))
     action: Mapped[str] = mapped_column(String(100))
     invocation_key: Mapped[str] = mapped_column(String(200))
     fingerprint: Mapped[str] = mapped_column(String(64))
@@ -431,7 +431,7 @@ class LabAgentReview(HistoryMixin, Base):
     __tablename__ = "lab_agent_reviews"
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     agent_id: Mapped[int] = mapped_column(ForeignKey("agents.id"), index=True)
-    task_id: Mapped[UUID | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"))
+    work_id: Mapped[UUID | None] = mapped_column(ForeignKey("work.id", ondelete="SET NULL"))
     result_id: Mapped[UUID] = mapped_column(ForeignKey("lab_evaluation_run_cases.id", ondelete="CASCADE"), index=True)
     campaign_id: Mapped[UUID] = mapped_column(ForeignKey("lab_judgment_campaigns.id", ondelete="CASCADE"), index=True)
     assessment: Mapped[dict[str, Any]] = mapped_column(JSONB)

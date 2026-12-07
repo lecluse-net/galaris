@@ -20,7 +20,7 @@ from app.memory import mcp, service
 from app.memory.tests.fact_fixtures import remember_fact
 from app.memory.models import MemorySource
 from app.memory.schemas import MemoryItemCreate, MemoryPayload, MemorySourceCreate
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from app.services.mcp_loader import McpToolContext
 from app.services.models import Service
 from app.voice import VoiceConversationSession, VoiceTurnStatus
@@ -83,17 +83,17 @@ async def test_existing_memory_is_linked_to_every_new_canonical_source(
 ) -> None:
     del memory_storage
     owner, _peer = agents
-    first_task = Task(
+    first_work = Work(
         label="First source",
-        status=TaskStatus.EXEC,
+        status=WorkStatus.EXEC,
         agent_id=owner.id,
     )
-    second_task = Task(
+    second_work = Work(
         label="Second source",
-        status=TaskStatus.EXEC,
+        status=WorkStatus.EXEC,
         agent_id=owner.id,
     )
-    db.add_all([first_task, second_task])
+    db.add_all([first_work, second_work])
     await db.flush()
     round_, audio_round = await _canonical_rounds(db, owner)
 
@@ -103,7 +103,7 @@ async def test_existing_memory_is_linked_to_every_new_canonical_source(
             McpToolContext(
                 agent_id=owner.id,
                 runtime="internal",
-                task_id=first_task.id,
+                work_id=first_work.id,
             ),
             content=content,
             title="Concise release summaries",
@@ -118,7 +118,7 @@ async def test_existing_memory_is_linked_to_every_new_canonical_source(
             McpToolContext(
                 agent_id=owner.id,
                 runtime="internal",
-                task_id=second_task.id,
+                work_id=second_work.id,
             ),
             content=content,
             title="Same known preference",
@@ -181,11 +181,11 @@ async def test_existing_memory_is_linked_to_every_new_canonical_source(
     other_item, created = await service.create_item(
         MemoryItemCreate(
             owner_agent_id=owner.id,
-            title="Another memory from the first task",
+            title="Another memory from the first work",
             payload=MemoryPayload(text="A separate durable fact."),
             source=MemorySourceCreate(
-                source_kind="task",
-                source_ref=f"task:{first_task.id}",
+                source_kind="work",
+                source_ref=f"work:{first_work.id}",
             ),
         )
     )
@@ -198,9 +198,9 @@ async def test_existing_memory_is_linked_to_every_new_canonical_source(
             )
         ).all()
     )
-    assert {source.task_id for source in sources if source.task_id is not None} == {
-        first_task.id,
-        second_task.id,
+    assert {source.work_id for source in sources if source.work_id is not None} == {
+        first_work.id,
+        second_work.id,
     }
     assert {
         source.conversation_round_id
@@ -211,7 +211,7 @@ async def test_existing_memory_is_linked_to_every_new_canonical_source(
         (
             await db.scalars(
                 select(MemorySource.item_id).where(
-                    MemorySource.task_id == first_task.id
+                    MemorySource.work_id == first_work.id
                 )
             )
         ).all()

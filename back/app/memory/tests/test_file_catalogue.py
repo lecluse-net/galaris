@@ -832,6 +832,50 @@ async def test_encounters_are_lexical_private_idempotent_and_notes_survive(conso
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("objective", [
+    "Tu peux redécouvrir tes compositions à présent ! On croyait cela impossible pendant toutes ces années, mais tu as enfin cette chance.",
+    "You can rediscover your compositions now! We used to believe it would never be possible, but you finally have that chance.",
+])
+async def test_long_conversational_follow_up_recalls_a_catalogued_file_without_enrichment(
+    console_catalogue, monkeypatch, objective,
+):
+    from app.agent import context as agent_context
+    from app.agent.contracts import AgentContextRequest, AgentSnapshot
+    from app.memory import bootstrap, create_address_book_contact, retrieval
+    from app.memory.embedding import MemoryEmbeddingNotConfiguredError
+
+    ctx, transport, _connection, peer = console_catalogue
+    for name in ("sillage-ambré.mp3", "signal-calibration.mp3"):
+        transport.resolve_path(f"recordings/{name}").write_bytes(b"Synthetic audio metadata fixture")
+    listing = await resource_service.resource_list(ctx, "console://recordings/")
+    assert listing.indexing_status == "indexed"
+    uri = next(entry.uri for entry in listing.entries if entry.name == "sillage-ambré.mp3")
+
+    async def unavailable():
+        raise MemoryEmbeddingNotConfiguredError("controlled lexical fallback")
+
+    monkeypatch.setattr(retrieval, "resolve_embedding_model", unavailable)
+    monkeypatch.setattr(agent_context, "_providers", {})
+    agent_context.register_context_provider("long_term_memory", bootstrap.memory_context_provider, priority=20)
+    contact = await create_address_book_contact(owner_agent_id=ctx.agent_id,
+        display_name="Synthetic Listener", email="listener@example.org")
+    request = AgentContextRequest(work_id=None,
+        agent=AgentSnapshot(ctx.agent_id, "synthetic-composer", "Synthetic", "Composer", "internal"),
+        label="Conversation", objective=objective, contact_memory_item_id=contact.memory_item_id,
+        fallback_history=({"role": "user", "text": f"Pour découvrir les morceaux, commence par {uri} !"},
+                          {"role": "assistant", "text": "Je peux explorer ces enregistrements."}))
+    prepared = await agent_context.build_agent_run_context(request)
+    assert uri in prepared.memory_context
+    assert "signal-calibration.mp3" not in prepared.memory_context
+
+    reset = await agent_context.build_agent_run_context(replace(request, objective=f"Autre sujet : {objective}"))
+    assert uri not in reset.memory_context
+    foreign = await agent_context.build_agent_run_context(replace(request, agent=replace(request.agent, id=peer.id),
+        contact_memory_item_id=None))
+    assert uri not in foreign.memory_context
+
+
+@pytest.mark.asyncio
 async def test_lists_are_partial_and_revocation_or_rebinding_hides_old_results(console_catalogue, db):
     ctx, transport, connection, _peer = console_catalogue
     await resource_service.resource_write_text(ctx, "console://alpha.txt", "a")
@@ -919,7 +963,7 @@ async def test_keyword_create_and_directory_move_preserve_notes_on_children(cons
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("uri", ["memory://", "document://", "galaris://task/", "https://example.org/file", "mail://attachment/a"])
+@pytest.mark.parametrize("uri", ["memory://", "document://", "galaris://work/", "https://example.org/file", "mail://attachment/a"])
 async def test_excluded_resources_never_enter_catalogue(uri):
     assert await catalogue.observation_scope(ResourceContext(agent_id=1, runtime="internal"), uri) is None
 
@@ -1387,7 +1431,7 @@ async def catalogue_dream(recursive_catalogue, monkeypatch):
     monkeypatch.setattr(scheduler, 'has_active_voice_calls', lambda: False)
     async def idle():
         return False
-    monkeypatch.setattr(scheduler, 'has_active_task_work', idle)
+    monkeypatch.setattr(scheduler, 'has_active_work', idle)
     monkeypatch.setattr(runtime_settings, 'DREAM_ENABLED', True)
     monkeypatch.setattr(runtime_settings, 'DREAM_FILE_RESCAN_SCHEDULE', 'weekly_midnight')
     for kind in ('TEXT', 'DOCUMENT', 'IMAGE', 'VIDEO'):
@@ -1413,7 +1457,7 @@ async def test_dream_discovers_directory_per_idle_turn_with_receipts_and_gauges(
     async def busy():
         return True
     with monkeypatch.context() as patch:
-        patch.setattr(scheduler, 'has_active_task_work', busy)
+        patch.setattr(scheduler, 'has_active_work', busy)
         assert await scheduler.run_cycle() == 0
     assert await db.scalar(select(FileIndexRun.id)) is None
     assert await scheduler.run_cycle() == 1

@@ -45,15 +45,15 @@ ALLOWED_DATABASE_SESSION_BOUNDARIES = {
     "app/dream/mechanisms/process_memory.py",
     "app/dream/mechanisms/sequential_topic_classification.py",
     "app/dream/mechanisms/stale_memory.py",
-    "app/dream/mechanisms/task_memory.py",
-    "app/dream/mechanisms/task_outcome_reflection.py",
+    "app/dream/mechanisms/work_memory.py",
+    "app/dream/mechanisms/work_outcome_reflection.py",
     "app/dream/mechanisms/topic_classification.py",
     "app/dream/service.py",
     "app/harness/conversation.py",
     "app/harnesses/service.py",
     "app/incident/service.py",  # Isolated runtime telemetry; primary transactions are preserved.
     "app/llm/proxy_service.py",
-    "app/llm/text_inference.py",  # Journal writer task commits independently of the caller.
+    "app/llm/text_inference.py",  # Journal writer work commits independently of the caller.
     "app/llm/inference_execution.py",  # Independent admission, heartbeat and inference execution roots.
     "app/mcp/router.py",
     "app/memory/automation.py",
@@ -63,10 +63,10 @@ ALLOWED_DATABASE_SESSION_BOUNDARIES = {
     "app/messenger/native_facade.py",
     "app/messenger/service.py",
     "app/process/workers.py",  # Per-engine admission and observation roots; one session per branch.
-    "app/task/activity.py",
-    "app/task/live_checkpoint.py",  # Agent event callback persists independently of the run transaction.
-    "app/task/agent_adapter.py",
-    "app/task/scheduler.py",
+    "app/work/activity.py",
+    "app/work/live_checkpoint.py",  # Agent event callback persists independently of the run transaction.
+    "app/work/agent_adapter.py",
+    "app/work/scheduler.py",
     "app/services/mcp_loader.py",
     "app/services/authorization.py",  # Durable one-use claims and short worker permit transactions.
     "app/services/runtime_authorization.py",  # Orchestrator-owned run credential admission and revocation.

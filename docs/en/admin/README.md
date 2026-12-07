@@ -338,7 +338,7 @@ The backend still requires PostgreSQL, and `make update` continues to apply the 
 and datasets through DbAdmin. External mode therefore does not disable synchronization.
 
 `DB_POOL_SIZE + DB_MAX_OVERFLOW` must remain greater than the maximum number of simultaneous
-Tasks, with headroom for the API, WebSockets, and administrative operations.
+Work items, with headroom for the API, WebSockets, and administrative operations.
 The `DB_POOL_PRE_PING=true` setting is especially important with a remote database.
 
 These advanced settings are optional and listed as comments in `.env.example`.
@@ -363,7 +363,7 @@ use the separate DbAdmin deadline.
 
 ### Language and Search
 
-- **Preferences → Language** configures the fallback language for Tasks without a user, as
+- **Preferences → Language** configures the fallback language for work items without a user, as
   well as the location given to Agents to contextualize date and time. A new installation
   uses English and `Paris, France`, respectively.
 - **Preferences → Search** configures, among other things, the language used by SearXNG.
@@ -401,7 +401,7 @@ Vector usage empty preserves lexical operation without sending any embeddings.
 
 **Preferences → Dream** controls the opportunistic scanner, its leases, retries and background analysis.
 The `ai.memory-extraction-system-prompt` setting controls the extractor's complete prompt.
-It applies to Tasks, text rounds, and transcribed audio turns that already have a Topic;
+It applies to work items, text rounds, and transcribed audio turns that already have a Topic;
 the Lab copies the value when creating a dataset, then allows that copy to evolve independently.
 The **Topic folder creation** setting offers three policies: **Prohibit** reuses only existing
 folders; **Ask for authorization** (the default) sends the original user a persistent choice between
@@ -409,12 +409,12 @@ creation, reuse, and no classification; and **Create automatically** creates one
 after enhanced reuse checks fail. A proposal without an exploitable human conversation is never
 created implicitly. The **Dream** usage, selected under **AI Models → Usages**, must reference a
 small text model. Without a selected model, no subject requiring inference is requested. Dream
-executes one mechanism at a time, without a driver or Service, yields priority to Tasks, and stops as
+executes one mechanism at a time, without a driver or Service, yields priority to work items, and stops as
 soon as a Voice conversation begins.
 
 The **Dream** page displays its current state, the requested mechanism and subject, phase,
 memories created, retries, errors, and cost in real time.
-Each witness can be opened to view the source Task and the prepared structured output. The
+Each witness can be opened to view the source Work and the prepared structured output. The
 page is read-only, requires `DREAM_ACCESS` and global Agent management scope, and refreshes
 its data only while open.
 
@@ -433,10 +433,10 @@ an entry. The three privileges are `MEMORY_ACCESS`, `MEMORY_EDIT`, and
 
 Markdown working documents use the same storage and ACLs, but are neither deduplicated with ordinary
 memories nor forgotten due to simple inactivity. Their direct `read` or `edit` sharing is
-administered by the owner, and each revision preserves the Agent and authoring Task when one exists.
+administered by the owner, and each revision preserves the Agent and authoring Work when one exists.
 
-The **Topic Folders** page administers global subjects used to connect Memory, Tasks, and
-conversations independently of their channel. Dream first classifies Tasks and Voice turns, then
+The **Topic Folders** page administers global subjects used to connect Memory, work items, and
+conversations independently of their channel. Dream first classifies work items and Voice turns, then
 projects the memory links. A manual correction changes the assignment without modifying the
 sources; automatic merging and splitting are not part of the current contract.
 
@@ -513,7 +513,7 @@ from their canonical sources with:
 make rebuild-memory-links
 ```
 
-The command creates no links until a Task or Voice session carrying memory provenance has a topic
+The command creates no links until a work item or Voice session carrying memory provenance has a topic
 folder. It puts exhausted classifications back into a pending state: then let
 Dream finish the classifications and rerun the command. It rebuilds the
 `cycle_of`, `result_of`, and `topic_contains` links; manual links or links resulting from a
@@ -570,7 +570,7 @@ estimated remaining context. Existing configured models benefit without reconfig
 Discovery is cached for five minutes; when capacity remains unknown, the provider default
 still applies. Explicit budgets for short calls take precedence. Compaction and Responses
 conversations with remote history do not receive a locally calculated budget. Output cut
-off by the provider's physical limit remains a failure, never a successfully completed Task.
+off by the provider's physical limit remains a failure, never a successfully completed Work.
 
 Assignments exist exclusively in model profiles. The global
 `llm_profile_id` parameter contains no model: it only points to the current profile. An Agent
@@ -598,10 +598,10 @@ See [decision 0180](../../../project/decisions/0180-agent-secondary-llm-profile.
 | Executor | `standard` execution of the internal harness |
 | Executor high | `high` execution, using the same profile's standard executor when high is not configured |
 | Conversation | quick responses from the text conversation control plane |
-| Dispatcher | `EXEC`/`PLAN` selection and Task effort; it does not execute conversations |
+| Dispatcher | `EXEC`/`PLAN` selection and Work effort; it does not execute conversations |
 | Planner | plan creation and final synthesis |
 | Goal | judgment and tracking of Goal cycles |
-| Lab | Task analysis, reference proposal, judgment, and analysis of AI Lab benchmarks |
+| Lab | Work analysis, reference proposal, judgment, and analysis of AI Lab benchmarks |
 | Dream | Dream classification and extraction |
 | Vector | Memory embeddings |
 | Vision | image analysis |
@@ -621,7 +621,7 @@ Select the **Lab** usage under **Providers & Models → Usages**. The model must
 `chat` capability and reliably produce the requested structured outputs. It fills four deliberately
 centralized roles:
 
-- analyze Task evidence;
+- analyze Work evidence;
 - propose an editable reference output;
 - judge each semantic dimension of a benchmark;
 - produce the Markdown report for a terminal run.
@@ -634,7 +634,7 @@ Choose a model powerful enough to judge candidate models. Its cost is added to
 each case: a generic benchmark normally calls the candidate once and the judge once,
 then an optional analysis makes one additional call for the run. Case contents
 are sent to the Lab model provider; apply the same privacy policy as
-for business Tasks.
+for business work items.
 
 Running the same model as both candidate and judge is allowed but increases the risk of
 self-preference. Before using scores as a delivery gate, calibrate the judge against
@@ -663,10 +663,10 @@ This page has three tabs, using the same presentation as the Agents page, with n
 
 ### Internal Harness
 
-`TASK_PLAN_MAX_LEAVES` bounds the leaves of the plan skeleton and collection
+`WORK_PLAN_MAX_LEAVES` bounds the leaves of the plan skeleton and collection
 materialization waves, rather than the total number of documents in a collection.
 Each collection accepts at most 1,000 items and a JSON Dataset inventory of 2,000,000
-characters. `TASK_PLAN_MAX_DEPTH` includes the item level. An oversized collection or
+characters. `WORK_PLAN_MAX_DEPTH` includes the item level. An oversized collection or
 incomplete inventory fails explicitly instead of silently merging all work into one leaf.
 
 Code: `internal`.
@@ -713,14 +713,11 @@ reachable from managed containers. Networks belong in the shared Compose configu
 `make test-harness-management` checks the generic service, not remote runtime or MCP execution.
 See the [installation guide](../components/harness-manager.md).
 
-The **OpenAI Codex** provider automatically reuses the **OpenAI — ChatGPT** provider configured
-and connected in Galaris, and accepts an optional model (`gpt-5.4` by default). Galaris remains the
-owner of the OAuth refresh token: the runtime requests a short-lived access token through an
-internal route protected by its system token, then injects it into the Codex App Server without
-persisting it in its `.env` or volume. The same broker responds to refresh requests issued during
-a long turn. No additional key is therefore requested when adding or updating it. Because the
-`chatgptAuthTokens` handoff remains an unstable App Server surface, the SDK and Codex binary are
-pinned together and their compatibility is checked at build time.
+The **OpenAI Codex** harness uses the Galaris Responses gateway. For an **OpenAI — ChatGPT**
+model, the gateway selects the requester's personal connection, set up under **My profile**.
+The harness does not receive that connection's OAuth tokens. Another user's connection is
+never used as a fallback. The SDK and Codex binary are pinned together and their compatibility
+is checked at build time.
 The container is non-root, resource-limited, connected to the Harness Manager network, and
 receives the MCP, skills, and persistent working directory specific to that Agent's runtime. This
 directory is not a `file_share` provider and is never announced as file storage.
@@ -741,7 +738,7 @@ No replacement privileges are granted automatically.
 Each Hermes Agent has its own instance, volume, and `<agent.code>-agent` container.
 The generic harness manager is only the control plane for these instances and does not execute
 any Hermes CLI. The historical Kanban transport is explicitly rejected and is no longer used
-for a new `high` Task.
+for a new `high` Work.
 
 Conversation files retain their provider URI and do not pass through the Hermes file API,
 which is limited to 100 MiB. Compatible consumers read them through `file_share`, and technical
@@ -773,8 +770,8 @@ Each Hermes Agent has a **Use a Galaris-provided LLM** setting:
 | enabled, default value | Galaris injects its OpenAI endpoint, the selected model, and a limited token into `config.yaml` and `data/.env` | LLM calls, tools observed by the proxy, costs, and errors are traced |
 | disabled | the LLM sections of `config.yaml`, the keys in `data/.env`, and Docker Compose variables remain managed by Hermes | runs remain visible, but not LLM calls or their detailed cost |
 
-In Galaris LLM mode, the run context carries the Task, run, and model identifiers:
-calls therefore remain attached to the correct Task even if another execution of the same Agent exists.
+In Galaris LLM mode, the run context carries the work item, run, and model identifiers:
+calls therefore remain attached to the correct Work even if another execution of the same Agent exists.
 When the LLM is configured directly in Hermes, this detailed trace remains unavailable.
 
 When switching to the LLM configured directly in Hermes, synchronization removes only
@@ -785,7 +782,7 @@ remain injected with both LLM configurations.
 
 ## 6. Scheduler and Reliability
 
-All Task settings are located under **Preferences → Tasks**. This advanced tab
+All Work settings are located under **Preferences → Work**. This advanced tab
 groups them by intent:
 
 - scheduler, parallelism, leases, and maximum action duration;
@@ -794,12 +791,12 @@ groups them by intent:
 - model requests, Service calls, and cumulative token budgets;
 - waiting and number of turns during collaboration between Agents.
 
-Start with few simultaneous Tasks, then increase them while monitoring the connection pool,
+Start with few simultaneous work items, then increase them while monitoring the connection pool,
 LLM quotas, and Service load. A lease that is too short may make an action
 recoverable while it is still working; a lease that is too long delays recovery after
 a crash. Changes apply to new actions without restarting the backend.
 
-The Dispatcher processes only Tasks and produces only `EXEC` or `PLAN`. Short exchanges
+The Dispatcher processes only work items and produces only `EXEC` or `PLAN`. Short exchanges
 use the conversational control plane with the effective profile's Conversation model, its aggregation limits,
 and an AI→AI response guard based on a fresh request. To diagnose a loop, inspect conversation
 rounds rather than Dispatcher results.
@@ -843,7 +840,7 @@ remain in their encrypted connections.
 For Nextcloud Talk, configure at least the base URL and incoming mode (`polling` or
 `signaling`). General voice settings are under **Preferences → Voice**.
 
-Built-in Services are synchronized when the backend starts. Galaris, Chat, Documents, Memory, File sharing, Agenda, Contact and Tasks retain protected active definitions and connections; humans can configure Enabled,
+Built-in Services are synchronized when the backend starts. Galaris, Chat, Documents, Memory, File sharing, Agenda, Contact and work items retain protected active definitions and connections; humans can configure Enabled,
 Disabled and Ask for their functions. Optional connections can still be enabled or disabled
 per agent in the interface. A driver obtains a native function
 only if its capability profile authorizes it; missing capability results in a default
@@ -858,7 +855,7 @@ inactive connection or a missing privilege. Use the MCP connection diagnostic in
 
 ### Real-Time Conversations and Voice
 
-Galaris has three executor prompt profiles: Task, text conversation, and voice. Their
+Galaris has three executor prompt profiles: Work, text conversation, and voice. Their
 administrable suffix is configured in **Preferences** with `ai.executor-system-prompt`,
 `ai.conversation-executor-system-prompt`, and `ai.voice-executor-system-prompt`; the rest of the
 JSON tree is built by the code. Lab datasets reuse the same categories,
@@ -879,7 +876,7 @@ For each Agent, the voice selector combines two families:
 This selector feeds a single durable value on the Agent: `tts:<id>` or
 `realtime:<id>:<encoded-voice-code>`. All other models are resolved from its LLM profile.
 
-The harness selected in the Agent record applies to Tasks and direct `@deep` sessions. The turn-based voice pipeline uses
+The harness selected in the Agent record applies to work items and direct `@deep` sessions. The turn-based voice pipeline uses
 Pydantic AI. A realtime voice keeps its provider's native session.
 
 Matrix and Nextcloud Talk carry real-time calls. Telegram and WhatsApp carry
@@ -890,7 +887,7 @@ audio turn and its function calls rather than waiting for intermediate text.
 ### Isolated Agent Browser
 
 The integrated **Browser** connection is configured per Agent.
-The `browser-executor` sidecar hosts Chromium, but each Agent/Task pair receives a
+The `browser-executor` sidecar hosts Chromium, but each Agent/Work pair receives a
 private, ephemeral `BrowserContext`. Sessions expire automatically and are closed when
 the run is canceled.
 
@@ -963,7 +960,7 @@ administration. See [delegated scopes](service-administration.md).
 modification and cycle commands use `expected_revision`, obtained through `file_read` on
 `galaris://goal/<uuid>`, to prevent concurrent overwrites. This projection also exposes HTML
 tracking, the current
-Task, verdicts, evidence, errors, costs, and latest cycles. `goal_complete` preserves history and
+Work, verdicts, evidence, errors, costs, and latest cycles. `goal_complete` preserves history and
 stops future cycles; `goal_delete` performs a soft deletion and rejects a Goal
 that still has an unfinished cycle.
 
@@ -1034,8 +1031,8 @@ subtitles.
 
 Starting at 10 minutes, the encoder produces several numbered MP3s of approximately 10 minutes.
 The room receives a single progress message indicating the duration and estimated number of
-segments, without this message replacing the Task's final response. Each partial transcription is
-immediately summarized by the Task's executor model; a hierarchical reduction then consolidates
+segments, without this message replacing the Work's final response. Each partial transcription is
+immediately summarized by the Work's executor model; a hierarchical reduction then consolidates
 these summaries and writes `<name>.summary.md`. The complete timestamped verbatim remains in
 `<name>.txt`, but only the summary file should be reread by the Agent.
 
@@ -1043,7 +1040,7 @@ The original media is never added as multimodal input to the executor model, eve
 model declares that it accepts audio or video and even if the file is smaller than the
 generic upload limit. The prompt receives only the canonical URI of the source; only the normalized
 MP3 is sent to the dedicated STT provider. This separation prevents media from being counted
-again in the context on every Service turn and exhausting the Task's cumulative token budget before
+again in the context on every Service turn and exhausting the Work's cumulative token budget before
 transcription.
 
 Provide enough temporary space for the source media and normalized MP3, as well as a provider
@@ -1233,12 +1230,12 @@ cover work still in development; they do not identify a new published release.
 - `document_format` replaces `document_type` in APIs and storage. Legacy `html` and `form`
   formats become `text`, preserving URIs and rights. Update integrations still sending
   the old field; see the [format contract](../dev/document-formats.md).
-- Every agent receives a personal agenda. New synchronized agendas enable Task launches
+- Every agent receives a personal agenda. New synchronized agendas enable Work launches
   at event start; explicit deactivations are preserved. Check agendas and their connection's
   interval using the [Agenda journey](../user/calendar.md).
 - Goal monitoring uses only the Decision model. Without it, cycles continue without
   automatic completion. Former automatic `BLOCKED` and `REVIEW_UNAVAILABLE` pauses gradually
-  resume; human pauses and waits for answers remain respected. Former review Tasks retain
+  resume; human pauses and waits for answers remain respected. Former review work items retain
   their content, state and costs but no longer participate in Goal supervision.
 
 The [desktop client](../user/desktop.md) is distributed and updated separately from the server.
@@ -1288,8 +1285,8 @@ Quick diagnosis:
 
 | Symptom | Checks |
 |---|---|
-| no Task starts | available driver, configured executor, active scheduler, non-saturated DB pool |
-| a Task remains running | lease, action timeout, LLM/MCP calls, provider connectivity |
+| no Work starts | available driver, configured executor, active scheduler, non-saturated DB pool |
+| a work item remains running | lease, action timeout, LLM/MCP calls, provider connectivity |
 | Hermes unavailable | Agent instance status, `<code>-agent` container, harness manager URL and authentication, MCP URL as seen from Hermes |
 | pgvector error | selected embedding model and Memory semantic-index status |
 | browser unavailable | sidecar health, shared token, session limits, public destination, and egress proxy |
@@ -1301,7 +1298,7 @@ Quick diagnosis:
 | PWA not offered for installation | HTTPS, accessible manifest and service worker, browser not in private browsing |
 | login requested at every launch | cookie allowed, `APP_HOST` over HTTPS, stable hostname, `/api/auth/refresh` route without a 401/403 error |
 
-To report an incident, provide the Git version, Task identifier, time with
+To report an incident, provide the Git version, Work identifier, time with
 time zone, and redacted logs. Never provide `.env`, an authorization header, or
 a Hermes configuration containing a key.
 

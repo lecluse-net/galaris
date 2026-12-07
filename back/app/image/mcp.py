@@ -80,7 +80,7 @@ async def _resource_context(ctx: McpToolContext, language: str) -> ResourceConte
     return ResourceContext(
         agent_id=ctx.agent_id,
         runtime=ctx.runtime,
-        task_id=ctx.task_id,
+        work_id=ctx.work_id,
         console_resource=ctx.resource("console"),
         language=language,
     )
@@ -233,7 +233,7 @@ async def generate_image(
                 width=options.width,
                 height=options.height,
                 language=language,
-                task_id=ctx.task_id,
+                work_id=ctx.work_id,
                 agent_id=ctx.agent_id,
             )
         with Image.open(BytesIO(img)) as image:
@@ -302,7 +302,7 @@ async def describe_image(
                 if description is None:
                     description = await image_service.describe_image(
                         await complete_io(path.read_bytes), media_type, instruction=instruction,
-                        language=language, task_id=ctx.task_id, agent_id=ctx.agent_id,
+                        language=language, work_id=ctx.work_id, agent_id=ctx.agent_id,
                     )
                     await record_resource_description(resource_ctx, materialized.uri, description)
                     await analysis.save(description)

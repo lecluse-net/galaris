@@ -248,7 +248,7 @@ async def create_run(data: AdminProcessStartRequest) -> ProcessStartResponse:
             start_event_id=data.start_event_id,
             actor_assignments=data.actor_assignments,
             requester_user_id=scope.user_id if data.actor_assignments else None,
-            task_id=data.task_id,
+            work_id=data.work_id,
             runtime=data.runtime,
         )
     except PermissionError as exc:
@@ -455,7 +455,7 @@ async def download_run_file(run_id: UUID, file_id: str, request: Request) -> Fil
             ResourceContext(
                 agent_id=run.launcher_agent_id,
                 runtime=ref.runtime,
-                task_id=ref.task_id,
+                work_id=ref.work_id,
                 console_resource=console_resource,
             ),
             reference,

@@ -61,7 +61,7 @@ const displayName = computed(() => executionResourceLabel(entry, locale.value) ?
 const icon = computed(() => {
   if (entry.uri.startsWith('galaris://contact/')) return 'contact_page'
   const target = resourceTarget(entry, agentId)
-  if (target) return ({ goal: 'flag_circle', task: 'task_alt', round: 'forum', voice: 'record_voice_over', document: 'description', dataset: 'data_object', memory: 'memory' })[target.kind] || 'description'
+  if (target) return ({ goal: 'flag_circle', work: 'task_alt', round: 'forum', voice: 'record_voice_over', document: 'description', dataset: 'data_object', memory: 'memory' })[target.kind] || 'description'
   const kind = browserResourceKind(entry.media_type, entry.name)
   return ({ image: 'image', pdf: 'picture_as_pdf', audio: 'audio_file', video: 'movie', html: 'html', model3d: 'view_in_ar', markdown: 'article', text: 'description' })[kind ?? 'text']
 })

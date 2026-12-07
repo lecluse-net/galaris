@@ -103,7 +103,7 @@ async def test_invalid_dataset_never_creates_or_replaces_a_revision(agents, memo
 @pytest.mark.asyncio
 async def test_adopted_dataset_type_is_fixed_and_appears_in_the_common_document_library(agents, memory_storage):
     owner, _ = agents
-    html = await document_service.create_document(owner_agent_id=owner.id, title="A report", content="<p>Report</p>", task_id=None)
+    html = await document_service.create_document(owner_agent_id=owner.id, title="A report", content="<p>Report</p>", work_id=None)
     dataset = await legacy_dataset(owner_agent_id=owner.id, title="Z scenarios", content='{"amount":1200}')
     await project_document(html.id)
     assert html.document_format == "text"

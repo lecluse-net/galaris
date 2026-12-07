@@ -30,8 +30,8 @@ for (const width of [1440, 390]) {
         current_mechanism: null, current_subject_kind: null, current_subject_id: null,
         last_cycle_at: null, last_cycle_finished_at: null, next_cycle_at: null,
         state_changed_at: null, cycle_count: 0, last_error_type: null },
-      total_operations: 0, completed_operations: 0, pending_operations: 0, terminal_tasks: 0,
-      unscanned_tasks: 0, running_receipts: 0, retry_receipts: 0, successful_receipts: 0,
+      total_operations: 0, completed_operations: 0, pending_operations: 0, terminal_work_items: 0,
+      unscanned_work_items: 0, running_receipts: 0, retry_receipts: 0, successful_receipts: 0,
       error_receipts: 0, memories_created: 0, memories_linked: 0, total_cost: 0, mechanisms: [],
     }
     await page.route('**/api/dream/overview', route => route.fulfill({ json: overview }))

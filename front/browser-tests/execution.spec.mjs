@@ -7,7 +7,7 @@ for (const width of [390, 1280]) {
     const message = { type: 'tool', tool_name: 'file_read', tool_call_external_id: 'synthetic-call',
       content: 'Synthetic result', tool_arguments: { uri: 'synthetic://report', query: 'Synthetic query' },
       tool_result: { count: 3, uri: 'synthetic://result' }, success: true }
-    await mount(page, 'app/task/components/ExecutionResult.vue', { props: {
+    await mount(page, 'app/work/components/ExecutionResult.vue', { props: {
       executionResult: { ...result, messages: [message] }, running: true, embedded: true,
     } })
     const header = page.getByRole('button', { name: /file_read/ })
@@ -28,18 +28,18 @@ for (const width of [390, 1280]) {
   })
 }
 
-test('task activity warns only during silence and clears as soon as motion resumes', async ({ page }) => {
+test('work activity warns only during silence and clears as soon as motion resumes', async ({ page }) => {
   const at = new Date()
   await page.clock.install({ time: at })
-  const activity = { task_id: 'synthetic-silence', phase: 'EXEC', revision: 1,
+  const activity = { work_id: 'synthetic-silence', phase: 'EXEC', revision: 1,
     operational: { operational_state: 'RUNNING', waits: [] }, pause_pending: false,
     attempt_number: 1, last_activity_at: at.toISOString(), streams_ai_messages: true }
-  await mount(page, 'app/task/components/TaskActivitySummary.vue', { props: { activity } })
+  await mount(page, 'app/work/components/WorkActivitySummary.vue', { props: { activity } })
   await expect(page.getByRole('alert')).toHaveCount(0)
   await page.clock.fastForward(121_000)
   await expect(page.getByRole('alert')).toContainText('No activity received')
   await expect(page.getByRole('alert')).toContainText('Execution continues')
-  await page.screenshot({ path: '/artifacts/task-silence-warning.png' })
+  await page.screenshot({ path: '/artifacts/work-silence-warning.png' })
   for (const motion of ['reasoning', 'text', 'tool arguments', 'tool result']) {
     await page.evaluate(activity => window.testApp.setProps({ activity: {
       ...activity, last_activity_at: new Date().toISOString(),
@@ -57,20 +57,20 @@ test('task activity warns only during silence and clears as soon as motion resum
   await expect(page.getByText('Activity unavailable; refresh on reconnect.')).toBeVisible()
 })
 
-test('silence warning allows a scoped manual recovery and explains refusals without stopping the task', async ({ page }) => {
-  const activity = { task_id: 'synthetic-recovery', run_id: 'synthetic-run', phase: 'EXEC', revision: 1,
+test('silence warning allows a scoped manual recovery and explains refusals without stopping the work', async ({ page }) => {
+  const activity = { work_id: 'synthetic-recovery', run_id: 'synthetic-run', phase: 'EXEC', revision: 1,
     operational: { operational_state: 'RUNNING', waits: [] }, pause_pending: false,
     attempt_number: 1, latest_attempt: { id: 'synthetic-attempt' },
     last_activity_at: new Date(Date.now() - 130_000).toISOString(), streams_ai_messages: true,
     call_recovery_supported: true }
   const requests = []
-  await page.route('**/api/tasks/synthetic-recovery/recover-call', async route => {
+  await page.route('**/api/work/synthetic-recovery/recover-call', async route => {
     const command = route.request().postDataJSON()
     requests.push(command)
     await route.fulfill({ json: { run_id: command.run_id, request_id: command.request_id,
       version: command.expected_control_version + 1, state: 'requested' } })
   })
-  await mount(page, 'app/task/components/TaskActivitySummary.vue', { props: { activity }, privileges: ['TASK_EDIT'] })
+  await mount(page, 'app/work/components/WorkActivitySummary.vue', { props: { activity }, privileges: ['WORK_EDIT'] })
   const action = page.getByRole('button', { name: 'Interrupt call and resume' })
   await action.focus()
   await page.keyboard.press('Enter')
@@ -96,14 +96,14 @@ test('silence warning allows a scoped manual recovery and explains refusals with
   await expect(page.getByText('Call interruption accepted; resuming with guidance to change approach.')).toBeVisible()
   await expect(page.getByText('Running', { exact: true })).toBeVisible()
   await page.evaluate(activity => window.testApp.setProps({ activity }), activity)
-  await setPrivileges(page, ['TASK_ACCESS'])
+  await setPrivileges(page, ['WORK_ACCESS'])
   await expect(action).toHaveCount(0)
 })
 
-for (const context of ['task', 'run', 'attempt', 'reopen']) {
+for (const context of ['work', 'run', 'attempt', 'reopen']) {
 test(`manual recovery errors and late responses never affect another execution (${context})`, async ({ page }) => {
-  if (context === 'task') await page.setViewportSize({ width: 390, height: 844 })
-  const activity = { task_id: 'synthetic-recovery', run_id: 'synthetic-run', phase: 'EXEC', revision: 1,
+  if (context === 'work') await page.setViewportSize({ width: 390, height: 844 })
+  const activity = { work_id: 'synthetic-recovery', run_id: 'synthetic-run', phase: 'EXEC', revision: 1,
     operational: { operational_state: 'RUNNING', waits: [] }, pause_pending: false,
     attempt_number: 1, latest_attempt: { id: 'synthetic-attempt' },
     last_activity_at: new Date(Date.now() - 130_000).toISOString(),
@@ -113,7 +113,7 @@ test(`manual recovery errors and late responses never affect another execution (
   const pendingNew = new Promise(resolve => { releaseNew = resolve })
   const requests = []
   let oldFinished = false
-  await page.route('**/api/tasks/*/recover-call', async route => {
+  await page.route('**/api/work/*/recover-call', async route => {
     const command = route.request().postDataJSON()
     requests.push(command)
     if (requests.length === 1) {
@@ -121,7 +121,7 @@ test(`manual recovery errors and late responses never affect another execution (
     } else {
       const old = requests.length === 2
       await (old ? pendingOld : pendingNew)
-      if (old && context === 'task') {
+      if (old && context === 'work') {
         await route.fulfill({ status: 409, json: { detail: 'Synthetic old request refused.' } })
       } else {
         await route.fulfill({ json: { ...command, version: 1, state: 'requested' } })
@@ -129,7 +129,7 @@ test(`manual recovery errors and late responses never affect another execution (
       if (old) oldFinished = true
     }
   })
-  await mount(page, 'app/task/components/TaskActivitySummary.vue', { props: { activity }, privileges: ['TASK_EDIT'] })
+  await mount(page, 'app/work/components/WorkActivitySummary.vue', { props: { activity }, privileges: ['WORK_EDIT'] })
   const action = page.getByRole('button', { name: 'Interrupt call and resume' })
   await action.click()
   await expect(page.getByText('Synthetic stale execution. Refresh activity.')).toBeVisible()
@@ -138,7 +138,7 @@ test(`manual recovery errors and late responses never affect another execution (
   await expect(action).toBeDisabled()
   await expect.poll(() => requests.length).toBe(2)
   const changed = { ...activity,
-    ...(context === 'task' ? { task_id: 'new-task' }
+    ...(context === 'work' ? { work_id: 'new-work' }
       : context === 'attempt' ? { latest_attempt: { id: 'new-attempt' } }
       : { run_id: 'new-run' }),
   }
@@ -164,9 +164,9 @@ test(`manual recovery errors and late responses never affect another execution (
 })
 }
 
-test('initial task timing recovers historical processing and preserves timing across reopening', async ({ page }) => {
+test('initial work timing recovers historical processing and preserves timing across reopening', async ({ page }) => {
   const timing = {
-    task_id: 'task-timing', label: 'Generated image',
+    work_id: 'work-timing', label: 'Generated image',
     preparation_started_at: '2026-09-13T05:44:40Z', preparation_finished_at: '2026-09-13T05:44:55Z',
     enqueued_at: '2026-09-13T05:44:55.200Z', first_claimed_at: '2026-09-13T05:44:55.300Z',
     preparation_seconds: 15, admission_seconds: 0.2, queue_wait_upper_bound_seconds: 0.1,
@@ -174,10 +174,10 @@ test('initial task timing recovers historical processing and preserves timing ac
     execution_timing: { first_call_at: '2026-09-13T05:44:55.400Z', first_output_at: '2026-09-13T05:45:01Z',
       first_output_seconds: 5.6, call_seconds_before_output: 4.6, between_calls_seconds: 1 },
   }
-  const props = { timing, showTask: true }
-  await mount(page, 'app/task/components/TaskStartupTiming.vue', { props })
+  const props = { timing, showWork: true }
+  await mount(page, 'app/work/components/WorkStartupTiming.vue', { props })
   const panel = page.getByRole('region', { name: 'Initial startup' })
-  await expect(panel).toContainText('galaris://task/task-timing')
+  await expect(panel).toContainText('galaris://work/work-timing')
   await expect(panel.locator('dl').first()).toContainText('15 s')
   await expect(panel.locator('dl').first()).toContainText('0.1 s')
   await expect(panel.locator('dl').first()).toContainText('5.7 s')
@@ -186,7 +186,7 @@ test('initial task timing recovers historical processing and preserves timing ac
   await panel.getByText('Observed timestamps', { exact: true }).click()
   await expect(panel).toContainText('2026')
   await page.evaluate(timing => window.testApp.setProps({ timing: {
-    ...timing, task_id: 'historical', label: 'Historical task',
+    ...timing, work_id: 'historical', label: 'Historical work',
     preparation_seconds: 4, preparation_source: 'llm_calls', preparation_to_first_call_seconds: 1,
     admission_seconds: null, queue_wait_upper_bound_seconds: null,
     preparation_started_at: '2026-09-13T05:44:40Z', preparation_finished_at: '2026-09-13T05:44:44Z',
@@ -205,8 +205,8 @@ test('initial task timing recovers historical processing and preserves timing ac
   await expect(panel.getByRole('region', { name: 'Time to first useful output' }).getByText('Not measured', { exact: true })).toHaveCount(3)
   await expect(panel).not.toContainText('5.6 s')
   await expect(panel).not.toContainText('15 s')
-  await expect(panel).not.toContainText('galaris://task/task-timing')
-  await mount(page, 'app/task/components/TaskStartupTiming.vue', { props })
+  await expect(panel).not.toContainText('galaris://work/work-timing')
+  await mount(page, 'app/work/components/WorkStartupTiming.vue', { props })
   await expect(page.getByRole('region', { name: 'Initial startup' }).locator('dl').first()).toContainText('0.1 s')
 })
 
@@ -257,7 +257,7 @@ test('live conversation progress survives delayed detail loading and stale snaps
   const pending = new Promise(resolve => { release = resolve })
   let releaseView, viewReads = 0
   const viewPending = new Promise(resolve => { releaseView = resolve })
-  await page.route('**/app/task/components/ExecutionResult.vue', async route => {
+  await page.route('**/app/work/components/ExecutionResult.vue', async route => {
     viewReads++
     await viewPending
     await route.continue()
@@ -268,7 +268,7 @@ test('live conversation progress survives delayed detail loading and stale snaps
     await pending
     await route.fulfill({ json: {
       id: 'round-a', status: 'RUNNING', attempt_count: 2,
-      task_startup_timings: [{ task_id: 'task-a', label: 'Delegated task', preparation_seconds: 3 }],
+      work_startup_timings: [{ work_id: 'work-a', label: 'Delegated work', preparation_seconds: 3 }],
       execution_result: { ...result, result: '', messages: [] },
     } })
   })
@@ -295,7 +295,7 @@ test('live conversation progress survives delayed detail loading and stale snaps
     await expect(page.getByRole('region', { name: 'Detailed state', exact: true })).toContainText('Running')
   } finally { releaseView(); release() }
   await expect(page.getByRole('region', { name: 'Detailed state', exact: true })).toContainText('2 attempt(s)')
-  await expect(page.getByRole('region', { name: 'Initial startup', exact: true })).toContainText('galaris://task/task-a')
+  await expect(page.getByRole('region', { name: 'Initial startup', exact: true })).toContainText('galaris://work/work-a')
   await expect(page.getByRole('region', { name: 'Recorded usage', exact: true })).toContainText('118 tokens · $0.0001')
   await page.evaluate(data => window.testApp.emitSocket('llm_call.update', { data }),
     { ...call, conversation_round_id: 'round-a', total_tokens: 200, cost: 0.25 })
@@ -398,7 +398,7 @@ test('chat execution details ignore a late previous round and recover usage afte
     }
     await route.fulfill({ json: { id: previous ? 'round-a' : 'round-b', status: 'SUCCEEDED',
       attempt_count: previous ? 9 : 1, execution_result: result,
-      task_startup_timings: [{ task_id: previous ? 'old-task' : 'current-task', label: previous ? 'Old work' : 'Current work', preparation_seconds: 2 }],
+      work_startup_timings: [{ work_id: previous ? 'old-work' : 'current-work', label: previous ? 'Old work' : 'Current work', preparation_seconds: 2 }],
     } })
   })
   await page.route('**/api/llm-calls?*', async route => {
@@ -416,7 +416,7 @@ test('chat execution details ignore a late previous round and recover usage afte
     await expect(page.locator('.trace-summary')).toHaveAttribute('aria-expanded', 'false')
     await page.locator('.trace-summary').click()
     await page.getByRole('tab', { name: 'Details', exact: true }).click()
-    await expect(page.getByRole('region', { name: 'Detailed state', exact: true })).toContainText('galaris://task/current-task')
+    await expect(page.getByRole('region', { name: 'Detailed state', exact: true })).toContainText('galaris://work/current-work')
     await expect(page.getByRole('alert')).toContainText('Usage unavailable')
   } finally { release() }
   callsFail = false
@@ -429,7 +429,7 @@ test('chat execution details ignore a late previous round and recover usage afte
 })
 
 test('execution trace remains the default and memory is opt-in even with recorded operations', async ({ page }) => {
-  await mount(page, 'app/task/components/ExecutionResult.vue', { props: { executionResult: result, embedded: true } })
+  await mount(page, 'app/work/components/ExecutionResult.vue', { props: { executionResult: result, embedded: true } })
   const trace = page.getByRole('tab').first()
   await expect(trace).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByRole('tab', { name: /memory/i })).toHaveCount(0)
@@ -466,7 +466,7 @@ for (const canWrite of [true, false]) {
     await jsonRoute(page, '**/api/documents/keywords?*', [])
     await jsonRoute(page, '**/api/documents/folders?*', [])
     await jsonRoute(page, `**/api/documents/${id}/attachments?*`, [])
-    await mount(page, 'app/task/components/ExecutionMemoryPanel.vue', { privileges: ['MEMORY_EDIT', 'DOCUMENT_EDIT'], props: {
+    await mount(page, 'app/work/components/ExecutionMemoryPanel.vue', { privileges: ['MEMORY_EDIT', 'DOCUMENT_EDIT'], props: {
       agentId: 7, calls: [], context: { enabled: true, query: 'Question', count: 2, retrievedCount: 2,
         truncated: false, memoryIds: [id, 'memory-a'], error: '' },
     } })
@@ -506,7 +506,7 @@ for (const canWrite of [true, false]) {
 }
 
 test('execution outcomes distinguish authorization waits and failed intermediate attempts', async ({ page }) => {
-  await mount(page, 'app/task/components/ExecutionResult.vue', { props: {
+  await mount(page, 'app/work/components/ExecutionResult.vue', { props: {
     executionResult: null, executionSuccess: true,
     llmCalls: [{ ...call, id: 'failed-call', status: 'error' }, { ...call, id: 'successful-call', status: 'completed' }],
   } })
@@ -534,7 +534,7 @@ test('a completed voice round in the message history is presented as successful'
     rendered_input: [message.payload], response_text: message.response_text,
     last_error: message.response_error, execution_result: result, delivery_state: 'DELIVERED',
     attempt_count: 1, created_at: call.started_at, finished_at: call.completed_at,
-    unknown_notifications: [], task_startup_timings: [{ task_id: 'delegated-task', label: 'Delegated work', preparation_seconds: 4 }] }
+    unknown_notifications: [], work_startup_timings: [{ work_id: 'delegated-work', label: 'Delegated work', preparation_seconds: 4 }] }
   await mount(page, 'app/conversation/components/ConversationRoundDetail.vue', { props: {
     message, round, calls: [call], loading: false, error: '', callsLoading: false, callsError: '',
   } })
@@ -543,7 +543,7 @@ test('a completed voice round in the message history is presented as successful'
   await expect(page.getByText('Obsolete attempt failure')).toHaveCount(0)
   await page.getByRole('tab', { name: 'Details', exact: true }).click()
   await expect(page.getByRole('region', { name: 'Detailed state', exact: true })).toContainText('Completed')
-  await expect(page.getByRole('region', { name: 'Initial startup', exact: true })).toContainText('galaris://task/delegated-task')
+  await expect(page.getByRole('region', { name: 'Initial startup', exact: true })).toContainText('galaris://work/delegated-work')
   await expect(page.getByRole('region', { name: 'Recorded usage', exact: true })).toContainText('118 tokens · $0.0001')
   await page.getByRole('tab', { name: 'Prompt', exact: true }).click()
   await expect(page.getByText('User request', { exact: true })).toBeVisible()
@@ -569,10 +569,10 @@ test('an agent lookup failure preserves the selected value and can recover on re
   await expect(page.getByText('Temporarily unavailable', { exact: false })).toHaveCount(0)
 })
 
-for (const component of ['LlmCall', 'LlmCallTaskDetail']) {
+for (const component of ['LlmCall', 'LlmCallWorkDetail']) {
   test(`${component} renders semantic purpose, effort, output tokens and billed cost`, async ({ page }) => {
     await jsonRoute(page, '**/api/llm-providers/llms', [])
-    await mount(page, `app/llm/components/${component}.vue`, { props: { call, taskColor: { name: 'primary', hex: '#1976d2' } } })
+    await mount(page, `app/llm/components/${component}.vue`, { props: { call, workColor: { name: 'primary', hex: '#1976d2' } } })
     await expect(page.locator('.reasoning-effort-badge')).toContainText('High')
     await expect(page.locator('.llm-purpose-badge')).not.toHaveText('')
     const tokens = page.locator('.q-badge[title]').filter({ has: page.locator('.q-icon', { hasText: 'title' }) })
@@ -600,29 +600,29 @@ test('LLM detail switches between real editors and normalized terminal response'
   await expect(page.getByRole('textbox', { name: 'Markdown', exact: true })).toHaveValue('System instructions')
 })
 
-test('task call stream keeps agent process calls, excludes unrelated ownership and handles deletion', async ({ page }) => {
+test('work call stream keeps agent process calls, excludes unrelated ownership and handles deletion', async ({ page }) => {
   await jsonRoute(page, '**/api/llm-providers/llms', [])
-  await jsonRoute(page, '**/api/llm-calls?task_id=task-a', [])
-  await mount(page, 'app/llm/components/LlmCalls.vue', { props: { taskId: 'task-a' }, privileges: ['LLM_CALL_ACCESS'] })
+  await jsonRoute(page, '**/api/llm-calls?work_id=work-a', [])
+  await mount(page, 'app/llm/components/LlmCalls.vue', { props: { workId: 'work-a' }, privileges: ['LLM_CALL_ACCESS'] })
   for (const item of [
-    { ...call, id: 'owned', task_id: 'task-a', process_run_id: 'process-a', purpose: 'agent.execution' },
-    { ...call, id: 'process', task_id: 'task-a', process_run_id: 'process-a', purpose: 'process.analysis' },
-    { ...call, id: 'foreign', task_id: 'task-b' },
+    { ...call, id: 'owned', work_id: 'work-a', process_run_id: 'process-a', purpose: 'agent.execution' },
+    { ...call, id: 'process', work_id: 'work-a', process_run_id: 'process-a', purpose: 'process.analysis' },
+    { ...call, id: 'foreign', work_id: 'work-b' },
   ]) await page.evaluate(item => window.testApp.emitSocket('llm_call.create', { data: item }), item)
   await expect(page.locator('.llm-call-list > *')).toHaveCount(1)
   await page.evaluate(() => window.testApp.emitSocket('llm_call.delete', { data: { id: 'owned' } }))
   await expect(page.locator('.llm-call-list')).toHaveCount(0)
 })
 
-test('task overview mouse and keyboard filters send mutually exclusive server parameters', async ({ page }) => {
+test('work overview mouse and keyboard filters send mutually exclusive server parameters', async ({ page }) => {
   const requests = []
   await jsonRoute(page, '**/api/agents?*', [agent])
   await jsonRoute(page, '**/api/topics?*', { items: [], total: 0 })
-  await page.route('**/api/tasks/recent?*', route => {
+  await page.route('**/api/work/recent?*', route => {
     requests.push(new URL(route.request().url()).searchParams.toString())
     return route.fulfill({ json: { items: [], total: 0, has_more: false, summary: { running: 2, completed: 3, paused: 1, errors: 1 } } })
   })
-  await mount(page, 'app/index/pages/task.vue', { route: '/task?tab=tasks', privileges: ['TASK_ACCESS'] })
+  await mount(page, 'app/index/pages/work.vue', { route: '/work?tab=work', privileges: ['WORK_ACCESS'] })
   for (const [label, interaction, parameter] of [['Paused', 'click', 'paused_only'], ['Running', 'Enter', 'active'], ['Errors', 'Space', 'errors_only']]) {
     const metric = page.getByRole('button', { name: new RegExp(`^${label}\\b`) })
     if (interaction === 'click') await metric.click()
@@ -636,7 +636,7 @@ test('task overview mouse and keyboard filters send mutually exclusive server pa
 
 test('process detail exposes terminal-safe actions and persisted usage and purpose', async ({ page }) => {
   const run = { id: 'run-a', status: 'running', summary: 'Sample process', input: {}, output: {}, engine_metadata: {}, events: [], llm_calls: [call] }
-  await mount(page, 'app/process/components/ProcessRunDetailContent.vue', { props: { run, analysis: null, canOperateRuns: true, canAnalyze: true, canAdmin: true, canReadTasks: false } })
+  await mount(page, 'app/process/components/ProcessRunDetailContent.vue', { props: { run, analysis: null, canOperateRuns: true, canAnalyze: true, canAdmin: true, canReadWorkItems: false } })
   await expect(page.getByRole('button', { name: /delete/i })).toBeDisabled()
   await expect(page.getByRole('button', { name: /^cancel$/i })).toBeVisible()
   await expect(page.locator('.process-llm-metrics .q-badge').first()).toHaveAttribute('title', /101[\s\S]*23[\s\S]*17/)

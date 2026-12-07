@@ -28,12 +28,12 @@ test('a completed Topic save cannot close or replace a reopened draft', async ({
 
 test('a purge dialog closes during its request and its completion preserves another confirmation', async ({ page }) => {
   let release
-  await page.route('**/api/tasks/cleanup', async route => {
+  await page.route('**/api/work/cleanup', async route => {
     await new Promise(resolve => { release = resolve })
     await route.fulfill({ status: 204 })
   })
-  await mount(page, 'core/params/components/LogCleanupPanel.vue', { privileges: ['TASK_PURGE', 'LLM_CALL_PURGE'] })
-  await page.getByRole('button', { name: /processed tasks/i }).click()
+  await mount(page, 'core/params/components/LogCleanupPanel.vue', { privileges: ['WORK_PURGE', 'LLM_CALL_PURGE'] })
+  await page.getByRole('button', { name: /processed work_items/i }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('button', { name: 'Purge', exact: true }).click()
   try {
@@ -42,7 +42,7 @@ test('a purge dialog closes during its request and its completion preserves anot
     await expect(dialog).toHaveCount(0)
     await page.getByRole('button', { name: 'Archive LLM calls', exact: true }).click()
     await expect(dialog).toContainText('Archive completed LLM calls?')
-    const response = page.waitForResponse('**/api/tasks/cleanup')
+    const response = page.waitForResponse('**/api/work/cleanup')
     release(); await response
     await expect(dialog).toContainText('Archive completed LLM calls?')
     await expect(dialog.getByRole('button', { name: 'Purge', exact: true })).toBeEnabled()

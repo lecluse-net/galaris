@@ -1,4 +1,4 @@
-"""Anchor incoming peer replies below the asker's blocking wait subtask, not at root."""
+"""Anchor incoming peer replies below the asker's blocking wait child_work, not at root."""
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -53,13 +53,13 @@ async def _wire_common(
     agent_id: int,
     kind: str = "nextcloud_talk",
 ) -> tuple[AsyncMock, AsyncMock]:
-    """Patch ``_process_incoming`` surroundings and return task/contact calls."""
+    """Patch ``_process_incoming`` surroundings and return work/contact calls."""
     from app.services import service as service_catalog
     from app.connection import connection_service
     from app.agent import agent_service
     from app.messenger import contact_memory, interactions, directory, facade, ingest
     from app import conversation
-    from app.task import task_service, runner, collab
+    from app.work import work_service, runner, collab
     from app.connection import Connection
     from app.services import ServiceModel
     from core.database import get_db
@@ -107,9 +107,9 @@ async def _wire_common(
         AsyncMock(return_value=True),
     )
 
-    created_task = SimpleNamespace(id=uuid4())
-    created = AsyncMock(return_value=(created_task, True))
-    monkeypatch.setattr(task_service, "create_from_messenger", created)
+    created_work = SimpleNamespace(id=uuid4())
+    created = AsyncMock(return_value=(created_work, True))
+    monkeypatch.setattr(work_service, "create_from_messenger", created)
     contact_observer = AsyncMock(return_value=uuid4())
     monkeypatch.setattr(
         contact_memory,
@@ -188,7 +188,7 @@ def test_one_hour_boundary_is_not_stale_and_mail_remains_asynchronous(
         "get_spec",
         lambda kind: BridgeSpec(
             kind=kind,
-            inbound_admission="task" if kind == "mail" else "conversation",
+            inbound_admission="work" if kind == "mail" else "conversation",
         ),
     )
 
@@ -202,7 +202,7 @@ def test_one_hour_boundary_is_not_stale_and_mail_remains_asynchronous(
 async def test_incoming_peer_reply_is_anchored_under_await(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.task import collab
+    from app.work import collab
 
     created, contact_observer = await _wire_common(
         monkeypatch, agent_id=1519
@@ -215,13 +215,13 @@ async def test_incoming_peer_reply_is_anchored_under_await(
     await service._process_incoming(_incoming(sender_agent_id=1))  # Message from an AI requester.
 
     created.assert_awaited_once()
-    task_create = created.await_args.args[0]
-    assert task_create.messenger_connection_id == 7
-    assert task_create.data["messenger_connection_id"] == 7
-    assert task_create.message_platform == "nextcloud_talk"
-    assert task_create.parent_id == await_id       # Nested below S instead of detached.
-    assert task_create.source_task_id == await_id
-    assert task_create.data[collab.RESOLVES_KEY] == str(await_id)
+    work_create = created.await_args.args[0]
+    assert work_create.messenger_connection_id == 7
+    assert work_create.data["messenger_connection_id"] == 7
+    assert work_create.message_platform == "nextcloud_talk"
+    assert work_create.parent_id == await_id       # Nested below S instead of detached.
+    assert work_create.source_work_id == await_id
+    assert work_create.data[collab.RESOLVES_KEY] == str(await_id)
     collab.awaited_for_incoming.assert_awaited_once_with(
         sender_agent_id=1,
         connection_id=7,
@@ -234,7 +234,7 @@ async def test_incoming_peer_reply_is_anchored_under_await(
 
 @pytest.mark.asyncio
 async def test_incoming_without_await_stays_root(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.task import collab
+    from app.work import collab
 
     created, _contact_observer = await _wire_common(monkeypatch, agent_id=1519)
     monkeypatch.setattr(collab, "awaited_for_incoming", AsyncMock(return_value=None))
@@ -242,17 +242,17 @@ async def test_incoming_without_await_stays_root(monkeypatch: pytest.MonkeyPatch
     await service._process_incoming(_incoming(sender_agent_id=1))
 
     created.assert_awaited_once()
-    task_create = created.await_args.args[0]
-    assert task_create.parent_id is None           # An ordinary message remains at root.
-    assert task_create.source_task_id is None
-    assert collab.RESOLVES_KEY not in (task_create.data or {})
+    work_create = created.await_args.args[0]
+    assert work_create.parent_id is None           # An ordinary message remains at root.
+    assert work_create.source_work_id is None
+    assert collab.RESOLVES_KEY not in (work_create.data or {})
 
 
 @pytest.mark.asyncio
-async def test_direct_messenger_task_inherits_the_room_topic(
+async def test_direct_messenger_work_inherits_the_room_topic(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.task import collab
+    from app.work import collab
 
     created, _contact_observer = await _wire_common(monkeypatch, agent_id=1519)
     monkeypatch.setattr(collab, "awaited_for_incoming", AsyncMock(return_value=None))
@@ -263,15 +263,15 @@ async def test_direct_messenger_task_inherits_the_room_topic(
 
     await service._process_incoming(message)
 
-    task_create = created.await_args.args[0]
-    assert task_create.topic_id == topic_id
+    work_create = created.await_args.args[0]
+    assert work_create.topic_id == topic_id
 
 
 @pytest.mark.asyncio
 async def test_incoming_platform_cannot_override_connection_kind(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.task import collab
+    from app.work import collab
 
     created, contact_observer = await _wire_common(monkeypatch, agent_id=1519)
     monkeypatch.setattr(collab, "awaited_for_incoming", AsyncMock(return_value=None))
@@ -281,8 +281,8 @@ async def test_incoming_platform_cannot_override_connection_kind(
     await service._process_incoming(message)
 
     created.assert_awaited_once()
-    task_create = created.await_args.args[0]
-    assert task_create.message_platform == "nextcloud_talk"
+    work_create = created.await_args.args[0]
+    assert work_create.message_platform == "nextcloud_talk"
     assert message.platform == "nextcloud_talk"
     contact_observer.assert_not_awaited()
 
@@ -291,7 +291,7 @@ async def test_incoming_platform_cannot_override_connection_kind(
 async def test_incoming_peer_reply_during_open_exchange_is_created_for_dispatcher(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.task import collab
+    from app.work import collab
 
     created, _contact_observer = await _wire_common(
         monkeypatch, agent_id=1
@@ -308,18 +308,18 @@ async def test_incoming_peer_reply_during_open_exchange_is_created_for_dispatche
     await service._process_incoming(_incoming(sender_agent_id=1519))
 
     created.assert_awaited_once()
-    task_create = created.await_args.args[0]
-    assert task_create.parent_id == parent_id
-    assert task_create.source_task_id == await_id
-    assert task_create.data[collab.OPEN_EXCHANGE_KEY] == str(await_id)
-    assert collab.RESOLVES_KEY not in (task_create.data or {})
+    work_create = created.await_args.args[0]
+    assert work_create.parent_id == parent_id
+    assert work_create.source_work_id == await_id
+    assert work_create.data[collab.OPEN_EXCHANGE_KEY] == str(await_id)
+    assert collab.RESOLVES_KEY not in (work_create.data or {})
 
 
 @pytest.mark.asyncio
 async def test_human_sender_is_projected_with_server_owned_bridge_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.task import collab
+    from app.work import collab
 
     created, contact_observer = await _wire_common(monkeypatch, agent_id=1519)
     monkeypatch.setattr(
@@ -363,7 +363,7 @@ async def test_audio_transcription_failure_does_not_block_conversation_admission
 ) -> None:
     from app import conversation
     from app.messenger import ingest
-    from app.task import collab
+    from app.work import collab
 
     created, _contact_observer = await _wire_common(monkeypatch, agent_id=1519)
     monkeypatch.setattr(collab, "awaited_for_incoming", AsyncMock(return_value=None))
@@ -382,13 +382,13 @@ async def test_audio_transcription_failure_does_not_block_conversation_admission
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("authorized", [True, False])
-async def test_mail_sender_is_admitted_as_task_only_with_bridge_consent(
+async def test_mail_sender_is_admitted_as_work_only_with_bridge_consent(
     monkeypatch: pytest.MonkeyPatch,
     authorized: bool,
 ) -> None:
     from app import conversation
     from app.messenger import contact_access
-    from app.task import collab
+    from app.work import collab
 
     created, contact_observer = await _wire_common(
         monkeypatch,
@@ -412,12 +412,12 @@ async def test_mail_sender_is_admitted_as_task_only_with_bridge_consent(
         contact_observer.assert_not_awaited()
         return
     created.assert_awaited_once()
-    task_create = created.await_args.args[0]
-    assert task_create.objective == "<p>Read this email with mail_get using reference m1_ref.</p>"
-    assert task_create.messenger_connection_id is None
-    assert task_create.message_platform is None
-    assert task_create.message_group_id is None
-    assert task_create.data["messenger_connection_id"] == 7
+    work_create = created.await_args.args[0]
+    assert work_create.objective == "<p>Read this email with mail_get using reference m1_ref.</p>"
+    assert work_create.messenger_connection_id is None
+    assert work_create.message_platform is None
+    assert work_create.message_group_id is None
+    assert work_create.data["messenger_connection_id"] == 7
     conversation.admit_messenger_input.assert_not_awaited()
     contact_observer.assert_awaited_once()
 
@@ -468,7 +468,7 @@ async def test_interaction_reply_is_projected_before_it_is_consumed(
 async def test_memory_failure_does_not_prevent_conversation_admission(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.task import collab
+    from app.work import collab
 
     created, contact_observer = await _wire_common(monkeypatch, agent_id=1519)
     contact_observer.side_effect = RuntimeError("memory unavailable")
@@ -535,7 +535,7 @@ async def test_absent_or_empty_sender_is_not_projected(
     monkeypatch: pytest.MonkeyPatch,
     sender: MessengerUser | None,
 ) -> None:
-    from app.task import collab
+    from app.work import collab
 
     created, contact_observer = await _wire_common(monkeypatch, agent_id=1519)
     monkeypatch.setattr(

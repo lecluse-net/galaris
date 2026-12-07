@@ -198,7 +198,7 @@ class RealtimeAgentVoiceEngine:
         )
         self._pending_tool_calls: dict[str, int] = {}
         self._finished_tool_responses: set[str] = set()
-        self._authorization_tasks: set[asyncio.Task[None]] = set()
+        self._authorization_work_items: set[asyncio.Task[None]] = set()
         self._first_text_at: datetime | None = None
         self._first_audio_at: datetime | None = None
         self._playback_started: float | None = None
@@ -206,7 +206,7 @@ class RealtimeAgentVoiceEngine:
         self._native_pcm_carry = bytearray()
         self._text_queue: asyncio.Queue[str | None] | None = None
         self._text_segmenter: _TextSegmenter | None = None
-        self._tts_task: asyncio.Task[None] | None = None
+        self._tts_work: asyncio.Task[None] | None = None
         self._greeting_recorded = False
 
     @classmethod
@@ -299,7 +299,7 @@ class RealtimeAgentVoiceEngine:
             self._send_inbound_audio(),
             name="voice_realtime_audio_input",
         )
-        tasks: list[asyncio.Task[Any]] = [inbound]
+        work_items: list[asyncio.Task[Any]] = [inbound]
         try:
             # Consume remote media before prompting the caller. This also keeps
             # everything spoken during startup in the provider's input buffer.
@@ -325,18 +325,18 @@ class RealtimeAgentVoiceEngine:
                 self._stop_requested.wait(),
                 name="voice_realtime_stop_requested",
             )
-            tasks.extend((sender, receiver, tools, stop_waiter))
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                if task is stop_waiter or task.cancelled():
+            work_items.extend((sender, receiver, tools, stop_waiter))
+            done, _ = await asyncio.wait(work_items, return_when=asyncio.FIRST_COMPLETED)
+            for work in done:
+                if work is stop_waiter or work.cancelled():
                     continue
-                error = task.exception()
+                error = work.exception()
                 if error is not None:
                     raise error
         finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            for work in work_items:
+                work.cancel()
+            await asyncio.gather(*work_items, return_exceptions=True)
             self._drain_tool_calls()
             await self._cancel_authorizations()
             await self._cancel_tts()
@@ -449,7 +449,7 @@ class RealtimeAgentVoiceEngine:
             self._text_queue = asyncio.Queue()
             self._text_segmenter = _TextSegmenter()
             generation = self._generation
-            self._tts_task = asyncio.create_task(
+            self._tts_work = asyncio.create_task(
                 self._synthesize_external_voice(generation, self._text_queue),
                 name=f"voice_realtime_tts:{response_id}",
             )
@@ -532,8 +532,8 @@ class RealtimeAgentVoiceEngine:
                     if self._provider is not None and generation == self._generation:
                         await self._provider.send_function_output(call_id, result)
                         other_authorizations = any(
-                            task is not asyncio.current_task() and not task.done()
-                            for task in self._authorization_tasks
+                            work is not asyncio.current_task() and not work.done()
+                            for work in self._authorization_work_items
                         )
                         if (
                             generation == self._generation
@@ -547,9 +547,9 @@ class RealtimeAgentVoiceEngine:
                 except Exception:
                     logger.warning("Realtime authorization continuation stopped without replay")
 
-            task = asyncio.create_task(resume())
-            self._authorization_tasks.add(task)
-            task.add_done_callback(self._authorization_tasks.discard)
+            work = asyncio.create_task(resume())
+            self._authorization_work_items.add(work)
+            work.add_done_callback(self._authorization_work_items.discard)
             return
         await self._provider.send_function_output(call_id, output)
         logger.info(
@@ -562,7 +562,7 @@ class RealtimeAgentVoiceEngine:
     def _queue_function_call(self, event: RealtimeConversationEvent) -> None:
         # Keep tool order and capture authority before a later input changes the turn.
         pending = sum(self._pending_tool_calls.values()) + sum(
-            not task.done() for task in self._authorization_tasks
+            not work.done() for work in self._authorization_work_items
         )
         if pending >= self._tool_calls.maxsize:
             raise RuntimeError("too many pending realtime voice tool calls")
@@ -619,10 +619,10 @@ class RealtimeAgentVoiceEngine:
             self._complete_tool_call(event.response_id)
 
     async def _cancel_authorizations(self) -> None:
-        tasks = tuple(self._authorization_tasks)
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        work_items = tuple(self._authorization_work_items)
+        for work in work_items:
+            work.cancel()
+        await asyncio.gather(*work_items, return_exceptions=True)
 
     async def _finish_response(self, response_id: str) -> None:
         assert self._provider is not None
@@ -633,7 +633,7 @@ class RealtimeAgentVoiceEngine:
         if response_id in self._tool_response_ids:
             self._tool_response_ids.discard(response_id)
             self._finished_tool_responses.discard(response_id)
-            if any(not task.done() for task in self._authorization_tasks):
+            if any(not work.done() for work in self._authorization_work_items):
                 return
             self._current_response_id = ""
             await self._provider.request_response()
@@ -722,27 +722,27 @@ class RealtimeAgentVoiceEngine:
     async def _finish_external_tts(self) -> None:
         queue = self._text_queue
         segmenter = self._text_segmenter
-        task = self._tts_task
+        work = self._tts_work
         self._text_queue = None
         self._text_segmenter = None
-        self._tts_task = None
+        self._tts_work = None
         if queue is not None:
             if segmenter is not None:
                 for segment in segmenter.flush():
                     await queue.put(segment)
             await queue.put(None)
-        if task is not None:
-            await task
+        if work is not None:
+            await work
 
     async def _cancel_tts(self) -> None:
-        task = self._tts_task
-        self._tts_task = None
+        work = self._tts_work
+        self._tts_work = None
         self._text_queue = None
         self._text_segmenter = None
-        if task is not None and not task.done():
-            task.cancel()
-        if task is not None:
-            await asyncio.gather(task, return_exceptions=True)
+        if work is not None and not work.done():
+            work.cancel()
+        if work is not None:
+            await asyncio.gather(work, return_exceptions=True)
 
     async def _interrupt_current_turn(self) -> None:
         from . import conversation_service

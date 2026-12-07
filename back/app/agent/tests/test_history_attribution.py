@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic_ai.messages import ModelRequest, ModelResponse
 
-from app.agent import TaskMessage, AgentRunEnvelopeV1, AgentRunIdentityV1, AgentRunLimitsV1, ResolvedExecutionTarget
+from app.agent import WorkMessage, AgentRunEnvelopeV1, AgentRunIdentityV1, AgentRunLimitsV1, ResolvedExecutionTarget
 from app.agent.conversation_context import message_history_role, message_prompt
 from app.harness.runtime import _convert_message_history_to_pydantic
 from app.harnesses.openai_client import _messages
@@ -17,12 +17,12 @@ def _participants(timestamp, language):
     statements = (['Je décide pour la salle.', 'Je chiffre le transport.', 'Je coordonne la mission.']
                   if language == 'fr' else ['I own the venue decision.', 'I own the transport estimate.', 'I coordinate the mission.'])
     return [
-        TaskMessage(sender_external_id="human-same-name", sender_display_name="Synthetic Alex",
+        WorkMessage(sender_external_id="human-same-name", sender_display_name="Synthetic Alex",
                     sender_contact_id=UUID("8ba71f53-d057-4c8f-8daa-822139970893"), sender_contact_label="Synthetic Alex",
                     text=statements[0], timestamp=timestamp),
-        TaskMessage(sender_external_id="peer-account", sender_display_name="Synthetic Alex",
+        WorkMessage(sender_external_id="peer-account", sender_display_name="Synthetic Alex",
                     sender_agent_id=8, sender_is_ai=True, text=statements[1], timestamp=timestamp),
-        TaskMessage(sender_external_id="self-account", sender_display_name="Synthetic Coordinator",
+        WorkMessage(sender_external_id="self-account", sender_display_name="Synthetic Coordinator",
                     sender_agent_id=7, sender_is_ai=True, text=statements[2], timestamp=timestamp),
     ]
 
@@ -98,7 +98,7 @@ def test_missing_or_invalid_dates_preserve_quoted_text_files_and_author(timestam
 
 def test_internal_projection_keeps_author_when_date_is_out_of_range():
     projected = _convert_message_history_to_pydantic([
-        TaskMessage(timestamp=10**30, sender_display_name="Synthetic Alex", sender_external_id="human-one", text="Keep this fact."),
+        WorkMessage(timestamp=10**30, sender_display_name="Synthetic Alex", sender_external_id="human-one", text="Keep this fact."),
     ], self_agent_id=7)
     assert len(projected) == 1 and isinstance(projected[0], ModelRequest)
     assert "human-one" in str(projected[0].parts[0].content)

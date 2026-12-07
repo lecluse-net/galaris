@@ -6,7 +6,7 @@ _RUNTIME_SOURCE = (
 ).read_text(encoding="utf-8")
 
 
-def test_runtime_keeps_task_effort_separate_from_reasoning_effort() -> None:
+def test_runtime_keeps_work_effort_separate_from_reasoning_effort() -> None:
     compile(_RUNTIME_SOURCE, "server.py", "exec")
     assert '"X-Galaris-Reasoning-Effort", ""' in _RUNTIME_SOURCE
     assert "X-Galaris-Conversation-Round-Id" not in _RUNTIME_SOURCE

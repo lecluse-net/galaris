@@ -462,7 +462,7 @@ async def test_response_uses_configured_agent_and_tts(
 
 
 @pytest.mark.asyncio
-async def test_failed_agent_message_persists_the_leaf_error_without_task_group(
+async def test_failed_agent_message_persists_the_leaf_error_without_work_group(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app import agent as agent_module
@@ -480,7 +480,7 @@ async def test_failed_agent_message_persists_the_leaf_error_without_task_group(
         yield AgentEvent.from_message(
             AIMessage(
                 type="text",
-                content="LookupError: Tâche voice-run introuvable",
+                content="LookupError: Travail voice-run introuvable",
                 success=False,
             )
         )
@@ -509,7 +509,7 @@ async def test_failed_agent_message_persists_the_leaf_error_without_task_group(
     assert isinstance(persistence, AsyncMock)
     persistence.assert_awaited_once()
     assert persistence.await_args.kwargs["error"] == (
-        "LookupError: Tâche voice-run introuvable"
+        "LookupError: Travail voice-run introuvable"
     )
 
 
@@ -876,7 +876,7 @@ async def test_transcription_resumes_a_noise_pause_or_replaces_the_spoken_respon
     new = AudioFrame(pcm=b"\x02\x00" * 960)
     await voice._queue_outbound(0, old)
     previous = asyncio.create_task(asyncio.Event().wait())
-    voice._response_task = previous
+    voice._response_work = previous
 
     async def recognize(*_args: Any, **_kwargs: Any) -> str:
         transcribing.set()
@@ -918,7 +918,7 @@ async def test_transcription_resumes_a_noise_pause_or_replaces_the_spoken_respon
             response.assert_awaited_once()
             assert transport.interrupts == 1
         else:
-            assert voice._response_task is previous
+            assert voice._response_work is previous
             assert not previous.done()
             response.assert_not_awaited()
             assert transport.interrupts == 0
@@ -982,7 +982,7 @@ async def test_unconfirmed_speech_pauses_without_destroying_the_response() -> No
         engine_module._OutboundFrame(0, AudioFrame(pcm=b"\x00\x00" * 960))
     )
     response = asyncio.create_task(asyncio.Event().wait())
-    voice._response_task = response
+    voice._response_work = response
 
     await voice._on_speech_start()
     await asyncio.sleep(0)
@@ -1176,7 +1176,7 @@ async def test_response_preempted_during_cleanup_cannot_start_late() -> None:
         session_id=uuid4(), room_id="room-1",
     )
     previous = asyncio.create_task(previous_response())
-    voice._response_task = previous
+    voice._response_work = previous
     await asyncio.sleep(0)
     previous.cancel()
     await asyncio.wait_for(cleaning.wait(), 3)
@@ -1188,7 +1188,7 @@ async def test_response_preempted_during_cleanup_cannot_start_late() -> None:
     voice._generation = 1
     release.set()
     assert await asyncio.wait_for(starting, 3) is False
-    assert voice._response_task is previous
+    assert voice._response_work is previous
     assert voice._turn_index == 0
 
 

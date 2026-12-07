@@ -34,7 +34,7 @@ export function createTrickleIceSender(
   let closed = false
 
   const schedule = (candidate: WebRtcIceCandidate): Promise<void> => {
-    const task = new Promise<void>((resolve, reject) => {
+    const work = new Promise<void>((resolve, reject) => {
       pending.push({ candidate, resolve, reject })
     })
     if (!flushing) {
@@ -55,7 +55,7 @@ export function createTrickleIceSender(
         } finally { flushing = false }
       })
     }
-    return task
+    return work
   }
 
   return {

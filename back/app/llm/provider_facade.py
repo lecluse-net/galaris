@@ -339,7 +339,7 @@ class ProviderAuthenticationError(RuntimeError):
 
 
 class ProviderAuthentication(Protocol):
-    async def start_device_login(self, provider_id: int) -> dict[str, Any]: ...
+    async def start_device_login(self, provider_id: int, *, on_behalf_of: int | None = None) -> dict[str, Any]: ...
 
     async def poll_device_login(
         self,
@@ -347,6 +347,7 @@ class ProviderAuthentication(Protocol):
         *,
         device_auth_id: str,
         user_code: str,
+        on_behalf_of: int | None = None,
     ) -> dict[str, Any]: ...
 
     async def disconnect(self, provider_id: int) -> None: ...

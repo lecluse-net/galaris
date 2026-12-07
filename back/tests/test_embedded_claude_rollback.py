@@ -1,4 +1,4 @@
-"""Exercise Chat independently of Task harness reassignment through authenticated APIs."""
+"""Exercise Chat independently of Work harness reassignment through authenticated APIs."""
 
 import asyncio
 from uuid import UUID, uuid4
@@ -30,7 +30,7 @@ from tests.test_inference_lifecycle import runtime  # noqa: F401 - shared provid
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("assignment", ["claude_embedded", "codex", "deepseek_harness"])
-async def test_chat_uses_pydantic_during_task_harness_reassignment(
+async def test_chat_uses_pydantic_during_work_harness_reassignment(
     runtime, committed_database, monkeypatch, tmp_path, assignment,
 ):
     db, model, requests, mode = runtime
@@ -50,16 +50,16 @@ async def test_chat_uses_pydantic_during_task_harness_reassignment(
     assert role is not None and title is not None and service is not None
     db.add(Assignment(user_id=user.id, role_id=role.id, is_default=True))
     managed = assignment != "claude_embedded"
-    task_driver = "openai_messages" if managed else assignment
+    work_driver = "openai_messages" if managed else assignment
     agent = Agent(user_id=user.id, title_id=title, code=f"rollback-{uuid4().hex}",
-                  first_name="Synthetic", last_name="Rollback", profile_id=profile.id, agent_driver=task_driver)
+                  first_name="Synthetic", last_name="Rollback", profile_id=profile.id, agent_driver=work_driver)
     db.add(agent)
     await db.flush()
     db.add(Connection(service_id=service.id, agent_id=agent.id, active=True))
     if managed:
         assignment_record = AgentHarness(
             agent_id=agent.id, provider_code=assignment, lifecycle_status="ready",
-            runtime_base_url="https://unused-managed-runtime.invalid", runtime_model="synthetic-task-model",
+            runtime_base_url="https://unused-managed-runtime.invalid", runtime_model="synthetic-work-model",
             runtime_token_encrypted=get_encryption_service().encrypt("synthetic-rollback-credential"),
         )
         db.add(assignment_record)
@@ -106,7 +106,7 @@ async def test_chat_uses_pydantic_during_task_harness_reassignment(
 
         if managed:
             selection = (await client.get(f"/api/harnesses/agents/{agent.id}")).raise_for_status().json()
-            assert selection["driver_code"] == task_driver and selection["provider_code"] == assignment
+            assert selection["driver_code"] == work_driver and selection["provider_code"] == assignment
             round_ = await submit("Synthetic Pydantic conversation on a managed agent")
             assert round_.driver_code == "internal"
             gate.set()
@@ -144,10 +144,10 @@ async def test_chat_uses_pydantic_during_task_harness_reassignment(
             call = await db.scalar(select(LLMCall).where(
                 LLMCall.conversation_round_id == round_.id, LLMCall.purpose == "conversation.text",
             ))
-            assert call is not None and call.agent_run_id == round_.id and call.task_id is None
+            assert call is not None and call.agent_run_id == round_.id and call.work_id is None
             assert call.correlation_ref is None
 
         await select_harness("claude_embedded")
-        reassigned = await submit("Synthetic Chat after task harness reassignment")
+        reassigned = await submit("Synthetic Chat after work harness reassignment")
         assert reassigned.driver_code == "internal"
         await run_next(reassigned.id, "internal")

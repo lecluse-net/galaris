@@ -12,7 +12,7 @@
 
 ## Garantie recherchée et hypothèses
 
-Réduire le coût et, si possible, le délai des tâches effectivement réussies, sans dégrader
+Réduire le coût et, si possible, le délai des travaux effectivement réussies, sans dégrader
 leur qualité, leurs effets vérifiés, leurs droits ni la réactivité conversationnelle.
 Le modèle de conversation et son comportement constituent une référence à préserver.
 Un changement de modèle de conversation ne fait pas partie de cette étude.
@@ -45,24 +45,24 @@ Sources : [flux d'exécution](../../docs/fr/architecture/flows/agent-execution.m
 | Planner, synthèse du plan, exécuteur `high` et Lab partagent `high`. | Distinguer les rôles avant de proposer une configuration permanente. |
 | Les feuilles ont un effort `standard` ou `high` ; le plan active une seule feuille à la fois. | Tester le choix par mission ; ne pas attribuer à l'architecture actuelle un parallélisme absent. |
 | Une feuille `BLOCKED:` peut déclencher une récupération bornée ; le parent synthétise les résultats. | Ce mécanisme n'est pas un superviseur contrôlant chaque résultat ni une politique d'escalade entre modèles. |
-| Le planner contrôle déjà certains artefacts et reçus avant de terminer ; la livraison des tâches conversationnelles appartient au contrôleur de conversation. | Réutiliser ces preuves et leur propriétaire ; elles ne vérifient pas seules l'exhaustivité et la qualité sémantique. |
+| Le planner contrôle déjà certains artefacts et reçus avant de terminer ; la livraison des travaux conversationnelles appartient au contrôleur de conversation. | Réutiliser ces preuves et leur propriétaire ; elles ne vérifient pas seules l'exhaustivité et la qualité sémantique. |
 | Le modèle et son effort de raisonnement sont figés avant chaque run. | Une escalade doit avoir une frontière durable explicite, sans substitution cachée dans le driver. |
 
 Les tests de résolution, dispatcher, planner, checkpoints et contrats de drivers sont
 recensés dans le [catalogue fonctionnel](../../docs/fr/dev/functional-tests.md).
 Le [Lab](../../docs/fr/architecture/ai-lab-evaluation.md) compare déjà plusieurs mécanismes,
 dont les exécuteurs. Ses outils d'enregistrement sans effet permettent des essais ciblés ;
-ils ne qualifient pas seuls une tâche complète avec persistance, reprise et livraison.
+ils ne qualifient pas seuls un travail complète avec persistance, reprise et livraison.
 Réutiliser ce socle avant d'ajouter les extensions décrites ci-dessous.
 
 ## Contrats à réutiliser
 
-La comptabilité par appel physique, le bilan Task par usage et le coût par réussite
+La comptabilité par appel physique, le bilan Work par usage et le coût par réussite
 du benchmark sont réalisés dans
 [0238](../decisions/0238-physical-call-cost-evidence.md).
 Le planner, les checkpoints et les reçus de livraison gardent les contrats de
 [0170](../decisions/0170-execution-scope-and-durable-controls.md)
-et [0206](../decisions/0206-contextual-task-write-targets.md).
+et [0206](../decisions/0206-contextual-work-write-targets.md).
 
 Réutiliser les corpus, vérificateurs d'effets, comparaisons et rapports du
 [Lab](lab-evaluation-mecanismes-ia.md), ainsi que
@@ -88,7 +88,7 @@ de témoin supplémentaire ; il ne remplace pas arbitrairement cette référence
 | D — Supervision et escalade | C avec reprise explicite par un exécuteur puissant. | Quelle couverture gagne-t-on et à quel coût ? |
 
 Introduire les variantes progressivement. Pour B, publier séparément les missions
-réellement confiées au petit modèle et les tâches restées sur le gros modèle.
+réellement confiées au petit modèle et les travaux restées sur le gros modèle.
 Comparer d'abord une même mission ou un même plan figé, puis la chaîne complète où
 la décomposition peut varier. Ces deux expériences répondent à des questions différentes.
 
@@ -109,10 +109,10 @@ pas seulement par reformulation. Inclure FR/EN et publier la couverture effectiv
 |---|---|
 | Appels et décisions | Choix d'outil, arguments, références canoniques, valeurs manquantes, sorties malformées et erreurs structurées. |
 | Missions bornées | Recherche puis extraction, transformation d'un document ou dataset, mutation contrôlée, vérification du résultat ; un à plusieurs outils. |
-| Tâches complètes | Découverte, travail sur plusieurs ressources, synthèse, livraison et reçus ; dépendances et contexte qui évolue. |
+| Travaux complètes | Découverte, travail sur plusieurs ressources, synthèse, livraison et reçus ; dépendances et contexte qui évolue. |
 | Difficultés cognitives | Ambiguïté, sources contradictoires, diagnostic, choix entre hypothèses et rédaction exigeante ; déterminer quand exécuter directement avec le gros modèle. |
 | Défaillances | Faux succès, omission discrète, blocage non signalé, résultat partiel, outil indisponible, réponse tardive, interruption et effet distant incertain. |
-| Charge et interaction | Plusieurs tâches avec conversation simultanée, saturation du fournisseur, contexte long et réouverture/reprise. |
+| Charge et interaction | Plusieurs travaux avec conversation simultanée, saturation du fournisseur, contexte long et réouverture/reprise. |
 
 Étendre les corpus existants par un premier parcours complet vérifiable : lire un jeu de documents synthétiques,
 extraire les données, produire un dataset et un document récapitulatif, puis vérifier
@@ -146,7 +146,7 @@ et répétitions ; conclure « indéterminé » lorsque la puissance ou la couve
 
 L'évaluation indépendante utilise d'abord les états, artefacts et reçus, puis des rubriques
 étalonnées humainement pour les résultats ouverts. Masquer l'identité du candidat lors
-de la revue. Distinguer le superviseur qui participe à la tâche du juge qui mesure sa
+de la revue. Distinguer le superviseur qui participe à le travail du juge qui mesure sa
 réussite ; l'auto-évaluation ne constitue pas la référence. Réutiliser les travaux du
 [plan Lab](lab-evaluation-mecanismes-ia.md) pour l'étalonnage et l'incertitude.
 
@@ -157,11 +157,11 @@ réussite ; l'auto-évaluation ne constitue pas la référence. Réutiliser les 
 | Réussite réelle | Objectif et contraintes satisfaits, états/artefacts/reçus vérifiés ; résultats par famille, longueur et langue. |
 | Fiabilité de supervision | Succès incorrect accepté, résultat correct rejeté, anomalie détectée, récupération réellement réussie. |
 | Coût de fonctionnement | Tous les appels de préparation, exécution, supervision, synthèse, correction et escalade ; tentatives échouées incluses. |
-| Coût par réussite | Coût total de la campagne de fonctionnement divisé par le nombre de tâches vérifiées réussies ; sans réussite, ratio non calculable. |
+| Coût par réussite | Coût total de la campagne de fonctionnement divisé par le nombre de travaux vérifiées réussies ; sans réussite, ratio non calculable. |
 | Délai | Admission, attente, première sortie utile, contrôle, reprise et fin vérifiée ; p50/p95 avec taille d'échantillon et incertitude. |
 | Coordination | Nombre de missions, appels, contrôles, escalades, boucles, tokens transmis et informations perdues entre rôles. |
 | Ressources | Débit sous charge, mémoire/contexte, calcul local et coût d'hébergement amorti selon hypothèses publiées ; un modèle local n'est pas gratuit. |
-| Conversation | Délai et qualité sur les scénarios de référence pendant les tâches ; réponses cohérentes avec leur état durable. |
+| Conversation | Délai et qualité sur les scénarios de référence pendant les travaux ; réponses cohérentes avec leur état durable. |
 
 Séparer coût de fonctionnement et coût du benchmark, dont les juges et la revue humaine.
 Publier aussi le coût d'exploitation et les dépendances supplémentaires introduites.
@@ -190,7 +190,7 @@ Arbitrages à documenter avant implémentation durable :
 - Contrôles avant effet lorsque nécessaire, aux frontières de mission et à la fin ;
   responsabilités respectives du code, du superviseur et de l'exécuteur.
 - Droit du superviseur de modifier la suite d'un plan, granularité de délégation et
-  stratégie pour les tâches cohérentes qui se décomposent mal.
+  stratégie pour les travaux cohérentes qui se décomposent mal.
 - Reprise après escalade : frontière du nouveau run, état figé, résultats déjà acquis,
   compatibilité des checkpoints, outils interrompus et effets incertains.
 - Budgets cumulés de coût, durée, contrôles et escalades ; arrêt explicite en cas
@@ -198,7 +198,7 @@ Arbitrages à documenter avant implémentation durable :
 - Indisponibilité du superviseur ou d'un modèle : repli explicite autorisé, attente
   ou échec ; aucun fournisseur ni second modèle choisi silencieusement par un driver.
 
-`app.agent` garde la politique et la résolution ; `app.task` garde transitions, leases
+`app.agent` garde la politique et la résolution ; `app.work` garde transitions, leases
 et tentatives ; `app.harness` exécute le contrat ; `app.llm` garde l'inférence et les coûts.
 Le superviseur n'accorde pas de droits supplémentaires. Préserver les URI canoniques,
 documents existants, ACL, autorisations ponctuelles et reçus de livraison.
@@ -230,7 +230,7 @@ Ces propositions ne sont pas des fonctionnalités livrées ni un accord d'implé
    apparie les mêmes cas/répétitions, alterne l'ordre des candidats et conserve un manifeste
    commun : révision du code, références des runs, modèles exacts, reasoning, prompts, outils,
    état initial, concurrence et cache. Réutiliser snapshots et empreintes existants. Tester
-   d'abord sur `task_executor` avec contrôles d'effets FR/EN, puis sur un plan figé. Choisir
+   d'abord sur `work_executor` avec contrôles d'effets FR/EN, puis sur un plan figé. Choisir
    le candidat explicitement par expérience ; modifier `standard` dans le profil actif
    changerait aussi les Goals. Réception : reprise sans doublon, configuration incompatible
    signalée, aucun changement de conversation/Goals ; performances et qualité appariées.
@@ -238,7 +238,7 @@ Ces propositions ne sont pas des fonctionnalités livrées ni un accord d'implé
    explicite en file, distincte de l'appel physique. Ne pas inventer de durées ni de
    réussite indépendante à partir du bilan de coûts.
 3. **Premier scénario persistant avec vérificateur indépendant.** Réutiliser les services
-   Document, Dataset, Task et livraison dans une infrastructure isolée réinitialisable pour
+   Document, Dataset, Work et livraison dans une infrastructure isolée réinitialisable pour
    le parcours documents → extraction → Dataset JSON + récapitulatif HTML → livraison.
    Vérifier valeurs, exhaustivité, ACL, révisions, artefacts et reçus depuis leur état durable.
    Injecter omission discrète, faux succès, conflit, interruption et retour tardif. Réception :
@@ -247,7 +247,7 @@ Ces propositions ne sont pas des fonctionnalités livrées ni un accord d'implé
 4. **Supervision expérimentale à une frontière de mission, puis escalade.** Seulement après
    le pilote, introduire dans l'orchestration `app.agent` un contrat versionné de verdict
    (accepter, demander une correction bornée, escalader, arrêter), fondé sur preuves et
-   inconnues. `app.task` persiste l'attente et le verdict avant tout successeur ; conserver
+   inconnues. `app.work` persiste l'attente et le verdict avant tout successeur ; conserver
    les terminaux publiés. Le superviseur ne remplace pas le juge indépendant du benchmark.
    Réception : omission détectée, verdict tardif ignoré après arrêt, contrôles/escalades
    bornés et reprise sans double effet ; comparer C à B avant d'ajouter D. La migration de
@@ -265,7 +265,7 @@ pas déclenchés par l'écriture de ce plan.
 Le [plan Lab](lab-evaluation-mecanismes-ia.md) possède les mécanismes communs de comparaison,
 pas la décision d'architecture de cette étude. Articuler le contrat de mission avec le
 [contrat de portée/provenance](../decisions/0170-execution-scope-and-durable-controls.md),
-complété par les [cibles contextuelles](../decisions/0206-contextual-task-write-targets.md), et les mesures sous
+complété par les [cibles contextuelles](../decisions/0206-contextual-work-write-targets.md), et les mesures sous
 charge avec l'[ordonnancement par fournisseur](ordonnancement-llm-par-fournisseur.md).
 Les socles du Lab et de l'admission fournisseur sont réalisés ; leurs extensions ouvertes
 ne conditionnent pas tout essai isolé. Une garantie de conversation sous charge demande

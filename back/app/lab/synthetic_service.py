@@ -35,16 +35,16 @@ from .synthetic_schemas import (
 
 
 SCENARIOS: dict[EvaluationMechanism, str] = {
-    "dispatcher": "Routing EXEC/PLAN and standard/high effort, ambiguity, forced choices and harness policy. Never use END for an active task.",
+    "dispatcher": "Routing EXEC/PLAN and standard/high effort, ambiguity, forced choices and harness policy. Never use END for an active work.",
     "planner": "Dependencies, decomposition, bounded plans, clarification when allowed, concrete deliverables. Respect shared tool catalog and depth/node/leaf limits.",
     "topic_classification": "Topic continuity, true topic changes, returns to an earlier topic, short acknowledgments and ambiguous transitions. One topic title per message, in order; message metadata has the same length as the exchange or is empty.",
-    "memory_extraction": "Durable facts versus transient chatter, corrections, duplicate facts and relevant existing memories. Every case needs a non-null context.topic with fictional id and title. Respect shared source_kind: conversation_round uses an array of strings; task uses {task_trace, messages}. LINK and relevant/ranked memory IDs must belong to shared existing_memories.",
+    "memory_extraction": "Durable facts versus transient chatter, corrections, duplicate facts and relevant existing memories. Every case needs a non-null context.topic with fictional id and title. Respect shared source_kind: conversation_round uses an array of strings; work uses {work_trace, messages}. LINK and relevant/ranked memory IDs must belong to shared existing_memories.",
     "outcome_reflection": "Cautious reusable lessons from verified success, failure and incomplete outcome evidence. Avoid overgeneralizing a single outcome or treating absent evidence as success.",
     "goal_tracking": "One native CONTINUE/STOP decision against the original goal and recorded cycle evidence. A blocker means CONTINUE. No generated tracking, progress prose or review.",
-    "task_executor": "Completing a bounded request, respecting tool availability, failures and evidence before claiming completion. Tool calls are simulated executor_tool_call calls with tool_name and arguments; tool_name must be in shared available_tools.",
-    "conversation_executor": "Direct replies, useful clarification, background Task or Process handoff, status inquiries and avoiding repeated actions. Only simulated tools: memory_search, task_run, task_get, file_list, file_read, process_start_conversation.",
-    "voice_executor": "Short natural spoken replies to transcripts, uncertain recognition, interruptions, clarification and appropriate Task/Process handoff. Use the same simulated tools as conversation_executor; never generate audio files.",
-    "task_analysis": "Diagnose fictional execution dossiers: verified success, partial delivery, failed tools and missing evidence. Separate observations, causes and hypotheses; do not invent confidence from absent evidence. Dossier fields: selected_task, related_tasks, attempts, llm_calls, process_runs, deterministic_signals, evidence_notes.",
+    "work_executor": "Completing a bounded request, respecting tool availability, failures and evidence before claiming completion. Tool calls are simulated executor_tool_call calls with tool_name and arguments; tool_name must be in shared available_tools.",
+    "conversation_executor": "Direct replies, useful clarification, background Work or Process handoff, status inquiries and avoiding repeated actions. Only simulated tools: memory_search, work_run, work_get, file_list, file_read, process_start_conversation.",
+    "voice_executor": "Short natural spoken replies to transcripts, uncertain recognition, interruptions, clarification and appropriate Work/Process handoff. Use the same simulated tools as conversation_executor; never generate audio files.",
+    "work_analysis": "Diagnose fictional execution dossiers: verified success, partial delivery, failed tools and missing evidence. Separate observations, causes and hypotheses; do not invent confidence from absent evidence. Dossier fields: selected_work, related_work_items, attempts, llm_calls, process_runs, deterministic_signals, evidence_notes.",
 }
 
 
@@ -212,7 +212,7 @@ async def generate_dataset(
                 system_prompt=(
                     "Design a synthetic evaluation dataset for exactly the supplied Galaris mechanism. "
                     "Use supplied configuration and resource identifiers exactly. Invent case-specific "
-                    "people, conversations, Tasks and evidence; never copy real exchanges or claim to "
+                    "people, conversations, WorkItems and evidence; never copy real exchanges or claim to "
                     "have accessed an external system. If shared_parameters is supplied, return it "
                     "unchanged and make every case meaningful under that environment, including its "
                     "limitations. Use the source name/description to understand the intended workload. "
@@ -237,7 +237,7 @@ async def generate_dataset(
                     "Follow input/output schemas, mechanism scenarios, algorithm and rubric."
                 ),
                 prompt=json.dumps(payload, ensure_ascii=False),
-                task_id=None, agent_id=None, temperature=0.7, request_limit=3,
+                work_id=None, agent_id=None, temperature=0.7, request_limit=3,
                 output_retries=2, output_validator=validate, max_tokens=24000,
                 purpose="lab_synthetic_dataset", model_field=model_usages.LAB,
             )
@@ -257,7 +257,7 @@ async def generate_dataset(
         }
         for case in content.cases:
             _, native = resolve_input(mechanism, case.input_data, content.parameters)
-            if mechanism == "task_analysis":
+            if mechanism == "work_analysis":
                 native = {**content.parameters, **native["dossier"]}
             db.add(LabEvaluationCase(
                 dataset_id=dataset.id, name=case.name, readiness="draft", enabled=True,

@@ -1,4 +1,4 @@
-"""Verify that native and turn-based voice are independent of the Task harness."""
+"""Verify that native and turn-based voice are independent of the work item harness."""
 
 import asyncio
 from unittest.mock import AsyncMock
@@ -32,7 +32,7 @@ from tests.test_inference_lifecycle import runtime  # noqa: F401 - shared provid
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("assignment", ["claude_embedded", "codex", "deepseek_harness"])
-async def test_native_voice_configuration_is_independent_of_the_task_harness(
+async def test_native_voice_configuration_is_independent_of_the_work_harness(
     runtime, committed_database, monkeypatch, assignment,
 ):
     db, model, _, _ = runtime
@@ -162,7 +162,7 @@ async def test_cascaded_voice_uses_pydantic_and_the_exact_round(
         assert len(calls) == 1
         [call] = calls
         assert call.purpose == "conversation.audio"
-        assert call.task_id is None and call.task_attempt_id is None
+        assert call.work_id is None and call.work_attempt_id is None
         assert call.agent_run_id == call.conversation_round_id == final.id
         persisted = await db.get(Agent, agent.id, populate_existing=True)
         assert persisted.agent_driver == persisted_driver

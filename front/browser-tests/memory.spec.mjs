@@ -4,9 +4,9 @@ import { agent, document } from './data.mjs'
 async function memoryItemFixtures(page) {
   const item = { ...document, title: 'Current memory', node_kind: 'memory',
     media_type: 'text/html', content_profile_version: 1, keywords: ['current'], payload: { text: '<p>Current body</p>' },
-    source_refs: ['task:11111111-1111-1111-1111-111111111111'] }
+    source_refs: ['work:11111111-1111-1111-1111-111111111111'] }
   const versions = [1, 2, 3].map(revision => ({ revision, title: `Saved version ${revision}`, keywords: [],
-    created_at: '2026-09-01T12:00:00Z', author_agent_id: 7, task_id: null, content_hash: String(revision) }))
+    created_at: '2026-09-01T12:00:00Z', author_agent_id: 7, work_id: null, content_hash: String(revision) }))
   await jsonRoute(page, '**/api/agents?*', [agent])
   await jsonRoute(page, '**/api/memory/temporal/defaults', { timezone: 'Europe/Paris', lookahead_hours: 24 })
   await jsonRoute(page, '**/api/memory/filter-options?*', { topics: [], contacts: [] })
@@ -921,13 +921,13 @@ for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 })
     const { item } = await memoryItemFixtures(page)
     const writes = [], reads = []
-    const taskId = item.source_refs[0].slice('task:'.length)
-    const task = { id: taskId, label: 'Synthetic source task', objective: '<p>Original task objective</p>',
+    const workId = item.source_refs[0].slice('work:'.length)
+    const work = { id: workId, label: 'Synthetic source work', objective: '<p>Original work objective</p>',
       status: 'SUCCESS', paused: false, created_at: item.created_at, data: {}, assignments: [] }
-    await jsonRoute(page, `**/api/tasks/${taskId}`, task)
-    await jsonRoute(page, `**/api/tasks/${taskId}/full`, task)
-    await jsonRoute(page, `**/api/tasks/${taskId}/children?summary=true`, [])
-    await jsonRoute(page, `**/api/tasks/${taskId}/budget`, { enabled: false })
+    await jsonRoute(page, `**/api/work/${workId}`, work)
+    await jsonRoute(page, `**/api/work/${workId}/full`, work)
+    await jsonRoute(page, `**/api/work/${workId}/children?summary=true`, [])
+    await jsonRoute(page, `**/api/work/${workId}/budget`, { enabled: false })
     await page.route('**/api/memory/items/doc-a?*', route => {
       if (route.request().method() === 'PUT') {
         const body = route.request().postDataJSON()
@@ -944,7 +944,7 @@ for (const width of [1440, 390]) {
       return route.fulfill({ json: historical })
     })
     await mount(page, 'app/memory/pages/index.vue', {
-      privileges: ['MEMORY_EDIT', 'TASK_ACCESS'], route: '/memory?agent=7', browserHistory: true,
+      privileges: ['MEMORY_EDIT', 'WORK_ACCESS'], route: '/memory?agent=7', browserHistory: true,
     })
     await page.getByText('Current memory', { exact: true }).click()
     const dialog = page.getByRole('dialog')
@@ -983,11 +983,11 @@ for (const width of [1440, 390]) {
     const origin = page.url()
     const source = dialog.getByRole('button', { name: item.source_refs[0], exact: true })
     await source.press('Enter')
-    const taskDialog = page.getByRole('dialog').filter({ hasText: 'Original task objective' })
-    await expect(taskDialog).toContainText('Original task objective')
+    const workDialog = page.getByRole('dialog').filter({ hasText: 'Original work objective' })
+    await expect(workDialog).toContainText('Original work objective')
     await expect(page).toHaveURL(origin)
     await page.keyboard.press('Escape')
-    await expect(taskDialog).toHaveCount(0)
+    await expect(workDialog).toHaveCount(0)
     await expect(source).toBeFocused()
     await expect(linksTab).toHaveAttribute('aria-selected', 'true')
     await expect(dialog.getByText('No explicit relation.', { exact: true })).toBeVisible()

@@ -142,7 +142,7 @@ async def rejudge(
     run.lease_expires_at = None
     await publish()
     await get_db().refresh(run)
-    from app.task import scheduler
+    from app.work import scheduler
 
     scheduler.wake()
     return EvaluationRunRead.model_validate(run)
@@ -182,7 +182,7 @@ async def resume(mechanism: EvaluationMechanism, run_id: UUID) -> EvaluationRunR
         campaign.finished_at = None
     await publish()
     await get_db().refresh(run)
-    from app.task import scheduler
+    from app.work import scheduler
 
     scheduler.wake()
     return EvaluationRunRead.model_validate(run)

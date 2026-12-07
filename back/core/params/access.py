@@ -12,7 +12,7 @@ PARAMETER_DOMAINS: dict[str, tuple[str, str]] = {
     **{name: (f"{prefix}_ACCESS", f"{prefix}_EDIT") for name, prefix in {
         "language": "LANGUAGE_CONFIG", "messaging": "MESSAGING_CONFIG",
         "memory": "MEMORY_CONFIG", "voice": "VOICE_CONFIG", "audio": "AUDIO_CONFIG",
-        "process": "PROCESS_CONFIG", "tasks": "TASK_CONFIG", "search": "SEARCH_CONFIG",
+        "process": "PROCESS_CONFIG", "work_items": "WORK_CONFIG", "search": "SEARCH_CONFIG",
         "janus": "JANUS_CONFIG", "instructions": "INSTRUCTION_CONFIG", "logs": "LOG_CONFIG",
         "browser": "BROWSER_CONFIG", "goals": "GOAL_CONFIG", "harnesses": "HARNESS_CONFIG",
         "profiles": "LLM_PROFILE",
@@ -46,10 +46,10 @@ def parameter_domain(name: str) -> str:
         return "audio"
     if name.startswith("PROCESS_"):
         return "process"
-    if name.startswith("TASK_") or name in {
-        "LLM_CALL_TIMEOUT_MINUTES", "ai.task-objective-system-prompt", "ai.planner-system-prompt",
+    if name.startswith("WORK_") or name in {
+        "LLM_CALL_TIMEOUT_MINUTES", "ai.work-objective-system-prompt", "ai.planner-system-prompt",
     }:
-        return "tasks"
+        return "work_items"
     if name in {"ai.galaris-operating-prompt", "ai.executor-system-prompt", "ai.conversation-executor-system-prompt",
                 "ai.voice-executor-system-prompt", "ai.conversation-action-policy"}:
         return "instructions"

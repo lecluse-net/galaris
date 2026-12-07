@@ -163,7 +163,7 @@ async def test_native_nonstream_responses_consumes_codex_sse(monkeypatch, outcom
             super().__init__(transport=httpx.MockTransport(upstream), **kwargs)
             clients.append(self)
     monkeypatch.setattr(proxy_service, "get_db_session", session)
-    monkeypatch.setattr(proxy_service, "enforce_subscription_access", AsyncMock(return_value=1))
+    monkeypatch.setattr(proxy_service, "route_subscription_provider", AsyncMock(return_value=(provider, 1)))
     monkeypatch.setattr(proxy_service.llm_provider_service, "get_provider_with_decrypted_key", AsyncMock(return_value=(provider, None)))
     monkeypatch.setattr(proxy_service.llm_call_service, "create_running_call", create)
     monkeypatch.setattr(proxy_service.llm_call_service, "finalize_call", finalize)
@@ -175,23 +175,23 @@ async def test_native_nonstream_responses_consumes_codex_sse(monkeypatch, outcom
     monkeypatch.setattr(protocol_inference, "proxy_responses", proxy_service.proxy_responses)
     if outcome.startswith("objective"):
         from app.agent import AgentRunContext
-        from app.conversation import ConversationTurn, task_objective
+        from app.conversation import ConversationTurn, work_objective
         from app.llm.provider_models import LLM, LLMProvider
 
         llm = LLM(id=1, code="codex", label="Test", llm_name=model_name, llm_provider_id=2)
         llm.provider = LLMProvider(id=2, name="ChatGPT", catalog_code="openai-codex",
             provider_type="openai_codex", base_url=provider.base_url)
         agent = SimpleNamespace(id=7, code="test", first_name="Test", last_name="Agent", agent_driver="internal")
-        monkeypatch.setattr(task_objective, "get_agent_record", AsyncMock(return_value=agent))
-        monkeypatch.setattr(task_objective.llm_service, "get_profile_llm", AsyncMock(return_value=llm))
-        monkeypatch.setattr(task_objective.llm_service, "get_agent_fallback_model", AsyncMock(return_value=None))
-        monkeypatch.setattr(task_objective, "task_objective_system_prompt", AsyncMock(return_value="Construct the task objective."))
-        monkeypatch.setattr(task_objective, "build_agent_run_context", AsyncMock(return_value=AgentRunContext()))
+        monkeypatch.setattr(work_objective, "get_agent_record", AsyncMock(return_value=agent))
+        monkeypatch.setattr(work_objective.llm_service, "get_profile_llm", AsyncMock(return_value=llm))
+        monkeypatch.setattr(work_objective.llm_service, "get_agent_fallback_model", AsyncMock(return_value=None))
+        monkeypatch.setattr(work_objective, "work_objective_system_prompt", AsyncMock(return_value="Construct the work item objective."))
+        monkeypatch.setattr(work_objective, "build_agent_run_context", AsyncMock(return_value=AgentRunContext()))
         turn = ConversationTurn(room_id=uuid4(), round_id=uuid4(), agent_id=7,
             language="fr", objective="Vérifier le résultat", messages=(),
             messaging_context={}, reasoning_effort_override="low")
         # Actual objective generation, structured Pydantic output, SDK, proxy and bridge.
-        prepared = await task_objective.generate_task_fields(
+        prepared = await work_objective.generate_work_fields(
             turn, label_hint="Test", objective_hint=turn.objective)
         assert (prepared.label, prepared.objective) == ("Test", "Vérifier le résultat")
         assert len(requests) == 1
@@ -203,8 +203,8 @@ async def test_native_nonstream_responses_consumes_codex_sse(monkeypatch, outcom
         return
     unsupported_settings = {"max_output_tokens": 512, "temperature": 0.0, "top_p": 0.9}
     body = {"model": "codex", "input": [], "stream": False, **unsupported_settings}
-    response = await proxy_service.proxy_responses(body, task_id=None, llm_override=llm,
-        route_executor_model=False, purpose="conversation.task_objective", conversation_round_id=uuid4())
+    response = await proxy_service.proxy_responses(body, work_id=None, llm_override=llm,
+        route_executor_model=False, purpose="conversation.work_objective", conversation_round_id=uuid4())
     assert all(request["stream"] is True for request in requests)
     assert body["stream"] is False
     for parameter, value in unsupported_settings.items():
@@ -499,7 +499,7 @@ async def test_proxy_bridges_managed_runtime_nonstream_call_to_codex_stream(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured: dict[str, Any] = {}
-    task_id = uuid4()
+    work_id = uuid4()
 
     class FakeProvider:
         id = 2
@@ -560,7 +560,7 @@ async def test_proxy_bridges_managed_runtime_nonstream_call_to_codex_stream(
 
     async def create_call(**kwargs):
         captured["recorded_stream"] = kwargs["stream"]
-        return SimpleNamespace(id=uuid4())
+        return SimpleNamespace(id=uuid4(), deep_submission_id=None)
 
     async def finalize_call(*args, **kwargs) -> None:
         captured["final_status"] = kwargs["status"]
@@ -570,8 +570,8 @@ async def test_proxy_bridges_managed_runtime_nonstream_call_to_codex_stream(
     monkeypatch.setattr(proxy_service, "get_db_session", lambda: FakeDbSession())
     monkeypatch.setattr(
         proxy_service,
-        "resolve_task_reasoning_effort",
-        AsyncMock(return_value=proxy_service.TaskReasoningPolicy(resolved=False)),
+        "resolve_work_reasoning_effort",
+        AsyncMock(return_value=proxy_service.WorkReasoningPolicy(resolved=False)),
     )
     monkeypatch.setattr(
         proxy_service.llm_provider_service,
@@ -580,8 +580,8 @@ async def test_proxy_bridges_managed_runtime_nonstream_call_to_codex_stream(
     )
     monkeypatch.setattr(
         proxy_service,
-        "enforce_subscription_access",
-        AsyncMock(return_value=1),
+        "route_subscription_provider",
+        AsyncMock(side_effect=lambda provider, **_: (provider, 1)),
     )
     monkeypatch.setattr(codex_oauth, "get_access_token", get_token)
     monkeypatch.setattr(proxy_service.llm_call_service, "create_running_call", create_call)
@@ -594,7 +594,7 @@ async def test_proxy_bridges_managed_runtime_nonstream_call_to_codex_stream(
             "messages": [{"role": "user", "content": "Review this command"}],
             "stream": False,
         },
-        task_id=task_id,
+        work_id=work_id,
         agent_id=7,
         managed_runtime_request=True,
         llm_override=SimpleNamespace(
@@ -621,7 +621,7 @@ async def test_proxy_bridges_managed_runtime_nonstream_call_to_codex_stream(
     assert captured["upstream_closed"] is True
     assert captured["client_closed"] is True
 
-    turns: list[dict[str, Any]] = [{"role": "user", "content": "<message-or-task>Review records</message-or-task>"}]
+    turns: list[dict[str, Any]] = [{"role": "user", "content": "<message-or-work>Review records</message-or-work>"}]
     for index in range(300):
         call_id = f"toolu_synthetic_{index}"
         turns += [
@@ -636,7 +636,7 @@ async def test_proxy_bridges_managed_runtime_nonstream_call_to_codex_stream(
     }))
     streamed_response = await proxy_service.proxy_chat_completion(
         claude_body,
-        task_id=task_id,
+        work_id=work_id,
         agent_id=7,
         managed_runtime_request=True,
         preserve_message_history=True,
@@ -738,8 +738,8 @@ async def test_proxy_bridges_regular_nonstream_codex_call_to_stream(
     monkeypatch.setattr(proxy_service, "get_db_session", lambda: FakeDbSession())
     monkeypatch.setattr(
         proxy_service,
-        "resolve_task_reasoning_effort",
-        AsyncMock(return_value=proxy_service.TaskReasoningPolicy(resolved=False)),
+        "resolve_work_reasoning_effort",
+        AsyncMock(return_value=proxy_service.WorkReasoningPolicy(resolved=False)),
     )
     monkeypatch.setattr(
         proxy_service.llm_provider_service,
@@ -748,8 +748,8 @@ async def test_proxy_bridges_regular_nonstream_codex_call_to_stream(
     )
     monkeypatch.setattr(
         proxy_service,
-        "enforce_subscription_access",
-        AsyncMock(return_value=1),
+        "route_subscription_provider",
+        AsyncMock(side_effect=lambda provider, **_: (provider, 1)),
     )
     monkeypatch.setattr(codex_oauth, "get_access_token", get_token)
     monkeypatch.setattr(proxy_service.llm_call_service, "create_running_call", create_call)
@@ -765,7 +765,7 @@ async def test_proxy_bridges_regular_nonstream_codex_call_to_stream(
             ],
             "stream": False,
         },
-        task_id=uuid4(),
+        work_id=uuid4(),
         agent_id=7,
         llm_override=SimpleNamespace(
             id=1,

@@ -1,6 +1,6 @@
 <p align="right"><a href="../../fr/user/calendar.md">Français</a> · <strong>English</strong></p>
 
-# Agenda and Task launches
+# Agenda and Work launches
 
 An event can optionally reference a Galaris Contact belonging to its agent. Use the
 **Linked contact** field to search and select one in the editor; event details can open
@@ -34,7 +34,7 @@ are flagged. Blocked or on-request functions are not read automatically. The age
 authorized tools to inspect other dates, check availability or set itself a reminder within
 the assigned work.
 
-The agenda is the agent’s dated memory aid, usable from conversations and Tasks alike:
+The agenda is the agent’s dated memory aid, usable from conversations and work items alike:
 appointments, deadlines and things to remember at a particular time. A request such as
 “remind me around 15:00 that I need to leave” should create a personal agenda event when
 the create function is authorized and actions are enabled on that calendar. An event receipt
@@ -49,7 +49,7 @@ day, and a month alone spans that month. Memories remain owned by Memory.
 This source also contributes to the agent’s temporal context, with its source memory link,
 without a second injection into the ordinary Memory brief. Access and conversation contact
 scope remain enforced; managers need Memory access to view this layer.
-These occurrences are informational: no Task, autonomous wake-up, availability reservation
+These occurrences are informational: no Work, autonomous wake-up, availability reservation
 or external calendar export. Hiding the layer in the UI does not change agent context.
 Goal behavior remains unchanged.
 
@@ -105,10 +105,10 @@ and asks for confirmation and recurrence scope. Concurrent changes block an outd
 and preserve the draft; reload the current version before continuing. iCalendar subscriptions
 remain read-only.
 
-## Replace a notification with a Task
+## Replace a notification with a work item
 
 In the create or edit dialog, **Action to trigger** lets users with process launch rights select
-a process available to the calendar's agent. **No process, launch a task** is the default. The
+a process available to the calendar's agent. **No process, launch a work** is the default. The
 choice is visible in event details and applies to the whole series for recurring events. On their
 own calendars, agents can pass an authorized native Process code as `process_code` to
 `calendar_create_event` or `calendar_update_event`. The code is available in the assigned Process
@@ -118,7 +118,7 @@ With no reminder or scheduled action, the launch occurs at the start of the even
 Launches are enabled by default on new internal and synchronized calendars, including
 automatically discovered calendars. Explicitly disabling a calendar's launches in settings
 is preserved by later synchronization.
-The title and description specify the expected work. The Task also receives the dates,
+The title and description specify the expected work. The work item also receives the dates,
 timezone, location and complete event context, including updates available at launch time.
 Each recurring occurrence has its own execution without duplication on reads or recovery.
 
@@ -127,18 +127,18 @@ they replace the default launch for the applicable occurrence. Calendar, connect
 execution activation settings and maximum lateness policies still apply. If an early launch
 misses its recovery window, it is rescheduled to the event start under the same identity to
 avoid duplicate admission. An already admitted launch does not restart at event start.
-Tasks use the
+Work items use the
 connection's agent and its ordinary permissions.
 
-Calendar-launched Tasks are background work, like Goal cycles. Discussion-originated work
-takes precedence in the queue, even when a calendar Task has been waiting longer. This
+Calendar-launched work items are background work, like Goal cycles. Discussion-originated work
+takes precedence in the queue, even when a calendar Work has been waiting longer. This
 priority does not forcibly stop work already in progress.
 
 Calendar cards show each action's latest state for that occurrence. Event details list every
-launch, deadline, error and link to an accessible Task or Process run. For recurring events, **Whole series**
+launch, deadline, error and link to an accessible Work or Process run. For recurring events, **Whole series**
 expands the execution history. States refresh automatically; use Refresh for an immediate read.
 
-**Launch again** triggers the currently configured action after a terminal Task or Process run,
+**Launch again** triggers the currently configured action after a terminal Work or Process run,
 or a failed, cancelled or skipped launch.
 Retries of the same action save and manual relaunch use stable request keys to avoid duplicates.
 
@@ -202,7 +202,7 @@ private network (private IPv4 and IPv6 unique-local addresses). The server must 
 from the Galaris backend and present a valid certificate. Loopback and link-local addresses
 remain excluded.
 
-**Open Task** and **Open Goal** display their detail dialogs over the
+**Open Work** and **Open Goal** display their detail dialogs over the
 agenda. Closing them returns to the event and preserves the agenda's period, view and filters.
 For a synchronized calendar, **Connection parameters** opens that connection's standard
 dialog directly without leaving the agenda.
@@ -212,8 +212,8 @@ confirmation. Calendar settings provide attempt history and its retained errors.
 conflict occurs, compare both versions and explicitly choose the local or remote version.
 
 `CALENDAR_ACCESS` permits reading; `CALENDAR_EDIT` permits mutations. Event edits also require
-a writable calendar. Local Task actions remain configurable on a read-only subscription with
-calendar editing permission. Opening a Task requires its corresponding Task privileges.
+a writable calendar. Local Work actions remain configurable on a read-only subscription with
+calendar editing permission. Opening a work item requires its corresponding Work privileges.
 Connection parameters retain their separate privileges.
 
 ## Goals in the agenda
@@ -224,17 +224,17 @@ recurrence and maximum lateness. Allowed schedules and agent availability still 
 the scheduled date is eligibility, not a reservation or a guaranteed exact start.
 
 Future passages are projections. At their due time they become retained individual events,
-first waiting, then linked to their cycle and exact Task. Monday's passage opens Monday's
-Task even if it started later. Details distinguish planned time, actual admission and work
-completion; a review Task remains separately accessible with Task privileges.
+first waiting, then linked to their cycle and exact Work. Monday's passage opens Monday's
+Work even if it started later. Details distinguish planned time, actual admission and work
+completion; a review Work remains separately accessible with Work privileges.
 
 Changing recurrence or title affects only the future. Past and elapsed passages and active
 cycles retain their date, title and links. Pausing or completing removes future projections;
 resuming starts a segment from activation time. Expired passages remain **Skipped** without
-a Task. Nonexistent monthly dates and daylight saving clock gaps are omitted.
+a work item. Nonexistent monthly dates and daylight saving clock gaps are omitted.
 
 Existing Goals retain their cycles and delay or parent-driven mode. Delay mode shows only
 its next known eligibility. Older cycles appear at actual creation time without inventing
 historical planning. The title available when older cycles are imported is preserved across
 later renames. Manual launches create distinct passages. The Goal layer never adds an
-ordinary agenda reminder that would create another Task for the same cycle.
+ordinary agenda reminder that would create another work item for the same cycle.

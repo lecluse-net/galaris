@@ -13,7 +13,7 @@ from core.params import Params, params_service, prompt_default
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("executor,parameter", [
-    ("task", Params.AI_EXECUTOR_SYSTEM_PROMPT),
+    ("work", Params.AI_EXECUTOR_SYSTEM_PROMPT),
     ("conversation", Params.AI_CONVERSATION_EXECUTOR_SYSTEM_PROMPT),
     ("voice", Params.AI_VOICE_EXECUTOR_SYSTEM_PROMPT),
 ])
@@ -35,19 +35,19 @@ async def test_all_executors_follow_edits_and_explicit_disable(db, executor: Exe
 async def test_lab_freezes_the_composed_prompt_and_accepts_an_empty_baseline(db):
     assert await params_service.set(Params.AI_GALARIS_OPERATING_PROMPT, "Synthetic operating policy v1")
     snapshot = await executor_prompt_service.resolve_dataset_configuration(
-        "task", dataset_id=uuid4(), dataset_revision=1, dataset_name="Synthetic experiment", prompt_suffix=None,
+        "work", dataset_id=uuid4(), dataset_revision=1, dataset_name="Synthetic experiment", prompt_suffix=None,
     )
     assert await params_service.set(Params.AI_GALARIS_OPERATING_PROMPT, "Synthetic operating policy v2")
     assert snapshot["prompt_suffix"] == "Synthetic operating policy v1"
-    assert await executor_prompt_service.default_suffix("task") == "Synthetic operating policy v2"
+    assert await executor_prompt_service.default_suffix("work") == "Synthetic operating policy v2"
     baseline = await executor_prompt_service.resolve_dataset_configuration(
-        "task", dataset_id=uuid4(), dataset_revision=1, dataset_name="Synthetic baseline", prompt_suffix="",
+        "work", dataset_id=uuid4(), dataset_revision=1, dataset_name="Synthetic baseline", prompt_suffix="",
     )
     assert baseline["prompt_suffix"] == ""
 
 
 @pytest.mark.asyncio
-async def test_task_production_prompt_uses_the_current_composed_setting(monkeypatch):
+async def test_work_production_prompt_uses_the_current_composed_setting(monkeypatch):
     from app.agent import executor_service
     from app.agent.contracts import AgentSnapshot
     monkeypatch.setattr(executor_service, "executor_instructions", AsyncMock(return_value="Synthetic administrable policy"))

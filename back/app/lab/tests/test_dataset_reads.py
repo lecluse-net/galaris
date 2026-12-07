@@ -17,7 +17,7 @@ from core.user.user_service import encrypt_password
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mechanism", ["dispatcher", "task_analysis"])
+@pytest.mark.parametrize("mechanism", ["dispatcher", "work_analysis"])
 async def test_dataset_counts_stay_batched_scoped_and_fresh(db, mechanism):
     async def listing():
         return await dispatcher.list_datasets() if mechanism == "dispatcher" else await mechanisms.list_datasets(mechanism)
@@ -113,12 +113,12 @@ async def test_dataset_http_preserves_mechanism_permissions_and_counts(client):
         db.add_all([role, *users])
         await db.flush()
         db.add(Assignment(user_id=users[0].id, role_id=role.id, is_default=True))
-        for mechanism in ("dispatcher", "task_analysis"):
+        for mechanism in ("dispatcher", "work_analysis"):
             dataset = LabEvaluationDataset(mechanism=mechanism, name=f"Synthetic HTTP {mechanism}")
             db.add(dataset)
             await db.flush()
             db.add(LabEvaluationCase(dataset_id=dataset.id, name="Synthetic ready case"))
-    paths = ("/api/evaluation/dispatcher/datasets", "/api/evaluation/task_analysis/datasets")
+    paths = ("/api/evaluation/dispatcher/datasets", "/api/evaluation/work_analysis/datasets")
     for path in paths:
         assert (await client.get(path)).status_code == 401
     headers = []

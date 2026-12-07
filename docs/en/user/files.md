@@ -16,7 +16,7 @@ When no location is selected, the central grid displays available schemes as fol
 Click one to open its root, then a directory in the tree or the central grid. Use the breadcrumbs
 or parent directory button to go back up. Files have a thumbnail when their format
 can be rendered and an icon otherwise. Click a file to preview it, or a Document,
-Task, Dataset or conversation to open its existing domain view. Formats without an
+Work, Dataset or conversation to open its existing domain view. Formats without an
 integrated viewer are downloaded.
 
 On mobile, **Show locations**, next to the breadcrumbs, reveals the tree.
@@ -163,7 +163,7 @@ Attachments can be previewed or downloaded from the reader, and the message menu
 the original `.eml`.
 
 Browsing requires `MAIL_ACCESS` or `MAIL_EDIT` in addition to Files access and respects the
-managed-agent scope. It does not mark messages as read, create a Task or authorize agent
+managed-agent scope. It does not mark messages as read, create a work item or authorize agent
 processing. Users can browse Sent, Archive and Trash folders. HTML emails appear as text,
 without executing their content or loading remote images. Mail search and IMAP mutations
 are not offered in this browser.
@@ -177,12 +177,12 @@ The Mail **Allowed mail folders** (`allowed_mailboxes`) parameter also applies t
 and downloads: only listed folders can be accessed. A parent may appear to reach an allowed
 subfolder without exposing its own messages. An empty list allows all folders.
 
-To see whether an incoming email started a Task or track an outgoing email awaiting approval, open the [Mail journal](tasks.md#mail-journal).
+To see whether an incoming email started a work item or track an outgoing email awaiting approval, open the [Mail journal](work.md#mail-journal).
 
 ## Search indexed resources
 
 An agent searching `memory://` can find a personal memory or a passage from a
-Document, a documentary file, an admitted email or a completed business Task.
+Document, a documentary file, an admitted email or a completed business Work.
 Each result follows the source's current access rules. Email follows the mailbox
 permissions and the message's processing admission. Readers of a shared Document
 can use the same analysis.
@@ -223,7 +223,7 @@ between multiple locations is retained until its last location disappears.
 
 Ask the agent to convert a readable file to PDF. Its `file_to_pdf` tool accepts PNG/JPEG/WebP/
 GIF/TIFF/BMP images, Word/Excel/PowerPoint, OpenDocument, RTF, HTML, SVG, Markdown and text
-content, including CSV, JSON and XML. From Chat, a conversion request runs in a Task with
+content, including CSV, JSON and XML. From Chat, a conversion request runs in a work item with
 access to `file_to_pdf`. The tool creates a file with its own URI without a generation model
 or console. The original stays intact and existing destinations are never overwritten.
 
@@ -236,8 +236,8 @@ unsupported formats and corrupt files are rejected explicitly.
 ## Large documents supplied to an agent
 
 When reading a Galaris HTML document with `file_read`, the agent continues at
-`next_offset` on the same revision. If a Task keeps rereading a page, the harness supplies
-the exact cursor. A stop for repeated reads shows that continuation point in the Task.
+`next_offset` on the same revision. If a work item keeps rereading a page, the harness supplies
+the exact cursor. A stop for repeated reads shows that continuation point in the work item.
 
 In automatic mode, Galaris locally estimates whether the complete document fits the
 selected model's context after the conversation, tools and output reserve. A document
@@ -247,7 +247,7 @@ Unknown model capacity uses a conservative 32,000-token fallback.
 
 Retrieval combines words and embeddings when an embedding model is configured.
 If embeddings are unavailable, lexical retrieval remains available with an explicit
-notice. For full coverage of the pages or their figures, request analysis in a Task with
+notice. For full coverage of the pages or their figures, request analysis in a work item with
 access to `document_analyze`. The analysis reports pages without extractable text.
 
 The agent can ask further questions about the same file with

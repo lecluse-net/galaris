@@ -1,12 +1,12 @@
 ---
 name: galaris-lab
-description: Evaluate Galaris mechanisms, models and prompts, diagnose Tasks and benchmark native business Processes through authorized Lab tools. Use for corpora, experimental prompts, comparisons, attributed reviews and measured regressions. Mechanism executors simulate tools; native Process campaigns execute real workflows and require their own procedure.
+description: Evaluate Galaris mechanisms, models and prompts, diagnose work items and benchmark native business Processes through authorized Lab tools. Use for corpora, experimental prompts, comparisons, attributed reviews and measured regressions. Mechanism executors simulate tools; native Process campaigns execute real workflows and require their own procedure.
 ---
 
 # Galaris Lab
 
 Use the exact tool names exposed by your runtime. `lab_*` requires the optional Lab connection;
-this skill grants no access. Real source discovery, capture and Task diagnosis additionally
+this skill grants no access. Real source discovery, capture and Work diagnosis additionally
 require global scope on Services and the inspection functions on Galaris and Chat. Explain a missing capability
 without trying to bypass it with SQL, a console, another identity or a direct provider call.
 Check the current inventory when needed: an authorized function absent from this run requires
@@ -23,8 +23,8 @@ Do not apply the simulated-tool guarantee or `lab_run_start` budget controls to 
 
 Call `lab_list`, then `lab_get(mechanism)` and `lab_models(mechanism)`. Ten mechanisms share
 the same tools: dispatcher, planner, topic_classification, memory_extraction,
-outcome_reflection, goal_tracking, task_executor, conversation_executor, voice_executor,
-task_analysis. Read the actual schemas, rubric and compatible models rather than guessing fields.
+outcome_reflection, goal_tracking, work_executor, conversation_executor, voice_executor,
+work_analysis. Read the actual schemas, rubric and compatible models rather than guessing fields.
 `lab_prompt_defaults` returns effective defaults without creating anything.
 
 State the question being tested, the baseline and the one intended change. Choose a spending
@@ -136,11 +136,11 @@ eligible for Dispatcher, Topics and memory extraction; hybrid runs pin their tex
 
 ## Diagnose and iterate
 
-For a real Task, use `lab_task_candidates/list`, `lab_task_add`, `lab_task_analyze` and
-`lab_task_diagnoses`. Cite its complete `galaris://task/<uuid>` URI when reporting findings.
-`lab_task_remove` removes only its Lab reference. Add an authorized captured or synthetic
+For a real Work, use `lab_work_candidates/list`, `lab_work_add`, `lab_work_analyze` and
+`lab_work_diagnoses`. Cite its complete `galaris://work/<uuid>` URI when reporting findings.
+`lab_work_remove` removes only its Lab reference. Add an authorized captured or synthetic
 regression case to a suitable experiment and test the proposed change against the baseline.
-`lab_task_candidates` discovers Tasks outside the Lab; `lab_task_list` lists registered Tasks.
+`lab_work_candidates` discovers work items outside the Lab; `lab_work_list` lists registered work items.
 
 Useful recipes:
 

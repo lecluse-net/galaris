@@ -10,7 +10,7 @@ from app.process.models import ProcessMessageDispatch, ProcessNodeAttempt, Proce
 from app.process.native_definitions import create
 from app.process.native_runs import inspect_run
 from app.process.wait_events import MessageDefinition, MessageReference
-from app.task import TaskStatus, task_service
+from app.work import WorkStatus, work_service
 
 from .test_bpmn_multi_instance import integer, subprocess_result_workflow
 from .test_bpmn_subprocess import embedded_workflow
@@ -98,14 +98,14 @@ async def test_terminate_fences_its_scope_until_real_effects_stop_and_survives_r
     for _ in range(12):
         await process_service.refresh_run(run_id)
         attempts = dict((await db.execute(select(ProcessNodeRun.node_key, ProcessNodeAttempt).join(ProcessNodeAttempt)
-            .where(ProcessNodeRun.run_id == run_id, ProcessNodeAttempt.task_id.is_not(None)))).all())
+            .where(ProcessNodeRun.run_id == run_id, ProcessNodeAttempt.work_id.is_not(None)))).all())
         if set(attempts) == expected:
             break
     else:
-        pytest.fail("All parallel tasks must be admitted")
-    left, right = attempts["left"].id, attempts["right"].task_id
-    unrelated = attempts["unrelated"].task_id if embedded else None
-    held = await task_service.get_by_id(right)
+        pytest.fail("All parallel work_items must be admitted")
+    left, right = attempts["left"].id, attempts["right"].work_id
+    unrelated = attempts["unrelated"].work_id if embedded else None
+    held = await work_service.get_by_id(right)
     held.lease_token = uuid4()
     await db.commit()
     await tick_run(db, run_id, result={"a": integer(3)}, complete_attempt=lambda attempt: attempt.id == left)
@@ -122,12 +122,12 @@ async def test_terminate_fences_its_scope_until_real_effects_stop_and_survives_r
     notices = notices.where(ProcessNodeRun.run_id == run_id)
     assert len((await db.scalars(notices)).all()) == int(sends_message)
     if unrelated is not None:
-        assert (await task_service.get_by_id(unrelated)).status == TaskStatus.DISPATCH
+        assert (await work_service.get_by_id(unrelated)).status == WorkStatus.DISPATCH
     with pytest.raises(PermissionError, match="calling activity has stopped"):
-        await process_service.start_process(agent_id=owner_id, workflow_id=code, input_data={}, task_id=right)
+        await process_service.start_process(agent_id=owner_id, workflow_id=code, input_data={}, work_id=right)
     await db.rollback()
 
-    held = await task_service.get_by_id(right)
+    held = await work_service.get_by_id(right)
     held.lease_token = None
     await db.commit()
     if unrelated is not None:
@@ -135,7 +135,7 @@ async def test_terminate_fences_its_scope_until_real_effects_stop_and_survives_r
             await process_service.refresh_run(run_id)
         inspection = await inspect_run(run_id, owner_id)
         assert inspection["node_statuses"]["embedded"] == "success"
-        assert (await task_service.get_by_id(unrelated)).status == TaskStatus.DISPATCH
+        assert (await work_service.get_by_id(unrelated)).status == WorkStatus.DISPATCH
     finished = await finish_run(db, run_id, result={})
     assert finished.status == "success", finished.error_message
     inspection = await inspect_run(run_id, owner_id)

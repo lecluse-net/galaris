@@ -11,7 +11,7 @@ from app.process.models import ProcessMessageDispatch, ProcessNodeRun, ProcessRu
 from app.process.native_definitions import create, read, update
 from app.process.signal_dispatch import deliver_process_signal_starts
 
-from .test_bpmn_message_dispatch import launch, task_exchange
+from .test_bpmn_message_dispatch import launch, work_exchange
 from .test_bpmn_message_start import message_start_exchange
 from .test_bpmn_signal_data import recipient_xml, sender_xml
 from .test_native_bpmn import finish_run, native as native
@@ -56,17 +56,17 @@ def split_message_exchange(starts: bool, inferred: bool, multiple_flows: bool) -
     receiver_file = "participants/receive.bpmn"
     message_import = f'<import importType="{BPMN}" namespace="{DATA_NS}" location="../{DATA_PATH}"/>'
     catalogue_import = f'<import importType="{BPMN}" namespace="{catalogue_ns}" location="../exchange/catalogue.bpmn"/>'
-    task_message = '' if inferred else ' messageRef="data:Dispatched"'
+    work_message = '' if inferred else ' messageRef="data:Dispatched"'
     sender = f'''<definitions xmlns="{BPMN}" xmlns:data="{DATA_NS}" targetNamespace="{sender_ns}">
       {catalogue_import}{message_import}
       <process id="Work" isExecutable="true">
-        <startEvent id="begin"/><sendTask id="transfer"{task_message}/><endEvent id="done"/>
+        <startEvent id="begin"/><sendTask id="transfer"{work_message}/><endEvent id="done"/>
         <sequenceFlow id="enter" sourceRef="begin" targetRef="transfer"/>
         <sequenceFlow id="exit" sourceRef="transfer" targetRef="done"/>
       </process>
     </definitions>'''
     receiver_entry = ('<startEvent id="transfer"><messageEventDefinition messageRef="data:Dispatched"/></startEvent>'
-        if starts else f'''<startEvent id="begin"/><receiveTask id="transfer"{task_message}/>
+        if starts else f'''<startEvent id="begin"/><receiveTask id="transfer"{work_message}/>
           <sequenceFlow id="enter" sourceRef="begin" targetRef="transfer"/>''')
     receiver = f'''<definitions xmlns="{BPMN}" xmlns:data="{DATA_NS}" targetNamespace="{receiver_ns}">
       {catalogue_import}{message_import}
@@ -189,12 +189,12 @@ async def test_separate_imported_collaborations_can_correlate_different_values_u
     sources[DATA_PATH] = DATA.replace('<message id="Dispatched" name="Order dispatched"/>', '''
         <itemDefinition id="OrderText" structureRef="xs:string"/>
         <message id="Dispatched" itemRef="OrderText"/>''')
-    task = '''<sendTask id="{task}" messageRef="data:Dispatched">
+    work = '''<sendTask id="{work}" messageRef="data:Dispatched">
       <ioSpecification>
-        <dataInput id="{task}Value" itemSubjectRef="data:OrderText"/>
-        <inputSet><dataInputRefs>{task}Value</dataInputRefs></inputSet><outputSet/>
+        <dataInput id="{work}Value" itemSubjectRef="data:OrderText"/>
+        <inputSet><dataInputRefs>{work}Value</dataInputRefs></inputSet><outputSet/>
       </ioSpecification>
-      <dataInputAssociation><sourceRef>{source}Data</sourceRef><targetRef>{task}Value</targetRef></dataInputAssociation>
+      <dataInputAssociation><sourceRef>{source}Data</sourceRef><targetRef>{work}Value</targetRef></dataInputAssociation>
     </sendTask>'''
     sender = (sources[sender_file].replace("targetNamespace=", f'xmlns:g="{GALARIS}" targetNamespace=', 1)
         .replace('<startEvent id="begin"/>', '''
@@ -203,7 +203,7 @@ async def test_separate_imported_collaborations_can_correlate_different_values_u
           <startEvent id="begin"><extensionElements><g:variables>{"inputs":["order","backup"]}</g:variables>
           </extensionElements></startEvent>''')
         .replace('<sendTask id="transfer" messageRef="data:Dispatched"/>',
-            task.format(task="transfer", source="order") + task.format(task="backupTransfer", source="backup"))
+            work.format(work="transfer", source="order") + work.format(work="backupTransfer", source="backup"))
         .replace('sourceRef="transfer" targetRef="done"/>', '''sourceRef="transfer" targetRef="backupTransfer"/>
           <sequenceFlow id="finish" sourceRef="backupTransfer" targetRef="done"/>'''))
     receiver = (sources[receiver_file].replace("targetNamespace=", f'xmlns:g="{GALARIS}" targetNamespace=', 1)
@@ -269,7 +269,7 @@ async def test_separate_imported_collaborations_can_correlate_different_values_u
 @pytest.mark.parametrize("starts", [False, True])
 async def test_a_message_declared_in_an_import_wakes_or_starts_the_other_pool(db, native, starts):
     owner, _ = native
-    xml = message_start_exchange() if starts else task_exchange()
+    xml = message_start_exchange() if starts else work_exchange()
     xml = with_event_import(xml).replace('<bpmn:message id="Dispatched" name="Order dispatched"/>', "")
     xml = xml.replace('<bpmn:messageEventDefinition messageRef="tns:Dispatched"/>',
         '<bpmn:eventDefinitionRef>events:notice_event</bpmn:eventDefinitionRef>').replace("tns:Dispatched", "data:Dispatched")

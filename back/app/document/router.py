@@ -333,7 +333,7 @@ async def _create_managed_document(data: DocumentCreate, upload: DocumentImportS
                     title=data.title,
                     document_format=imported.kind,
                     content=imported.content,
-                    task_id=None,
+                    work_id=None,
                     folder=data.folder,
                     clone_source=imported.clone_source,
                     prepared_clone=imported.prepared_clone,
@@ -1399,7 +1399,7 @@ async def set_document_grant(
             owner_agent_id=owner_agent_id,
             target_agent_id=agent_id,
             access="edit" if data.can_write else "read",
-            task_id=None,
+            work_id=None,
         )
         item, access = await service.get_item_metadata(
             document_id,
@@ -1430,7 +1430,7 @@ async def remove_document_grant(
             owner_agent_id=owner_agent_id,
             target_agent_id=agent_id,
             access="none",
-            task_id=None,
+            work_id=None,
         )
         item, access = await service.get_item_metadata(
             document_id,

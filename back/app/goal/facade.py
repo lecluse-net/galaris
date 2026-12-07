@@ -46,12 +46,12 @@ class GoalOutcomeObservation:
     updated_at: datetime
 
 
-async def get_goal_outcome_for_task(task_id: UUID) -> GoalOutcomeObservation | None:
+async def get_goal_outcome_for_work(work_id: UUID) -> GoalOutcomeObservation | None:
     """Expose one terminal Goal judgement without leaking Goal persistence internals."""
 
     cycle = await get_db().scalar(
         select(GoalCycle).where(
-            GoalCycle.task_id == task_id,
+            GoalCycle.work_id == work_id,
             GoalCycle.status == GoalCycleStatus.DECIDED,
         )
     )
@@ -69,17 +69,17 @@ async def get_goal_outcome_for_task(task_id: UUID) -> GoalOutcomeObservation | N
 
 
 @dataclass(frozen=True)
-class ForcedTaskCycle:
-    """Opaque locked Goal context for one force-terminated Task."""
+class ForcedWorkCycle:
+    """Opaque locked Goal context for one force-terminated Work."""
 
     goal: Goal
     cycle: GoalCycle
 
 
-async def lock_cycle_for_forced_task(task_id: UUID) -> ForcedTaskCycle | None:
-    """Lock an unfinished cycle and its Goal before the owning Task is locked.
+async def lock_cycle_for_forced_work(work_id: UUID) -> ForcedWorkCycle | None:
+    """Lock an unfinished cycle and its Goal before the owning Work is locked.
 
-    Goal judgement normally locks Goal → cycle → Task. Keeping that order here avoids
+    Goal judgement normally locks Goal → cycle → Work. Keeping that order here avoids
     deadlocks with a judgement that is finishing while an administrator intervenes.
     """
 
@@ -87,7 +87,7 @@ async def lock_cycle_for_forced_task(task_id: UUID) -> ForcedTaskCycle | None:
     row = (
         await db.execute(
             select(GoalCycle.id, GoalCycle.goal_id).where(
-                GoalCycle.task_id == task_id,
+                GoalCycle.work_id == work_id,
                 GoalCycle.verdict.is_(None),
                 GoalCycle.status != GoalCycleStatus.DECIDED,
             )
@@ -104,7 +104,7 @@ async def lock_cycle_for_forced_task(task_id: UUID) -> ForcedTaskCycle | None:
         select(GoalCycle)
         .where(
             GoalCycle.id == cycle_id,
-            GoalCycle.task_id == task_id,
+            GoalCycle.work_id == work_id,
             GoalCycle.verdict.is_(None),
             GoalCycle.status != GoalCycleStatus.DECIDED,
         )
@@ -113,13 +113,13 @@ async def lock_cycle_for_forced_task(task_id: UUID) -> ForcedTaskCycle | None:
     )
     if cycle is None:
         return None
-    return ForcedTaskCycle(goal=goal, cycle=cycle)
+    return ForcedWorkCycle(goal=goal, cycle=cycle)
 
 
-def close_cycle_for_forced_task(
-    context: ForcedTaskCycle,
+def close_cycle_for_forced_work(
+    context: ForcedWorkCycle,
     *,
-    task_cost: float,
+    work_cost: float,
     finished_at: datetime,
 ) -> UUID:
     """Close a blocked Goal cycle and preserve future Goal supervision."""
@@ -131,18 +131,18 @@ def close_cycle_for_forced_task(
     cycle.status = GoalCycleStatus.DECIDED
     cycle.verdict = GoalVerdict.STOP if completed_goal else GoalVerdict.CONTINUE
     cycle.reason = (
-        "The Goal was already completed when its Task was force-terminated."
+        "The Goal was already completed when its work item was force-terminated."
         if completed_goal
-        else "The cycle was skipped because its Task was force-terminated by a user."
+        else "The cycle was skipped because its work item was force-terminated by a user."
     )
     cycle.progress_changed = False
     cycle.progress_summary = (
-        "No progress was inferred from the force-terminated Task."
+        "No progress was inferred from the force-terminated Work."
     )
     cycle.evidence = []
     cycle.continuation_context = None
-    cycle.task_finished_at = finished_at
-    cycle.task_cost = max(0.0, float(task_cost))
+    cycle.work_finished_at = finished_at
+    cycle.work_cost = max(0.0, float(work_cost))
     cycle.judge_finished_at = finished_at
     cycle.error = None
     cycle.clear_lease()
@@ -163,7 +163,7 @@ def close_cycle_for_forced_task(
     return goal.id
 
 
-async def enqueue_children_for_forced_task(context: ForcedTaskCycle) -> None:
+async def enqueue_children_for_forced_work(context: ForcedWorkCycle) -> None:
     """Fan out the relational trigger of a force-terminated Goal cycle."""
 
     from .goal_service import enqueue_child_triggers
@@ -171,10 +171,10 @@ async def enqueue_children_for_forced_task(context: ForcedTaskCycle) -> None:
 
 
 __all__ = [
-    "ForcedTaskCycle",
+    "ForcedWorkCycle",
     "GoalOutcomeObservation",
-    "close_cycle_for_forced_task",
-    "enqueue_children_for_forced_task",
-    "get_goal_outcome_for_task",
-    "lock_cycle_for_forced_task",
+    "close_cycle_for_forced_work",
+    "enqueue_children_for_forced_work",
+    "get_goal_outcome_for_work",
+    "lock_cycle_for_forced_work",
 ]

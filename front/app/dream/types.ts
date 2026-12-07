@@ -4,7 +4,7 @@ export type DreamRuntimeStatus =
   | 'starting'
   | 'running'
   | 'paused_voice'
-  | 'paused_tasks'
+  | 'paused_work_items'
   | 'idle'
   | 'unavailable'
   | 'faulted'
@@ -24,7 +24,7 @@ export type DreamRuntimeReason =
   | 'startup'
   | 'disabled'
   | 'voice_active'
-  | 'task_active'
+  | 'work_active'
   | 'checking_activity'
   | 'checking_mechanism'
   | 'claiming_subject'
@@ -46,14 +46,14 @@ export type DreamMechanismKey =
   | 'manual.memory.structure'
   | 'topic.classify_message'
   | 'topic.classify_voice_turn'
-  | 'topic.classify_task'
+  | 'topic.classify_work'
   | 'topic.classify_document'
   | 'topic.classify_dataset'
   | 'resource.summarize_document'
   | 'resource.summarize_dataset'
   | 'resource.index_dataset'
   | 'topic.classify_voice_session'
-  | 'memory.extract_task'
+  | 'memory.extract_work'
   | 'memory.attachment_text'
   | 'memory.attachment_document'
   | 'memory.file_catalogue'
@@ -61,9 +61,9 @@ export type DreamMechanismKey =
   | 'memory.attachment_image'
   | 'memory.attachment_video'
   | 'memory.extract_conversation_round'
-  | 'memory.reflect_task_outcome'
+  | 'memory.reflect_work_outcome'
   // Historical receipts remain readable after retiring the mechanism.
-  | 'skill.learn_task_outcome'
+  | 'skill.learn_work_outcome'
   | 'memory.extract_voice_turn'
   | 'memory.link_topic_source'
   | 'memory.project_process'
@@ -104,8 +104,8 @@ export interface DreamOverview {
   total_operations: number
   completed_operations: number
   pending_operations: number
-  terminal_tasks: number
-  unscanned_tasks: number
+  terminal_work_items: number
+  unscanned_work_items: number
   running_receipts: number
   retry_receipts: number
   successful_receipts: number
@@ -129,8 +129,8 @@ export interface DreamReceiptSummary {
   updated_at: string
   available_at: string
   subject_preview: string | null
-  task_label: string | null
-  task_status: string | null
+  work_label: string | null
+  work_status: string | null
   agent_id: number | null
 }
 

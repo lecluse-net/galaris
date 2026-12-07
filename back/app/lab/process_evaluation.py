@@ -117,7 +117,7 @@ async def generate_synthetic_dataset(actor: int | AgentManagementScope, *, agent
     inference = await run_structured(llm=llm, output_type=ProcessSyntheticCases,
         system_prompt="Generate entirely invented initial JSON data matching the workflow profile. For galaris.bpmn/v2, honor the root graph's variables registry: supply only names selected in the root Start node's inputs, never all declared variables, each as a {type, value} envelope, including nested array/object elements. Defaults apply at launch; omitted variables without defaults stay uninitialized. Do not invent reference identities or accessible files. Expected outputs contain only initialized selected process outputs using the same typed contract. For v1 use ordinary JSON. Never use production data, secrets or real identities. Expected outputs are optional human-reviewable exact checks, never claims of truth. Do not invent API responses or mocks.",
         prompt=json.dumps({"count": count, "instructions": instructions, "graph": definition["graph"]}),
-        agent_id=agent_id, task_id=None, temperature=0.3, request_limit=3,
+        agent_id=agent_id, work_id=None, temperature=0.3, request_limit=3,
         purpose=LLMCallPurpose.LAB_MECHANISM_RUN, model_field=model_usages.LAB)
     if len(inference.output.cases) != count:
         raise ValueError("Synthetic generation did not return the requested case count")

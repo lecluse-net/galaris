@@ -31,7 +31,7 @@ class LLMDocumentAnalysis(Base):
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     agent_id: Mapped[int] = mapped_column(ForeignKey("agents.id"), index=True)
-    task_id: Mapped[UUID | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"), index=True)
+    work_id: Mapped[UUID | None] = mapped_column(ForeignKey("work.id", ondelete="SET NULL"), index=True)
     idempotency_key: Mapped[str | None] = mapped_column(String(255))
     input: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     checkpoint: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
@@ -145,15 +145,15 @@ class LLMCall(HistoryMixin, Base):
     inference_attempt_id: Mapped[UUID | None] = mapped_column(ForeignKey("llm_inference_attempts.id"), index=True)
     deep_session_id: Mapped[UUID | None] = mapped_column(ForeignKey("deep_sessions.id", ondelete="SET NULL"), index=True)
     deep_submission_id: Mapped[UUID | None] = mapped_column(ForeignKey("deep_submissions.id", ondelete="SET NULL"), index=True)
-    task_id: Mapped[Optional[UUID]] = mapped_column(
+    work_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("tasks.id", ondelete="SET NULL"),
+        ForeignKey("work.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )
-    task_attempt_id: Mapped[Optional[UUID]] = mapped_column(
+    work_attempt_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("task_attempts.id", ondelete="SET NULL"),
+        ForeignKey("work_attempts.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )

@@ -90,7 +90,7 @@
     },
     {
       "source": "app/chat",
-      "target": "app/task"
+      "target": "app/work"
     },
     {
       "source": "app/chat",
@@ -186,7 +186,7 @@
     },
     {
       "source": "app/conversation",
-      "target": "app/task"
+      "target": "app/work"
     },
     {
       "source": "app/conversation",
@@ -398,7 +398,7 @@
     },
     {
       "source": "app/index",
-      "target": "app/task"
+      "target": "app/work"
     },
     {
       "source": "app/index",
@@ -442,7 +442,7 @@
     },
     {
       "source": "app/lab",
-      "target": "app/task"
+      "target": "app/work"
     },
     {
       "source": "app/lab",
@@ -570,7 +570,7 @@
     },
     {
       "source": "app/process",
-      "target": "app/task"
+      "target": "app/work"
     },
     {
       "source": "app/process",
@@ -637,47 +637,47 @@
       "target": "core/util"
     },
     {
-      "source": "app/task",
+      "source": "app/work",
       "target": "app/agent"
     },
     {
-      "source": "app/task",
+      "source": "app/work",
       "target": "app/llm"
     },
     {
-      "source": "app/task",
+      "source": "app/work",
       "target": "app/memory"
     },
     {
-      "source": "app/task",
+      "source": "app/work",
       "target": "app/topic"
     },
     {
-      "source": "app/task",
+      "source": "app/work",
       "target": "core/api"
     },
     {
-      "source": "app/task",
+      "source": "app/work",
       "target": "core/authorize"
     },
     {
-      "source": "app/task",
+      "source": "app/work",
       "target": "core/i18n"
     },
     {
-      "source": "app/task",
+      "source": "app/work",
       "target": "core/navigation"
     },
     {
-      "source": "app/task",
+      "source": "app/work",
       "target": "core/user"
     },
     {
-      "source": "app/task",
+      "source": "app/work",
       "target": "core/util"
     },
     {
-      "source": "app/task",
+      "source": "app/work",
       "target": "core/websocket"
     },
     {
@@ -710,7 +710,7 @@
     },
     {
       "source": "app/voice",
-      "target": "app/task"
+      "target": "app/work"
     },
     {
       "source": "app/voice",

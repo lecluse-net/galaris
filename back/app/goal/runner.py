@@ -1,4 +1,4 @@
-"""Durable Goal worker: judge terminal cycles, then materialize due Tasks."""
+"""Durable Goal worker: judge terminal cycles, then materialize due WorkItems."""
 
 from __future__ import annotations
 
@@ -25,9 +25,9 @@ from app.process.facade import (
     scheduled_run_outcome,
     stage_scheduled_process,
 )
-from app.task import task_service, try_lock_agent, initialize_scope, get_task_outcome_observation
-from app.task.models import Task, TaskAttempt, TaskStatus
-from app.task.schemas import TaskCreate
+from app.work import work_service, try_lock_agent, initialize_scope, get_work_outcome_observation
+from app.work.models import Work, WorkAttempt, WorkStatus
+from app.work.schemas import WorkCreate
 from core.database import get_db
 from core.i18n import tr
 
@@ -52,18 +52,18 @@ from . import calendar as goal_calendar
 
 _WORKER_ID = f"{socket.gethostname()}:{os.getpid()}:{uuid4().hex[:8]}"
 _JUDGE_LEASE_SECONDS = 600
-_MAX_TASK_RESULT_CHARS = 30_000
+_MAX_WORK_RESULT_CHARS = 30_000
 _GOAL_JUDGEMENT_RETENTION = "goal_judgement"
-_RUNNABLE_TASK_STATUSES = (
-    TaskStatus.CREATE,
-    TaskStatus.DISPATCH,
-    TaskStatus.EXEC,
-    TaskStatus.PLAN,
+_RUNNABLE_WORK_STATUSES = (
+    WorkStatus.CREATE,
+    WorkStatus.DISPATCH,
+    WorkStatus.EXEC,
+    WorkStatus.PLAN,
 )
 
 
 def _referrer_context(goal: Goal) -> str:
-    """Build explicit, actionable contact instructions for one Goal Task."""
+    """Build explicit, actionable contact instructions for one Goal Work."""
 
     if goal.referrer_type == GoalReferrerType.AGENT:
         agent = goal.referrer_agent
@@ -73,7 +73,7 @@ def _referrer_context(goal: Goal) -> str:
             "REFERRER (the person who assigned this Goal):\n"
             f"Agent {name} (id={goal.referrer_agent_id}, code={code or 'unknown'}).\n"
             "When you need information, a decision, or want to report meaningful progress, "
-            "contact this agent with task_run using the exact agent_id above. State that your "
+            "contact this agent with work_run using the exact agent_id above. State that your "
             "request or update concerns this Goal."
         )
     if goal.referrer_type == GoalReferrerType.MESSENGER:
@@ -84,10 +84,10 @@ def _referrer_context(goal: Goal) -> str:
             "For a non-blocking progress update, use messenger_send_message_to_user with the "
             "exact user_id above. When you need information or a decision and must wait for "
             "the answer, use goal_ask_referrer instead. That tool correlates the human reply, "
-            "suspends this Task, sends at most "
+            "suspends this work item, sends at most "
             f"{goal.referrer_max_reminders} automatic reminder(s) at 24-hour intervals, and "
             "pauses the Goal if no answer arrives. Never send those reminders yourself. The "
-            "Task is pinned to the selected Messenger connection."
+            "Work is pinned to the selected Messenger connection."
         )
     return "REFERRER:\nNo usable referrer is configured."
 
@@ -98,23 +98,23 @@ def next_cycle_at(finished_at: datetime, delay_seconds: int) -> datetime:
     return finished_at + timedelta(seconds=max(0, delay_seconds))
 
 
-def _task_result(task: Task) -> str:
-    execution = task.get_execution_result()
+def _work_result(work: Work) -> str:
+    execution = work.get_execution_result()
     if execution is not None and execution.result.strip():
-        return execution.result.strip()[:_MAX_TASK_RESULT_CHARS]
-    return (task.feedback or task.last_error or "").strip()[:_MAX_TASK_RESULT_CHARS]
+        return execution.result.strip()[:_MAX_WORK_RESULT_CHARS]
+    return (work.feedback or work.last_error or "").strip()[:_MAX_WORK_RESULT_CHARS]
 
 
-def _work_fingerprint(task: Task) -> str:
+def _work_fingerprint(work: Work) -> str:
     """Discard changed work, without invalidating decisions on trace/cost updates."""
-    execution = task.get_execution_result()
+    execution = work.get_execution_result()
     return hashlib.sha256(json.dumps({
-        "objective": task.objective, "status": task.status.value,
-        "result": execution.result if execution is not None else task.feedback or task.last_error or "",
+        "objective": work.objective, "status": work.status.value,
+        "result": execution.result if execution is not None else work.feedback or work.last_error or "",
     }, sort_keys=True).encode()).hexdigest()
 
 
-async def _judge_prompt(goal: Goal, cycle: GoalCycle, task: Task) -> str:
+async def _judge_prompt(goal: Goal, cycle: GoalCycle, work: Work) -> str:
     markdown = await goal_service.read_markdown(goal)
     sections = [
         f"GOAL TITLE:\n{goal.title}",
@@ -125,43 +125,43 @@ async def _judge_prompt(goal: Goal, cycle: GoalCycle, task: Task) -> str:
         ),
         _referrer_context(goal),
         f"LATEST CYCLE:\n{cycle.sequence}",
-        f"LATEST TASK STATUS:\n{task.status.value}",
-        f"LATEST TASK OBJECTIVE:\n{task.objective or ''}",
-        f"LATEST TASK RESULT:\n{_task_result(task) or '(no result recorded)'}",
+        f"LATEST WORK STATUS:\n{work.status.value}",
+        f"LATEST WORK OBJECTIVE:\n{work.objective or ''}",
+        f"LATEST WORK RESULT:\n{_work_result(work) or '(no result recorded)'}",
     ]
-    observation = await get_task_outcome_observation(task.id)
+    observation = await get_work_outcome_observation(work.id)
     if observation is not None:
         if observation.objective_blocker:
-            sections.append(f"LATEST TASK OBJECTIVE UNMET:\n{observation.objective_blocker}")
+            sections.append(f"LATEST WORK OBJECTIVE UNMET:\n{observation.objective_blocker}")
         sections.append("RECORDED WORK TOOL OBSERVATIONS (not inferred from prose):\n" +
             "\n".join(f"{item.name} success={item.success}: {item.result[:4000]}"
                       for item in observation.tools[-30:]))
     return "\n\n".join(sections)
 
 
-async def _task_finished_at(task: Task) -> datetime:
+async def _work_finished_at(work: Work) -> datetime:
     finished = await get_db().scalar(
-        select(func.max(TaskAttempt.finished_at)).where(TaskAttempt.task_id == task.id)
+        select(func.max(WorkAttempt.finished_at)).where(WorkAttempt.work_id == work.id)
     )
     if isinstance(finished, datetime):
         return finished
-    if isinstance(task.updated_at, datetime):
-        return task.updated_at
+    if isinstance(work.updated_at, datetime):
+        return work.updated_at
     return datetime.now(timezone.utc)
 
 
-async def _release_cycle_task_retention(cycle: GoalCycle) -> None:
-    tasks = await get_db().scalars(
-        select(Task).where(Task.id == cycle.task_id)
+async def _release_cycle_work_retention(cycle: GoalCycle) -> None:
+    work_items = await get_db().scalars(
+        select(Work).where(Work.id == cycle.work_id)
         .with_for_update()
         .execution_options(include_historized=True, populate_existing=True)
     )
-    for task in tasks:
-        task_service.release_retention(task, _GOAL_JUDGEMENT_RETENTION)
+    for work in work_items:
+        work_service.release_retention(work, _GOAL_JUDGEMENT_RETENTION)
 
 
 async def _recorded_tracking_cost(
-    task_id: UUID,
+    work_id: UUID,
     started_at: datetime | None,
     fallback: float,
 ) -> float:
@@ -175,7 +175,7 @@ async def _recorded_tracking_cost(
                 func.count(LLMCall.id),
                 func.coalesce(func.sum(LLMCall.cost), 0.0),
             ).where(
-                LLMCall.task_id == task_id,
+                LLMCall.work_id == work_id,
                 LLMCall.started_at >= started_at,
             ).execution_options(include_historized=True)
         )
@@ -188,55 +188,55 @@ async def _recorded_tracking_cost(
 
 
 async def _prepare_terminal_cycle() -> bool:
-    """Persist the end of a Goal Task before any optional tracking judgement.
+    """Persist the end of a Goal Work before any optional tracking judgement.
 
-    Runtime schedules only govern new Goal activity. A cycle whose Task is already terminal
+    Runtime schedules only govern new Goal activity. A cycle whose Work is already terminal
     must stop appearing as running even when tracking is temporarily unavailable or globally
-    paused. ``Task.paused`` is deliberately ignored: terminal status remains authoritative.
+    paused. ``Work.paused`` is deliberately ignored: terminal status remains authoritative.
     """
 
     db = get_db()
     cycle = await db.scalar(
         select(GoalCycle)
         .join(Goal, Goal.id == GoalCycle.goal_id)
-        .join(Task, Task.id == GoalCycle.task_id)
+        .join(Work, Work.id == GoalCycle.work_id)
         .options(
             selectinload(GoalCycle.goal),
-            selectinload(GoalCycle.task),
+            selectinload(GoalCycle.work),
         )
         .where(
             GoalCycle.verdict.is_(None),
             GoalCycle.status == GoalCycleStatus.RUNNING,
-            or_(Task.status == TaskStatus.SUCCESS,
-                (Task.status == TaskStatus.ERROR) & Task.lease_token.is_(None)),
+            or_(Work.status == WorkStatus.SUCCESS,
+                (Work.status == WorkStatus.ERROR) & Work.lease_token.is_(None)),
         )
-        .order_by(Task.updated_at.asc(), GoalCycle.created_at.asc())
+        .order_by(Work.updated_at.asc(), GoalCycle.created_at.asc())
         .with_for_update(skip_locked=True, of=GoalCycle)
         .limit(1)
         .execution_options(include_historized=True)
     )
-    if cycle is None or cycle.task is None:
+    if cycle is None or cycle.work is None:
         return False
 
     now = datetime.now(timezone.utc)
-    cycle.task_finished_at = await _task_finished_at(cycle.task)
-    cycle.task_cost = float(cycle.task.cost or 0.0)
+    cycle.work_finished_at = await _work_finished_at(cycle.work)
+    cycle.work_cost = float(cycle.work.cost or 0.0)
     cycle.error = None
     if cycle.goal.status == GoalStatus.COMPLETED:
         cycle.status = GoalCycleStatus.DECIDED
         cycle.verdict = GoalVerdict.STOP
-        cycle.reason = "The Goal was stopped manually before post-task evaluation."
+        cycle.reason = "The Goal was stopped manually before post-work evaluation."
         cycle.progress_changed = None
         cycle.judge_finished_at = now
         cycle.clear_lease()
-        await _release_cycle_task_retention(cycle)
+        await _release_cycle_work_retention(cycle)
         await goal_service.enqueue_child_triggers(cycle)
     else:
         cycle.status = GoalCycleStatus.JUDGING
     await db.commit()
     await goal_service.emit_updated(cycle.goal_id)
     if cycle.status == GoalCycleStatus.DECIDED:
-        await referrer_wait.notify_cycle_answer_outcome(cycle.goal, cycle.task)
+        await referrer_wait.notify_cycle_answer_outcome(cycle.goal, cycle.work)
     return True
 
 
@@ -246,58 +246,58 @@ async def _claim_terminal_cycle() -> tuple[UUID, UUID] | None:
     eligible = (
         select(GoalCycle)
         .join(Goal, Goal.id == GoalCycle.goal_id)
-        .join(Task, Task.id == GoalCycle.task_id)
+        .join(Work, Work.id == GoalCycle.work_id)
         .options(
             selectinload(GoalCycle.goal).selectinload(Goal.agent),
             selectinload(GoalCycle.goal).selectinload(Goal.referrer_agent),
-            selectinload(GoalCycle.task),
+            selectinload(GoalCycle.work),
         )
         .where(
             GoalCycle.verdict.is_(None),
             GoalCycle.status.in_(
                 (GoalCycleStatus.RUNNING, GoalCycleStatus.JUDGING)
             ),
-            or_(Task.status == TaskStatus.SUCCESS,
-                (Task.status == TaskStatus.ERROR) & Task.lease_token.is_(None)),
+            or_(Work.status == WorkStatus.SUCCESS,
+                (Work.status == WorkStatus.ERROR) & Work.lease_token.is_(None)),
             or_(
                 GoalCycle.lease_token.is_(None),
                 GoalCycle.lease_expires_at <= now,
             ),
         )
-        .order_by(Task.updated_at.asc(), GoalCycle.created_at.asc())
+        .order_by(Work.updated_at.asc(), GoalCycle.created_at.asc())
         .execution_options(include_historized=True)
     )
     for candidate in await db.scalars(eligible):
         goal = candidate.goal
-        if candidate.task is not None and (
+        if candidate.work is not None and (
             goal.status == GoalStatus.COMPLETED or goal.is_weekly_retrospective
-            or not await automatic_budget_blocked(task_id=candidate.task.id,
+            or not await automatic_budget_blocked(work_id=candidate.work.id,
                 requester_user_id=goal.requester_user_id or (
                     goal.created_by if goal.referrer_type == GoalReferrerType.AGENT else None))
         ):
             cycle = await db.scalar(eligible.where(GoalCycle.id == candidate.id)
                                     .with_for_update(skip_locked=True, of=GoalCycle)
                                     .execution_options(populate_existing=True))
-            if cycle is not None and cycle.task is not None:
+            if cycle is not None and cycle.work is not None:
                 break
     else:
         return None
 
-    cycle.task_finished_at = await _task_finished_at(cycle.task)
-    cycle.task_cost = float(cycle.task.cost or 0.0)
+    cycle.work_finished_at = await _work_finished_at(cycle.work)
+    cycle.work_cost = float(cycle.work.cost or 0.0)
     goal = cycle.goal
     if goal.status == GoalStatus.COMPLETED:
         cycle.status = GoalCycleStatus.DECIDED
         cycle.verdict = GoalVerdict.STOP
-        cycle.reason = "The Goal was stopped manually before post-task evaluation."
+        cycle.reason = "The Goal was stopped manually before post-work evaluation."
         cycle.progress_changed = None
         cycle.judge_finished_at = now
         cycle.clear_lease()
-        await _release_cycle_task_retention(cycle)
+        await _release_cycle_work_retention(cycle)
         await goal_service.enqueue_child_triggers(cycle)
         await db.commit()
         await goal_service.emit_updated(goal.id)
-        await referrer_wait.notify_cycle_answer_outcome(goal, cycle.task)
+        await referrer_wait.notify_cycle_answer_outcome(goal, cycle.work)
         return None
 
     token = uuid4()
@@ -312,7 +312,7 @@ async def _claim_terminal_cycle() -> tuple[UUID, UUID] | None:
     return cycle.id, token
 
 
-async def _load_claim(cycle_id: UUID) -> tuple[GoalCycle, Goal, Task]:
+async def _load_claim(cycle_id: UUID) -> tuple[GoalCycle, Goal, Work]:
     cycle = await get_db().scalar(
         select(GoalCycle)
         .options(
@@ -322,20 +322,20 @@ async def _load_claim(cycle_id: UUID) -> tuple[GoalCycle, Goal, Task]:
             selectinload(GoalCycle.goal)
             .selectinload(Goal.referrer_agent)
             .selectinload(Agent.title),
-            selectinload(GoalCycle.task),
+            selectinload(GoalCycle.work),
         )
         .where(GoalCycle.id == cycle_id)
         .execution_options(include_historized=True)
     )
-    if cycle is None or cycle.task is None:
-        raise LookupError(f"Goal cycle {cycle_id} or its Task no longer exists.")
-    return cycle, cycle.goal, cycle.task
+    if cycle is None or cycle.work is None:
+        raise LookupError(f"Goal cycle {cycle_id} or its work item no longer exists.")
+    return cycle, cycle.goal, cycle.work
 
 
-async def _restore_legacy_cycle_requester(goal: Goal, task: Task) -> None:
-    """Persist a Goal's frozen requester on a cycle Task created before that snapshot."""
+async def _restore_legacy_cycle_requester(goal: Goal, work: Work) -> None:
+    """Persist a Goal's frozen requester on a cycle Work created before that snapshot."""
 
-    if task.requester_user_id is not None:
+    if work.requester_user_id is not None:
         return
     if (
         goal.requester_user_id is None
@@ -347,7 +347,7 @@ async def _restore_legacy_cycle_requester(goal: Goal, task: Task) -> None:
     )
     if requester_user_id is None:
         return
-    task.requester_user_id = requester_user_id
+    work.requester_user_id = requester_user_id
     await get_db().commit()
 
 
@@ -394,12 +394,12 @@ async def _finish_judgement(
     if cycle.lease_token != token:
         return
     now = datetime.now(timezone.utc)
-    source = await db.scalar(select(Task).where(Task.id == cycle.task_id)
-        .with_for_update().execution_options(include_historized=True, populate_existing=True)) if cycle.task_id is not None else None
+    source = await db.scalar(select(Work).where(Work.id == cycle.work_id)
+        .with_for_update().execution_options(include_historized=True, populate_existing=True)) if cycle.work_id is not None else None
     action = GoalVerdict.STOP if judgement.action == "STOP" else GoalVerdict.CONTINUE
     if goal.status == GoalStatus.COMPLETED:
         action = GoalVerdict.STOP
-        reason = "The Goal was stopped manually while its post-task evaluation was running."
+        reason = "The Goal was stopped manually while its post-work evaluation was running."
     elif not goal.is_weekly_retrospective and (goal.revision != expected_goal_revision
             or (expected_tracking_revision is not None and await get_goal_document_store().revision(goal.tracking_document_id) != expected_tracking_revision)
             or (expected_work_fingerprint is not None and (source is None or _work_fingerprint(source) != expected_work_fingerprint))):
@@ -426,11 +426,11 @@ async def _finish_judgement(
         if goal.status == GoalStatus.PAUSED:
             action = GoalVerdict.CONTINUE
             reason = "The Goal remains paused by its existing control state."
-        if cycle.task_id is not None:
-            cycle.task_cost = float(source.cost or 0.0) if source is not None else cycle.task_cost
+        if cycle.work_id is not None:
+            cycle.work_cost = float(source.cost or 0.0) if source is not None else cycle.work_cost
             if source is not None:
                 execution = source.get_execution_result()
-                # Preserve the Task's own result for continuity, without a second writer.
+                # Preserve the Work's own result for continuity, without a second writer.
                 cycle.continuation_context = (
                     execution.result if execution is not None else source.feedback or source.last_error
                 )
@@ -446,7 +446,7 @@ async def _finish_judgement(
     cycle.judge_finished_at = now
     cycle.error = None
     cycle.clear_lease()
-    await _release_cycle_task_retention(cycle)
+    await _release_cycle_work_retention(cycle)
     await goal_service.enqueue_child_triggers(cycle)
 
     goal.last_error = None
@@ -458,7 +458,7 @@ async def _finish_judgement(
         goal.pause_reason = None
     else:
         goal.completed_at = None
-        finished_at = cycle.task_finished_at or now
+        finished_at = cycle.work_finished_at or now
         if cycle.trigger_kind != GoalCycleTriggerKind.RELATIONAL:
             goal.next_cycle_at = (
                 next_cycle_at(finished_at, goal.cycle_delay_seconds)
@@ -471,11 +471,11 @@ async def _finish_judgement(
     if source is not None:
         await referrer_wait.notify_cycle_answer_outcome(goal, source)
     logger.info(
-        "Goal {} cycle {} judged {} (task=${:.6f}, judge=${:.6f})",
+        "Goal {} cycle {} judged {} (work=${:.6f}, judge=${:.6f})",
         goal.id,
         cycle.sequence,
         action.value,
-        cycle.task_cost,
+        cycle.work_cost,
         cycle.judge_cost,
     )
 
@@ -494,10 +494,10 @@ async def _fail_judgement(
     goal, cycle = locked
     if cycle.lease_token != token:
         return
-    if cycle.task_id is not None and cycle.judge_started_at is not None:
+    if cycle.work_id is not None and cycle.judge_started_at is not None:
         attempt_cost = await db.scalar(
             select(func.coalesce(func.sum(LLMCall.cost), 0.0)).where(
-                LLMCall.task_id == cycle.task_id,
+                LLMCall.work_id == cycle.work_id,
                 LLMCall.started_at >= cycle.judge_started_at,
             ).execution_options(include_historized=True)
         )
@@ -508,13 +508,13 @@ async def _fail_judgement(
     error = f"{type(exc).__name__}: {exc}"[:4000]
     cycle.judge_finished_at = now
     cycle.clear_lease()
-    source = await db.get(Task, cycle.task_id) if cycle.task_id is not None else None
+    source = await db.get(Work, cycle.work_id) if cycle.work_id is not None else None
     if goal.status == GoalStatus.COMPLETED:
         cycle.status = GoalCycleStatus.DECIDED
         cycle.verdict = GoalVerdict.STOP
         cycle.reason = "The Goal was stopped manually while its evaluation was running."
         cycle.error = error
-        await _release_cycle_task_retention(cycle)
+        await _release_cycle_work_retention(cycle)
         await goal_service.enqueue_child_triggers(cycle)
     else:
         # Monitoring is optional: a provider failure cannot stop scheduled work.
@@ -526,11 +526,11 @@ async def _fail_judgement(
         if source is not None:
             execution = source.get_execution_result()
             cycle.continuation_context = execution.result if execution is not None else source.feedback or source.last_error
-            cycle.task_cost = float(source.cost or 0.0)
+            cycle.work_cost = float(source.cost or 0.0)
         if cycle.trigger_kind != GoalCycleTriggerKind.RELATIONAL:
-            goal.next_cycle_at = (next_cycle_at(cycle.task_finished_at or now, goal.cycle_delay_seconds)
+            goal.next_cycle_at = (next_cycle_at(cycle.work_finished_at or now, goal.cycle_delay_seconds)
                 if goal.cycle_delay_seconds is not None else None)
-        await _release_cycle_task_retention(cycle)
+        await _release_cycle_work_retention(cycle)
         await goal_service.enqueue_child_triggers(cycle)
     await goal_calendar.sync_plan(goal, now=now)
     await db.commit()
@@ -548,16 +548,16 @@ async def process_terminal_cycle(tracking_llm: LLM | None = None) -> bool:
     cycle_id, token = claim
     llm_id: int | None = None
     try:
-        cycle, goal, task = await _load_claim(cycle_id)
+        cycle, goal, work = await _load_claim(cycle_id)
         if goal.is_weekly_retrospective:
             await _finish_judgement(cycle_id, token, GoalDecision(action="CONTINUE"),
                 expected_goal_revision=goal.revision, cost=0.0, llm_id=None)
             return True
-        await _restore_legacy_cycle_requester(goal, task)
+        await _restore_legacy_cycle_requester(goal, work)
         if tracking_llm is None:
             tracking_llm = await goal_service.get_tracking_llm(goal.agent_id)
         expected_goal_revision = goal.revision
-        expected_work_fingerprint = _work_fingerprint(task)
+        expected_work_fingerprint = _work_fingerprint(work)
         if tracking_llm is None:
             await _finish_judgement(cycle_id, token, GoalDecision(action="CONTINUE"),
                 expected_goal_revision=expected_goal_revision, cost=0.0, llm_id=None)
@@ -566,14 +566,14 @@ async def process_terminal_cycle(tracking_llm: LLM | None = None) -> bool:
         llm_id = tracking_llm.id
         result = await evaluate_goal(
             llm=tracking_llm,
-            prompt=await _judge_prompt(goal, cycle, task),
+            prompt=await _judge_prompt(goal, cycle, work),
             system_prompt=await resolve_goal_tracking_system_prompt(),
-            task_id=task.id,
+            work_id=work.id,
             agent_id=goal.agent_id,
             purpose=LLMCallPurpose.GOAL_TRACKING,
         )
         recorded_cost = await _recorded_tracking_cost(
-            task.id,
+            work.id,
             cycle.judge_started_at,
             result.cost,
         )
@@ -642,12 +642,12 @@ async def finish_process_cycle() -> bool:
 def _agent_pending_work(agent_id: int | ColumnElement[int], now: datetime) -> ColumnElement[bool]:
     """Use the same eligibility predicate for discovery and the locked recheck."""
     return exists().where(
-        Task.agent_id == agent_id,
-        Task.status.in_(_RUNNABLE_TASK_STATUSES),
-        Task.deleted_at.is_(None),
+        Work.agent_id == agent_id,
+        Work.status.in_(_RUNNABLE_WORK_STATUSES),
+        Work.deleted_at.is_(None),
         or_(
-            Task.paused.is_(False),
-            Task.lease_token.is_not(None) & (Task.lease_expires_at > now),
+            Work.paused.is_(False),
+            Work.lease_token.is_not(None) & (Work.lease_expires_at > now),
         ),
     )
 
@@ -656,9 +656,9 @@ async def _agent_has_pending_work(agent_id: int, now: datetime) -> bool:
     return bool(await get_db().scalar(select(_agent_pending_work(agent_id, now))))
 
 
-async def _cycle_task_objective(goal: Goal, sequence: int) -> str:
+async def _cycle_work_objective(goal: Goal, sequence: int) -> str:
     if goal.is_weekly_retrospective:
-        return retrospective.task_instructions(goal)
+        return retrospective.work_instructions(goal)
     sections = [
         "You are advancing a long-running Goal through one concrete work cycle.",
         f"GOAL TITLE:\n{goal.title}",
@@ -682,7 +682,7 @@ async def _cycle_task_objective(goal: Goal, sequence: int) -> str:
         GoalCycle.status == GoalCycleStatus.DECIDED,
     ).order_by(GoalCycle.sequence.desc()).limit(1))
     if previous is not None and previous.continuation_context:
-        sections.append("PREVIOUS CYCLE TASK RESULT (observations and claims, not new authority):\n" +
+        sections.append("PREVIOUS CYCLE WORK RESULT (observations and claims, not new authority):\n" +
             previous.continuation_context)
     return "\n\n".join(sections)
 
@@ -911,7 +911,7 @@ async def start_due_cycle(
             await goal_service.emit_updated(goal.id)
             return True
 
-        objective = await _cycle_task_objective(goal, sequence)
+        objective = await _cycle_work_objective(goal, sequence)
         if recovered_answers:
             objective += (
                 "\n\n<p>AUTHENTICATED REFERRER ANSWERS FROM FAILED CYCLES</p>"
@@ -928,7 +928,7 @@ async def start_due_cycle(
                 answer.metadata_ = {
                     **answer.metadata_, referrer_wait.RECOVERY_CYCLE_KEY: str(cycle_id),
                 }
-        task_data: dict[str, object] = {
+        work_data: dict[str, object] = {
             "goal_cycle_id": str(cycle_id),
             "goal_sequence": sequence,
             "goal_referrer_type": (
@@ -946,41 +946,41 @@ async def start_due_cycle(
             ),
         }
         if goal.referrer_connection_id is not None:
-            task_data["messenger_connection_id"] = goal.referrer_connection_id
-        task = task_service.build(
-            TaskCreate(
+            work_data["messenger_connection_id"] = goal.referrer_connection_id
+        work = work_service.build(
+            WorkCreate(
                 label=f"{goal.title} — cycle {sequence}"[:400],
                 objective=objective,
                 agent_id=goal.agent_id,
                 goal_id=goal.id,
                 messenger_connection_id=goal.referrer_connection_id,
-                data=task_data,
+                data=work_data,
                 forced_route="EXEC" if goal.is_weekly_retrospective else None,
                 forced_effort="standard" if goal.is_weekly_retrospective else None,
             )
         )
-        task.requester_user_id = goal.requester_user_id or (
+        work.requester_user_id = goal.requester_user_id or (
             goal.created_by
             if goal.referrer_type == GoalReferrerType.AGENT
             else None
         )
         # Tracking and previous results are context, never new target authority.
-        task.data = {**(task.data or {}), "_original_demand": (
+        work.data = {**(work.data or {}), "_original_demand": (
             objective if goal.is_weekly_retrospective else goal.description or goal.title
         )}
-        await initialize_scope(task, source_reference=f"galaris://goal/{goal.id}")
-        task_service.retain(task, _GOAL_JUDGEMENT_RETENTION)
-        cycle.task = task
-        db.add(task)
+        await initialize_scope(work, source_reference=f"galaris://goal/{goal.id}")
+        work_service.retain(work, _GOAL_JUDGEMENT_RETENTION)
+        cycle.work = work
+        db.add(work)
         await _record_cycle_admission(goal, cycle, selected_relational_trigger, now=now, recovery_only=recovery_only)
-        await db.refresh(task)
-        await task_service.publish_created(task)
+        await db.refresh(work)
+        await work_service.publish_created(work)
         await goal_service.emit_updated(goal.id)
 
-        from app.task import scheduler
+        from app.work import scheduler
 
-        scheduler.wake(task.id)
-        logger.info("Goal {} created task {} for cycle {}", goal.id, task.id, sequence)
+        scheduler.wake(work.id)
+        logger.info("Goal {} created work {} for cycle {}", goal.id, work.id, sequence)
         return True
 
     return did_work

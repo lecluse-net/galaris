@@ -90,19 +90,19 @@ async def test_buffered_saturation_leaves_auth_files_and_lease_renewal_operation
     from core.database import middleware
     from core.user.user_service import encrypt_password
     from core.util import ByteBudget, copy_download
-    from app.task import Task, TaskStatus, scheduler
+    from app.work import Work, WorkStatus, scheduler
     from core.params import runtime_settings
     from main import app
     monkeypatch.setattr(middleware, "AsyncSessionLocal", committed_database)
-    monkeypatch.setattr(runtime_settings, "TASK_SCHEDULER_LEASE_SECONDS", 30)
+    monkeypatch.setattr(runtime_settings, "WORK_SCHEDULER_LEASE_SECONDS", 30)
     token = uuid4()
     start = datetime.now(timezone.utc)
     async with get_db_session() as db:
         user = User(email=f"mixed-{uuid4()}@example.com", hashed_password=encrypt_password("Mixed-load-password-42!"), is_active=True)
-        task = Task(label="Mixed load heartbeat", status=TaskStatus.PLAN, lease_token=token,
+        work = Work(label="Mixed load heartbeat", status=WorkStatus.PLAN, lease_token=token,
             lease_expires_at=start + timedelta(seconds=30))
-        db.add_all([user, task]); await db.flush()
-        email, task_id = user.email, task.id
+        db.add_all([user, work]); await db.flush()
+        email, work_id = user.email, work.id
     from aiortc import RTCPeerConnection, RTCConfiguration
     from bridge.nextcloud.call import _build_out_track
     from core.util import buffered_io_budget
@@ -173,7 +173,7 @@ async def test_buffered_saturation_leaves_auth_files_and_lease_renewal_operation
         for _ in range(64):
             yield b"a" * 65536
             await asyncio.sleep(0)
-    heartbeat = asyncio.create_task(scheduler._heartbeat_lease(task_id, token))
+    heartbeat = asyncio.create_task(scheduler._heartbeat_lease(work_id, token))
     queued = []
     try:
         async with budget.reserve(100, owner="provider-waiting"):
@@ -194,7 +194,7 @@ async def test_buffered_saturation_leaves_auth_files_and_lease_renewal_operation
                 async with asyncio.timeout(8):
                     while True:
                         async with get_db_session() as db:
-                            expires = await db.scalar(select(Task.lease_expires_at).where(Task.id == task_id))
+                            expires = await db.scalar(select(Work.lease_expires_at).where(Work.id == work_id))
                         if expires > start + timedelta(seconds=31):
                             break
                         await asyncio.sleep(0.1)
@@ -208,7 +208,7 @@ async def test_buffered_saturation_leaves_auth_files_and_lease_renewal_operation
         await encoding
         assert frame_count >= 100
         async with get_db_session() as db:
-            expires = await db.scalar(select(Task.lease_expires_at).where(Task.id == task_id))
+            expires = await db.scalar(select(Work.lease_expires_at).where(Work.id == work_id))
             assert expires is not None and expires > datetime.now(timezone.utc)
         p95 = sorted(latencies)[int(len(latencies) * 0.95)]
         rss_growth = peak_rss - initial_rss

@@ -26,7 +26,7 @@ donne les libellés exacts, routes, descriptions et conditions d’accès de la 
 Les chemins ci-dessous sont relatifs à votre instance Galaris.
 
 Pour comprendre les jalons, les plans, les questions et les reprises, consulter le
-[guide des tâches](tasks.md).
+[guide des travaux](work.md).
 
 Le [client Windows/Linux](desktop.md) reprend ces mêmes menus avec des onglets et une session
 propre à chaque serveur HTTPS. Son installation et ses mises à jour sont distinctes de celles du serveur.
@@ -34,9 +34,9 @@ propre à chaque serveur HTTPS. Son installation et ses mises à jour sont disti
 ## Retrouver un travail et intervenir
 
 L’accueil utilisateur regroupe vos équipes, les agents que vous pouvez contacter et des liens
-vers les espaces ouverts à votre rôle. Cliquez sur un agent pour consulter sa fiche. Les tâches,
+vers les espaces ouverts à votre rôle. Cliquez sur un agent pour consulter sa fiche. Les travaux,
 leurs attentes, erreurs et commandes de reprise se consultent dans **Superviser → Activité →
-Tâches**. Les autorisations restent dans **Superviser → Permissions**.
+Travaux**. Les autorisations restent dans **Superviser → Permissions**.
 
 Les recherches se font dans les écrans concernés : Documents, Discussion, Activité, Objectifs,
 Fichiers et Mémoire. La page Welcome (`/welcome`) propose **Réaliser votre première mission**
@@ -68,7 +68,7 @@ Une erreur persistante laisse la vue en échec ; les autres actions restent acce
 
 Les catalogues et les préférences affichent l'échec de leur propre chargement : une autre
 action réussie ne masque pas ce diagnostic. Utilisez **Réessayer** dans la bannière concernée.
-Dans Discussion, le détail d'une tâche reste ouvert quand les messages se synchronisent ;
+Dans Discussion, le détail d'un travail reste ouvert quand les messages se synchronisent ;
 changer de conversation le ferme.
 
 Les arborescences de données regroupent les branches de plus de 100 entrées en
@@ -99,14 +99,14 @@ distinctes des **Préférences** d’administration de l’instance.
 
 ## Les sections principales
 
-Les documents, fichiers, pièces jointes, objectifs, tâches et sujets proposent aussi leurs
+Les documents, fichiers, pièces jointes, objectifs, travaux et sujets proposent aussi leurs
 actions au clic droit. Au clavier, placez le focus sur l’élément ou l’un de ses contrôles,
 puis utilisez **Maj+F10**. Les commandes disponibles
 dépendent de vos droits et de l’état de la ressource ; les confirmations restent applicables.
 Dans Documents, le bouton **…** des dossiers et documents ouvre aussi ce menu. **Copier
 l’URL du dossier** ou **Copier l’URL du document** copie la référence de la ressource.
 Les messages et les éléments de la liste des conversations du Chat conservent le menu du navigateur.
-Le menu des tâches du Chat permet aussi de déplier ou replier la tâche sans ouvrir sa fiche.
+Le menu des travaux du Chat permet aussi de déplier ou replier le travail sans ouvrir sa fiche.
 Dans les menus contextuels, les sous-menus s’ouvrent au survol et restent ouverts pendant le passage du pointeur vers
 leurs commandes. Le clic, le toucher et le clavier restent disponibles ; un sous-menu voisin
 remplace le précédent.
@@ -146,17 +146,17 @@ Les valeurs secrètes sont masquées. La consultation nécessite `SERVICE_ACCESS
 | **Développeurs** (mode dev uniquement) | Référence graphique, Inventaire des outils |
 
 Dans la documentation technique, « Chat » correspond au menu **Discussion**,
-« tâches » à l’onglet **Tâches** d’**Activité**, « Topics » à **Sujets**
+« travaux » à l’onglet **Travaux** d’**Activité**, « Topics » à **Sujets**
 et « Lab IA » au **Laboratoire**. Ces termes désignent les mêmes domaines ; ils ne sont
 pas autant de menus supplémentaires.
 
 ## Agenda et Journal des mails
 
 **Connaissances → Agenda** (`/calendar`) permet de sélectionner un agent et ses agendas,
-de naviguer par mois, semaine, jour ou Planning et de suivre les Tasks par événement.
+de naviguer par mois, semaine, jour ou Planning et de suivre les WorkItems par événement.
 La consultation demande `CALENDAR_ACCESS` ou `CALENDAR_EDIT` ; la modification demande
 `CALENDAR_EDIT`. La création de connexions reste dans Services & connexions.
-Voir [Agenda et lancements de tâches](calendar.md). L’ancien lien `/connection/calendars`
+Voir [Agenda et lancements de travaux](calendar.md). L’ancien lien `/connection/calendars`
 ouvre le même espace.
 L’entrée Agenda se trouve juste sous Mémoire.
 Le Journal des mails utilise séparément `MAIL_ACCESS` ou `MAIL_EDIT` ; décider un envoi
@@ -230,6 +230,23 @@ aux usages souhaités ; le modèle standard reste disponible séparément. La va
 conserve les capacités et le réglage de raisonnement du modèle d’origine, avec une consommation
 d’abonnement plus élevée. Un refus explicite de ce mode par OpenAI reste visible comme une erreur.
 
+Dans **Configurer → Fournisseurs & modèles → Fournisseurs → OpenAI — ChatGPT**, chaque
+connexion apparaît dans sa propre carte. **Ajouter une connexion** permet de choisir un
+**Utilisateur** ou de laisser le champ vide pour attribuer la connexion plus tard. Il ne peut
+y avoir qu’une connexion par utilisateur. Les personnes autorisées à modifier les fournisseurs
+peuvent cliquer sur **Connecter le compte** avant ou après avoir choisi l’utilisateur. Le code
+OpenAI peut être transmis au titulaire. Modifier ou effacer le champ **Utilisateur** ne
+déconnecte pas le compte. Tant que ce champ est vide, la connexion ne sert à aucun appel.
+Chaque carte affiche sa propre consommation dès que son compte est connecté, même sans
+titulaire ou lorsque la connexion est désactivée. Le réglage **Connexion active** se gère
+sur chaque carte.
+**Supprimer** retire la connexion sans supprimer les modèles configurés. Les utilisateurs
+peuvent aussi connecter leur compte depuis **Mon profil → Mon abonnement ChatGPT**.
+**Actualiser les connexions** relit les changements depuis une autre session.
+
+Le réglage **Appels simultanés** s’applique à toutes les connexions ChatGPT prises ensemble.
+Il est indépendant des quotas de chaque abonnement et sa valeur 0 signifie sans limite Galaris.
+
 Pour ChatGPT, le solde des crédits supplémentaires apparaît en crédits, sans jauge, à côté
 des fenêtres de l’abonnement. Un solde nul reste affiché ; un montant absent ou un accès
 illimité n’est pas présenté comme zéro. Ces crédits sont distincts des crédits de l’API OpenAI.
@@ -261,7 +278,7 @@ liste est terminée ; le curseur de continuation indique la suite.
 L'assistant **Galaris** proposé à l'installation porte un avatar dédié : un G bleu et vert
 sur un fond de réseau étoilé.
 Son [guide de connaissance produit](../admin/product-knowledge.md) est chargé automatiquement
-dans ses réponses texte et voix par tours, et ses tâches internes, sous ses droits existants.
+dans ses réponses texte et voix par tours, et ses travaux internes, sous ses droits existants.
 Vous pouvez personnaliser ou supprimer son avatar ; les mises à jour conservent votre choix.
 Le renommage ou la suppression de cet assistant ne déclenche pas sa recréation lors d'une mise à jour.
 
@@ -271,14 +288,14 @@ et ceux de vos équipes. La vue **Tous les agents** rassemble ces fiches quand p
 onglets d’équipe sont disponibles. Pour créer un agent, ouvrez l’onglet **Agents**, puis
 **Nouvel Agent**. Pour modifier un agent existant, ouvrez sa fiche depuis la liste.
 Les onglets de cette fiche ne sont pas les onglets de la page : ils regroupent notamment
-le général, les modèles et le MCP selon les droits. Le choix du moteur des tâches appartient
+le général, les modèles et le MCP selon les droits. Le choix du moteur des travaux appartient
 à la fiche de l’agent. Elle s’affiche dès l’ouverture ; les sélecteurs se chargent ensuite.
 Dans **Général**, le choix du harnais suit les champs d’identité.
 À la création, **Pydantic AI** est présélectionné. **Claude Agent** est toujours disponible.
-Ces deux choix utilisent le backend Galaris. Le harnais sélectionné exécute les tâches
+Ces deux choix utilisent le backend Galaris. Le harnais sélectionné exécute les travaux
 et reçoit les échanges directs en mode `@deep`. Chat en mode standard et la voix par
 tours utilisent Pydantic AI.
-Sur une fiche existante, attendez la fin des tâches ouvertes pour changer de harnais.
+Sur une fiche existante, attendez la fin des travaux ouvertes pour changer de harnais.
 Pour créer ou remplacer le portrait, cliquez sur **Générer un avatar**, saisissez les
 consignes souhaitées dans la modale (apparence, style, cadrage), puis validez la génération.
 Un portrait humain réaliste peut être demandé. L’avatar actuel est conservé en cas d’échec ;
@@ -289,19 +306,19 @@ Les profils et les voix sont actualisés à l’ouverture de **Modèles**. L’a
 dépendent du catalogue serveur : utilisez le lien affiché, sans inventer leur identifiant.
 
 Pour appliquer la version de harnais livrée par Galaris, ouvrez sa supervision et choisissez
-**Mettre à jour** une fois les tâches de l’agent terminées. Cette action recrée l’instance
+**Mettre à jour** une fois les travaux de l’agent terminées. Cette action recrée l’instance
 du harnais et efface ses données locales.
 
 Une instance Codex ou DeepSeek Agent provisionnée avec la nouvelle
-version peut exécuter plusieurs tâches du même agent en parallèle. Le réglage **Nombre
-maximal de tâches simultanées** du harnais permet de limiter le nombre par agent. Quand
+version peut exécuter plusieurs travaux du même agent en parallèle. Le réglage **Nombre
+maximal de travaux simultanées** du harnais permet de limiter le nombre par agent. Quand
 il est vide, la capacité disponible du scheduler s’applique. Dans **Superviser →
-Activité → Activité LLM**, ouvrez un appel pour retrouver sa tâche et sa tentative.
-Les autres harnais externes acceptent une tâche à la fois.
+Activité → Activité LLM**, ouvrez un appel pour retrouver son travail et sa tentative.
+Les autres harnais externes acceptent un travail à la fois.
 
 Si un harnais géré refuse son identité technique (`Invalid runtime principal`), utiliser
 **Redémarrer** dans sa supervision pour recréer le runtime avec ses credentials, attendre
-sa disponibilité, puis réessayer la tâche. **Actualiser** ne demande que la projection des
+sa disponibilité, puis réessayer le travail. **Actualiser** ne demande que la projection des
 compétences. La recréation du runtime ne relance aucune action métier.
 
 Dans **Modèles**, choisissez le **Profil principal** et, si nécessaire, un
@@ -438,7 +455,7 @@ Pour une action locale d’un harnais comme Hermès, DeepSeek Agent, Codex
 ou un harnais OpenAI Messages configuré, choisissez
 **Toujours autoriser ce type d’action** ou **Toujours interdire ce type d’action**.
 La décision concerne cet agent, ce harnais et le nom exact
-de l’action, quels que soient ses paramètres, y compris dans les tâches suivantes. Par exemple,
+de l’action, quels que soient ses paramètres, y compris dans les travaux suivantes. Par exemple,
 autoriser `write_file` n’autorise pas l’exécution de commandes. Les autres demandes déjà en
 attente restent à traiter ; un refus permanent bloque aussi les départs déjà approuvés.
 Dans **Permissions**, **Décisions sur les types d’action des harnais** permet de retirer la décision.
@@ -479,7 +496,7 @@ technique ni bouton de connexion. Les skills et les droits sur les ressources se
 Examinez les demandes sans réponse, puis autorisez l’action, refusez-la ou choisissez
 **Toujours autoriser** ou **Toujours interdire** lorsque ces options sont disponibles.
 Le choix permanent porte sur la fonction de cette connexion, ou sur le type d’action de ce harnais
-pour cet agent, quels que soient les paramètres et les tâches futures. Un changement de harnais,
+pour cet agent, quels que soient les paramètres et les travaux futures. Un changement de harnais,
 de configuration ou de responsable rend la décision du harnais obsolète.
 Les demandes d’accès réseau se traitent aussi ici.
 Le filtre Agent s’applique à toute la page. Les demandes traitées quittent cette liste ; les demandes
@@ -519,7 +536,7 @@ et conserve ses règles connues ; les types d’action des harnais jamais observ
 Les prochaines demandes suivent la
 politique courante ; retirer un refus ne crée pas d’accord et ne rejoue aucune action bloquée.
 Les traces techniques d’exécution restent conservées pour empêcher les doubles exécutions et permettre
-la reprise des tâches ; cette page ne les présente pas comme des permissions.
+la reprise des travaux ; cette page ne les présente pas comme des permissions.
 Pour le navigateur, une action bloquée attend une nouvelle tentative après votre réponse ; les
 formulaires ne sont pas resoumis automatiquement.
 
@@ -558,14 +575,14 @@ Les compétences fournies **Galaris**, **Galaris Lab** et **Connaissance de Gala
 regroupées par défaut dans la catégorie **Galaris**. La synchronisation classe aussi les
 compétences existantes sans catégorie, en conservant vos classements personnalisés.
 
-## Discuter, suivre une tâche et retrouver son résultat
+## Discuter, suivre un travail et retrouver son résultat
 
 Pour échanger avec un agent, ouvrez **Agir → Discussion** (`/chat`). Pour un objectif
 durable, ouvrez **Agir → Objectifs** (`/goal`). Pour lancer un workflow prédéfini,
 ouvrez **Agir → Processus** (`/process`). Les analyses de pièces jointes et de gros rapports
 restent accessibles depuis la demande faite à l'agent et ne créent aucune entrée dans
 ce catalogue de workflows. Le [guide utilisateur](README.md) explique
-quand choisir une conversation, une tâche ou un Goal.
+quand choisir une conversation, un travail ou un Goal.
 
 Dans le formulaire d'un objectif, la **Fréquence** se règle en secondes, minutes, heures,
 jours, semaines, mois ou années. Ces unités représentent des durées fixes : une semaine
@@ -576,7 +593,7 @@ Sous **Qui supervise ?**, la section **Action à déclencher** propose les proce
 accessibles à l’agent responsable. Choisissez un processus capable de démarrer avec ses
 valeurs par défaut. Les cycles manuels et automatiques attendent la fin de son exécution,
 consultable dans **Cycles** avec **Voir l’exécution du processus**. Le réglage par défaut
-est **Pas de processus, lance une tâche**.
+est **Pas de processus, lance un travail**.
 
 Le **Prochain cycle** indique le premier horaire compatible avec la plage globale et
 celle de l'objectif, une fois le délai écoulé. Les dates utilisent le fuseau du planning
@@ -590,10 +607,10 @@ présent dans la liste Documents mais absent de l'arborescence tant que vous ne 
 Aucun dossier Objectifs n'est imposé. Les dossiers déjà créés gardent leur nom et se modifient
 comme les autres dossiers, sans traduction ou renommage automatique.
 
-Chaque nouvelle tâche de cycle reçoit le lien du document de suivi, à lire par pages selon
+Chaque nouveau travail de cycle reçoit le lien du document de suivi, à lire par pages selon
 les besoins, ainsi que le résultat du cycle précédent. Le suivi reste modifiable ; aucun
 modèle de monitoring ne le réécrit. Seul le LLM décisionnel du profil peut répondre
-`CONTINUE` ou `STOP`. Sans ce modèle, les tâches continuent selon leur planning sans
+`CONTINUE` ou `STOP`. Sans ce modèle, les travaux continuent selon leur planning sans
 clôture automatique. Un blocage ou une panne du monitoring ne met pas le Goal en pause.
 
 Si l’agent vous pose une question pour un objectif, répondez dans le fil de discussion.
@@ -682,47 +699,47 @@ pendant cinq minutes. Les sauvegardes correspondantes invalident le cache concer
 Pour voir immédiatement un changement effectué depuis une autre session, rechargez la page
 avec **F5** : tous ces caches mémoire repartent à vide.
 
-Le suivi se fait dans **Superviser → Activité** (`/task`) :
+Le suivi se fait dans **Superviser → Activité** (`/work`) :
 
 | Onglet | Contenu | Lien direct |
 |---|---|---|
-| Conversations textuelles | Historique des échanges courts et des rounds | `/task?tab=conversations` |
-| Appels téléphoniques | Historique vocal | `/task?tab=voice` |
-| Tâches | Travaux durables, état et détails d’exécution | `/task?tab=tasks` |
-| Activité LLM | Appels aux modèles | `/task?tab=llm` |
-| Processus | Suivi des exécutions de workflows, avec `PROCESS_READ` | `/task?tab=processes` |
+| Conversations textuelles | Historique des échanges courts et des rounds | `/work?tab=conversations` |
+| Appels téléphoniques | Historique vocal | `/work?tab=voice` |
+| Travaux | Travaux durables, état et détails d’exécution | `/work?tab=work` |
+| Activité LLM | Appels aux modèles | `/work?tab=llm` |
+| Processus | Suivi des exécutions de workflows, avec `PROCESS_READ` | `/work?tab=processes` |
 
-Ne cherchez pas un menu latéral « Conversations » ou « Tâches » séparé : ce sont des onglets
+Ne cherchez pas un menu latéral « Conversations » ou « Travaux » séparé : ce sont des onglets
 d’**Activité**. **Discussion** sert à échanger ; **Activité** sert à suivre les exécutions.
 L’accès à cet écran ne donne pas accès à toutes les conversations ni à tous les agents.
 
-Les références à une tâche, à un round de conversation ou à un tour vocal ouvrent leur
+Les références à un travail, à un round de conversation ou à un tour vocal ouvrent leur
 fiche en modale sur la page où vous les sélectionnez. Si une autre fiche est déjà ouverte,
 elle reste en place et retrouve son onglet et son brouillon à la fermeture de la modale.
 
 Pour un plan qui doit produire et livrer un fichier, le résultat annoncé par l'agent est
 rapproché de la production et de l'envoi enregistrés. Un autre fichier déjà livré ne suffit
 pas à valider le plan ; un fichier périmé ou un envoi non confirmé peut laisser le travail
-en erreur. Consultez la cause dans le détail de la tâche. Si le fichier final est conservé
+en erreur. Consultez la cause dans le détail du travail. Si le fichier final est conservé
 et qu'aucun envoi vers la destination demandée n'a été tenté, la reprise peut se limiter à
 sa livraison. Un envoi dont l'issue est incertaine doit être vérifié avant toute répétition.
 
 Si vous demandez un bilan enregistré même lorsque le travail échoue, le plan peut conserver
-cette action de clôture. La tâche reste en erreur avec sa cause et son bilan ; les travaux
+cette action de clôture. Le travail reste en erreur avec sa cause et son bilan ; les travaux
 échoués attendent votre décision de reprise. Une reprise manuelle actualise aussi le bilan.
 
-Dans **Activité LLM** et le détail d’une tâche, **Arrêter cet appel LLM** interrompt une
+Dans **Activité LLM** et le détail d’un travail, **Arrêter cet appel LLM** interrompt une
 inférence en cours avec le droit `LLM_CALL_CONTROL`, dans le périmètre des agents gérés.
 Confirmez la demande puis attendez son état terminal : l’accusé de réception ne signifie
 pas encore que le fournisseur est arrêté. La trace et les coûts sont conservés ; ces
-inférences ne proposent pas de corbeille. La tâche ou conversation en attente peut signaler
+inférences ne proposent pas de corbeille. Le travail ou conversation en attente peut signaler
 une interruption. Pour suspendre un travail en conservant sa reprise, utilisez plutôt la
-pause de la tâche.
+pause du travail.
 
-Dans **Préférences → Tâches**, **Durée maximale d’un appel LLM (minutes)** vaut 30 par
+Dans **Préférences → Travaux**, **Durée maximale d’un appel LLM (minutes)** vaut 30 par
 défaut. Un appel sans résultat terminal est interrompu et mis en erreur à cette échéance,
 même si le modèle continue à réfléchir ou à produire une réponse partielle. Chaque appel
-est chronométré séparément : une tâche comprenant plusieurs appels peut durer des heures.
+est chronométré séparément : un travail comprenant plusieurs appels peut durer des heures.
 Les changements s’appliquent aux nouveaux appels.
 
 ## Documents et connaissances
@@ -748,7 +765,7 @@ Les anciens liens `/memory/documents` redirigent vers `/documents` en conservant
 et la pièce jointe sélectionnés. Les anciens formulaires HTML restent accessibles dans la bibliothèque.
 
 Cliquez sur une ligne de sujet, ou sur sa carte mobile, pour ouvrir son contenu.
-Dans un sujet, les lignes des tâches, rounds texte, tours audio, espaces, documents et
+Dans un sujet, les lignes des travaux, rounds texte, tours audio, espaces, documents et
 mémoires ouvrent leur cible dans une modale sans quitter le sujet. Le clavier permet aussi
 de les ouvrir. Fermez la modale avec son bouton de fermeture ou en cliquant à l’extérieur.
 Le bouton **Retour**, sous le titre du sujet, ramène à la liste.
@@ -824,7 +841,7 @@ dans **Préférences > Mémoire** ; la fusion n'a plus de choix de mode. Les anc
 retirés à la mise à jour, en conservant le seuil personnalisé. Désactiver Dream suspend ce
 traitement avec les autres travaux d'entretien.
 Dream peut aussi retenir un fait durable issu d'un message audio transcrit ou d'une pièce
-jointe déjà analysée dans une tâche liée à la conversation. Il conserve les preuves et leurs
+jointe déjà analysée dans un travail lié à la conversation. Il conserve les preuves et leurs
 limites de couverture ; une pièce jointe non analysée ne suffit pas à produire un fait.
 Une preuve arrivée plus tard peut compléter les souvenirs. Pour les nouveaux souvenirs issus
 de ce traitement, retrait de la source, correction de la transcription ou révocation de la
@@ -924,7 +941,7 @@ le format des choix de création et conserve l'accès aux PNG enregistrés. Les 
 s'utilisent dans Documents et Services. [Guide des Samples](../dev/plugin-authoring.md)
 
 **Administrer → Préférences** (`/params`) présente une grille de rubriques et des sous-menus :
-Système, Langue, Messagerie, Mémoire, Dream, Voix, Processus, Tâches et exécution,
+Système, Langue, Messagerie, Mémoire, Dream, Voix, Processus, Travaux et exécution,
 Harnais, Recherche, Navigateur, Janus, Instructions et Journaux. La
 [carte générée](../architecture/generated/navigation.md) donne la route de chaque rubrique.
 
@@ -944,14 +961,14 @@ Les onglets **OneBot 11** et **WhatsApp** des préférences affichent un panneau
 **Messagerie expérimentale**. En cas de problème, utilisez **Signaler un problème sur GitHub**
 pour faire un retour dans les [issues du projet](https://github.com/lecluse-net/galaris/issues).
 
-Dans **Tâches et exécution → Planner**, la planification se règle avec la profondeur maximale et
+Dans **Travaux et exécution → Planner**, la planification se règle avec la profondeur maximale et
 le nombre maximal de feuilles. Il n’y a pas de plafond distinct sur le nombre total d’étapes.
 
 Les agents exécutent directement les actions simples. Pour une mission longue ou complexe,
 ils disposent d'un suivi durable avec jalons et prochaine action, sans fragmenter un livrable
 unique. Si le périmètre ou la profondeur attendue reste ambigu, l'agent pose une question dans
-la conversation et attend la réponse avant de commencer. Sans réponse à l'échéance, la tâche
-signale une erreur ; le silence ne vaut pas choix. Le suivi est consultable avec `task_get`.
+la conversation et attend la réponse avant de commencer. Sans réponse à l'échéance, le travail
+signale une erreur ; le silence ne vaut pas choix. Le suivi est consultable avec `work_get`.
 
 Quelques distinctions utiles :
 
@@ -969,7 +986,7 @@ Quelques distinctions utiles :
   filtre et pagine les erreurs, puis `incident_get` ouvre la trace d'une occurrence.
   Activez la connexion et déléguez le périmètre personnel, équipe ou tous selon le besoin.
   Seul « tous » donne accès aux incidents sans agent et aux diagnostics globaux des motifs.
-- **Administrer → Laboratoire** (`/lab`) regroupe l’analyse de tâches et les évaluations
+- **Administrer → Laboratoire** (`/lab`) regroupe l’analyse de travaux et les évaluations
   par mécanisme. Le menu apparaît si le rôle actif donne accès à au moins une de ses
   entrées. Voir le [guide du Lab](lab-ai.md).
 - Le menu du compte ouvre le profil (`/authorize/profile`) et **Mes Tokens API**
@@ -1018,7 +1035,7 @@ votre rôle ou votre configuration, il doit demander le libellé ou message affi
 plutôt que conclure qu’une fonction n’existe pas. La carte documentaire décrit les
 possibilités du logiciel ; elle ne constitue pas une observation de votre session.
 Lorsqu'un travail durable est remplacé depuis la conversation, son successeur attend
-l'arrêt confirmé des tâches et processus associés. Un arrêt distant incertain reste
+l'arrêt confirmé des travaux et processus associés. Un arrêt distant incertain reste
 en attente ; il ne provoque pas de second lancement. Une Goal active nécessite sa propre
 coordination. Les travaux indépendants et vos pauses manuelles sont conservés.
 Si une destination ne correspond pas à la demande, l'agent peut demander une précision

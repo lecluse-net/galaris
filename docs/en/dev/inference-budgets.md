@@ -66,7 +66,7 @@ after a call, that last admitted call can exceed the remaining balance. Further 
 refused as soon as exhaustion is established. When a shared round has no single requester,
 Galaris refuses it if an input belongs to a capped account.
 
-Goal cycles and judgments, attributed automatic tasks, native LLM activities, Dream and
+Goal cycles and judgments, attributed automatic work items, native LLM activities, Dream and
 selected deferred operations also check before starting. Queued work can become eligible again
 after a reset or grant. The central check covers provider paths that write `llm_calls`.
 A new voice session for a capped account uses metered inference and batch transcription

@@ -53,7 +53,7 @@ async def test_native_bpmn_is_owned_by_process_rows_and_never_by_documents(db, n
 async def legacy_definition(db, owner, reader, revision_clock, *, valid=True):
     """Synthetic pre-upgrade rows written through the old physical representation."""
     source = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic legacy workflow",
-        content="<p>Synthetic fixture</p>", task_id=None)
+        content="<p>Synthetic fixture</p>", work_id=None)
     await documents.set_item_grant(source.id, reader.id, DocumentGrantUpdate(can_write=False), actor_agent_id=owner.id)
     await documents.update_item(source.id, DocumentUpdate(expected_revision=1,
         payload=DocumentPayload(text="<p>Synthetic second revision</p>")), actor_agent_id=owner.id)

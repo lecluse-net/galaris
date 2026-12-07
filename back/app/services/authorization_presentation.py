@@ -24,7 +24,7 @@ _NATIVE_HTML_FIELDS = {
     "goal_create": "description",
     "goal_update": "description",
     "goal_update_suivi": "tracking_content",
-    "task_run": "objective",
+    "work_run": "objective",
 }
 _AGENT_ARGUMENTS = {"agent_create": "configuration", "agent_update": "changes"}
 _AGENT_HTML_FIELDS = {"job_description", "personality"}
@@ -50,11 +50,11 @@ _NATIVE_ACTIONS = {
         # Keep the human-readable presentation of approvals recorded before the split.
         *_MOVED_GOAL_ACTIONS,
         *_MOVED_PROCESS_ACTIONS,
-        "task_run",
-        "task_stop",
+        "work_run",
+        "work_stop",
     },
     "process": _MOVED_PROCESS_ACTIONS,
-    "task": {"task_run", "task_stop", "task_stop_conversation", "task_cancel"},
+    "work": {"work_run", "work_stop", "work_stop_conversation", "work_cancel"},
     "document": {"document_share"},
     "file_sharing": {
         "file_create",
@@ -109,7 +109,7 @@ _FIELD_LABELS = {
     "recipient",
     "calendar_id",
     "event_id",
-    "task_id",
+    "work_id",
     "process_code",
     "workflow_id",
     "run_id",
@@ -141,7 +141,7 @@ _RUNTIME_ACTIONS = {
 }
 _RESOURCE_FIELDS = {
     "goal_id": "galaris://goal/",
-    "task_id": "galaris://task/",
+    "work_id": "galaris://work/",
     "document_id": "document://",
     "topic_id": "galaris://topic/",
     "source_topic_id": "galaris://topic/",
@@ -303,7 +303,7 @@ def _review_uri(key: str, value: object) -> str | None:
             return None
         if len(segments) == 2 and segments[0] in {"process", "processes"} and len(segments[1]) <= 255:
             return reference.uri
-        if len(segments) == 2 and segments[0] in {"goal", "task", "topic", "room", "contact"}:
+        if len(segments) == 2 and segments[0] in {"goal", "work", "topic", "room", "contact"}:
             identity = segments[1]
         elif len(segments) == 3 and segments[:2] == ("processes", "runs"):
             identity = segments[2]
@@ -328,7 +328,7 @@ async def present_authorization(
         candidates = {key: uri for key, value in arguments.items() if (uri := _review_uri(key, value))}
         if row.capability_name == "topic_item_move":
             item_type = arguments.get("item_type")
-            if isinstance(item_type, str) and item_type in {"document", "task"}:
+            if isinstance(item_type, str) and item_type in {"document", "work"}:
                 if item := _review_uri(f"{item_type}_id", arguments.get("item_id")):
                     candidates["item_id"] = item
         if candidates and (reviewer := await get_user_record(row.approver_user_id)):

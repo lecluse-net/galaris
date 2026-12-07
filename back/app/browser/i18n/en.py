@@ -21,7 +21,7 @@ default: dict[str, object] = {
                 "The viewport must be 320–3840 CSS pixels wide and "
                 "240–2160 CSS pixels high."
             ),
-            "session_not_found": "This browser session is unavailable or no longer belongs to this task.",
+            "session_not_found": "This browser session is unavailable or no longer belongs to this work item.",
             "capacity_reached": "The browser is at capacity. Close an existing session or retry shortly.",
             "unavailable": "The isolated browser service is unavailable.",
             "failed": "The browser operation failed (${code}).",

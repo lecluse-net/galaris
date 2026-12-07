@@ -156,7 +156,7 @@ paramètres valides par le SDK. Aucune requête payante n’est nécessaire pour
 La matrice de composition fait construire les requêtes par le SDK installé : protocoles Chat
 et Responses, efforts automatique/none/high/max, sorties outil/JSON demandé/texte. Elle exige
 la correction d'une réponse structurée invalide et la conservation des URI. Le parcours DB
-d'admission vérifie la tâche persistée, la redelivery sans doublon et l'absence de tâche lors
+d'admission vérifie le travail persistée, la redelivery sans doublon et l'absence de travail lors
 d'un échec. `make tests-providers` publie `artifacts/provider-contracts.xml` ; les CI et
 `make validate` exigent son succès. Une mutation indexée dans `project/regressions.json`
 vérifie que retirer l'adaptation SDK fait effectivement échouer la suite.

@@ -40,21 +40,21 @@ async def prepare_tool_deletion(selection: ServiceDeletionSelection) -> AfterSer
     run_ids = [key[0] for key in selection.get("process_runs", ()) if isinstance(key[0], UUID)]
     if not run_ids:
         return None
-    rows = (await get_db().execute(select(ProcessRun.id, ProcessRun.await_task_id,
+    rows = (await get_db().execute(select(ProcessRun.id, ProcessRun.await_work_id,
         ProcessRun.status, ProcessRun.output, ProcessRun.error_message,
         ProcessRun.launch_snapshot, ProcessRun.await_resolved_at).where(ProcessRun.id.in_(run_ids)))).all()
     from .process_service import TERMINAL_STATUSES
-    waits = [(row.id, row.await_task_id, row.status if row.status in TERMINAL_STATUSES else "cancelled",
+    waits = [(row.id, row.await_work_id, row.status if row.status in TERMINAL_STATUSES else "cancelled",
               row.output, row.error_message or "The owning Tool was deleted.",
               str(row.launch_snapshot.get("process_label") or row.launch_snapshot.get("workflow_id") or row.id))
-             for row in rows if row.await_task_id is not None and row.await_resolved_at is None]
+             for row in rows if row.await_work_id is not None and row.await_resolved_at is None]
     for run_id in run_ids:
         await retire_file_references(f"galaris://processes/runs/{run_id}/attachments/")
 
     async def settle_waits() -> None:
-        from app.task import collab
-        for run_id, task_id, status, output, error, label in waits:
-            await collab.resolve_process_await(await_task_id=task_id, process_label=label,
+        from app.work import collab
+        for run_id, work_id, status, output, error, label in waits:
+            await collab.resolve_process_await(await_work_id=work_id, process_label=label,
                 run_id=run_id, status=status, output=output, error=error)
 
     return settle_waits

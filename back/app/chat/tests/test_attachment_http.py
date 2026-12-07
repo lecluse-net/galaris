@@ -114,11 +114,11 @@ async def test_multipart_upload_preserves_internal_references_and_uploaded_bytes
         assert stored is not None and stored.resource_uris == expected
         hydrated = (await journal.hydrate_messages([stored]))[0]
         assert len(hydrated.files) == file_count
-        from app.agent.contracts import TaskMessage
+        from app.agent.contracts import WorkMessage
         from app.agent.conversation_context import message_prompt
         from app.file_share import resource_read
 
-        current = TaskMessage.from_messenger(hydrated)
+        current = WorkMessage.from_messenger(hydrated)
         prompt = message_prompt(current)
         by_name = {file.name: file for file in current.attachments}
         for name, content, _mime in uploads:
@@ -131,6 +131,58 @@ async def test_multipart_upload_preserves_internal_references_and_uploaded_bytes
     assert reopened.status_code == 200, reopened.text
     assert any(item["id"] == message["id"] and item["resource_uris"] == expected
                and item["files"] == message["files"] for item in reopened.json()["items"])
+
+
+@pytest.mark.asyncio
+async def test_chat_attachment_remains_recallable_after_catalogue_binding_changes(attachment_context, monkeypatch):
+    from app.agent import AgentContextRequest, AgentSnapshot, build_agent_run_context
+    from app.file_share import annotate_catalogue_entry, refresh_known_tick
+    from app.memory import search_memory_detailed
+    from app.services import ServiceModel
+    from app.connection import Connection
+
+    monkeypatch.setattr("app.llm.transcription_service.transcribe_audio", AsyncMock(return_value=""))
+    ctx = attachment_context
+    response = await ctx["client"].post(ctx["url"], headers=ctx["headers"],
+        data={"client_message_id": str(uuid4()), "text": "Synthetic musical recording"},
+        files={"files": ("boreal-sonata.mp3", b"Synthetic audio metadata fixture", "audio/mpeg")})
+    assert response.status_code == 201, response.text
+
+    async def lookup(agent_id):
+        return (await search_memory_detailed("boreal-sonata", agent_id=agent_id)).hits
+
+    async with get_db_session() as db:
+        original, = await lookup(ctx["agent_id"])
+        uri, = original.item.urls
+        await annotate_catalogue_entry(ResourceContext(ctx["agent_id"], "internal"), uri, "Synthetic cue")
+        connection = await db.get(Connection, ctx["connection_id"])
+        assert connection is not None
+        tool = await db.get(ServiceModel, connection.service_id)
+        assert tool is not None
+        # A software update changes the connection schema, not the Chat file's identity.
+        tool.connection_schema = {**tool.connection_schema, "description": "Updated synthetic schema"}
+        await db.commit()
+        assert not await lookup(ctx["agent_id"])
+
+        await refresh_known_tick()
+        restored, = await lookup(ctx["agent_id"])
+        assert restored.item.id == original.item.id
+        assert restored.item.urls == [uri]
+        assert "Synthetic cue" in restored.excerpt
+        assert not await lookup(ctx["other_agent_id"])
+
+        prepared = await build_agent_run_context(AgentContextRequest(work_id=None,
+            agent=AgentSnapshot(ctx["agent_id"], "synthetic-composer", "Synthetic", "Composer", "internal"),
+            label="Conversation",
+            objective=("Tu peux enfin écouter tes compositions ! Après plusieurs essais infructueux, "
+                       "ce petit atelier nous permet maintenant de les découvrir ensemble."),
+            fallback_history=({"role": "user", "text": "Voici un exemple : console://archive/boreal-sonata.mp3"},)))
+        assert uri in prepared.memory_context
+
+        connection.active = False
+        await db.commit()
+        await refresh_known_tick()
+        assert not await lookup(ctx["agent_id"])
 
 
 @pytest.mark.asyncio

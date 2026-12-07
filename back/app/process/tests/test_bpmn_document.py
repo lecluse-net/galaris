@@ -142,7 +142,7 @@ async def test_legacy_xml_remains_readable_with_process_permissions(db, native):
         "message flow endpoint", id="start-event-as-message-source"),
     pytest.param(MODEL_DOCUMENT.replace('targetRef="registered"', '', 1),
         r"BPMN 2\.0\.2 XML Schema.*targetRef", id="missing-sequence-target"),
-    pytest.param(MODEL_DOCUMENT.replace("<bpmn:task", "<bpmn:inventedActivity", 1)
+    pytest.param(MODEL_DOCUMENT.replace("<bpmn:work", "<bpmn:inventedActivity", 1)
         .replace("</bpmn:task>", "</bpmn:inventedActivity>", 1),
         r"BPMN 2\.0\.2 XML Schema.*inventedActivity", id="unknown-bpmn-element"),
     pytest.param(MODEL_DOCUMENT.replace('<dc:Bounds x="55" y="240" width="36" height="36"/>', "", 1),

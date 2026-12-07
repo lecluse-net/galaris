@@ -109,13 +109,13 @@ async def test_direct_conversation_documents_are_scoped_to_agent_and_contact(
     monkeypatch.setattr(document_display, "_authorize_read", adapter.authorize_conversation_document_read)
     monkeypatch.setattr(document_metadata, "_resolver", adapter.resolve_conversation_document_metadata)
     document = await create_document(owner_agent_id=agent.id, title="Current atlas", content="<p>Existing work</p>",
-                                     task_id=None, keywords=[], metadata={})
+                                     work_id=None, keywords=[], metadata={})
     expected_document_id = document.id
     other_agent = Agent(title_id=title.id, first_name="Other", last_name="Owner", code=f"other-doc-{suffix}")
     db.add(other_agent)
     await db.flush()
     private = await create_document(owner_agent_id=other_agent.id, title="Private atlas", content="<p>Restricted</p>",
-                                    task_id=None, keywords=[], metadata={})
+                                    work_id=None, keywords=[], metadata={})
     hidden_document_id = uuid4()
     now = datetime.now(timezone.utc)
     # Ordinary discussion must not push the only useful document out of recall.
@@ -176,7 +176,7 @@ async def test_direct_conversation_documents_are_scoped_to_agent_and_contact(
 
     contribution = await recent_conversation_document_context(
         AgentContextRequest(
-            task_id=None,
+            work_id=None,
             agent=AgentSnapshot(
                 id=agent.id,
                 code=agent.code,
@@ -200,7 +200,7 @@ async def test_direct_conversation_documents_are_scoped_to_agent_and_contact(
     # Historical success is not a grant: a document that is now deleted vanishes.
     document.deleted_at = now
     await db.flush()
-    request = AgentContextRequest(task_id=None, agent=AgentSnapshot(id=agent.id, code=agent.code,
+    request = AgentContextRequest(work_id=None, agent=AgentSnapshot(id=agent.id, code=agent.code,
         first_name=agent.first_name, last_name=agent.last_name, driver_code="internal"),
         objective="Continue our document", contact_memory_item_id=contact_id)
     assert not (await recent_conversation_document_context(request)).candidates

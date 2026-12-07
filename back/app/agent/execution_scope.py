@@ -54,11 +54,11 @@ def parse_scope(data: Mapping[str, object]) -> ExecutionScopeV1 | None:
     return None if raw is None else ExecutionScopeV1.model_validate(raw)
 
 
-def admitted_scope(task_id: UUID, demand: str, *, delivery_target: str | None = None,
+def admitted_scope(work_id: UUID, demand: str, *, delivery_target: str | None = None,
                    source_reference: str | None = None,
                    resolved_write_targets: Sequence[str] = ()) -> ExecutionScopeV1:
-    reference = source_reference or f"galaris://task/{task_id}"
-    requirement = ScopeRequirement(key="demand", instruction=demand or "Complete the admitted task.", source_reference=reference)
+    reference = source_reference or f"galaris://work/{work_id}"
+    requirement = ScopeRequirement(key="demand", instruction=demand or "Complete the admitted work.", source_reference=reference)
     targets = set(_URI.findall(html.unescape(demand)))
     grants = [ScopeGrant(target=target, requirement_key="demand", source_reference=reference) for target in sorted(targets)]
     # Trusted root admission resolves implicit targets against its frozen source
@@ -68,7 +68,7 @@ def admitted_scope(task_id: UUID, demand: str, *, delivery_target: str | None = 
                   for target in sorted(set(resolved_write_targets) - targets))
     if delivery_target:
         grants.append(ScopeGrant(target=delivery_target, capability="messenger.send", requirement_key="demand", source_reference=reference))
-    return ExecutionScopeV1(source_task_id=task_id, delivery_owner_task_id=task_id, requirements=(requirement,), grants=tuple(grants))
+    return ExecutionScopeV1(source_work_id=work_id, delivery_owner_work_id=work_id, requirements=(requirement,), grants=tuple(grants))
 
 
 def amend_scope(scope: ExecutionScopeV1, instruction: str, source_reference: str) -> ExecutionScopeV1:

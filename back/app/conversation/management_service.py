@@ -14,7 +14,7 @@ from core.database import get_db
 
 from .models import (
     ConversationDeliveryResolution, ConversationRound, ConversationNotificationResolution,
-    ConversationTaskLink, ConversationProcessLink,
+    ConversationWorkLink, ConversationProcessLink,
 )
 
 
@@ -44,20 +44,20 @@ async def resolve_unknown_delivery(
 
 
 async def resolve_unknown_notification(
-    round_id: UUID, *, kind: Literal["task", "process"], link_id: UUID,
+    round_id: UUID, *, kind: Literal["work", "process"], link_id: UUID,
     attempt_number: int, actor_user_id: int,
     decision: Literal["DELIVERED", "SKIPPED"], evidence: str,
 ) -> None:
-    """Resolve only the observed attempt; never resend or touch the task/run result."""
+    """Resolve only the observed attempt; never resend or touch the work/run result."""
     evidence = evidence.strip()
     if not 10 <= len(evidence) <= 2000:
         raise DeliveryResolutionConflict("A bounded explanation of the verification is required")
     db = get_db()
-    if kind == "task":
-        link = await db.scalar(select(ConversationTaskLink).where(
-            ConversationTaskLink.id == link_id, ConversationTaskLink.round_id == round_id,
+    if kind == "work":
+        link = await db.scalar(select(ConversationWorkLink).where(
+            ConversationWorkLink.id == link_id, ConversationWorkLink.round_id == round_id,
         ).with_for_update())
-        target_filter = ConversationNotificationResolution.task_link_id == link_id
+        target_filter = ConversationNotificationResolution.work_link_id == link_id
     else:
         link = await db.scalar(select(ConversationProcessLink).where(
             ConversationProcessLink.id == link_id, ConversationProcessLink.round_id == round_id,
@@ -73,7 +73,7 @@ async def resolve_unknown_notification(
     if link.notification_state != "UNKNOWN" or link.notification_lease_token is not None or previous is not None:
         raise DeliveryResolutionConflict("Notification is no longer unresolved or is still leased")
     db.add(ConversationNotificationResolution(
-        task_link_id=link_id if kind == "task" else None,
+        work_link_id=link_id if kind == "work" else None,
         process_link_id=link_id if kind == "process" else None,
         attempt_number=attempt_number, actor_user_id=actor_user_id,
         decision=decision, evidence=evidence,
@@ -104,7 +104,7 @@ async def update_round_topic(round_id: UUID, topic_id: UUID | None) -> bool:
 async def delete_round(round_id: UUID) -> bool:
     """Permanently remove one round in any state without deleting canonical messages.
 
-    Canonical tasks and process runs launched by the round remain intact. Their lineage
+    Canonical work_items and process runs launched by the round remain intact. Their lineage
     links and the round attempts are removed by PostgreSQL cascades; LLM calls are retained
     as audit records, closed when still running, and detached from the deleted round.
     """

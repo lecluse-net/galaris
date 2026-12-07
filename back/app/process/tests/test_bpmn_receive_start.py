@@ -1,4 +1,4 @@
-"""An instantiating Receive Task admits a process on its first Message."""
+"""An instantiating Receive Work admits a process on its first Message."""
 
 from xml.etree import ElementTree as ET
 
@@ -37,14 +37,14 @@ def test_instantiating_receive_round_trip_and_separate_manual_entry():
     with pytest.raises(ValueError, match="Unknown manual Start Event"):
         graph.select_start_event(receive.id)
     rendered = to_bpmn(graph)
-    task = ET.fromstring(rendered).find(f".//{{{BPMN}}}receiveTask")
-    assert task is not None and task.get("instantiate") == "true"
+    work = ET.fromstring(rendered).find(f".//{{{BPMN}}}receiveTask")
+    assert work is not None and work.get("instantiate") == "true"
     assert compile_bpmn(rendered).model_dump() == graph.model_dump()
 
 
 @pytest.mark.parametrize(("options", "error"), [
     ({"incoming": True}, "cannot have incoming sequence flows"),
-    ({"flag": "sometimes"}, "invalid Receive Task instantiate attribute"),
+    ({"flag": "sometimes"}, "invalid Receive Work instantiate attribute"),
 ], ids=["incoming-flow", "invalid-boolean"])
 def test_instantiating_receive_validates_xml(options, error):
     with pytest.raises(ValueError, match=error):
@@ -52,7 +52,7 @@ def test_instantiating_receive_validates_xml(options, error):
 
 
 @pytest.mark.asyncio
-async def test_receive_task_starts_once_with_data_after_definition_edit_and_worker_restart(db, native):
+async def test_receive_work_starts_once_with_data_after_definition_edit_and_worker_restart(db, native):
     owner, _ = native
     xml = receive_start_exchange()
     sender = await create(actor_agent_id=owner.id, title="Dispatch order", xml=xml, process_ref="Sender")

@@ -79,7 +79,7 @@ def test_process_llm_call_projects_detailed_token_usage() -> None:
     call = ProcessLLMCallRead.model_validate(
         SimpleNamespace(
             id=uuid4(),
-            task_id=None,
+            work_id=None,
             purpose="process.exec",
             provider_name="openai",
             requested_model="gpt-5",
@@ -307,23 +307,23 @@ def test_process_file_input_rejects_legacy_path_alias() -> None:
 
 
 @pytest.mark.asyncio
-async def test_llm_process_run_is_inherited_from_task(
+async def test_llm_process_run_is_inherited_from_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    task_id = uuid4()
+    work_id = uuid4()
     run_id = uuid4()
 
     async def fake_get_by_id(candidate_id: object) -> object:
-        assert candidate_id == task_id
+        assert candidate_id == work_id
         return SimpleNamespace(data={"process_run_id": str(run_id)})
 
-    monkeypatch.setattr("app.task.task_service.get_by_id", fake_get_by_id)
+    monkeypatch.setattr("app.work.work_service.get_by_id", fake_get_by_id)
 
     resolved = await resolve_runtime_process_run_id(
         raw_process_run_id=None,
         workflow_id=None,
         engine_run_id=None,
-        task_id=task_id,
+        work_id=work_id,
         agent_ids=None,
     )
 
@@ -338,7 +338,7 @@ async def test_explicit_llm_process_run_has_priority() -> None:
         raw_process_run_id=str(explicit_run_id),
         workflow_id="ignored",
         engine_run_id="ignored",
-        task_id=None,
+        work_id=None,
         agent_ids=None,
     )
 
@@ -346,14 +346,14 @@ async def test_explicit_llm_process_run_has_priority() -> None:
 
 
 @pytest.mark.asyncio
-async def test_explicit_llm_process_run_rejects_task_lineage_conflict(
+async def test_explicit_llm_process_run_rejects_work_lineage_conflict(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    task_id = uuid4()
+    work_id = uuid4()
     stored_run_id = uuid4()
     explicit_run_id = uuid4()
     monkeypatch.setattr(
-        "app.task.task_service.get_by_id",
+        "app.work.work_service.get_by_id",
         AsyncMock(
             return_value=SimpleNamespace(
                 data={"process_run_id": str(stored_run_id)}
@@ -366,7 +366,7 @@ async def test_explicit_llm_process_run_rejects_task_lineage_conflict(
             raw_process_run_id=str(explicit_run_id),
             workflow_id=None,
             engine_run_id=None,
-            task_id=task_id,
+            work_id=work_id,
             agent_ids=None,
         )
 
@@ -382,7 +382,7 @@ async def test_responses_api_propagates_and_authorizes_process_run(
     record = AsyncMock()
     proxy = AsyncMock(return_value=JSONResponse({"id": "resp-process"}))
     monkeypatch.setattr(call_router, "_llm_api_auth", AsyncMock(return_value=None))
-    monkeypatch.setattr(call_router, "_resolve_llm_task_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(call_router, "_resolve_llm_work_id", AsyncMock(return_value=None))
     monkeypatch.setattr(
         call_router,
         "_llm_api_agent_ids",
@@ -539,7 +539,7 @@ async def test_terminal_start_failure_resolves_process_await(
         id=uuid4(),
         process_id=1,
         launcher_agent_id=1,
-        await_task_id=uuid4(),
+        await_work_id=uuid4(),
         engine_code="fake",
         correlation_id="corr-start-failure",
         callback_token="callback",

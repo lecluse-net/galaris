@@ -10,21 +10,36 @@
         <span>{{ t('chat.home.agentsError') }}</span>
         <q-btn outline color="primary"  no-caps :label="t('chat.home.retry')" @click="emit('retry')" />
       </div>
-      <div v-else>
-        <div class="welcome-agents">
-          <q-btn
-            v-for="agent in agents"
-            :key="agent.agent_id"
-            no-caps flat class="welcome-agent"
-            :aria-label="t('chat.home.startWith', { name: agent.display_name })"
-            @click="emit('create', agent.agent_id)"
-          >
-            <InternalAgentAvatar :agent-id="agent.agent_id" :name="agent.display_name" size="44px" class="welcome-agent-avatar" />
-            <span class="welcome-agent-name" :title="agent.display_name">{{ agent.display_name }}</span>
-            <q-icon name="add" size="18px" class="welcome-agent-add" />
-          </q-btn>
-        </div>
-      </div>
+      <div v-else-if="!agents.length" class="welcome-status">{{ t('chat.home.noAgents') }}</div>
+      <q-list v-else class="welcome-agents chat-card-grid">
+        <ChatListItem
+          v-for="agent in agents"
+          :key="agent.agent_id"
+          card
+          :agent-id="agent.agent_id"
+          :agent-name="agent.display_name"
+          :title="agent.display_name"
+          :subtitle="agent.job_title?.trim()"
+          :subtitle-id="`${statusId}-job-${agent.agent_id}`"
+          :preview="agent.personality_preview"
+          :aria-label="t('chat.home.startWith', { name: agent.display_name })"
+          :aria-describedby="[
+            agent.job_title?.trim() ? `${statusId}-job-${agent.agent_id}` : null,
+            workingAgentIds.has(agent.agent_id) ? `${statusId}-${agent.agent_id}` : null,
+          ].filter(Boolean).join(' ') || undefined"
+          @click="emit('create', agent.agent_id)"
+        >
+          <template #side>
+            <span v-if="workingAgentIds.has(agent.agent_id)" class="welcome-agent-indicator">
+              <q-spinner size="18px" class="welcome-agent-spinner" aria-hidden="true" />
+              <q-icon name="pending" size="18px" class="welcome-agent-static" aria-hidden="true" />
+              <span :id="`${statusId}-${agent.agent_id}`" hidden>{{ t('chat.home.agentWorking') }}</span>
+              <q-tooltip>{{ t('chat.home.agentWorking') }}</q-tooltip>
+            </span>
+            <q-icon v-else name="add" size="18px" class="welcome-agent-indicator" />
+          </template>
+        </ChatListItem>
+      </q-list>
       <slot name="pagination" />
     </template>
   </header>
@@ -32,28 +47,29 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import { useId } from 'vue'
 import type { MessengerAgent } from '../types'
-import InternalAgentAvatar from './InternalAgentAvatar.vue'
+import ChatListItem from './ChatListItem.vue'
 
-defineProps<{ agents: MessengerAgent[]; canCreate: boolean; loading: boolean; error: boolean }>()
+defineProps<{ agents: MessengerAgent[]; workingAgentIds: ReadonlySet<number>; canCreate: boolean; loading: boolean; error: boolean }>()
 const emit = defineEmits<{ create: [agentId?: number]; retry: [] }>()
 const { t } = useI18n()
+const statusId = useId()
 </script>
 
 <style scoped>
 .chat-welcome { padding: 16px 0 32px; }
 .chat-welcome h2 { margin: 20px 0 10px; font-size: 1.15rem; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
 .chat-welcome p { margin: 0; color: var(--chat-text-secondary); font-size: 1rem; line-height: 1.6; }
-.welcome-agents { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 24px; }
-.welcome-agent { padding: 10px 16px 10px 10px; border: 1px solid var(--chat-border-strong); border-radius: 14px; background: var(--chat-surface); max-width: 100%; }
-.welcome-agent :deep(.q-btn__content) { flex-wrap: nowrap; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; max-width: 100%; }
-.welcome-agent-avatar { flex-shrink: 0; }
-.welcome-agent-name { text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.welcome-agent-add { margin-left: auto; flex-shrink: 0; color: var(--solaire-blue-accent); }
+.welcome-agents { margin-top: 24px; }
+.welcome-agent-indicator { display: inline-flex; color: var(--solaire-blue-accent); }
+.welcome-agent-static { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .welcome-agent-spinner { display: none; }
+  .welcome-agent-static { display: inline-flex; }
+}
 .welcome-status { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 24px; color: var(--chat-text-secondary); }
 @media (max-width: 599px) {
   .chat-welcome { padding-top: 4px; }
-  .welcome-agents { gap: 8px; }
-  .welcome-agent { flex: 1 1 160px; }
 }
 </style>

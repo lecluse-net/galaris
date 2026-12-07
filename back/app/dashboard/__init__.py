@@ -1,4 +1,4 @@
-"""Monthly operational dashboard for tasks, agents, and LLM usage."""
+"""Monthly operational dashboard for work_items, agents, and LLM usage."""
 
 from . import dashboard_service
 from .schemas import DashboardResponse

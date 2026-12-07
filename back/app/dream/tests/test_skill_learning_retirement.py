@@ -23,15 +23,15 @@ async def test_upgrade_retires_dream_work_and_preserves_skill_thresholds(db, mon
         Param(name="DREAM_SKILL_LEARNING_MODE", value="learn"),
         Param(name="DREAM_SKILL_MIN_EVIDENCE", value="5"),
     ])
-    historical_key = "skill.learn_task_outcome"
+    historical_key = "skill.learn_work_outcome"
     running = DreamReceipt(
-        mechanism_key=historical_key, subject_kind="task_skill_learning", subject_id=str(uuid4()),
+        mechanism_key=historical_key, subject_kind="work_skill_learning", subject_id=str(uuid4()),
         status="running", lease_token=uuid4(), lease_owner="synthetic-worker",
         lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
         prepared_payload={"synthetic": "pending proposal"},
     )
     finished = DreamReceipt(
-        mechanism_key=historical_key, subject_kind="task_skill_learning", subject_id=str(uuid4()),
+        mechanism_key=historical_key, subject_kind="work_skill_learning", subject_id=str(uuid4()),
         status="success", result_count=1,
     )
     db.add_all([running, finished])

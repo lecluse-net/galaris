@@ -325,7 +325,7 @@ const props = withDefaults(defineProps<{
   agentId: null,
 })
 const emit = defineEmits<{
-  send: [text: string, files: File[] | undefined, reasoningEffortOverride: ReasoningEffort | undefined, taskRequested: boolean, acknowledge: (accepted: boolean) => void, resourceUris: string[], draft: DraftSend | undefined, expectedDeep: boolean]
+  send: [text: string, files: File[] | undefined, reasoningEffortOverride: ReasoningEffort | undefined, workRequested: boolean, acknowledge: (accepted: boolean) => void, resourceUris: string[], draft: DraftSend | undefined, expectedDeep: boolean]
   error: [error: unknown]
   'cancel-reply': []
   'update:topicId': [value: string | null]
@@ -385,8 +385,8 @@ const directDeep = computed(() => props.deepMode || (
 ))
 const topicSelectOpen = computed(() => !directDeep.value && props.canSelectTopic && hasTopicDirective(text.value))
 const effortSelectOpen = computed(() => !directDeep.value && hasEffortDirective(text.value))
-const taskRequested = computed(() => (
-  !directDeep.value && (hasTaskDirective(text.value) || hasPlanDirective(text.value) || effortSelectOpen.value)
+const workRequested = computed(() => (
+  !directDeep.value && (hasWorkDirective(text.value) || hasPlanDirective(text.value) || effortSelectOpen.value)
 ))
 const reasoningEffort = computed<ReasoningEffort>(() => (
   REASONING_LEVELS.find(level => level.value === reasoningEffortIndex.value)?.effort
@@ -997,8 +997,8 @@ function hasTopicDirective(value: string): boolean {
   return /(^|[^\p{L}\p{N}_])@topic(?=$|[^\p{L}\p{N}_])/iu.test(value)
 }
 
-function hasTaskDirective(value: string): boolean {
-  return /(^|[^\p{L}\p{N}_])@task(?=$|[^\p{L}\p{N}_])/iu.test(value)
+function hasWorkDirective(value: string): boolean {
+  return /(^|[^\p{L}\p{N}_])@work(?=$|[^\p{L}\p{N}_])/iu.test(value)
 }
 
 function hasPlanDirective(value: string): boolean {
@@ -1058,7 +1058,7 @@ async function submit(): Promise<void> {
     const submittedEffort = reasoningEffortIndex.value
     const accepted = await new Promise<boolean>(acknowledge => emit(
       'send', submittedText, savedDraft ? savedDraft.files.length ? savedDraft.files : undefined : submittedFiles.length ? submittedFiles : undefined,
-      effortSelectOpen.value ? reasoningEffort.value : undefined, taskRequested.value,
+      effortSelectOpen.value ? reasoningEffort.value : undefined, workRequested.value,
       acknowledge, submittedResources.map(resource => resource.uri), savedDraft?.token, expectedDeep,
     ))
     const clear = (): void => {

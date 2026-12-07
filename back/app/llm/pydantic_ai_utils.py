@@ -102,8 +102,8 @@ class _InternalLLMTransport(httpx2.AsyncBaseTransport):
         self,
         llm: LLM,
         *,
-        task_id: UUID | None,
-        task_attempt_id: UUID | None = None,
+        work_id: UUID | None,
+        work_attempt_id: UUID | None = None,
         agent_run_id: UUID | None,
         conversation_round_id: UUID | None,
         agent_id: int | None,
@@ -112,8 +112,8 @@ class _InternalLLMTransport(httpx2.AsyncBaseTransport):
         durable: bool = False,
     ) -> None:
         self._llm = llm
-        self._task_id = task_id
-        self._task_attempt_id = task_attempt_id
+        self._work_id = work_id
+        self._work_attempt_id = work_attempt_id
         self._agent_run_id = agent_run_id
         self._conversation_round_id = conversation_round_id
         self._agent_id = agent_id
@@ -136,8 +136,8 @@ class _InternalLLMTransport(httpx2.AsyncBaseTransport):
         body = cast(dict[str, Any], parsed)
         options: dict[str, Any] = {
             "purpose": self._purpose,
-            "task_id": self._task_id,
-            "task_attempt_id": self._task_attempt_id,
+            "work_id": self._work_id,
+            "work_attempt_id": self._work_attempt_id,
             "agent_run_id": self._agent_run_id,
             "conversation_round_id": self._conversation_round_id,
             "agent_id": self._agent_id,
@@ -253,8 +253,8 @@ class InternalLLMResponsesModel(OpenAIResponsesModel):
         self,
         llm: LLM,
         *,
-        task_id: UUID | None = None,
-        task_attempt_id: UUID | None = None,
+        work_id: UUID | None = None,
+        work_attempt_id: UUID | None = None,
         agent_run_id: UUID | None = None,
         conversation_round_id: UUID | None = None,
         agent_id: int | None = None,
@@ -270,8 +270,8 @@ class InternalLLMResponsesModel(OpenAIResponsesModel):
             )
         transport = _InternalLLMTransport(
             llm,
-            task_id=task_id,
-            task_attempt_id=task_attempt_id,
+            work_id=work_id,
+            work_attempt_id=work_attempt_id,
             agent_run_id=agent_run_id,
             conversation_round_id=conversation_round_id,
             agent_id=agent_id,
@@ -336,8 +336,8 @@ class InternalLLMChatModel(OpenAIChatModel):
         self,
         llm: LLM,
         *,
-        task_id: Optional[UUID] = None,
-        task_attempt_id: UUID | None = None,
+        work_id: Optional[UUID] = None,
+        work_attempt_id: UUID | None = None,
         agent_run_id: Optional[UUID] = None,
         conversation_round_id: Optional[UUID] = None,
         agent_id: Optional[int] = None,
@@ -350,8 +350,8 @@ class InternalLLMChatModel(OpenAIChatModel):
             settings["openai_reasoning_effort"] = reasoning_effort
         transport = _InternalLLMTransport(
             llm,
-            task_id=task_id,
-            task_attempt_id=task_attempt_id,
+            work_id=work_id,
+            work_attempt_id=work_attempt_id,
             agent_run_id=agent_run_id,
             conversation_round_id=conversation_round_id,
             agent_id=agent_id,
@@ -499,8 +499,8 @@ def llm_supports_native_responses(llm: LLM) -> bool:
 async def _build_primary_model_for_llm(
     llm: LLM,
     *,
-    task_id: Optional[UUID] = None,
-    task_attempt_id: UUID | None = None,
+    work_id: Optional[UUID] = None,
+    work_attempt_id: UUID | None = None,
     agent_run_id: Optional[UUID] = None,
     conversation_round_id: Optional[UUID] = None,
     agent_id: Optional[int] = None,
@@ -516,8 +516,8 @@ async def _build_primary_model_for_llm(
     if responses_policy is not None:
         responses_model = InternalLLMResponsesModel(
             llm,
-            task_id=task_id,
-            task_attempt_id=task_attempt_id,
+            work_id=work_id,
+            work_attempt_id=work_attempt_id,
             agent_run_id=agent_run_id,
             conversation_round_id=conversation_round_id,
             agent_id=agent_id,
@@ -538,7 +538,7 @@ async def _build_primary_model_for_llm(
         return InternalLLMFallbackModel(
             responses_model,
             InternalLLMChatModel(
-                llm, task_id=task_id, task_attempt_id=task_attempt_id, agent_run_id=agent_run_id,
+                llm, work_id=work_id, work_attempt_id=work_attempt_id, agent_run_id=agent_run_id,
                 conversation_round_id=conversation_round_id, agent_id=agent_id,
                 purpose=purpose, reasoning_effort=reasoning_effort, durable=True,
             ),
@@ -546,8 +546,8 @@ async def _build_primary_model_for_llm(
         )
     return InternalLLMChatModel(
         llm,
-        task_id=task_id,
-        task_attempt_id=task_attempt_id,
+        work_id=work_id,
+        work_attempt_id=work_attempt_id,
         agent_run_id=agent_run_id,
         conversation_round_id=conversation_round_id,
         agent_id=agent_id,
@@ -558,7 +558,7 @@ async def _build_primary_model_for_llm(
 
 
 async def build_model_for_llm(
-    llm: LLM, *, task_id: UUID | None = None, task_attempt_id: UUID | None = None, agent_run_id: UUID | None = None,
+    llm: LLM, *, work_id: UUID | None = None, work_attempt_id: UUID | None = None, agent_run_id: UUID | None = None,
     conversation_round_id: UUID | None = None, agent_id: int | None = None,
     purpose: LLMCallPurpose | str | None = None, reasoning_effort: ReasoningEffort | None = None,
     enable_native_media: bool = False, model_field: str | None = None,
@@ -569,7 +569,7 @@ async def build_model_for_llm(
     from .subscription_policy import allows_automatic_subscription_fallback
 
     primary = await _build_primary_model_for_llm(
-        llm, task_id=task_id, task_attempt_id=task_attempt_id, agent_run_id=agent_run_id,
+        llm, work_id=work_id, work_attempt_id=work_attempt_id, agent_run_id=agent_run_id,
         conversation_round_id=conversation_round_id, agent_id=agent_id,
         purpose=purpose, enable_native_media=enable_native_media, reasoning_effort=reasoning_effort,
     )
@@ -590,15 +590,15 @@ async def build_model_for_llm(
             purpose=str(purpose) if purpose is not None else None,
         )
     allow_subscription_fallback = fallback is not None and allows_automatic_subscription_fallback(fallback[1])
-    if task_id is not None:
+    if work_id is not None:
         from .subscription_policy import (
             CHATGPT_CATALOG_CODE, MailSubscriptionAccessError, SubscriptionAccessError,
-            enforce_subscription_access,
+            route_subscription_provider,
         )
 
         if llm.provider.catalog_code == CHATGPT_CATALOG_CODE and not allow_subscription_fallback:
             try:
-                await enforce_subscription_access(llm.provider, task_id=task_id)
+                await route_subscription_provider(llm.provider, work_id=work_id)
             except MailSubscriptionAccessError:
                 # Preserve the actionable refusal before the SDK can wrap it as a connection error.
                 raise
@@ -609,7 +609,7 @@ async def build_model_for_llm(
         return primary
     profile_id, secondary_llm, effort = fallback
     secondary = await _build_primary_model_for_llm(
-        secondary_llm, task_id=task_id, task_attempt_id=task_attempt_id, agent_run_id=agent_run_id,
+        secondary_llm, work_id=work_id, work_attempt_id=work_attempt_id, agent_run_id=agent_run_id,
         conversation_round_id=conversation_round_id, agent_id=agent_id,
         purpose=purpose, enable_native_media=enable_native_media, reasoning_effort=effort,
     )

@@ -370,8 +370,8 @@
       "route": "/calendar",
       "href": null,
       "description": {
-        "fr": "Consulter les agendas et suivre les tâches de chaque rappel",
-        "en": "Read calendars and track the Task for each reminder"
+        "fr": "Consulter les agendas et suivre les travaux de chaque rappel",
+        "en": "Read calendars and track the work item for each reminder"
       },
       "privilege_groups": [
         [
@@ -511,7 +511,7 @@
       ]
     },
     {
-      "id": "monitor.tasks",
+      "id": "monitor.work_items",
       "labels": {
         "fr": "Activité",
         "en": "Activity"
@@ -526,16 +526,16 @@
           "Activity"
         ]
       },
-      "route": "/task",
+      "route": "/work",
       "href": null,
       "description": {
-        "fr": "Suivi des conversation, tâches, appels LLM & processus",
-        "en": "Task, text-conversation, phone-call, LLM activity and process tracking"
+        "fr": "Suivi des conversations, travaux, appels LLM & processus",
+        "en": "Work, text-conversation, phone-call, LLM activity and process tracking"
       },
       "privilege_groups": [
         [
-          "TASK_ACCESS",
-          "TASK_EDIT",
+          "WORK_ACCESS",
+          "WORK_EDIT",
           "CONVERSATION_ACCESS",
           "CONVERSATION_CONTROL",
           "VOICE_HISTORY_ACCESS",
@@ -548,7 +548,7 @@
       ],
       "conditions": [],
       "sources": [
-        "front/app/task/navigation.ts"
+        "front/app/work/navigation.ts"
       ]
     },
     {
@@ -731,8 +731,8 @@
           "VOICE_CONFIG_EDIT",
           "PROCESS_CONFIG_ACCESS",
           "PROCESS_CONFIG_EDIT",
-          "TASK_CONFIG_ACCESS",
-          "TASK_CONFIG_EDIT",
+          "WORK_CONFIG_ACCESS",
+          "WORK_CONFIG_EDIT",
           "HARNESS_CONFIG_ACCESS",
           "HARNESS_CONFIG_EDIT",
           "SEARCH_CONFIG_ACCESS",
@@ -747,7 +747,7 @@
           "AUDIO_CONFIG_EDIT",
           "LOG_CONFIG_ACCESS",
           "LOG_CONFIG_EDIT",
-          "TASK_PURGE",
+          "WORK_PURGE",
           "LLM_CALL_PURGE",
           "INCIDENT_PURGE",
           "BROWSER_CONFIG_ACCESS",
@@ -803,8 +803,8 @@
           "VOICE_CONFIG_EDIT",
           "PROCESS_CONFIG_ACCESS",
           "PROCESS_CONFIG_EDIT",
-          "TASK_CONFIG_ACCESS",
-          "TASK_CONFIG_EDIT",
+          "WORK_CONFIG_ACCESS",
+          "WORK_CONFIG_EDIT",
           "HARNESS_CONFIG_ACCESS",
           "HARNESS_CONFIG_EDIT",
           "SEARCH_CONFIG_ACCESS",
@@ -819,7 +819,7 @@
           "AUDIO_CONFIG_EDIT",
           "LOG_CONFIG_ACCESS",
           "LOG_CONFIG_EDIT",
-          "TASK_PURGE",
+          "WORK_PURGE",
           "LLM_CALL_PURGE",
           "INCIDENT_PURGE",
           "BROWSER_CONFIG_ACCESS",
@@ -877,8 +877,8 @@
           "VOICE_CONFIG_EDIT",
           "PROCESS_CONFIG_ACCESS",
           "PROCESS_CONFIG_EDIT",
-          "TASK_CONFIG_ACCESS",
-          "TASK_CONFIG_EDIT",
+          "WORK_CONFIG_ACCESS",
+          "WORK_CONFIG_EDIT",
           "HARNESS_CONFIG_ACCESS",
           "HARNESS_CONFIG_EDIT",
           "SEARCH_CONFIG_ACCESS",
@@ -893,7 +893,7 @@
           "AUDIO_CONFIG_EDIT",
           "LOG_CONFIG_ACCESS",
           "LOG_CONFIG_EDIT",
-          "TASK_PURGE",
+          "WORK_PURGE",
           "LLM_CALL_PURGE",
           "INCIDENT_PURGE",
           "BROWSER_CONFIG_ACCESS",
@@ -951,8 +951,8 @@
           "VOICE_CONFIG_EDIT",
           "PROCESS_CONFIG_ACCESS",
           "PROCESS_CONFIG_EDIT",
-          "TASK_CONFIG_ACCESS",
-          "TASK_CONFIG_EDIT",
+          "WORK_CONFIG_ACCESS",
+          "WORK_CONFIG_EDIT",
           "HARNESS_CONFIG_ACCESS",
           "HARNESS_CONFIG_EDIT",
           "SEARCH_CONFIG_ACCESS",
@@ -967,7 +967,7 @@
           "AUDIO_CONFIG_EDIT",
           "LOG_CONFIG_ACCESS",
           "LOG_CONFIG_EDIT",
-          "TASK_PURGE",
+          "WORK_PURGE",
           "LLM_CALL_PURGE",
           "INCIDENT_PURGE",
           "BROWSER_CONFIG_ACCESS",
@@ -1025,8 +1025,8 @@
           "VOICE_CONFIG_EDIT",
           "PROCESS_CONFIG_ACCESS",
           "PROCESS_CONFIG_EDIT",
-          "TASK_CONFIG_ACCESS",
-          "TASK_CONFIG_EDIT",
+          "WORK_CONFIG_ACCESS",
+          "WORK_CONFIG_EDIT",
           "HARNESS_CONFIG_ACCESS",
           "HARNESS_CONFIG_EDIT",
           "SEARCH_CONFIG_ACCESS",
@@ -1041,7 +1041,7 @@
           "AUDIO_CONFIG_EDIT",
           "LOG_CONFIG_ACCESS",
           "LOG_CONFIG_EDIT",
-          "TASK_PURGE",
+          "WORK_PURGE",
           "LLM_CALL_PURGE",
           "INCIDENT_PURGE",
           "BROWSER_CONFIG_ACCESS",
@@ -1099,8 +1099,8 @@
           "VOICE_CONFIG_EDIT",
           "PROCESS_CONFIG_ACCESS",
           "PROCESS_CONFIG_EDIT",
-          "TASK_CONFIG_ACCESS",
-          "TASK_CONFIG_EDIT",
+          "WORK_CONFIG_ACCESS",
+          "WORK_CONFIG_EDIT",
           "HARNESS_CONFIG_ACCESS",
           "HARNESS_CONFIG_EDIT",
           "SEARCH_CONFIG_ACCESS",
@@ -1115,7 +1115,7 @@
           "AUDIO_CONFIG_EDIT",
           "LOG_CONFIG_ACCESS",
           "LOG_CONFIG_EDIT",
-          "TASK_PURGE",
+          "WORK_PURGE",
           "LLM_CALL_PURGE",
           "INCIDENT_PURGE",
           "BROWSER_CONFIG_ACCESS",
@@ -1173,8 +1173,8 @@
           "VOICE_CONFIG_EDIT",
           "PROCESS_CONFIG_ACCESS",
           "PROCESS_CONFIG_EDIT",
-          "TASK_CONFIG_ACCESS",
-          "TASK_CONFIG_EDIT",
+          "WORK_CONFIG_ACCESS",
+          "WORK_CONFIG_EDIT",
           "HARNESS_CONFIG_ACCESS",
           "HARNESS_CONFIG_EDIT",
           "SEARCH_CONFIG_ACCESS",
@@ -1189,7 +1189,7 @@
           "AUDIO_CONFIG_EDIT",
           "LOG_CONFIG_ACCESS",
           "LOG_CONFIG_EDIT",
-          "TASK_PURGE",
+          "WORK_PURGE",
           "LLM_CALL_PURGE",
           "INCIDENT_PURGE",
           "BROWSER_CONFIG_ACCESS",
@@ -1247,8 +1247,8 @@
           "VOICE_CONFIG_EDIT",
           "PROCESS_CONFIG_ACCESS",
           "PROCESS_CONFIG_EDIT",
-          "TASK_CONFIG_ACCESS",
-          "TASK_CONFIG_EDIT",
+          "WORK_CONFIG_ACCESS",
+          "WORK_CONFIG_EDIT",
           "HARNESS_CONFIG_ACCESS",
           "HARNESS_CONFIG_EDIT",
           "SEARCH_CONFIG_ACCESS",
@@ -1263,7 +1263,7 @@
           "AUDIO_CONFIG_EDIT",
           "LOG_CONFIG_ACCESS",
           "LOG_CONFIG_EDIT",
-          "TASK_PURGE",
+          "WORK_PURGE",
           "LLM_CALL_PURGE",
           "INCIDENT_PURGE",
           "BROWSER_CONFIG_ACCESS",
@@ -1321,8 +1321,8 @@
           "VOICE_CONFIG_EDIT",
           "PROCESS_CONFIG_ACCESS",
           "PROCESS_CONFIG_EDIT",
-          "TASK_CONFIG_ACCESS",
-          "TASK_CONFIG_EDIT",
+          "WORK_CONFIG_ACCESS",
+          "WORK_CONFIG_EDIT",
           "HARNESS_CONFIG_ACCESS",
           "HARNESS_CONFIG_EDIT",
           "SEARCH_CONFIG_ACCESS",
@@ -1337,7 +1337,7 @@
           "AUDIO_CONFIG_EDIT",
           "LOG_CONFIG_ACCESS",
           "LOG_CONFIG_EDIT",
-          "TASK_PURGE",
+          "WORK_PURGE",
           "LLM_CALL_PURGE",
           "INCIDENT_PURGE",
           "BROWSER_CONFIG_ACCESS",
@@ -1356,24 +1356,24 @@
       ]
     },
     {
-      "id": "admin.params.tasks",
+      "id": "admin.params.work_items",
       "labels": {
-        "fr": "Tâches et exécution",
-        "en": "Tasks and execution"
+        "fr": "Travaux et exécution",
+        "en": "Work and execution"
       },
       "breadcrumbs": {
         "fr": [
           "Administrer",
           "Préférences",
-          "Tâches et exécution"
+          "Travaux et exécution"
         ],
         "en": [
           "Administer",
           "Preferences",
-          "Tasks and execution"
+          "Work and execution"
         ]
       },
-      "route": "/params/tasks",
+      "route": "/params/work_items",
       "href": null,
       "description": {
         "fr": "Ajustez l’ordonnanceur, la reprise, la planification et les garde-fous des exécutions agentiques.",
@@ -1395,8 +1395,8 @@
           "VOICE_CONFIG_EDIT",
           "PROCESS_CONFIG_ACCESS",
           "PROCESS_CONFIG_EDIT",
-          "TASK_CONFIG_ACCESS",
-          "TASK_CONFIG_EDIT",
+          "WORK_CONFIG_ACCESS",
+          "WORK_CONFIG_EDIT",
           "HARNESS_CONFIG_ACCESS",
           "HARNESS_CONFIG_EDIT",
           "SEARCH_CONFIG_ACCESS",
@@ -1411,7 +1411,7 @@
           "AUDIO_CONFIG_EDIT",
           "LOG_CONFIG_ACCESS",
           "LOG_CONFIG_EDIT",
-          "TASK_PURGE",
+          "WORK_PURGE",
           "LLM_CALL_PURGE",
           "INCIDENT_PURGE",
           "BROWSER_CONFIG_ACCESS",
@@ -1420,8 +1420,8 @@
           "FILE_INDEX_RUN"
         ],
         [
-          "TASK_CONFIG_ACCESS",
-          "TASK_CONFIG_EDIT"
+          "WORK_CONFIG_ACCESS",
+          "WORK_CONFIG_EDIT"
         ]
       ],
       "conditions": [],
@@ -1469,8 +1469,8 @@
           "VOICE_CONFIG_EDIT",
           "PROCESS_CONFIG_ACCESS",
           "PROCESS_CONFIG_EDIT",
-          "TASK_CONFIG_ACCESS",
-          "TASK_CONFIG_EDIT",
+          "WORK_CONFIG_ACCESS",
+          "WORK_CONFIG_EDIT",
           "HARNESS_CONFIG_ACCESS",
           "HARNESS_CONFIG_EDIT",
           "SEARCH_CONFIG_ACCESS",
@@ -1485,7 +1485,7 @@
           "AUDIO_CONFIG_EDIT",
           "LOG_CONFIG_ACCESS",
           "LOG_CONFIG_EDIT",
-          "TASK_PURGE",
+          "WORK_PURGE",
           "LLM_CALL_PURGE",
           "INCIDENT_PURGE",
           "BROWSER_CONFIG_ACCESS",
@@ -1543,8 +1543,8 @@
           "VOICE_CONFIG_EDIT",
           "PROCESS_CONFIG_ACCESS",
           "PROCESS_CONFIG_EDIT",
-          "TASK_CONFIG_ACCESS",
-          "TASK_CONFIG_EDIT",
+          "WORK_CONFIG_ACCESS",
+          "WORK_CONFIG_EDIT",
           "HARNESS_CONFIG_ACCESS",
           "HARNESS_CONFIG_EDIT",
           "SEARCH_CONFIG_ACCESS",
@@ -1559,7 +1559,7 @@
           "AUDIO_CONFIG_EDIT",
           "LOG_CONFIG_ACCESS",
           "LOG_CONFIG_EDIT",
-          "TASK_PURGE",
+          "WORK_PURGE",
           "LLM_CALL_PURGE",
           "INCIDENT_PURGE",
           "BROWSER_CONFIG_ACCESS",
@@ -1617,8 +1617,8 @@
           "VOICE_CONFIG_EDIT",
           "PROCESS_CONFIG_ACCESS",
           "PROCESS_CONFIG_EDIT",
-          "TASK_CONFIG_ACCESS",
-          "TASK_CONFIG_EDIT",
+          "WORK_CONFIG_ACCESS",
+          "WORK_CONFIG_EDIT",
           "HARNESS_CONFIG_ACCESS",
           "HARNESS_CONFIG_EDIT",
           "SEARCH_CONFIG_ACCESS",
@@ -1633,7 +1633,7 @@
           "AUDIO_CONFIG_EDIT",
           "LOG_CONFIG_ACCESS",
           "LOG_CONFIG_EDIT",
-          "TASK_PURGE",
+          "WORK_PURGE",
           "LLM_CALL_PURGE",
           "INCIDENT_PURGE",
           "BROWSER_CONFIG_ACCESS",
@@ -1691,8 +1691,8 @@
           "VOICE_CONFIG_EDIT",
           "PROCESS_CONFIG_ACCESS",
           "PROCESS_CONFIG_EDIT",
-          "TASK_CONFIG_ACCESS",
-          "TASK_CONFIG_EDIT",
+          "WORK_CONFIG_ACCESS",
+          "WORK_CONFIG_EDIT",
           "HARNESS_CONFIG_ACCESS",
           "HARNESS_CONFIG_EDIT",
           "SEARCH_CONFIG_ACCESS",
@@ -1707,7 +1707,7 @@
           "AUDIO_CONFIG_EDIT",
           "LOG_CONFIG_ACCESS",
           "LOG_CONFIG_EDIT",
-          "TASK_PURGE",
+          "WORK_PURGE",
           "LLM_CALL_PURGE",
           "INCIDENT_PURGE",
           "BROWSER_CONFIG_ACCESS",
@@ -1751,8 +1751,8 @@
       "route": "/params/instructions",
       "href": null,
       "description": {
-        "fr": "Les instructions des exécuteurs complètent leurs prompts de tâche, texte et voix. La politique conversationnelle et le prompt de suivi des objectifs remplacent leurs règles par défaut respectives.",
-        "en": "Executor instructions supplement their Task, text and voice prompts. The conversation policy and Goal tracking prompt replace their respective default rules."
+        "fr": "Les instructions des exécuteurs complètent leurs prompts de travail, texte et voix. La politique conversationnelle et le prompt de suivi des objectifs remplacent leurs règles par défaut respectives.",
+        "en": "Executor instructions supplement their Work, text and voice prompts. The conversation policy and Goal tracking prompt replace their respective default rules."
       },
       "privilege_groups": [
         [
@@ -1770,8 +1770,8 @@
           "VOICE_CONFIG_EDIT",
           "PROCESS_CONFIG_ACCESS",
           "PROCESS_CONFIG_EDIT",
-          "TASK_CONFIG_ACCESS",
-          "TASK_CONFIG_EDIT",
+          "WORK_CONFIG_ACCESS",
+          "WORK_CONFIG_EDIT",
           "HARNESS_CONFIG_ACCESS",
           "HARNESS_CONFIG_EDIT",
           "SEARCH_CONFIG_ACCESS",
@@ -1786,7 +1786,7 @@
           "AUDIO_CONFIG_EDIT",
           "LOG_CONFIG_ACCESS",
           "LOG_CONFIG_EDIT",
-          "TASK_PURGE",
+          "WORK_PURGE",
           "LLM_CALL_PURGE",
           "INCIDENT_PURGE",
           "BROWSER_CONFIG_ACCESS",
@@ -1848,8 +1848,8 @@
           "VOICE_CONFIG_EDIT",
           "PROCESS_CONFIG_ACCESS",
           "PROCESS_CONFIG_EDIT",
-          "TASK_CONFIG_ACCESS",
-          "TASK_CONFIG_EDIT",
+          "WORK_CONFIG_ACCESS",
+          "WORK_CONFIG_EDIT",
           "HARNESS_CONFIG_ACCESS",
           "HARNESS_CONFIG_EDIT",
           "SEARCH_CONFIG_ACCESS",
@@ -1864,7 +1864,7 @@
           "AUDIO_CONFIG_EDIT",
           "LOG_CONFIG_ACCESS",
           "LOG_CONFIG_EDIT",
-          "TASK_PURGE",
+          "WORK_PURGE",
           "LLM_CALL_PURGE",
           "INCIDENT_PURGE",
           "BROWSER_CONFIG_ACCESS",
@@ -1875,7 +1875,7 @@
         [
           "LOG_CONFIG_ACCESS",
           "LOG_CONFIG_EDIT",
-          "TASK_PURGE",
+          "WORK_PURGE",
           "LLM_CALL_PURGE",
           "INCIDENT_PURGE"
         ]
@@ -1925,8 +1925,8 @@
           "OUTCOME_REFLECTION_EVALUATION_EDIT",
           "GOAL_TRACKING_EVALUATION_ACCESS",
           "GOAL_TRACKING_EVALUATION_EDIT",
-          "TASK_EXECUTOR_EVALUATION_ACCESS",
-          "TASK_EXECUTOR_EVALUATION_EDIT",
+          "WORK_EXECUTOR_EVALUATION_ACCESS",
+          "WORK_EXECUTOR_EVALUATION_EDIT",
           "CONVERSATION_EXECUTOR_EVALUATION_ACCESS",
           "CONVERSATION_EXECUTOR_EVALUATION_EDIT",
           "VOICE_EXECUTOR_EVALUATION_ACCESS",
@@ -1980,8 +1980,8 @@
           "OUTCOME_REFLECTION_EVALUATION_EDIT",
           "GOAL_TRACKING_EVALUATION_ACCESS",
           "GOAL_TRACKING_EVALUATION_EDIT",
-          "TASK_EXECUTOR_EVALUATION_ACCESS",
-          "TASK_EXECUTOR_EVALUATION_EDIT",
+          "WORK_EXECUTOR_EVALUATION_ACCESS",
+          "WORK_EXECUTOR_EVALUATION_EDIT",
           "CONVERSATION_EXECUTOR_EVALUATION_ACCESS",
           "CONVERSATION_EXECUTOR_EVALUATION_EDIT",
           "VOICE_EXECUTOR_EVALUATION_ACCESS",
@@ -1998,21 +1998,21 @@
       ]
     },
     {
-      "id": "admin.lab.tasks",
+      "id": "admin.lab.work_items",
       "labels": {
-        "fr": "Analyse de tâches",
-        "en": "Task analysis"
+        "fr": "Analyse de travaux",
+        "en": "Work analysis"
       },
       "breadcrumbs": {
         "fr": [
           "Administrer",
           "Laboratoire",
-          "Analyse de tâches"
+          "Analyse de travaux"
         ],
         "en": [
           "Administer",
           "Laboratory",
-          "Task analysis"
+          "Work analysis"
         ]
       },
       "route": "/lab/ai-evaluations",
@@ -2039,8 +2039,8 @@
           "OUTCOME_REFLECTION_EVALUATION_EDIT",
           "GOAL_TRACKING_EVALUATION_ACCESS",
           "GOAL_TRACKING_EVALUATION_EDIT",
-          "TASK_EXECUTOR_EVALUATION_ACCESS",
-          "TASK_EXECUTOR_EVALUATION_EDIT",
+          "WORK_EXECUTOR_EVALUATION_ACCESS",
+          "WORK_EXECUTOR_EVALUATION_EDIT",
           "CONVERSATION_EXECUTOR_EVALUATION_ACCESS",
           "CONVERSATION_EXECUTOR_EVALUATION_EDIT",
           "VOICE_EXECUTOR_EVALUATION_ACCESS",
@@ -2098,8 +2098,8 @@
           "OUTCOME_REFLECTION_EVALUATION_EDIT",
           "GOAL_TRACKING_EVALUATION_ACCESS",
           "GOAL_TRACKING_EVALUATION_EDIT",
-          "TASK_EXECUTOR_EVALUATION_ACCESS",
-          "TASK_EXECUTOR_EVALUATION_EDIT",
+          "WORK_EXECUTOR_EVALUATION_ACCESS",
+          "WORK_EXECUTOR_EVALUATION_EDIT",
           "CONVERSATION_EXECUTOR_EVALUATION_ACCESS",
           "CONVERSATION_EXECUTOR_EVALUATION_EDIT",
           "VOICE_EXECUTOR_EVALUATION_ACCESS",
@@ -2157,8 +2157,8 @@
           "OUTCOME_REFLECTION_EVALUATION_EDIT",
           "GOAL_TRACKING_EVALUATION_ACCESS",
           "GOAL_TRACKING_EVALUATION_EDIT",
-          "TASK_EXECUTOR_EVALUATION_ACCESS",
-          "TASK_EXECUTOR_EVALUATION_EDIT",
+          "WORK_EXECUTOR_EVALUATION_ACCESS",
+          "WORK_EXECUTOR_EVALUATION_EDIT",
           "CONVERSATION_EXECUTOR_EVALUATION_ACCESS",
           "CONVERSATION_EXECUTOR_EVALUATION_EDIT",
           "VOICE_EXECUTOR_EVALUATION_ACCESS",
@@ -2216,8 +2216,8 @@
           "OUTCOME_REFLECTION_EVALUATION_EDIT",
           "GOAL_TRACKING_EVALUATION_ACCESS",
           "GOAL_TRACKING_EVALUATION_EDIT",
-          "TASK_EXECUTOR_EVALUATION_ACCESS",
-          "TASK_EXECUTOR_EVALUATION_EDIT",
+          "WORK_EXECUTOR_EVALUATION_ACCESS",
+          "WORK_EXECUTOR_EVALUATION_EDIT",
           "CONVERSATION_EXECUTOR_EVALUATION_ACCESS",
           "CONVERSATION_EXECUTOR_EVALUATION_EDIT",
           "VOICE_EXECUTOR_EVALUATION_ACCESS",
@@ -2275,8 +2275,8 @@
           "OUTCOME_REFLECTION_EVALUATION_EDIT",
           "GOAL_TRACKING_EVALUATION_ACCESS",
           "GOAL_TRACKING_EVALUATION_EDIT",
-          "TASK_EXECUTOR_EVALUATION_ACCESS",
-          "TASK_EXECUTOR_EVALUATION_EDIT",
+          "WORK_EXECUTOR_EVALUATION_ACCESS",
+          "WORK_EXECUTOR_EVALUATION_EDIT",
           "CONVERSATION_EXECUTOR_EVALUATION_ACCESS",
           "CONVERSATION_EXECUTOR_EVALUATION_EDIT",
           "VOICE_EXECUTOR_EVALUATION_ACCESS",
@@ -2334,8 +2334,8 @@
           "OUTCOME_REFLECTION_EVALUATION_EDIT",
           "GOAL_TRACKING_EVALUATION_ACCESS",
           "GOAL_TRACKING_EVALUATION_EDIT",
-          "TASK_EXECUTOR_EVALUATION_ACCESS",
-          "TASK_EXECUTOR_EVALUATION_EDIT",
+          "WORK_EXECUTOR_EVALUATION_ACCESS",
+          "WORK_EXECUTOR_EVALUATION_EDIT",
           "CONVERSATION_EXECUTOR_EVALUATION_ACCESS",
           "CONVERSATION_EXECUTOR_EVALUATION_EDIT",
           "VOICE_EXECUTOR_EVALUATION_ACCESS",
@@ -2393,8 +2393,8 @@
           "OUTCOME_REFLECTION_EVALUATION_EDIT",
           "GOAL_TRACKING_EVALUATION_ACCESS",
           "GOAL_TRACKING_EVALUATION_EDIT",
-          "TASK_EXECUTOR_EVALUATION_ACCESS",
-          "TASK_EXECUTOR_EVALUATION_EDIT",
+          "WORK_EXECUTOR_EVALUATION_ACCESS",
+          "WORK_EXECUTOR_EVALUATION_EDIT",
           "CONVERSATION_EXECUTOR_EVALUATION_ACCESS",
           "CONVERSATION_EXECUTOR_EVALUATION_EDIT",
           "VOICE_EXECUTOR_EVALUATION_ACCESS",
@@ -2411,24 +2411,24 @@
       ]
     },
     {
-      "id": "admin.lab.task_executor",
+      "id": "admin.lab.work_executor",
       "labels": {
-        "fr": "Exécuteur de tâches",
-        "en": "Task executor"
+        "fr": "Exécuteur de travaux",
+        "en": "Work executor"
       },
       "breadcrumbs": {
         "fr": [
           "Administrer",
           "Laboratoire",
-          "Exécuteur de tâches"
+          "Exécuteur de travaux"
         ],
         "en": [
           "Administer",
           "Laboratory",
-          "Task executor"
+          "Work executor"
         ]
       },
-      "route": "/lab/task-executor",
+      "route": "/lab/work-executor",
       "href": null,
       "description": {
         "fr": "",
@@ -2452,16 +2452,16 @@
           "OUTCOME_REFLECTION_EVALUATION_EDIT",
           "GOAL_TRACKING_EVALUATION_ACCESS",
           "GOAL_TRACKING_EVALUATION_EDIT",
-          "TASK_EXECUTOR_EVALUATION_ACCESS",
-          "TASK_EXECUTOR_EVALUATION_EDIT",
+          "WORK_EXECUTOR_EVALUATION_ACCESS",
+          "WORK_EXECUTOR_EVALUATION_EDIT",
           "CONVERSATION_EXECUTOR_EVALUATION_ACCESS",
           "CONVERSATION_EXECUTOR_EVALUATION_EDIT",
           "VOICE_EXECUTOR_EVALUATION_ACCESS",
           "VOICE_EXECUTOR_EVALUATION_EDIT"
         ],
         [
-          "TASK_EXECUTOR_EVALUATION_ACCESS",
-          "TASK_EXECUTOR_EVALUATION_EDIT"
+          "WORK_EXECUTOR_EVALUATION_ACCESS",
+          "WORK_EXECUTOR_EVALUATION_EDIT"
         ]
       ],
       "conditions": [],
@@ -2511,8 +2511,8 @@
           "OUTCOME_REFLECTION_EVALUATION_EDIT",
           "GOAL_TRACKING_EVALUATION_ACCESS",
           "GOAL_TRACKING_EVALUATION_EDIT",
-          "TASK_EXECUTOR_EVALUATION_ACCESS",
-          "TASK_EXECUTOR_EVALUATION_EDIT",
+          "WORK_EXECUTOR_EVALUATION_ACCESS",
+          "WORK_EXECUTOR_EVALUATION_EDIT",
           "CONVERSATION_EXECUTOR_EVALUATION_ACCESS",
           "CONVERSATION_EXECUTOR_EVALUATION_EDIT",
           "VOICE_EXECUTOR_EVALUATION_ACCESS",
@@ -2570,8 +2570,8 @@
           "OUTCOME_REFLECTION_EVALUATION_EDIT",
           "GOAL_TRACKING_EVALUATION_ACCESS",
           "GOAL_TRACKING_EVALUATION_EDIT",
-          "TASK_EXECUTOR_EVALUATION_ACCESS",
-          "TASK_EXECUTOR_EVALUATION_EDIT",
+          "WORK_EXECUTOR_EVALUATION_ACCESS",
+          "WORK_EXECUTOR_EVALUATION_EDIT",
           "CONVERSATION_EXECUTOR_EVALUATION_ACCESS",
           "CONVERSATION_EXECUTOR_EVALUATION_EDIT",
           "VOICE_EXECUTOR_EVALUATION_ACCESS",

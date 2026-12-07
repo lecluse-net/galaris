@@ -47,7 +47,7 @@ promise exact dimensions or send unpublished Images API parameters.
 Responses uses explicit history with `store=false` and does not reuse reasoning
 identifiers across models; compaction uses the existing Responses contract.
 Remote response storage, retrieval and cancellation operations do not replace
-Galaris's persisted tasks.
+Galaris's persisted work_items.
 
 ## Catalog and billing
 

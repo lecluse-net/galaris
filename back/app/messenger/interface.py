@@ -70,8 +70,8 @@ class BridgeSpec:
     capabilities: Set[Capability] = field(default_factory=lambda: set())
     inbound_modes: List[str] = field(default_factory=lambda: [])  # push|polling|signaling|sync
     availability: Literal["global", "tool"] = "global"
-    inbound_admission: Literal["conversation", "task"] = "conversation"
-    deliver_task_result: bool = True
+    inbound_admission: Literal["conversation", "work"] = "conversation"
+    deliver_work_result: bool = True
     identity_param: str | None = "user_id"
 
 

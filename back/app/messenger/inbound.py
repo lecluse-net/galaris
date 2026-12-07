@@ -30,27 +30,27 @@ _seen_order: Deque[Tuple[Optional[int], Optional[int], str]] = deque(maxlen=_DED
 _seen: Set[Tuple[Optional[int], Optional[int], str]] = set()
 
 
-def inbound_task_links(
+def inbound_work_links(
     platform: str,
 ) -> Select[tuple[UUID, int, str | None, UUID, int | None, datetime | None]]:
-    """Project durable Task links from the canonical inbound journal."""
-    from app.task import Task
+    """Project durable Work links from the canonical inbound journal."""
+    from app.work import Work
 
     return select(
         Message.id.label("message_id"), Message.connection_id, Message.room_id,
-        Task.id.label("task_id"), Task.agent_id, Task.deleted_at.label("task_deleted_at"),
-    ).join(Task, Task.messenger_message_id == Message.id).where(
+        Work.id.label("work_id"), Work.agent_id, Work.deleted_at.label("work_deleted_at"),
+    ).join(Work, Work.messenger_message_id == Message.id).where(
         Message.direction == "inbound", Message.platform == platform,
     )
 
 
-async def inbound_task_connection(task_id: UUID, *, agent_id: int, platform: str) -> int | None:
-    """Get the original connection of a live inbound Task owned by this agent."""
-    links = inbound_task_links(platform).subquery()
+async def inbound_work_connection(work_id: UUID, *, agent_id: int, platform: str) -> int | None:
+    """Get the original connection of a live inbound Work owned by this agent."""
+    links = inbound_work_links(platform).subquery()
     return await get_db().scalar(select(links.c.connection_id).where(
-        links.c.task_id == task_id,
+        links.c.work_id == work_id,
         links.c.agent_id == agent_id,
-        links.c.task_deleted_at.is_(None),
+        links.c.work_deleted_at.is_(None),
     ))
 
 
@@ -121,25 +121,25 @@ async def dispatch_incoming(
     from app.messenger import facade
 
     spec = facade.get_spec(stored.platform)
-    task_only = spec is not None and spec.inbound_admission == "task"
+    work_only = spec is not None and spec.inbound_admission == "work"
     if not inserted and stored.status == "admitted":
-        if not task_only:
+        if not work_only:
             return False
-        # Older runtimes could acknowledge admission before a Task existed.
+        # Older runtimes could acknowledge admission before a work item existed.
         async with get_db_session() as db:
-            link = await db.execute(inbound_task_links(stored.platform).where(
+            link = await db.execute(inbound_work_links(stored.platform).where(
                 Message.id == stored.id,
             ).execution_options(include_historized=True))
             if link.first() is not None:
                 return False
     # Enforce the instant-message age contract before the shared signal. This keeps every current
-    # and future subscriber from creating a Conversation, Task, interaction, or other business
+    # and future subscriber from creating a Conversation, Work, interaction, or other business
     # effect for imported history. The service repeats the guard for direct recovery callers.
     from app.messenger.service import archive_stale_instant_message
 
     if await archive_stale_instant_message(stored):
         return inserted
-    if task_only:
+    if work_only:
         try:
             from app.messenger.service import admit_incoming
 

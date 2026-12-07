@@ -33,8 +33,8 @@ def receipt_matches_artifact(artifact: WorkingResource, receipt: WorkingResource
         or artifact.resource_type != "artifact"
         or artifact.metadata.get("delivered") is not True
         or not receipt.is_delivery_receipt
-        or artifact.producer_task_id is None
-        or artifact.producer_task_id != receipt.producer_task_id
+        or artifact.producer_work_id is None
+        or artifact.producer_work_id != receipt.producer_work_id
     ):
         return False
 

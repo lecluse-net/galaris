@@ -38,7 +38,7 @@ def _message(content: str) -> AIMessage:
 def _request(*, publish_event: AsyncMock | None = None) -> AgentRunRequest:
     return AgentRunRequest(
         run_id=uuid4(),
-        task_id=None,
+        work_id=None,
         agent=AgentSnapshot(
             id=3,
             code="alice",

@@ -108,8 +108,8 @@ test('text and phone histories display and reuse portraits without the administr
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="#2364aa"/><circle cx="24" cy="16" r="8" fill="#fff"/><ellipse cx="24" cy="41" rx="15" ry="13" fill="#fff"/></svg>',
     })
   })
-  await mount(page, 'app/index/pages/task.vue', {
-    route: '/task', shell: true, privileges: ['CONVERSATION_ACCESS', 'VOICE_HISTORY_ACCESS'],
+  await mount(page, 'app/index/pages/work.vue', {
+    route: '/work', shell: true, privileges: ['CONVERSATION_ACCESS', 'VOICE_HISTORY_ACCESS'],
   })
   for (const [history, tab] of [['text', 'Text conversations'], ['phone', 'Phone calls'], ['reopened', 'Text conversations']]) {
     const currentTab = page.getByRole('tab', { name: tab })

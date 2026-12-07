@@ -2,11 +2,11 @@ import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
 import { agent, document, goal, result } from './data.mjs'
 
 const id = '00000000-0000-0000-0000-000000000091'
-const taskId = '00000000-0000-0000-0000-000000000092'
+const workId = '00000000-0000-0000-0000-000000000092'
 const feed = { id: 9, connection_id: 42, agent_id: 7, label: 'Synthetic agenda', service_label: 'Synthetic Calendar', source_kind: 'internal', timezone: 'Europe/Paris', is_default: true, active: true, writable: true, initialized: true, actions_enabled: true, last_synced_at: null, last_error: null }
 const event = { event_id: id, occurrence_id: id, recurrence_key: '20261112T090000Z', revision: 1, recurring: false, sync_state: 'local', calendar_id: 9, calendar_label: feed.label, uid: 'synthetic-event@example.test', summary: 'Prepare synthetic review', description: 'Synthetic event content', location: 'Meeting room', start: '2026-11-12T09:00:00Z', end: '2026-11-12T10:00:00Z', all_day: false, start_date: null, end_date: null, timezone_name: 'Europe/Paris', status: '', transparent: false }
 const detail = { ...event, timezone: 'Europe/Paris', deleted: false, rrule: null, rdates: [], exdates: [], alarms: [], ical: 'BEGIN:VCALENDAR\nEND:VCALENDAR' }
-const execution = { id: '00000000-0000-0000-0000-000000000093', calendar_id: 9, calendar_label: feed.label, event_id: id, recurrence_key: event.recurrence_key, action_key: 'synthetic-action', event_summary: event.summary, reminder_at: event.start, task_uri: `galaris://task/${taskId}`, state: 'done', task_status: 'SUCCESS', dispatch_status: 'submitted', treated: true }
+const execution = { id: '00000000-0000-0000-0000-000000000093', calendar_id: 9, calendar_label: feed.label, event_id: id, recurrence_key: event.recurrence_key, action_key: 'synthetic-action', event_summary: event.summary, reminder_at: event.start, work_uri: `galaris://work/${workId}`, state: 'done', work_status: 'SUCCESS', dispatch_status: 'submitted', treated: true }
 const syncProgress = (changes = {}) => ({ calendar_changed: false, steps: [], server_reached: false, network_phase: null,
   http_requests: 0, last_http_status: null, calendars: 0, downloaded: 0, download_total: null, applied: 0, apply_total: null,
   uploaded: 0, upload_total: null, upload_succeeded: 0, conflicts: 0, deleted: 0, bytes_received: 0, bytes_sent: 0,
@@ -50,7 +50,7 @@ async function calendar(page, changes = {}) {
   })
   await page.route('**/api/calendars/reminders?*', route => route.fulfill({ json: { items: model.executions, total: model.executions.length } }))
   await page.route('**/api/calendars/9/executions/*/relaunch', route => {
-    model.writes.push({ method: 'relaunch', body: route.request().postDataJSON() }); return route.fulfill({ json: { id: 'synthetic-relaunch', state: 'scheduled', task_uri: null } })
+    model.writes.push({ method: 'relaunch', body: route.request().postDataJSON() }); return route.fulfill({ json: { id: 'synthetic-relaunch', state: 'scheduled', work_uri: null } })
   })
   await page.route('**/api/calendars/9', route => {
     if (route.request().method() === 'GET') return route.fulfill({ json: model.feeds.find(row => row.id === 9) })
@@ -60,7 +60,7 @@ async function calendar(page, changes = {}) {
   return model
 }
 async function start(page, options = {}) {
-  await mount(page, 'app/calendar/pages/index.vue', { route: '/calendar?agent_id=7&date=2026-11-12&view=month&timezone=Europe%2FParis', privileges: ['CALENDAR_EDIT', 'TASK_ACCESS'], ...options })
+  await mount(page, 'app/calendar/pages/index.vue', { route: '/calendar?agent_id=7&date=2026-11-12&view=month&timezone=Europe%2FParis', privileges: ['CALENDAR_EDIT', 'WORK_ACCESS'], ...options })
 }
 
 test('a sole new calendar source initializes in one request', async ({ page }) => {
@@ -318,7 +318,7 @@ for (const width of [390, 1440]) for (const editable of [false, true]) test(`Mem
     return route.fulfill({ json: memory })
   })
   await jsonRoute(page, `**/api/memory/items/${memoryId}/links?*`, [])
-  await jsonRoute(page, `**/api/memory/items/${memoryId}/revisions?*`, [{ revision: 3, created_at: memory.created_at, keywords: [], author_agent_id: 7, task_id: null, content_hash: 'synthetic' }])
+  await jsonRoute(page, `**/api/memory/items/${memoryId}/revisions?*`, [{ revision: 3, created_at: memory.created_at, keywords: [], author_agent_id: 7, work_id: null, content_hash: 'synthetic' }])
   await jsonRoute(page, '**/api/memory/findings?*', [])
   await start(page, { privileges: ['CALENDAR_EDIT', editable ? 'MEMORY_EDIT' : 'MEMORY_ACCESS'] })
   await expect(page.getByText('Unable to load the Memory agenda.', { exact: true })).toBeVisible()
@@ -365,35 +365,35 @@ for (const width of [390, 1440]) for (const editable of [false, true]) test(`Mem
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   expect(model.writes).toEqual([])
 })
-async function taskDetails(page) {
-  const task = { id: taskId, label: 'Synthetic agenda Task', objective: '<p>Synthetic appointment work</p>', status: 'SUCCESS', paused: false, agent_id: null,
+async function workDetails(page) {
+  const work = { id: workId, label: 'Synthetic agenda Work', objective: '<p>Synthetic appointment work</p>', status: 'SUCCESS', paused: false, agent_id: null,
     tree_parent_id: null, parent_id: null, directly_linked: true, topic_id: null, data: {}, execution_result: result,
     revision: 1, created_at: event.start, updated_at: null, effort: 'standard', ai: true, cost: 0, messages: [] }
-  await jsonRoute(page, `**/api/tasks/${taskId}/full`, task)
-  await jsonRoute(page, `**/api/tasks/${taskId}`, task)
-  await jsonRoute(page, `**/api/tasks/${taskId}/children?summary=true`, [])
-  await jsonRoute(page, `**/api/tasks/${taskId}/budget`, { enabled: false, scope: 'task_tree', provider_hard_cap: false,
+  await jsonRoute(page, `**/api/work/${workId}/full`, work)
+  await jsonRoute(page, `**/api/work/${workId}`, work)
+  await jsonRoute(page, `**/api/work/${workId}/children?summary=true`, [])
+  await jsonRoute(page, `**/api/work/${workId}/budget`, { enabled: false, scope: 'work_tree', provider_hard_cap: false,
     recorded_tokens: 0, recorded_cost: 0, active_phases: 0, reserved_tokens: 0, reserved_cost: 0,
     remaining_tokens: null, remaining_cost: null, remaining_seconds: null })
-  await jsonRoute(page, '**/api/tasks/activity', [])
+  await jsonRoute(page, '**/api/work/activity', [])
   await jsonRoute(page, '**/api/topics?*', [])
 }
-async function openTaskInAgenda(page, buttonName, taskLabel) {
+async function openWorkInAgenda(page, buttonName, workLabel) {
   const agendaUrl = page.url()
   await page.getByRole('dialog').getByRole('button', { name: buttonName, exact: true }).click()
-  const taskDialog = page.getByRole('dialog').last()
-  await expect(taskDialog.getByText(taskLabel, { exact: true })).toBeVisible()
+  const workDialog = page.getByRole('dialog').last()
+  await expect(workDialog.getByText(workLabel, { exact: true })).toBeVisible()
   await expect(page).toHaveURL(agendaUrl)
-  await page.screenshot({ path: test.info().outputPath(`${taskLabel.replaceAll(' ', '-')}-modal.png`), fullPage: true, animations: 'disabled' })
-  await taskDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.screenshot({ path: test.info().outputPath(`${workLabel.replaceAll(' ', '-')}-modal.png`), fullPage: true, animations: 'disabled' })
+  await workDialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(1)
   await expect(page).toHaveURL(agendaUrl)
 }
 
-for (const width of [390, 1440]) test(`Goal agenda passages open their exact Task and refresh without duplicate calendar launches at ${width}px`, async ({ page }, testInfo) => {
+for (const width of [390, 1440]) test(`Goal agenda passages open their exact Work and refresh without duplicate calendar launches at ${width}px`, async ({ page }, testInfo) => {
   await page.setViewportSize({ width, height: 950 })
   const model = await calendar(page)
-  await taskDetails(page)
+  await workDetails(page)
   const goalId = '00000000-0000-0000-0000-000000000095'
   const currentGoal = { ...goal, id: goalId, title: 'Synthetic daily Goal passage' }
   await jsonRoute(page, `**/api/goals/${goalId}`, currentGoal)
@@ -404,24 +404,24 @@ for (const width of [390, 1440]) test(`Goal agenda passages open their exact Tas
   await jsonRoute(page, '**/api/agents/titles?*', [])
   const passage = { id: '00000000-0000-0000-0000-000000000096', goal_id: goalId,
     title: 'Synthetic daily Goal passage', scheduled_at: '2026-11-12T08:00:00Z', timezone: 'Europe/Paris',
-    projected: true, state: 'scheduled', cycle_id: null, sequence: null, task_uri: null,
+    projected: true, state: 'scheduled', cycle_id: null, sequence: null, work_uri: null,
     started_at: null, finished_at: null, verdict: null, reason: null }
   await page.route('**/api/goals/agenda?*', route => {
     const url = new URL(route.request().url())
     return route.fulfill({ json: { items: passage.scheduled_at >= url.searchParams.get('start') && passage.scheduled_at < url.searchParams.get('end') ? [passage] : [], complete: true } })
   })
-  await start(page, { privileges: ['CALENDAR_EDIT', 'GOAL_ACCESS', 'TASK_ACCESS'] })
+  await start(page, { privileges: ['CALENDAR_EDIT', 'GOAL_ACCESS', 'WORK_ACCESS'] })
   await page.getByRole('button', { name: /Synthetic daily Goal passage/ }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByText(/Projected passage/)).toBeVisible()
-  await expect(dialog.getByRole('button', { name: 'Open Task', exact: true })).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: 'Open Work', exact: true })).toHaveCount(0)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   Object.assign(passage, { projected: false, state: 'running', cycle_id: 'synthetic-cycle', sequence: 4,
-    task_uri: `galaris://task/${taskId}`, started_at: '2026-11-12T08:10:00Z' })
+    work_uri: `galaris://work/${workId}`, started_at: '2026-11-12T08:10:00Z' })
   await page.getByRole('button', { name: 'Refresh', exact: true }).click()
   await page.getByRole('button', { name: /Synthetic daily Goal passage/ }).click()
   await expect(dialog.getByText('Cycle 4', { exact: true })).toBeVisible()
-  await openTaskInAgenda(page, 'Open Task', 'Synthetic agenda Task')
+  await openWorkInAgenda(page, 'Open Work', 'Synthetic agenda Work')
   const agendaUrl = page.url()
   await dialog.getByRole('button', { name: 'Open Goal', exact: true }).click()
   const goalDialog = page.getByRole('dialog').last()
@@ -442,10 +442,10 @@ for (const width of [390, 1440]) test(`Goal agenda passages open their exact Tas
   expect(model.writes).toEqual([])
 })
 
-for (const width of [390, 1440]) test(`calendar opens an event, shows its Task and preserves event actions at ${width}px`, async ({ page }, testInfo) => {
+for (const width of [390, 1440]) test(`calendar opens an event, shows its work item and preserves event actions at ${width}px`, async ({ page }, testInfo) => {
   await page.setViewportSize({ width, height: 1000 })
   const model = await calendar(page, { actions: [{ id: 'synthetic-action', event_id: id, revision: 1, instructions: 'Existing synthetic instructions', anchor: 'start', offset_minutes: -10, active: true, recurrence_key: null, max_lateness_minutes: 60 }] })
-  await taskDetails(page)
+  await workDetails(page)
   await start(page)
   await expect(page.getByRole('button', { name: /Prepare synthetic review/ })).toBeVisible()
   await expect.poll(() => model.stateReads.length).toBeGreaterThan(0)
@@ -458,10 +458,10 @@ for (const width of [390, 1440]) test(`calendar opens an event, shows its Task a
   for await (const chunk of await calendarFile.createReadStream()) chunks.push(chunk)
   expect(Buffer.concat(chunks).toString('utf8')).toBe(detail.ical)
   await expect(panel.getByText('Completed', { exact: true })).toBeVisible()
-  await openTaskInAgenda(page, 'Open Task', 'Synthetic agenda Task')
+  await openWorkInAgenda(page, 'Open Work', 'Synthetic agenda Work')
   await panel.getByRole('button', { name: 'Edit launch', exact: true }).click()
   const action = page.getByRole('dialog').last()
-  await action.getByLabel('Task instructions', { exact: true }).fill('Prepare the synthetic review with its agenda')
+  await action.getByLabel('Work instructions', { exact: true }).fill('Prepare the synthetic review with its agenda')
   await action.getByLabel('Minutes', { exact: true }).fill('20')
   await action.getByRole('button', { name: 'Save launch', exact: true }).click()
   await expect.poll(() => model.writes.find(row => row.method === 'action')?.body).toMatchObject({ anchor: 'start', offset_minutes: -20, instructions: 'Prepare the synthetic review with its agenda', recurrence_key: null })
@@ -485,7 +485,7 @@ test('creating an event preserves all-day inclusive dates, recurrence and a fail
   const linked = { memory_item_id: contactId, owner_agent_id: 7, display_name: 'Synthetic calendar contact', identities: [], coordinates: { phone_numbers: [], postal_addresses: [] } }
   await jsonRoute(page, '**/api/contacts?*', { items: [linked], total: 1, limit: 50, offset: 0, has_more: false })
   await jsonRoute(page, `**/api/contacts/${contactId}`, linked)
-  await start(page, { privileges: ['CALENDAR_EDIT', 'TASK_ACCESS', 'CONTACT_ACCESS'] })
+  await start(page, { privileges: ['CALENDAR_EDIT', 'WORK_ACCESS', 'CONTACT_ACCESS'] })
   await page.getByRole('group', { name: 'Create event · Thursday, November 12, 2026', exact: true }).press('Enter')
   const editor = page.getByRole('dialog')
   await editor.getByLabel('Title', { exact: true }).fill('Synthetic workshop')
@@ -514,14 +514,14 @@ for (const width of [390, 1440]) test(`calendar saves the selected process on an
   const processName = 'Synthetic stock check'
   const processId = 196
   const runId = '00000000-0000-0000-0000-000000000196'
-  const model = await calendar(page, { events: [], executions: [{ ...execution, task_uri: null,
+  const model = await calendar(page, { events: [], executions: [{ ...execution, work_uri: null,
     process_run_id: runId, process_run_engine: 'galaris' }] })
   await jsonRoute(page, '**/api/calendars/9/process-options', [{ id: processId, label: processName }])
   await start(page, { privileges: ['CALENDAR_EDIT', 'PROCESS_LAUNCH', 'PROCESS_READ'] })
   await page.getByRole('group', { name: 'Create event · Thursday, November 12, 2026', exact: true }).press('Enter')
   const editor = page.getByRole('dialog')
   const selector = editor.getByRole('combobox', { name: 'Action to trigger' })
-  await expect(editor.getByText('No process, launch a task')).toBeVisible()
+  await expect(editor.getByText('No process, launch a work')).toBeVisible()
   await editor.getByLabel('Title', { exact: true }).fill('Synthetic scheduled review')
   await selector.click()
   await page.getByRole('option', { name: processName, exact: true }).click()
@@ -537,13 +537,13 @@ for (const width of [390, 1440]) test(`calendar saves the selected process on an
   await expect.poll(() => model.writes.find(row => row.method === 'create')?.body.process_definition_id).toBe(processId)
   const detailPanel = page.getByRole('dialog')
   await expect(detailPanel.getByText(processName, { exact: true })).toBeVisible()
-  await expect(detailPanel.getByRole('button', { name: 'Open Task', exact: true })).toHaveCount(0)
+  await expect(detailPanel.getByRole('button', { name: 'Open Work', exact: true })).toHaveCount(0)
   const runUri = `galaris://processes/runs/${runId}`
   await jsonRoute(page, `**/api/processes/internal/runs/${runId}?*`, { id: runId, label: processName, status: 'success',
     graph: { schema_version: 'galaris.bpmn/v1', nodes: [], flows: [], actors: [] }, nodes: [], total: 0,
     page: 1, page_size: 50, events: [], event_cursor: 0, breakpoints: [], node_statuses: {}, can_control: false, paused: false,
     data: {}, files: [], data_revision: 1, data_uri: `${runUri}/data`, attachments_uri: `${runUri}/attachments/` })
-  await jsonRoute(page, `**/api/processes/internal/runs/${runId}/metrics*`, { direct: {}, inclusive: {}, tasks: {}, nodes: {}, partial: false })
+  await jsonRoute(page, `**/api/processes/internal/runs/${runId}/metrics*`, { direct: {}, inclusive: {}, work_items: {}, nodes: {}, partial: false })
   await detailPanel.getByRole('button', { name: 'View process run', exact: true }).click()
   await expect(page.getByRole('dialog').last().getByRole('link', { name: `Copy run URL: ${runId}`, exact: true })).toHaveAttribute('href', runUri)
 })
@@ -612,7 +612,7 @@ test.describe('event editing in another browser timezone', () => {
   })
 })
 
-test('read-only subscriptions still permit local Task instructions; read-only privileges hide mutations', async ({ page }) => {
+test('read-only subscriptions still permit local Work instructions; read-only privileges hide mutations', async ({ page }) => {
   const model = await calendar(page, { feeds: [{ ...feed, writable: false, source_kind: 'ical' }], actions: [{ id: 'synthetic-action', event_id: id, revision: 1, instructions: 'Existing synthetic instructions', anchor: 'start', offset_minutes: -10, active: true, recurrence_key: null, max_lateness_minutes: 60 }] })
   await start(page, { privileges: ['CALENDAR_ACCESS'] })
   await expect(page.getByRole('button', { name: 'Create event', exact: true })).toHaveCount(0)
@@ -620,7 +620,7 @@ test('read-only subscriptions still permit local Task instructions; read-only pr
   await expect(page.getByRole('dialog').getByText('Read-only calendar')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Edit launch', exact: true })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Open Task' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Open Work' })).toHaveCount(0)
   await page.keyboard.press('Escape')
   await setPrivileges(page, ['CALENDAR_EDIT'])
   await page.getByRole('button', { name: /Prepare synthetic review/ }).click()
@@ -630,7 +630,7 @@ test('read-only subscriptions still permit local Task instructions; read-only pr
 })
 
 test('calendar timezone selection, date navigation, all views and event deletion retain their event identities', async ({ page }, testInfo) => {
-  const model = await calendar(page, { events: [event, { ...event, event_id: taskId, summary: 'Synthetic overlapping appointment', start: '2026-11-12T09:30:00Z' }] })
+  const model = await calendar(page, { events: [event, { ...event, event_id: workId, summary: 'Synthetic overlapping appointment', start: '2026-11-12T09:30:00Z' }] })
   await start(page)
   const timezone = page.getByRole('combobox', { name: 'Display timezone', exact: true })
   await timezone.click()
@@ -964,7 +964,7 @@ for (const width of [390, 1440]) test(`synchronization monitoring follows the re
   }
 })
 
-test('background refresh applies live Task, sync and content changes even when the event revision stays unchanged', async ({ page }) => {
+test('background refresh applies live Work, sync and content changes even when the event revision stays unchanged', async ({ page }) => {
   await page.clock.install()
   const model = await calendar(page)
   let state = 'done'

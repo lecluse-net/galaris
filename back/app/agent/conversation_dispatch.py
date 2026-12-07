@@ -47,11 +47,11 @@ def _work_candidates(
         reference = str(item.get("reference") or "")
         if not reference:
             continue
-        task_id = str(item.get("task_id") or "")
+        work_id = str(item.get("work_id") or "")
         candidates[f"interaction:{reference}"] = ConversationWorkTarget(
             kind="interaction", relation="answer", reference=reference,
             label=str(item.get("title") or ""), question=str(item.get("body") or ""),
-            task_uri=f"galaris://task/{task_id}" if task_id else None,
+            work_uri=f"galaris://work/{work_id}" if work_id else None,
             run_id=str(item.get("run_id") or "") or None,
         )
     for item in work:
@@ -61,15 +61,15 @@ def _work_candidates(
                 or item.get("cancel_requested") or (isinstance(reasons, (list, tuple)) and "user" in reasons)):
             continue
         process = item.get("kind") == "process"
-        identity = str(item.get("run_id") if process else item.get("task_id") or item.get("id") or "")
+        identity = str(item.get("run_id") if process else item.get("work_id") or item.get("id") or "")
         if not identity or identity == "None":
             continue
         target = ConversationWorkTarget(
-            kind="process_run" if process else "task", relation="related",
-            reference=identity if process else f"galaris://task/{identity}",
+            kind="process_run" if process else "work", relation="related",
+            reference=identity if process else f"galaris://work/{identity}",
             label=str(item.get("label") or ""),
             summary=str(item.get("objective") or ""),
-            task_uri=None if process else f"galaris://task/{identity}",
+            work_uri=None if process else f"galaris://work/{identity}",
             run_id=identity if process else None,
         )
         key = f"{target.kind}:{identity}"
@@ -172,7 +172,7 @@ async def analyze_conversation_work(
             inference = await run_decision(DecisionInferenceRequest(
                 llm_id=decision.id, fallback_llm_id=fallback.id if fallback else None,
                 allow_text_fallback=allow_fallback, prompt=prompt, system_prompt=_SYSTEM_PROMPT,
-                task_id=None, agent_id=agent_id, agent_run_id=run_id,
+                work_id=None, agent_id=agent_id, agent_run_id=run_id,
                 conversation_round_id=round_id, purpose=LLMCallPurpose.AGENT_DISPATCH,
                 model_field=model_usages.DISPATCHER, count_tokens_before_request=False,
                 parameters={"temperature": 0.0, "max_tokens": 256}, questions=questions,
@@ -211,7 +211,7 @@ def conversation_work_analysis_context(analysis: ConversationWorkAnalysis | None
         "never means no process is needed. For process_status=none, selection was evaluated over "
         "the supplied complete catalog for this message. For selected, inspect that workflow's "
         "current contract and collect required inputs. Launch with process_start_conversation if mounted and authorized. "
-        "Keep the existing Task admission policy for new work outside a suitable process. "
+        "Keep the existing work item admission policy for new work outside a suitable process. "
         "A related work item is not an answered question. A wait-position reference is a locator, "
         "not a messaging interaction reference: resolve its exact live interaction before responding. "
         "Use only canonical tools; check current state, participant rights and freshness before "

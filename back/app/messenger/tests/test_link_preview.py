@@ -21,14 +21,14 @@ def test_extract_preview_references_normalizes_deduplicates_and_trims_markdown(s
     text = (
         f"[document]({scheme}://{document_id}) puis {scheme}://{document_id}. "
         "Une page https://example.test/guide?q=chat#section), et "
-        f"un objet `galaris://task/{uuid4()}`."
+        f"un objet `galaris://work/{uuid4()}`."
     )
 
     references = link_preview.extract_preview_references(text)
 
     assert references[0] == f"{scheme}://{document_id}"
     assert references[1] == "https://example.test/guide?q=chat"
-    assert references[2].startswith("galaris://task/")
+    assert references[2].startswith("galaris://work/")
     assert len(references) == 3
 
 

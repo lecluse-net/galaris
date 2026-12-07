@@ -12,10 +12,26 @@ administre la connexion n’est donc pas une preuve suffisante de l’auteur ré
 
 ## Décision
 
-Une connexion ChatGPT désigne obligatoirement son titulaire par `llm_providers.user_id`. Avant
+Une connexion ChatGPT utilisable désigne obligatoirement son titulaire par `llm_providers.user_id`.
+Le catalogue peut aussi conserver une connexion sans titulaire, sans accès à l’inférence.
+Un éditeur de fournisseurs peut connecter le compte avant ou après l’attribution. Avant
 tout transport d’inférence, `app.llm` résout l’autorité depuis les preuves durables du travail :
 requester figé du Message, round, Task et sa lignée, ProcessRun, exécution Lab, ou contexte
 Galaris authentifié. Le requester effectivement retenu est conservé dans la trace `LLMCall`.
+
+Le catalogue ChatGPT permet une connexion par utilisateur, avec une contrainte unique en base.
+Un éditeur de fournisseurs peut lancer l’OAuth pour le titulaire et transmettre le code, ou
+connecter un compte non attribué. Le défi OAuth délégué est lié à l’éditeur et au titulaire
+visé. Le titulaire peut aussi connecter son compte depuis Mon profil. L’attribution peut être
+modifiée ou effacée sans refaire l’OAuth. Changer ou retirer le titulaire rend l’ancienne identité
+de transport inutilisable et invalide tout défi en cours. Les identifiants chiffrés sont conservés
+sur la nouvelle identité et l’inférence reste bloquée sans titulaire. Pour Chat et Responses, le modèle configuré
+détermine toujours le modèle envoyé, mais le demandeur détermine les identifiants et le fournisseur
+journalisé. Aucun autre abonnement ChatGPT n'est utilisé en secours. Les connexions ChatGPT
+partagent une file et un plafond d’appels physiques, même lorsque les modèles configurés
+référencent des connexions différentes. Le permis garde la connexion physique pour la trace.
+Retirer une connexion efface les identifiants et le défi OAuth, tout en conservant le support
+des modèles déjà configurés.
 
 L’identité Galaris d’un message conversationnel est figée à son ingestion. Modifier ensuite
 l’association Messenger dans « Mon profil » n’autorise pas rétroactivement l’historique. Une
@@ -35,8 +51,10 @@ travail interne ou autonome sans auteur explicite peut lui être attribué. Ce r
 jamais à Messenger. Dès qu’au moins deux utilisateurs sont actifs, toute utilisation de
 l’abonnement exige une attribution durable explicite et concordante.
 
-Les fournisseurs facturés par API ne sont pas concernés par cette politique. Les agents partagés
-ou accessibles à des tiers doivent utiliser un fournisseur OpenAI API.
+Les fournisseurs facturés par API ne sont pas concernés par cette politique. Un profil de modèles
+peut être partagé, mais les demandes sans titulaire autorisé doivent utiliser un autre fournisseur.
+La séparation des comptes dans la base n’établit pas à elle seule le contrôle du runtime exigé
+par OpenAI pour un déploiement donné.
 
 ## Conséquences
 

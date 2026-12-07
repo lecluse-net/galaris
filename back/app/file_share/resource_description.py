@@ -39,5 +39,5 @@ async def record_resource_description(context: ResourceContext, uri: str, descri
             await db.commit()
         return item_id
     return await record_attachment_description(
-        uri, description, agent_id=context.agent_id, task_id=context.task_id,
+        uri, description, agent_id=context.agent_id, work_id=context.work_id,
     )

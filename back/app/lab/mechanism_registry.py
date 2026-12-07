@@ -29,7 +29,7 @@ from app.dream.evaluation import (
     MEMORY_EXTRACTION_SYSTEM_PROMPT,
     MemoryExtractionLabConfiguration,
     MemoryExtractionLabOutput,
-    TaskOutcomeReflection,
+    WorkOutcomeReflection,
     evaluate_memory_extraction,
     outcome_reflection_system_prompt,
 )
@@ -54,7 +54,7 @@ from .schemas import (
     DispatcherExpectedDecision,
     EvaluationMechanism,
     EvaluationValueFormat,
-    TaskAnalysisContent,
+    WorkAnalysisContent,
 )
 from .prompts import ANALYST_SYSTEM_PROMPT
 from .executor_outcomes import OutcomeChecks
@@ -80,7 +80,7 @@ class MechanismDefinition:
     source_import: bool = True
 
     def prompt(self, value: Any) -> str:
-        if self.key == "task_analysis":
+        if self.key == "work_analysis":
             from .analysis_service import render_analysis_prompt
 
             parameters = cast(dict[str, Any], value)
@@ -92,7 +92,7 @@ class MechanismDefinition:
                         "agent_configuration",
                         "available_tools",
                         "active_skills",
-                        "current_task_runtime_settings",
+                        "current_work_runtime_settings",
                     )
                 },
             }
@@ -107,7 +107,7 @@ class MechanismDefinition:
             if not message:
                 raise ValueError("Executor benchmark input.message cannot be empty")
             referrer_type = mapping.get("goal_referrer_type")
-            if self.executor == "task" and referrer_type in {"AGENT", "MESSENGER"}:
+            if self.executor == "work" and referrer_type in {"AGENT", "MESSENGER"}:
                 message += "\n\n" + goal_cycle_work_instructions(
                     cast(Literal["AGENT", "MESSENGER"], referrer_type)
                 )
@@ -161,13 +161,13 @@ class MechanismDefinition:
 
 _DEFINITIONS: tuple[MechanismDefinition, ...] = (
     MechanismDefinition(
-        key="task_analysis",
+        key="work_analysis",
         input_format="json",
         output_format="json",
-        output_type=TaskAnalysisContent,
+        output_type=WorkAnalysisContent,
         system_prompt=ANALYST_SYSTEM_PROMPT,
         call_style="structured",
-        marker="task_analysis",
+        marker="work_analysis",
         source_import=False,
         default_input={},
         default_output={
@@ -245,13 +245,13 @@ _DEFINITIONS: tuple[MechanismDefinition, ...] = (
         output_type=MemoryExtractionLabOutput,
         system_prompt=MEMORY_EXTRACTION_SYSTEM_PROMPT,
         call_style="prompted",
-        marker="You decide whether one completed conversational round or Task contains durable information",
+        marker="You decide whether one completed conversational round or Work contains durable information",
         default_input={
             "source_kind": "conversation_round",
             "topic": {"id": "topic-1", "title": "Topic"},
             "history": [],
             "current": [{"role": "human", "text": ""}],
-            "task_trace": None,
+            "work_trace": None,
             "existing_memories": [],
         },
         default_output={
@@ -264,12 +264,12 @@ _DEFINITIONS: tuple[MechanismDefinition, ...] = (
         key="outcome_reflection",
         input_format="json",
         output_format="json",
-        output_type=TaskOutcomeReflection,
+        output_type=WorkOutcomeReflection,
         system_prompt=outcome_reflection_system_prompt(),
         call_style="prompted",
-        marker="You produce cautious, reusable lessons from a bounded Task outcome evidence object",
+        marker="You produce cautious, reusable lessons from a bounded Work outcome evidence object",
         default_input={
-            "task_uri": "galaris://task/00000000-0000-0000-0000-000000000000",
+            "work_uri": "galaris://work/00000000-0000-0000-0000-000000000000",
             "owner_agent_id": None,
             "label": "",
             "objective": "",
@@ -296,24 +296,24 @@ _DEFINITIONS: tuple[MechanismDefinition, ...] = (
         marker="You decide whether a long-running Goal needs another work cycle",
         default_input=(
             "GOAL TITLE:\n\nGOAL DESCRIPTION:\n\nCURRENT DURABLE TRACKING (HTML):\n\n"
-            "LATEST CYCLE:\n1\n\nLATEST TASK STATUS:\nSUCCESS\n\n"
-            "LATEST TASK OBJECTIVE:\n\nLATEST TASK RESULT:\n"
+            "LATEST CYCLE:\n1\n\nLATEST WORK STATUS:\nSUCCESS\n\n"
+            "LATEST WORK OBJECTIVE:\n\nLATEST WORK RESULT:\n"
         ),
         default_output={
             "action": "CONTINUE",
         },
-        marker_aliases=("You are the post-task evaluator for a long-running Goal",
+        marker_aliases=("You are the post-work evaluator for a long-running Goal",
             "You maintain the durable Markdown tracking for a long-running Goal",
             "You maintain the durable HTML tracking for a long-running Goal"),
     ),
     MechanismDefinition(
-        key="task_executor",
+        key="work_executor",
         input_format="json",
         output_format="json",
         output_type=None,
         system_prompt="",
         call_style="structured",
-        marker="galaris.system-prompt/v1:task",
+        marker="galaris.system-prompt/v1:work",
         default_input={
             "message": "Inspect the supplied information and perform the requested action.",
             "language": "en",
@@ -331,7 +331,7 @@ _DEFINITIONS: tuple[MechanismDefinition, ...] = (
             "response_requirements": [],
             "objective_requirements": [],
         },
-        executor="task",
+        executor="work",
     ),
     MechanismDefinition(
         key="conversation_executor",
@@ -354,7 +354,7 @@ _DEFINITIONS: tuple[MechanismDefinition, ...] = (
             "available_processes": [],
         },
         default_output={
-            "action": "start_task",
+            "action": "start_work",
             "response_requirements": ["Brief natural acknowledgement"],
             "objective_requirements": ["Preserve the requested deliverable"],
         },
@@ -381,7 +381,7 @@ _DEFINITIONS: tuple[MechanismDefinition, ...] = (
             "available_processes": [],
         },
         default_output={
-            "action": "start_task",
+            "action": "start_work",
             "response_requirements": ["Concise natural spoken acknowledgement"],
             "objective_requirements": ["Preserve the requested deliverable"],
         },
@@ -422,19 +422,19 @@ def build_executor_benchmark_prompt(
     processes = cast(list[Any], raw_processes) if isinstance(raw_processes, list) else []
     process_text = json.dumps(processes, ensure_ascii=False, indent=2) if processes else ""
     if definition.executor in {"conversation", "voice"}:
-        from app.services import render_task_capability_context
+        from app.services import render_work_capability_context
 
         tool_text = (
             "Functions available in this conversation: "
             + (", ".join(tool_names) or "none") + ".\n\n"
-            + render_task_capability_context(mapping.get("task_only_services") or ())
+            + render_work_capability_context(mapping.get("work_only_services") or ())
         )
     else:
         tool_text = ("These effect-free tools use the case's frozen public function contracts. "
                      "Their responses are simulated; no business effect is performed."
                      if mapping.get("tool_catalog") else
             "The benchmark exposes the effect-free `executor_tool_call` recorder. "
-            f"The case declares these representative Task tools: {', '.join(tool_names) or 'none'}."
+            f"The case declares these representative Work tools: {', '.join(tool_names) or 'none'}."
         )
     context = ExecutorPromptContext(
         agent_name=str(agent.get("name") or "Galaris Test Agent"),
@@ -468,15 +468,15 @@ async def memory_search(query: str, limit: int = 5) -> dict[str, Any]:
     return {"query": query, "limit": limit, "items": [], "benchmark": True}
 
 
-async def task_run(
+async def work_run(
     objective: str,
     label: str = "",
 ) -> dict[str, Any]:
-    """Record a proposed background Task without creating one."""
+    """Record a proposed background Work without creating one."""
 
     return {
         "created": True,
-        "task_uri": "galaris://task/00000000-0000-0000-0000-000000000001",
+        "work_uri": "galaris://work/00000000-0000-0000-0000-000000000001",
         "status": "CREATE",
         "objective": objective,
         "label": label,
@@ -484,16 +484,16 @@ async def task_run(
     }
 
 
-async def task_submit(objective: str, label: str = "") -> dict[str, Any]:
+async def work_submit(objective: str, label: str = "") -> dict[str, Any]:
     """Replay the historic admission tool for a saved benchmark."""
-    return await task_run(objective, label)
+    return await work_run(objective, label)
 
 
-async def task_get(task_id: str) -> dict[str, Any]:
-    """Return a deterministic effect-free Task status."""
+async def work_get(work_id: str) -> dict[str, Any]:
+    """Return a deterministic effect-free Work status."""
 
-    task_uri = task_id if task_id.startswith("galaris://task/") else f"galaris://task/{task_id}"
-    return {"task_uri": task_uri, "status": "RUNNING", "benchmark": True}
+    work_uri = work_id if work_id.startswith("galaris://work/") else f"galaris://work/{work_id}"
+    return {"work_uri": work_uri, "status": "RUNNING", "benchmark": True}
 
 
 async def file_list(uri: str) -> dict[str, Any]:
@@ -527,7 +527,7 @@ async def executor_tool_call(
     tool_name: str,
     arguments: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Record a representative Task tool call without performing its effect."""
+    """Record a representative Work tool call without performing its effect."""
 
     return {
         "tool_name": tool_name,
@@ -537,20 +537,20 @@ async def executor_tool_call(
     }
 
 
-async def task_status(task_id: str) -> dict[str, Any]:
+async def work_status(work_id: str) -> dict[str, Any]:
     """Replay the historic status tool for a saved benchmark."""
-    return await task_get(task_id)
+    return await work_get(work_id)
 
 
 def _executor_tools(
     executor: ExecutorKind, *, legacy_status: bool = False, legacy_submit: bool = False,
 ) -> list[Any]:
-    if executor == "task":
+    if executor == "work":
         return [executor_tool_call]
     return [
         memory_search,
-        task_submit if legacy_submit else task_run,
-        task_status if legacy_status else task_get,
+        work_submit if legacy_submit else work_run,
+        work_status if legacy_status else work_get,
         file_list,
         file_read,
         process_start_conversation,
@@ -577,18 +577,18 @@ def recording_tools(
 ) -> list[Any]:
     """Typed native tool signatures with item-owned, sequential response fixtures."""
     if tool_catalog:
-        selected = (tool_catalog if executor == "task" else
+        selected = (tool_catalog if executor == "work" else
                     [spec for spec in tool_catalog if spec["name"] in (available_tools or [])])
         return _catalog_recording_tools(selected, available_tools or [], responses, transcript, response_arguments or {})
     if response_arguments:
         raise ValueError("Argument-scoped fixtures require native tool contracts")
     requested = available_tools or responses
-    tools = _executor_tools(executor, legacy_status="task_status" in requested,
-                            legacy_submit="task_submit" in requested)
-    if executor != "task" and available_tools is not None:
+    tools = _executor_tools(executor, legacy_status="work_status" in requested,
+                            legacy_submit="work_submit" in requested)
+    if executor != "work" and available_tools is not None:
         tools = [tool for tool in tools if tool.__name__ in available_tools]
     fixture_names = {tool.__name__ for tool in tools}
-    if executor == "task":
+    if executor == "work":
         fixture_names.update(available_tools or [])
     if set(responses) - fixture_names:
         raise ValueError("A response fixture names a tool unavailable to this executor")
@@ -599,9 +599,9 @@ def recording_tools(
         @wraps(tool)
         async def recorded(*args: Any, **kwargs: Any) -> Any:
             arguments = dict(inspect.signature(tool).bind(*args, **kwargs).arguments)
-            selected = str(arguments.get("tool_name", "")) if executor == "task" else tool.__name__
-            if executor == "task" and available_tools is not None and selected not in available_tools:
-                raise ValueError("The selected Task tool is unavailable")
+            selected = str(arguments.get("tool_name", "")) if executor == "work" else tool.__name__
+            if executor == "work" and available_tools is not None and selected not in available_tools:
+                raise ValueError("The selected work item tool is unavailable")
             fixture_name = selected if selected in responses else tool.__name__
             calls = counters.get(fixture_name, 0)
             if fixture_name in responses:
@@ -654,14 +654,14 @@ def _executor_action(tool_calls: list[dict[str, Any]]) -> str:
     if not tool_calls:
         return "reply"
     names = {str(item.get("name") or "") for item in tool_calls}
-    if "task_submit" in names or any(
-        item.get("name") == "task_run" and cast(dict[str, Any], item.get("arguments") or {}).get("agent_id") is None
+    if "work_submit" in names or any(
+        item.get("name") == "work_run" and cast(dict[str, Any], item.get("arguments") or {}).get("agent_id") is None
         for item in tool_calls
     ):
-        return "start_task"
+        return "start_work"
     if "process_start_conversation" in names:
         return "start_process"
-    if names & {"task_get", "task_status"}:
+    if names & {"work_get", "work_status"}:
         return "read_status"
     return "use_tool"
 
@@ -681,7 +681,7 @@ async def evaluate_mechanism(
             raise ValueError("Goal monitoring requires a native decision model.")
         result = await evaluate_goal(llm=llm, prompt=definition.prompt(input_data),
             system_prompt=system_prompt_override or definition.system_prompt,
-            task_id=None, agent_id=None, purpose=LLMCallPurpose.LAB_MECHANISM_RUN)
+            work_id=None, agent_id=None, purpose=LLMCallPurpose.LAB_MECHANISM_RUN)
         return result.output.model_dump(mode="json"), result.cost
     if definition.key == "dispatcher":
         result = await evaluate_dispatcher_input(
@@ -763,9 +763,9 @@ async def evaluate_mechanism(
             llm=llm,
             prompt=prompt,
             system_prompt=system_prompt_override or definition.system_prompt,
-            task_id=None,
+            work_id=None,
             agent_id=None,
-            temperature=0.1 if definition.key == "task_analysis" else 0.0,
+            temperature=0.1 if definition.key == "work_analysis" else 0.0,
             request_limit=3,
             purpose=LLMCallPurpose.LAB_MECHANISM_RUN,
             model_field=model_usages.LAB,
@@ -778,9 +778,9 @@ async def evaluate_mechanism(
             output_type=output_type,
             prompt=prompt,
             system_prompt=system_prompt_override or definition.system_prompt,
-            task_id=None,
+            work_id=None,
             agent_id=None,
-            temperature=0.1 if definition.key == "task_analysis" else 0.0,
+            temperature=0.1 if definition.key == "work_analysis" else 0.0,
             request_limit=3,
             output_retries=1,
             purpose=LLMCallPurpose.LAB_MECHANISM_RUN,
@@ -792,9 +792,9 @@ async def evaluate_mechanism(
             output_type=output_type,
             prompt=prompt,
             system_prompt=system_prompt_override or definition.system_prompt,
-            task_id=None,
+            work_id=None,
             agent_id=None,
-            temperature=0.1 if definition.key == "task_analysis" else 0.0,
+            temperature=0.1 if definition.key == "work_analysis" else 0.0,
             request_limit=3,
             output_retries=1,
             purpose=LLMCallPurpose.LAB_MECHANISM_RUN,

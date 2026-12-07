@@ -110,10 +110,10 @@ async def test_error_references_do_not_fragment_failure_patterns(
             kind="tool",
             error_type="ValueError",
             error_message=(
-                "Tool 'task_get' failed.\nTechnical type: ValueError.\n"
+                "Tool 'work_get' failed.\nTechnical type: ValueError.\n"
                 "Error reference: 0123456789ab"
             ),
-            tool_name="task_get",
+            tool_name="work_get",
         ),
     )
     second = await service.record_failure(
@@ -123,10 +123,10 @@ async def test_error_references_do_not_fragment_failure_patterns(
             kind="tool",
             error_type="ValueError",
             error_message=(
-                "Tool 'task_get' failed.\nTechnical type: ValueError.\n"
+                "Tool 'work_get' failed.\nTechnical type: ValueError.\n"
                 "Error reference: fed403987654"
             ),
-            tool_name="task_get",
+            tool_name="work_get",
         ),
     )
     await db.commit()

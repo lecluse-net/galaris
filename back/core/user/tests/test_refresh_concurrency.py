@@ -35,12 +35,12 @@ async def test_revocation_serializes_with_rotation(
 
     locked, release, waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
     original_lock = sessions._lock_user_sessions
-    first_task = None
+    first_work = None
     waiting_pid = None
 
     async def paused_lock(owner):
         result = await original_lock(owner)
-        if asyncio.current_task() is first_task:
+        if asyncio.current_task() is first_work:
             locked.set()
             await release.wait()
         return result
@@ -52,7 +52,7 @@ async def test_revocation_serializes_with_rotation(
         async with factory() as db:
             context = db_session_ctx.set(db)
             try:
-                if asyncio.current_task() is not first_task:
+                if asyncio.current_task() is not first_work:
                     waiting_pid = await db.scalar(text("select pg_backend_pid()"))
                     waiting.set()
                 if not revoke:
@@ -81,11 +81,11 @@ async def test_revocation_serializes_with_rotation(
             finally:
                 db_session_ctx.reset(context)
 
-    first_task = asyncio.create_task(perform(revoke_first))
-    second_task = None
+    first_work = asyncio.create_task(perform(revoke_first))
+    second_work = None
     try:
         await asyncio.wait_for(locked.wait(), 10)
-        second_task = asyncio.create_task(perform(not revoke_first))
+        second_work = asyncio.create_task(perform(not revoke_first))
         await asyncio.wait_for(waiting.wait(), 10)
         async with asyncio.timeout(10), factory() as observer:
             while not await observer.scalar(text(
@@ -95,7 +95,7 @@ async def test_revocation_serializes_with_rotation(
                 await asyncio.sleep(0.01)
     finally:
         release.set()
-        results = await asyncio.gather(first_task, *([second_task] if second_task else []))
+        results = await asyncio.gather(first_work, *([second_work] if second_work else []))
 
     async with factory() as db:
         context = db_session_ctx.set(db)

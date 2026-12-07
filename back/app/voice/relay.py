@@ -23,7 +23,7 @@ async def relay_call_audio(
     devices: PulseAudioDevices,
 ) -> None:
     """Run both audio directions until one side stops or raises."""
-    tasks = [
+    work_items = [
         asyncio.create_task(
             write_frames_to_pulse_source(transport.inbound_audio(handle), devices),
             name="voice_call_to_pulse",
@@ -34,18 +34,18 @@ async def relay_call_audio(
         ),
     ]
     try:
-        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        for task in done:
-            exc = task.exception()
+        done, pending = await asyncio.wait(work_items, return_when=asyncio.FIRST_COMPLETED)
+        for work in done:
+            exc = work.exception()
             if exc is not None:
                 raise exc
-        for task in pending:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        for work in pending:
+            work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
     finally:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        for work in work_items:
+            work.cancel()
+        await asyncio.gather(*work_items, return_exceptions=True)
 
 
 async def write_frames_to_pulse_source(

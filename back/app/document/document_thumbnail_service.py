@@ -31,7 +31,7 @@ from .schemas import DocumentAttachmentPublic, DocumentThumbnailRender
 from .models import Document
 
 
-_tasks: dict[str, asyncio.Task[None]] = {}
+_work_items: dict[str, asyncio.Task[None]] = {}
 class WebThumbnailCapture(Protocol):
     async def __call__(self, actor_agent_id: int | HumanActor, url: str, /, *, refresh: bool = False) -> tuple[bytes, str] | None: ...
 
@@ -387,19 +387,19 @@ async def read_or_schedule_document_attachment_thumbnail(
     cached = await asyncio.to_thread(thumbnails.read, cache_path)
     if cached is not None or cached_only:
         return cached
-    if reference not in _tasks:
-        task = asyncio.create_task(
+    if reference not in _work_items:
+        work = asyncio.create_task(
             _generate_background(document_id, attachment_id, actor_agent_id),
             name="document-attachment-thumbnail",
             context=Context(),
         )
-        _tasks[reference] = task
+        _work_items[reference] = work
 
         def forget(completed: asyncio.Task[None]) -> None:
-            if _tasks.get(reference) is completed:
-                _tasks.pop(reference, None)
+            if _work_items.get(reference) is completed:
+                _work_items.pop(reference, None)
 
-        task.add_done_callback(forget)
+        work.add_done_callback(forget)
     return None
 
 
@@ -410,10 +410,10 @@ async def delete_document_attachment_thumbnail(
     """Remove a cached derivative after its immutable source is deleted."""
 
     reference = _reference(document_id, attachment_id)
-    task = _tasks.pop(reference, None)
-    if task is not None:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+    work = _work_items.pop(reference, None)
+    if work is not None:
+        work.cancel()
+        await asyncio.gather(work, return_exceptions=True)
     await asyncio.to_thread(thumbnails.delete, reference)
 
 

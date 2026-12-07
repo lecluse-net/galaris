@@ -172,7 +172,7 @@ _GALARIS_BUILTIN_MEMORY_DEFAULTS: dict[str, Any] = {
 # sync can remove exactly what Galaris injected without touching user values.
 _GALARIS_MANAGED_PROVIDER_KEY = "_galaris_managed_provider"
 _HERMES_COMPRESSION_FLOOR = 64_000
-_KANBAN_TASK_RE = re.compile(r"^t_[0-9a-f]{8}$")
+_KANBAN_WORK_RE = re.compile(r"^t_[0-9a-f]{8}$")
 _DIRECT_LLM_KEY_ENVS = {
     "OPENAI_API_KEY",
     "AZURE_OPENAI_API_KEY",
@@ -1687,13 +1687,13 @@ class HermesManager:
         return transport
 
     @staticmethod
-    def _kanban_task_id(value: str) -> str:
-        task_id = value.strip().lower()
-        if not _KANBAN_TASK_RE.fullmatch(task_id):
-            raise RuntimeError(_message("kanban_task_id_invalid"))
-        return task_id
+    def _kanban_work_id(value: str) -> str:
+        work_id = value.strip().lower()
+        if not _KANBAN_WORK_RE.fullmatch(work_id):
+            raise RuntimeError(_message("kanban_work_id_invalid"))
+        return work_id
 
-    async def create_kanban_task(
+    async def create_kanban_work(
         self,
         agent_id: str,
         *,
@@ -1706,17 +1706,17 @@ class HermesManager:
         del agent_id, payload
         raise RuntimeError(await tr("hermes.errors.kanban_management_unsupported"))
 
-    async def get_kanban_task(
+    async def get_kanban_work(
         self,
         agent_id: str,
-        task_id: str,
+        work_id: str,
         *,
         transport: str,
     ) -> dict[str, Any]:
         """Read one subordinate card through its original transport."""
 
         self._kanban_transport(transport)
-        self._kanban_task_id(task_id)
+        self._kanban_work_id(work_id)
         del agent_id
         raise RuntimeError(await tr("hermes.errors.kanban_management_unsupported"))
 
@@ -1727,10 +1727,10 @@ class HermesManager:
         del agent_id
         raise RuntimeError(await tr("hermes.errors.kanban_management_unsupported"))
 
-    async def cancel_kanban_task(
+    async def cancel_kanban_work(
         self,
         agent_id: str,
-        task_id: str,
+        work_id: str,
         *,
         transport: str,
         reason: str,
@@ -1738,7 +1738,7 @@ class HermesManager:
         """Stop a worker and archive its card so it cannot be re-dispatched."""
 
         self._kanban_transport(transport)
-        self._kanban_task_id(task_id)
+        self._kanban_work_id(work_id)
         del agent_id, reason
         raise RuntimeError(await tr("hermes.errors.kanban_management_unsupported"))
 

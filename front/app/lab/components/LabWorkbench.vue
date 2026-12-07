@@ -193,9 +193,9 @@
     <q-dialog v-model="captureDialog"><q-card class="small-dialog galaris-dialog-card">
         <DialogHeader :title="t('evaluation.contract.capture')" :close-label="t('common.close')" />
       <q-card-section class="q-gutter-md galaris-dialog-body">
-        <q-input v-model="taskUri" outlined :label="t('evaluation.contract.taskUri')" />
-        <q-btn color="primary" outline :label="t('evaluation.contract.captureTask')" :loading="busy" :disable="!taskUri.trim()" @click="captureTask" />
-        <template v-if="descriptor?.source_import && mechanism !== 'task_analysis'">
+        <q-input v-model="workUri" outlined :label="t('evaluation.contract.workUri')" />
+        <q-btn color="primary" outline :label="t('evaluation.contract.captureWork')" :loading="busy" :disable="!workUri.trim()" @click="captureWork" />
+        <template v-if="descriptor?.source_import && mechanism !== 'work_analysis'">
           <q-input v-model="sourceSearch" outlined :label="t('evaluation.contract.searchSource')" />
           <q-btn color="primary" outline icon="search" :label="t('evaluation.contract.search')" :loading="busy" @click="searchSources" />
           <q-select v-model="sourceId" :options="sourceOptions" emit-value map-options outlined :label="t('evaluation.contract.source')" />
@@ -292,7 +292,7 @@ const deleteTarget = ref<{ kind: 'dataset' | 'item'; id: string } | null>(null)
 const datasetInvalid = ref(false), configurationInvalid = ref(false), variableInvalid = ref(false), expectedInvalid = ref(false)
 const contextInvalid = ref(false)
 const captureDialog = ref(false), topicImport = ref(false)
-const taskUri = ref(''), sourceSearch = ref(''), sourceId = ref('')
+const workUri = ref(''), sourceSearch = ref(''), sourceId = ref('')
 const sourceOptions = ref<Array<{ label: string; value: string }>>([])
 let generation = 0, runRequest = 0
 const pretty = (value: unknown) => JSON.stringify(value ?? null, null, 2)
@@ -449,23 +449,23 @@ async function deleteConfirmed() { await action(async () => {
   else { await api.deleteCase(mechanism, target.id); await refreshDataset() }
   deleteDialog.value = false
 }) }
-async function captureTask() { await action(async () => {
+async function captureWork() { await action(async () => {
   if (!datasetId.value) return
-  const id = taskUri.value.trim().replace(/^galaris:\/\/task\//, '')
+  const id = workUri.value.trim().replace(/^galaris:\/\/work\//, '')
   const target = datasetId.value
-  const item = await withCaptureConfirmation(token => api.captureTask(mechanism, target, id, token))
+  const item = await withCaptureConfirmation(token => api.captureWork(mechanism, target, id, token))
   if (!item) return
   cases.value.unshift(item); captureDialog.value = false; openCase(item)
 }) }
 async function searchSources() { await action(async () => {
   const list = await api.candidates(mechanism, sourceSearch.value)
-  sourceOptions.value = list.map(item => ({ value: String(item.source_id ?? item.task_id ?? item.id), label: String(item.label ?? item.name ?? item.task_label ?? item.id) }))
+  sourceOptions.value = list.map(item => ({ value: String(item.source_id ?? item.work_id ?? item.id), label: String(item.label ?? item.name ?? item.work_label ?? item.id) }))
 }) }
 async function captureSource() { await action(async () => {
   if (!datasetId.value) return
   const target = datasetId.value, source = sourceId.value
   const item = await withCaptureConfirmation(token => mechanism === 'dispatcher'
-    ? api.captureTask(mechanism, target, source, token)
+    ? api.captureWork(mechanism, target, source, token)
     : api.captureSource(mechanism, target, source, token))
   if (!item) return
   cases.value.unshift(item); captureDialog.value = false; openCase(item)

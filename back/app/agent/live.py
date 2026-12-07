@@ -1,4 +1,4 @@
-"""Ephemeral live-run fanout independent from durable Task persistence."""
+"""Ephemeral live-run fanout independent from durable Work persistence."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from .contracts import AIMessage, ExecutionResult
 class AgentLiveEvent(BaseModel):
     """Bounded event for monitoring; token deltas are intentionally not persisted."""
 
-    task_id: UUID
+    work_id: UUID
     run_id: UUID
     attempt_id: UUID | None = None
     sequence: int = Field(ge=0)
@@ -53,8 +53,8 @@ async def publish_live_event(event: AgentLiveEvent) -> None:
             await listener(event)
         except Exception:
             logger.exception(
-                "Agent live listener failed: task={} run={} sequence={}",
-                event.task_id,
+                "Agent live listener failed: work={} run={} sequence={}",
+                event.work_id,
                 event.run_id,
                 event.sequence,
             )

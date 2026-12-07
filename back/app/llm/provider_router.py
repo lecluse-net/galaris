@@ -1,21 +1,27 @@
 """API routes for LLM providers and configured models."""
-from fastapi import APIRouter, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Query
 from typing import Any, List, Optional
 
-from core.authorize import authorize, Privileges
+from core.authorize import authorize, check_privilege, Privileges
+from core.database import get_db
 from core.i18n import render_prompt, tr
+from core.user import get_current_user, get_current_user_id, require_web_session
 from . import llm_provider_service
 from . import llm_service
 from .provider_catalog import get_provider_profile
 from .provider_facade import (
     ProviderAuthenticationError,
+    ProviderAuthentication,
     ProviderQuota,
     provider_authentication_for,
 )
 from .resource_discovery import provider_connection
-from .provider_models import LLM
+from .provider_models import LLM, LLMProvider
+from .provider_capacity import configure_chatgpt_limit
+from .subscription_policy import CHATGPT_CATALOG_CODE
 from .capabilities import AICapability
 from .provider_schemas import (
+    ChatGPTCapacitySettings,
     LLMProviderCreate,
     LLMProviderUpdate,
     LLMProviderResponse,
@@ -30,6 +36,7 @@ from .provider_schemas import (
     ModelManageRequest,
     ModelManageResponse,
     ProviderDeviceStartResponse,
+    ProviderDeviceStartRequest,
     ProviderDevicePollRequest,
     ProviderDevicePollResponse,
     ProviderCatalogConfigure,
@@ -45,27 +52,39 @@ async def _message(key: str, **values: Any) -> str:
     return render_prompt(await tr(f"llm_api.{key}"), **values)
 
 
-async def _provider_authentication(provider_id: int):
-    provider_data = await llm_provider_service.get_provider_with_decrypted_key(
-        provider_id
-    )
-    if provider_data is None:
+async def _provider_authentication(
+    provider_id: int, *, on_behalf_of: int | None = None,
+) -> tuple[ProviderAuthentication, LLMProvider]:
+    provider = await llm_provider_service.get_provider(provider_id)
+    if provider is None:
         raise ProviderAuthenticationError(
             await _message("errors.provider_not_found", provider_id=provider_id),
             code="provider_not_found",
             status_code=404,
         )
-    provider, api_key = provider_data
-    service = provider_authentication_for(
-        provider_connection(provider, api_key)
-    )
+    if on_behalf_of is None and provider.catalog_code == CHATGPT_CATALOG_CODE and not provider.can_stage_chatgpt_login(get_current_user_id()):
+        await llm_provider_service.require_personal_connection(provider)
+    elif not await check_privilege(
+        await get_current_user(), Privileges.LLM_PROVIDER_EDIT, get_db(),
+    ):
+        raise ProviderAuthenticationError(
+            await _message("errors.provider_not_found", provider_id=provider_id),
+            code="provider_not_found", status_code=404,
+        )
+    service = provider_authentication_for(provider_connection(provider, None))
     if service is None:
         raise ProviderAuthenticationError(
             "This provider does not expose device authentication.",
             code="provider_authentication_unsupported",
             status_code=400,
         )
-    return service
+    return service, provider
+
+
+def _auth_error(exc: ProviderAuthenticationError) -> HTTPException:
+    return HTTPException(status_code=exc.status_code, detail={
+        "message": str(exc), "code": exc.code, "relogin_required": exc.relogin_required,
+    })
 
 
 async def _llm_with_provider_response(llm: LLM) -> LLMWithProviderResponse:
@@ -266,6 +285,8 @@ async def create_provider(data: LLMProviderCreate) -> LLMProviderResponse:
     """Create an LLM provider."""
     try:
         provider = await llm_provider_service.create_provider(data)
+    except ProviderAuthenticationError as exc:
+        raise _auth_error(exc) from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -278,7 +299,19 @@ async def create_provider(data: LLMProviderCreate) -> LLMProviderResponse:
 @authorize(privileges=[Privileges.LLM_PROVIDER_ACCESS, Privileges.LLM_PROVIDER_EDIT, Privileges.LLM_MODEL_ACCESS, Privileges.LLM_MODEL_EDIT])
 async def get_provider_catalog() -> ProviderCatalogResponse:
     """Return fixed profiles merged with custom and configured connections."""
-    return await llm_provider_service.get_provider_catalog()
+    user = await get_current_user()
+    show_connections = await check_privilege(user, [Privileges.LLM_PROVIDER_ACCESS, Privileges.LLM_PROVIDER_EDIT], get_db())
+    can_assign = await check_privilege(user, [Privileges.LLM_PROVIDER_EDIT], get_db())
+    return await llm_provider_service.get_provider_catalog(
+        include_other_chatgpt_connections=show_connections, manage_chatgpt_assignments=can_assign,
+    )
+
+
+@router.put("/catalog/openai-codex/concurrency", response_model=ChatGPTCapacitySettings)
+@authorize(privileges=Privileges.LLM_PROVIDER_EDIT)
+async def set_chatgpt_concurrency(data: ChatGPTCapacitySettings) -> ChatGPTCapacitySettings:
+    await configure_chatgpt_limit(data.max_concurrent_calls)
+    return data
 
 
 @router.get("/catalog/{catalog_code}/resources", response_model=LLMModelsListResponse)
@@ -324,6 +357,8 @@ async def configure_catalog_provider(
     """Create or update one fixed provider connection."""
     try:
         provider = await llm_provider_service.configure_catalog_provider(catalog_code, data)
+    except ProviderAuthenticationError as exc:
+        raise _auth_error(exc) from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -387,19 +422,23 @@ async def test_provider_connection(data: LLMProviderTestRequest) -> LLMProviderT
 @router.post(
     "/{provider_id}/oauth/device",
     response_model=ProviderDeviceStartResponse,
+    dependencies=[Depends(require_web_session)],
 )
-@authorize(privileges=[Privileges.LLM_PROVIDER_EDIT])
+@authorize()
 async def start_provider_device_login(
     provider_id: int,
+    data: ProviderDeviceStartRequest | None = None,
 ) -> ProviderDeviceStartResponse:
     """Start the registered provider's device authentication flow."""
     try:
-        provider = await llm_provider_service.get_provider(provider_id)
-        if provider is None:
-            raise ValueError(await _message("errors.provider_not_found", provider_id=provider_id))
-        await llm_provider_service.ensure_subscription_owner(provider)
-        service = await _provider_authentication(provider_id)
-        result = await service.start_device_login(provider_id)
+        delegate = data.on_behalf_of if data is not None else None
+        service, provider = await _provider_authentication(provider_id, on_behalf_of=delegate)
+        if delegate is None:
+            await llm_provider_service.ensure_subscription_login(provider)
+            result = await service.start_device_login(provider_id)
+        else:
+            await llm_provider_service.ensure_delegated_subscription_login(provider, delegate)
+            result = await service.start_device_login(provider_id, on_behalf_of=delegate)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     except ProviderAuthenticationError as exc:
@@ -417,23 +456,26 @@ async def start_provider_device_login(
 @router.post(
     "/{provider_id}/oauth/device/poll",
     response_model=ProviderDevicePollResponse,
+    dependencies=[Depends(require_web_session)],
 )
-@authorize(privileges=[Privileges.LLM_PROVIDER_EDIT])
+@authorize()
 async def poll_provider_device_login(
     provider_id: int,
     data: ProviderDevicePollRequest,
 ) -> ProviderDevicePollResponse:
     """Poll and complete browser-based ChatGPT authentication."""
     try:
-        provider = await llm_provider_service.get_provider(provider_id)
-        if provider is None:
-            raise ValueError(await _message("errors.provider_not_found", provider_id=provider_id))
-        await llm_provider_service.ensure_subscription_owner(provider)
-        service = await _provider_authentication(provider_id)
+        delegate = data.on_behalf_of
+        service, provider = await _provider_authentication(provider_id, on_behalf_of=delegate)
+        if delegate is None:
+            await llm_provider_service.ensure_subscription_login(provider)
+        else:
+            await llm_provider_service.ensure_delegated_subscription_login(provider, delegate)
         result = await service.poll_device_login(
             provider_id,
             device_auth_id=data.device_auth_id,
             user_code=data.user_code,
+            on_behalf_of=delegate,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
@@ -449,12 +491,12 @@ async def poll_provider_device_login(
     return ProviderDevicePollResponse(**result)
 
 
-@router.delete("/{provider_id}/oauth", status_code=status.HTTP_204_NO_CONTENT)
-@authorize(privileges=[Privileges.LLM_PROVIDER_EDIT])
+@router.delete("/{provider_id}/oauth", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_web_session)])
+@authorize()
 async def disconnect_provider_authentication(provider_id: int) -> None:
     """Remove credentials owned by the registered provider bridge."""
     try:
-        service = await _provider_authentication(provider_id)
+        service, _ = await _provider_authentication(provider_id)
         await service.disconnect(provider_id)
     except ProviderAuthenticationError as exc:
         raise HTTPException(
@@ -511,6 +553,8 @@ async def update_provider(
     """Update an existing LLM provider."""
     try:
         provider = await llm_provider_service.update_provider(provider_id, data)
+    except ProviderAuthenticationError as exc:
+        raise _auth_error(exc) from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -530,7 +574,10 @@ async def update_provider(
 @authorize(privileges=[Privileges.LLM_PROVIDER_EDIT])
 async def delete_provider(provider_id: int) -> None:
     """Delete an LLM provider."""
-    deleted = await llm_provider_service.delete_provider(provider_id)
+    try:
+        deleted = await llm_provider_service.delete_provider(provider_id, manage_personal=True)
+    except ProviderAuthenticationError as exc:
+        raise _auth_error(exc) from exc
 
     if not deleted:
         raise HTTPException(

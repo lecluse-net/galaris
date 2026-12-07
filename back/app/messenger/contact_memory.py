@@ -39,7 +39,7 @@ class MessengerContactRebuildResult:
     journal_rows_linked: int = 0
     output_messages_linked: int = 0
     conversation_rounds_linked: int = 0
-    tasks_linked: int = 0
+    work_items_linked: int = 0
     failures: tuple[str, ...] = ()
 
     def model_dump(self) -> dict[str, object]:
@@ -332,9 +332,9 @@ async def rebuild_messenger_contacts(
     from app.conversation import (
         ConversationRound,
         ConversationRoundMessage,
-        ConversationTaskLink,
+        ConversationWorkLink,
     )
-    from app.task import Task
+    from app.work import Work
 
     round_contact = (
         select(Message.contact_memory_item_id)
@@ -404,37 +404,37 @@ async def rebuild_messenger_contacts(
         )
         .values(contact_memory_item_id=output_contact)
     )
-    task_contact = (
+    work_contact = (
         select(ConversationRound.contact_memory_item_id)
         .join(
-            ConversationTaskLink,
-            ConversationTaskLink.round_id == ConversationRound.id,
+            ConversationWorkLink,
+            ConversationWorkLink.round_id == ConversationRound.id,
         )
         .where(
-            ConversationTaskLink.task_id == Task.id,
+            ConversationWorkLink.work_id == Work.id,
             ConversationRound.contact_memory_item_id.is_not(None),
         )
         .order_by(ConversationRound.created_at)
         .limit(1)
         .scalar_subquery()
     )
-    linked_tasks = await db.execute(
-        update(Task)
+    linked_work_items = await db.execute(
+        update(Work)
         .where(
-            Task.contact_memory_item_id.is_(None),
+            Work.contact_memory_item_id.is_(None),
             exists(
-                select(ConversationTaskLink.id)
+                select(ConversationWorkLink.id)
                 .join(
                     ConversationRound,
-                    ConversationRound.id == ConversationTaskLink.round_id,
+                    ConversationRound.id == ConversationWorkLink.round_id,
                 )
                 .where(
-                    ConversationTaskLink.task_id == Task.id,
+                    ConversationWorkLink.work_id == Work.id,
                     ConversationRound.contact_memory_item_id.is_not(None),
                 )
             ),
         )
-        .values(contact_memory_item_id=task_contact)
+        .values(contact_memory_item_id=work_contact)
     )
     await db.commit()
 
@@ -446,7 +446,7 @@ async def rebuild_messenger_contacts(
         journal_rows_linked=journal_rows_linked,
         output_messages_linked=_rowcount(linked_outputs),
         conversation_rounds_linked=_rowcount(linked_rounds),
-        tasks_linked=_rowcount(linked_tasks),
+        work_items_linked=_rowcount(linked_work_items),
         failures=_bounded_failures(failures, failure_count=failure_count),
     )
 

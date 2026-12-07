@@ -24,15 +24,15 @@ For installation/update commands, follow the [installation guide](admin/installa
 ## Talk to an agent that can keep working
 
 After setup, Welcome offers a guided first mission: edit an example, start the request and
-find its document. Progress distinguishes Task completion from an available deliverable;
+find its document. Progress distinguishes Work completion from an available deliverable;
 the user still reviews its content.
 
 A conversation can remain a simple exchange or initiate research, analysis or production. Attach
-files, dictate, send voice notes and find the resulting documents, Tasks and Processes. Long work
+files, dictate, send voice notes and find the resulting documents, work items and Processes. Long work
 can continue while the conversation resumes.
 
 Two complementary loops support this: the conversational loop maintains the exchange and context;
-the work loop assigns Tasks to execution harnesses. An existing business treatment can also run
+the work loop assigns work items to execution harnesses. An existing business treatment can also run
 through a Process engine such as n8n.
 
 Text is not the only channel: compatible resources enable live voice calls. Configured Matrix,
@@ -49,7 +49,7 @@ Secrets stay server-side and humans assign administrative delegations.
 
 While preparing a study, an agent can ask a colleague for research or review. That contribution
 becomes identifiable work: responsibilities, expected outcomes, dependencies, unanswered questions
-and results are visible. A long mission can keep milestones within one Task; a plan coordinates
+and results are visible. A long mission can keep milestones within one work item; a plan coordinates
 results that can be verified and resumed independently. Ambiguous scope can require clarification
 before execution.
 
@@ -118,13 +118,13 @@ Explicit detail actions can regenerate descriptions/thumbnails or synchronise re
 
 Memory helps agents find facts, decisions and knowledge useful to the current request. Search
 combines words, meaning and resource relationships while respecting rights and validity. Contacts
-associate exchanges with people; Topics gather activity spread across conversations, Tasks and
+associate exchanges with people; Topics gather activity spread across conversations, work items and
 documents.
 
 Dream uses available time to classify and consolidate knowledge. It can reuse transcripts and
 analyses already acquired in a conversation, extract durable information
 from completed work, identify duplicates/conflicts and, when enabled, describe attachments lacking
-text. Each agent also has a self-learning Goal. At the chosen cadence, it reviews its Tasks, compares outcomes and can update its personal skills. [Inspect learning evidence](user/skills.md)
+text. Each agent also has a self-learning Goal. At the chosen cadence, it reviews its work items, compares outcomes and can update its personal skills. [Inspect learning evidence](user/skills.md)
 
 Users can inspect, correct, review history, explore the graph and explicitly forget memory.
 Standalone memories remain private to their agent; documents own sharing rights and their current
@@ -132,7 +132,7 @@ summary, independently of Memory.
 
 ## Entrust an objective that lasts
 
-A Task targets a result; a Goal organises successive work cycles around a continuing objective.
+A work item targets a result; a Goal organises successive work cycles around a continuing objective.
 Assign recurring research or monitoring, define working windows, designate a human referrer and
 inspect successive results. Follow-up and produced documents remain linked to the objective.
 
@@ -140,13 +140,13 @@ With a Decision model, Galaris examines each outcome to continue or stop, withou
 reviews or rewriting tracking. Without that model, or after it fails, work continues on its
 schedule without automatic completion. The agent can ask its referrer
 for a missing decision. Humans can pause, resume, finish or request an immediate cycle. Calendar
-events and alarms can also trigger Tasks or Processes.
+events and alarms can also trigger work items or Processes.
 
 [Agenda](user/calendar.md) brings together each agent's personal agenda, CalDAV, Google,
 Microsoft or iCloud calendars, and Goals and Memory layers. Events are read locally while
-synchronization runs in the background. An event launches a Task at its start by default;
+synchronization runs in the background. An event launches a work item at its start by default;
 saved agenda settings can disable launches. Dated memories remain informational and open
-their complete details without scheduling Tasks.
+their complete details without scheduling work items.
 
 ## Give agents practical means to act
 
@@ -158,7 +158,7 @@ not replace configured Services.
 [Personal skills](user/skills.md) add private packages per agent, with editing, activation and
 ownership transfer. Generic methods remain assignable across agents. Native Process AI
 conditions can either delegate work to an agent or request a boolean decision directly from
-an explicitly selected model, without tools or an auxiliary Task.
+an explicitly selected model, without tools or an auxiliary Work.
 
 Services cover web search, interactive browsing, files and, for equipped agents, a Linux console.
 Agents can consult sources, manipulate resources, work on a repository, start a long command and
@@ -195,7 +195,7 @@ consent for a Service function can avoid later prompts on that connection; resou
 versions remain checked.
 
 Incoming mail initially records headers only: unknown senders need consent before body
-reading and Task admission, according to `mail_process` policy. Recognized Contacts belong
+reading and Work admission, according to `mail_process` policy. Recognized Contacts belong
 to that agent; processing consent does not authorize sending.
 
 To connect a REST API, save its address and settings in a Service. The agent calls it by code using its authorized account. From the Service record you can also have a generic skill prepared with examples specific to that API. [Connect and use a Service](user/services.md)
@@ -221,7 +221,7 @@ files remain linked to the originating work. Each provider retains its own capab
 Profiles group conversational, execution and specialised resources, allowing several providers or
 local models to coexist. Select the harness in the Agent record. Pydantic AI and Claude Agent run in the backend. Hermes, Codex and DeepSeek Harness have dedicated runtimes. In Chat, `@deep` opens a session with the agent’s assigned harness. [Use Claude Agent](components/claude-agent.md)
 
-Bounded choices—routing a Task, selecting a Topic or recognising already-covered knowledge—can use
+Bounded choices—routing a work item, selecting a Topic or recognising already-covered knowledge—can use
 a **Decision model**, such as JEV through OpenRouter. Drafting remains with a text model. Traces and
 evaluation preserve this distinction without assuming specialised models are always better or cheaper.
 
@@ -230,7 +230,7 @@ inside Galaris.
 
 ## Understand outcomes and measure improvements
 
-Activity views expose Tasks, steps, delegation, model/tool calls, waits, results and errors. They
+Activity views expose work items, steps, delegation, model/tool calls, waits, results and errors. They
 support intervention in active work and recovery of history after reconnecting. Costs and usage
 remain qualified by the information actually supplied; incidents have durable diagnostic dossiers.
 
@@ -245,7 +245,7 @@ production settings, and a benchmark does not prove every possible use.
 ## Keep control of your installation
 
 Self-hosting brings accounts, roles, teams, connections and resource sharing under common
-administration. Tasks/Processes retain state, and recovery uses available evidence to avoid blindly
+administration. work items/Processes retain state, and recovery uses available evidence to avoid blindly
 repeating external effects. Unknown outcomes can require a human decision.
 
 Effective capabilities depend on configured permissions, connections and models. A local model does

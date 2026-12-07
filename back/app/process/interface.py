@@ -43,7 +43,7 @@ async def engine_checkpoint(
     if values is not None and run.status not in process_service.TERMINAL_STATUSES:
         run.engine_metadata = {**run.engine_metadata, **values}
     result: dict[str, Any] = {
-        "agent_id": run.launcher_agent_id, "task_id": run.task_id,
+        "agent_id": run.launcher_agent_id, "work_id": run.work_id,
         "input": dict(run.input), "metadata": dict(run.engine_metadata),
         "terminal": run.status in process_service.TERMINAL_STATUSES,
         "claimed": claimed,

@@ -309,7 +309,7 @@ export interface MemoryGraphPage {
 
 export interface MemoryRevision {
   revision: number
-  task_id: string | null
+  work_id: string | null
   content_hash: string
   title: string
   keywords: string[]

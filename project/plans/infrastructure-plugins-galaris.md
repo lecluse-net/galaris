@@ -40,8 +40,8 @@ Les familles ci-dessous sont une cible de conception, pas des extensions déjà 
 | Édition de fichiers | Éditeurs spécialisés d'image, audio, vidéo, CAO ou scène 3D, opérant sur une URI externe sans imposer son import dans Documents. | Sauvegarde par le provider propriétaire ; capacités et contrôle de concurrence vérifiés avant de proposer l'édition. |
 | Formats de document | Types créables et éditables dans la bibliothèque : CAO, MAO, image, vidéo, scène 3D et autres projets spécialisés. | `app.document` conserve identité, métadonnées, ACL, classification et révisions ; le plugin apporte le format et ses comportements. |
 | Import, export et analyse | Convertisseurs de formats, OCR, extraction de texte/structure, indexation spécialisée et export d'un projet ou d'un rendu. | Ports des domaines Document, aperçu et acquisition/recherche ; dérivés traçables, bornés et soumis aux droits de la source. |
-| Exécution agentique | Drivers, harnais, capacités et adaptateurs de runtimes externes. | Contrat `app.agent` ; persistance, transitions et leases restent dans `app.task`. |
-| Canaux et événements externes | Bridges Messenger/voix, calendriers, webhooks et sources d'événements. | Traduction vers les façades canoniques, sans workflow Task parallèle dans le plugin. |
+| Exécution agentique | Drivers, harnais, capacités et adaptateurs de runtimes externes. | Contrat `app.agent` ; persistance, transitions et leases restent dans `app.work`. |
+| Canaux et événements externes | Bridges Messenger/voix, calendriers, webhooks et sources d'événements. | Traduction vers les façades canoniques, sans workflow Work parallèle dans le plugin. |
 | Processus métier | Adaptateurs de moteurs, activités métier et préréglages de véritables workflows. | `app.process` possède définitions BPMN, historique et grants ; un outil technique isolé ne devient pas un Process. |
 | Interfaces et packages métier | Vues, panneaux spécialisés, tableaux de bord, skills, modèles d'agents ou packs métier combinant plusieurs contributions. | Slots SDK et façades des domaines concernés ; aucun accès implicite aux données ou aux Services du fait du pack. |
 

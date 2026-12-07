@@ -41,7 +41,7 @@ teams. Outside your management scope, the view shows the service and status in r
 | Configured models | `LLM_MODEL_ACCESS` | `LLM_MODEL_EDIT` |
 | LLM profiles | `LLM_PROFILE_ACCESS` | `LLM_PROFILE_EDIT` |
 | LLM calls | `LLM_CALL_ACCESS` | `LLM_CALL_CONTROL`, purge `LLM_CALL_PURGE` |
-| Tasks | `TASK_ACCESS` | `TASK_EDIT`, purge `TASK_PURGE` |
+| work items | `WORK_ACCESS` | `WORK_EDIT`, purge `WORK_PURGE` |
 | Text history | `CONVERSATION_ACCESS` | `CONVERSATION_CONTROL` |
 | Voice history | `VOICE_HISTORY_ACCESS` | `VOICE_HISTORY_CONTROL` |
 | Shared harness configuration | `HARNESS_CONFIG_ACCESS` | `HARNESS_CONFIG_EDIT` |
@@ -56,7 +56,7 @@ Forgetting a contact and its linked memories requires **both** `CONTACT_EDIT` an
 `MEMORY_EDIT`. Dream supervision also requires global agent management; configuring Dream
 does not open its receipts. Per-agent runtime actions use Agent privileges and scope;
 some global harness operations also require global management. Commands that unblock a
-Task retain their Task privileges.
+Work retain their Work privileges.
 
 Providers, Available models and Models in use follow provider, model and profile privileges
 respectively. Selection catalogues expose only the metadata needed: seeing a provider name
@@ -89,7 +89,7 @@ also permits reading its family's values.
 | Voice | `VOICE_CONFIG_ACCESS` | `VOICE_CONFIG_EDIT` |
 | Audio | `AUDIO_CONFIG_ACCESS` | `AUDIO_CONFIG_EDIT` |
 | Processes | `PROCESS_CONFIG_ACCESS` | `PROCESS_CONFIG_EDIT` |
-| Tasks, planner and LLM call timeout | `TASK_CONFIG_ACCESS` | `TASK_CONFIG_EDIT` |
+| work items, planner and LLM call timeout | `WORK_CONFIG_ACCESS` | `WORK_CONFIG_EDIT` |
 | Harnesses, manager and binary inputs | `HARNESS_CONFIG_ACCESS` | `HARNESS_CONFIG_EDIT` |
 | Web search | `SEARCH_CONFIG_ACCESS` | `SEARCH_CONFIG_EDIT` |
 | Janus | `JANUS_CONFIG_ACCESS` | `JANUS_CONFIG_EDIT` |
@@ -120,7 +120,7 @@ than a promise of a read-only code interface. Personal account functions remain 
 to their authenticated owner.
 
 Mail (`MAIL_ACCESS`/`MAIL_EDIT`) and Calendar (`CALENDAR_ACCESS`/`CALENDAR_EDIT`) are independent
-of Connections. Topic content additionally requires each Task, history, Memory, Document
+of Connections. Topic content additionally requires each work item, history, Memory, Document
 or Dataset source domain's rights. Global taxonomy operations move classification links
 without opening or editing their source content.
 

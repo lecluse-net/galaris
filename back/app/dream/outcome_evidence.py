@@ -1,4 +1,4 @@
-"""Deterministic, bounded and redacted Task outcome evidence."""
+"""Deterministic, bounded and redacted Work outcome evidence."""
 
 from __future__ import annotations
 
@@ -8,15 +8,15 @@ import re
 from collections import Counter
 from uuid import UUID
 
-from app.goal import get_goal_outcome_for_task
-from app.memory import list_task_memory_usages
+from app.goal import get_goal_outcome_for_work
+from app.memory import list_work_memory_usages
 from app.document import redact_secrets
-from app.task import TaskOutcomeObservation, get_task_outcome_observation
+from app.work import WorkOutcomeObservation, get_work_outcome_observation
 
 from .contracts import (
     SignificanceReason,
-    TaskOutcomeEvidence,
-    TaskOutcomeEvidenceItem,
+    WorkOutcomeEvidence,
+    WorkOutcomeEvidenceItem,
 )
 from .language import source_language
 
@@ -59,12 +59,12 @@ def _error_class(value: str) -> str:
     return head[:120] if head else "error"
 
 
-async def build_task_outcome_evidence(task_id: UUID) -> TaskOutcomeEvidence | None:
-    observation = await get_task_outcome_observation(task_id)
+async def build_work_outcome_evidence(work_id: UUID) -> WorkOutcomeEvidence | None:
+    observation = await get_work_outcome_observation(work_id)
     if observation is None:
         return None
-    items = _task_observations(observation)
-    goal = await get_goal_outcome_for_task(task_id)
+    items = _work_observations(observation)
+    goal = await get_goal_outcome_for_work(work_id)
     if goal is not None:
         goal_detail = "; ".join(
             value
@@ -76,7 +76,7 @@ async def build_task_outcome_evidence(task_id: UUID) -> TaskOutcomeEvidence | No
             if value
         )
         items.append(
-            TaskOutcomeEvidenceItem(
+            WorkOutcomeEvidenceItem(
                 reference=f"goal-cycle:{goal.cycle_id}",
                 kind="goal_judgement",
                 status=goal.verdict,
@@ -86,8 +86,8 @@ async def build_task_outcome_evidence(task_id: UUID) -> TaskOutcomeEvidence | No
         )
     memory_ids: list[UUID] = []
     if observation.owner_agent_id is not None:
-        usages = await list_task_memory_usages(
-            task_id,
+        usages = await list_work_memory_usages(
+            work_id,
             agent_id=observation.owner_agent_id,
         )
         injected_usages = tuple(
@@ -100,7 +100,7 @@ async def build_task_outcome_evidence(task_id: UUID) -> TaskOutcomeEvidence | No
             dict.fromkeys(usage.memory_id for usage in injected_usages)
         )[:50]
         items.extend(
-            TaskOutcomeEvidenceItem(
+            WorkOutcomeEvidenceItem(
                 reference=f"memory:{usage.memory_id}",
                 kind="injected_memory",
                 status=usage.access_kind,
@@ -109,9 +109,9 @@ async def build_task_outcome_evidence(task_id: UUID) -> TaskOutcomeEvidence | No
             for usage in injected_usages[:20]
         )
     material = {
-        "task_id": str(observation.task_id),
+        "work_id": str(observation.work_id),
         "owner_agent_id": observation.owner_agent_id,
-        "language": source_language(observation.task_data.get("language")),
+        "language": source_language(observation.work_data.get("language")),
         "label": _safe(observation.label, 500),
         "objective": _safe(observation.objective, 4_000),
         "terminal_status": observation.status,
@@ -126,13 +126,13 @@ async def build_task_outcome_evidence(task_id: UUID) -> TaskOutcomeEvidence | No
     }
     serialized = json.dumps(material, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
     fingerprint = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
-    return TaskOutcomeEvidence.model_validate({**material, "fingerprint": fingerprint})
+    return WorkOutcomeEvidence.model_validate({**material, "fingerprint": fingerprint})
 
 
-def _task_observations(observation: TaskOutcomeObservation) -> list[TaskOutcomeEvidenceItem]:
-    items: list[TaskOutcomeEvidenceItem] = [
-        TaskOutcomeEvidenceItem(
-            reference=f"galaris://task/{observation.task_id}",
+def _work_observations(observation: WorkOutcomeObservation) -> list[WorkOutcomeEvidenceItem]:
+    items: list[WorkOutcomeEvidenceItem] = [
+        WorkOutcomeEvidenceItem(
+            reference=f"galaris://work/{observation.work_id}",
             kind="terminal_result",
             status="BLOCKED" if observation.objective_blocker else observation.status,
             name=_error_class(observation.error),
@@ -141,7 +141,7 @@ def _task_observations(observation: TaskOutcomeObservation) -> list[TaskOutcomeE
     ]
     for attempt in observation.attempts[:_MAX_ATTEMPTS]:
         items.append(
-            TaskOutcomeEvidenceItem(
+            WorkOutcomeEvidenceItem(
                 reference=attempt.reference,
                 kind="attempt",
                 status=attempt.status,
@@ -153,7 +153,7 @@ def _task_observations(observation: TaskOutcomeObservation) -> list[TaskOutcomeE
         )
     for tool in observation.tools[:_MAX_TOOLS]:
         items.append(
-            TaskOutcomeEvidenceItem(
+            WorkOutcomeEvidenceItem(
                 reference=tool.reference,
                 kind="tool_result",
                 status="success" if tool.success else "error",
@@ -165,7 +165,7 @@ def _task_observations(observation: TaskOutcomeObservation) -> list[TaskOutcomeE
     for child in observation.children[:_MAX_CHILDREN]:
         detail = _safe(child.result or child.error, 1_200)
         items.append(
-            TaskOutcomeEvidenceItem(
+            WorkOutcomeEvidenceItem(
                 reference=child.reference,
                 kind="child_result",
                 status=child.status,
@@ -176,17 +176,17 @@ def _task_observations(observation: TaskOutcomeObservation) -> list[TaskOutcomeE
     followup = observation.followup
     if followup is not None and not followup.sender_is_ai and followup.objective.strip():
         items.append(
-            TaskOutcomeEvidenceItem(
-                reference=f"galaris://task/{followup.task_id}",
+            WorkOutcomeEvidenceItem(
+                reference=f"galaris://work/{followup.work_id}",
                 kind="human_followup",
                 status="observed",
                 detail=_safe(followup.objective, 1_500),
             )
         )
-    if observation.task_data.get("action_guard_retried") is True:
+    if observation.work_data.get("action_guard_retried") is True:
         items.append(
-            TaskOutcomeEvidenceItem(
-                reference=f"galaris://task/{observation.task_id}",
+            WorkOutcomeEvidenceItem(
+                reference=f"galaris://work/{observation.work_id}",
                 kind="guard_retry",
                 status="triggered",
                 detail="The action guard rejected an unverified action claim before retry.",
@@ -195,9 +195,9 @@ def _task_observations(observation: TaskOutcomeObservation) -> list[TaskOutcomeE
     return items
 
 
-def significance_reason(evidence: TaskOutcomeEvidence) -> tuple[bool, SignificanceReason]:
+def significance_reason(evidence: WorkOutcomeEvidence) -> tuple[bool, SignificanceReason]:
     if evidence.owner_agent_id is None:
-        return False, "unowned_task"
+        return False, "unowned_work"
     human = [item.detail for item in evidence.observations if item.kind == "human_followup"]
     if any(_CORRECTION_RE.search(value) for value in human):
         return True, "explicit_human_correction"
@@ -246,4 +246,4 @@ def significance_reason(evidence: TaskOutcomeEvidence) -> tuple[bool, Significan
     return False, "no_reusable_signal"
 
 
-__all__ = ["build_task_outcome_evidence", "significance_reason"]
+__all__ = ["build_work_outcome_evidence", "significance_reason"]

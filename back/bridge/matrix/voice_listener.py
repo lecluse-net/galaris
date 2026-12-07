@@ -21,7 +21,7 @@ from .client import Matrix
 from .events import MatrixRoomEvent, matrix_event_bus
 
 _RECONCILE_INTERVAL = 2.0
-_listener_tasks: dict[int, asyncio.Task[None]] = {}
+_listener_work_items: dict[int, asyncio.Task[None]] = {}
 _listener_signatures: dict[int, tuple[tuple[str, str], ...]] = {}
 _supervisor: asyncio.Task[None] | None = None
 
@@ -76,20 +76,20 @@ async def _discover_connections() -> dict[int, int]:
 async def _reconcile() -> None:
     discovered = await _discover_connections()
     signature = _configuration_signature()
-    for connection_id, task in list(_listener_tasks.items()):
+    for connection_id, work in list(_listener_work_items.items()):
         if (
             connection_id in discovered
-            and not task.done()
+            and not work.done()
             and _listener_signatures.get(connection_id) == signature
         ):
             continue
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        _listener_tasks.pop(connection_id, None)
+        if not work.done():
+            work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
+        _listener_work_items.pop(connection_id, None)
         _listener_signatures.pop(connection_id, None)
-    for connection_id in sorted(set(discovered) - set(_listener_tasks)):
-        _listener_tasks[connection_id] = asyncio.create_task(
+    for connection_id in sorted(set(discovered) - set(_listener_work_items)):
+        _listener_work_items[connection_id] = asyncio.create_task(
             _run_connection(connection_id, discovered[connection_id]),
             name=f"matrix_voice_listener:{connection_id}",
         )
@@ -127,11 +127,11 @@ async def stop_matrix_voice_listeners() -> None:
         _supervisor.cancel()
         await asyncio.gather(_supervisor, return_exceptions=True)
         _supervisor = None
-    for task in _listener_tasks.values():
-        task.cancel()
-    if _listener_tasks:
-        await asyncio.gather(*_listener_tasks.values(), return_exceptions=True)
-    _listener_tasks.clear()
+    for work in _listener_work_items.values():
+        work.cancel()
+    if _listener_work_items:
+        await asyncio.gather(*_listener_work_items.values(), return_exceptions=True)
+    _listener_work_items.clear()
     _listener_signatures.clear()
 
 

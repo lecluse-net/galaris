@@ -142,8 +142,8 @@ class CalendarReminderRead(BaseModel):
     event_summary: str
     reminder_at: datetime
     dispatch_status: str
-    task_uri: str | None = None
-    task_status: str | None = None
+    work_uri: str | None = None
+    work_status: str | None = None
     process_run_id: UUID | None = None
     process_run_engine: str | None = None
     state: CalendarReminderState
@@ -408,7 +408,7 @@ class CalendarExecutionRelaunch(BaseModel):
 
 class CalendarExecutionReceipt(BaseModel):
     id: UUID
-    task_uri: str | None
+    work_uri: str | None
     process_run_id: UUID | None = None
     state: str
 

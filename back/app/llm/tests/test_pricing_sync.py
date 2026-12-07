@@ -105,22 +105,24 @@ async def test_pricing_before_first_inference_preserves_subscription_confirmatio
     await db.refresh(provider)
     assert provider.subscription_acknowledged is True
     with llm_execution_scope(requester_user_id=owner_id):
-        assert await enforce_subscription_access(provider, task_id=None) == owner_id
+        assert await enforce_subscription_access(provider, work_id=None) == owner_id
     assert any(request.url.host == "chatgpt.com" for request in upstream[1])
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("revoke_after_claim", [False, True])
 async def test_pricing_snapshot_cannot_restore_revoked_subscription_confirmation(
-    upstream, chatgpt_pricing, revoke_after_claim,
+    db, upstream, chatgpt_pricing, revoke_after_claim,
 ):
     provider, owner_id = chatgpt_pricing
-    # In particular, the global confirmation may still be unloaded at claim time.
     if revoke_after_claim:
         claimed = await pricing_sync._claim(datetime.now(timezone.utc))
-    await llm_provider_service.update_provider(
-        provider.id, LLMProviderUpdate(subscription_acknowledged=False),
-    )
+    from core.user import user_identity_context
+
+    with user_identity_context(await db.get(User, owner_id)):
+        await llm_provider_service.update_provider(
+            provider.id, LLMProviderUpdate(subscription_acknowledged=False),
+        )
     if revoke_after_claim:
         await pricing_sync._fetch(claimed[0])
     else:
@@ -128,7 +130,7 @@ async def test_pricing_snapshot_cannot_restore_revoked_subscription_confirmation
 
     with llm_execution_scope(requester_user_id=owner_id):
         with pytest.raises(SubscriptionAccessError, match="confirmation"):
-            await enforce_subscription_access(provider, task_id=None)
+            await enforce_subscription_access(provider, work_id=None)
     assert not any(request.url.host == "chatgpt.com" for request in upstream[1])
 
 

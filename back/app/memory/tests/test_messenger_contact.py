@@ -143,7 +143,7 @@ async def test_split_preserves_identity_history_and_rolls_back_all_projections_o
     memory, _ = await service.create_item(MemoryItemCreate(owner_agent_id=owner.id,
         title="Synthetic historical preference", payload=MemoryPayload(text="Prefers written summaries.")))
     await service.ensure_contact_memory_scope(owner_agent_id=owner.id, contact_item_id=source_id,
-        memory_item_id=memory.id, source_kind="task", source_ref=f"task:{uuid4()}")
+        memory_item_id=memory.id, source_kind="work", source_ref=f"work:{uuid4()}")
     await db.commit()
     selected = next(i for i in source.identities if i.namespace == "mail")
     owner_id = owner.id

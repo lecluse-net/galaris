@@ -553,7 +553,7 @@ async def test_interrupted_turns_are_accumulated_and_resolved_by_successor(
 
 
 @pytest.mark.asyncio
-async def test_failed_turn_remains_pending_without_becoming_a_task_error(
+async def test_failed_turn_remains_pending_without_becoming_a_work_error(
     db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

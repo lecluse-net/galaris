@@ -69,7 +69,7 @@ class OpenAIMessagesProvider:
     label = "OpenAI Messages"
     containerized = False
     enabled_param: str | None = None
-    max_parallel_tasks = 1
+    max_parallel_work_items = 1
 
     def capabilities(self) -> frozenset[HarnessCapability]:
         return frozenset({"execute", "streaming"})

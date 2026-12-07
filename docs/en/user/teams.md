@@ -2,11 +2,11 @@
 
 # Teams and dialogue permissions
 
-Task management belongs to the owning agent, its human managers and global administrators.
-An agent with a delegated **Tasks** scope can operate on Tasks within its
+Work management belongs to the owning agent, its human managers and global administrators.
+An agent with a delegated **Work** scope can operate on work items within its
 delegated scope; only `all` opens global scope.
-The requester of a delegated task can follow its result without gaining management of the
-recipient’s other tasks.
+The requester of a delegated work can follow its result without gaining management of the
+recipient’s other work_items.
 
 The **Agents** page and profile lookup lists include the agents you manage and those on
 your teams. You can choose these agents in filters. Each screen applies its permissions to
@@ -32,7 +32,7 @@ Filter with `kind="user"` or `kind="agent"` to select a member type; `search` ma
 of the member name. Human and agent IDs can overlap, so each identity includes its kind and ID.
 Login email addresses and private account data are not exposed.
 
-Both functions are available in conversations and Tasks according to their Galaris function
+Both functions are available in conversations and work items according to their Galaris function
 activation. Follow `next_offset` until `null` while preserving filters: pages can be shorter
 than the requested limit (50 by default, from 1 to 500). Searches ignore case and surrounding
 spaces; `%` and `_` are literal characters. Teams with identical names remain distinct by ID.
@@ -104,7 +104,7 @@ human contact rights nor document permissions.
 Documents keep their finer sharing rules: individual or team grants, with separate read
 and write access. Sharing a team for chat does not automatically expose all documents.
 
-## Contact a colleague from a Task
+## Contact a colleague from a work item
 
 1. In **Services & connections → Connections**, check that both agents have an active
    connection to the same messaging Service. The sender's local **Inter-agent communication**
@@ -113,15 +113,15 @@ and write access. Sharing a team for chat does not automatically expose all docu
    set to `none` blocks sending and receiving.
 2. If the sender is set to `team`, add both agents to a shared team in **Teams**, then
    save. Each new request reads the current teams and local scopes, including requests
-   from a Task that is already open.
+   from a work item that is already open.
 3. Call `messenger_send_message_to_user` with the channel and the colleague's exact
    ID on that messaging Service. For an external channel that exposes a directory,
    look up the identity with `messenger_search_users`. External channels also work
-   when internal Chat is disabled. For internal Chat, start from an active Task and
-   use `user="agent:<ID>"` with `channel="internal"`. The returned Task URI tracks
+   when internal Chat is disabled. For internal Chat, start from an active Work and
+   use `user="agent:<ID>"` with `channel="internal"`. The returned Work URI tracks
    the internal request.
 
-For work delegated through `task_run`, ordinary delegation requires a shared team
+For work delegated through `work_run`, ordinary delegation requires a shared team
 regardless of the messaging settings.
 
 ## Revoke access
@@ -130,7 +130,7 @@ Revocation blocks new exchanges, pending notifications and subsequent streamed r
 fragments. Voice calls in a personal conversation require only `CHAT_CALL`, independently
 of teams. The privilege is checked during the call, and revocation stops the audio.
 Personal history remains
-available; already admitted tasks are not cancelled. Personal preferences and documents
+available; already admitted work items are not cancelled. Personal preferences and documents
 retain their own authorization rules.
 
 External human contacts without an authorized Galaris identity are received in paused text
@@ -138,8 +138,8 @@ rounds, visible in activity monitoring with the available identity information. 
 receives a request and allows or denies exchanges in `/permissions`. Consent is
 specific to this person on this connection and remains revocable. It creates no Galaris
 account and shares no resource. Mail has its own Contacts and consent procedure before admission,
-described in the [Mail journal](tasks.md). Permissions do not enable new channels: native Chat remains
-human ↔ agent. Delegated agent tasks also enforce contact permissions.
+described in the [Mail journal](work.md). Permissions do not enable new channels: native Chat remains
+human ↔ agent. Delegated agent work items also enforce contact permissions.
 The remote user identifier remains visible in message details. The optional mapping in
 **My profile** only identifies a remote account and a Galaris account as the same person.
 For Telegram, the [setup guide](../bridges/telegram-whatsapp.md) prepares the Service and explains

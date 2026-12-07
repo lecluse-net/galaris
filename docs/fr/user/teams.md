@@ -57,10 +57,10 @@ Le manager conserve son accès à ses agents, et l’administrateur peut contact
 Partager une équipe ne permet pas d’administrer
 un agent, de se faire passer pour lui ni de lire les conversations d’autres humains.
 
-Les tâches sont administrées par leur agent, ses managers et les administrateurs globaux.
-Un agent équipé d’une portée déléguée sur **Tâches** peut intervenir sur les tâches des
+Les travaux sont administrées par leur agent, ses managers et les administrateurs globaux.
+Un agent équipé d’une portée déléguée sur **Travaux** peut intervenir sur les travaux des
 agents de sa portée déléguée ; seule `all` ouvre la portée globale. Le demandeur d’une délégation peut en consulter le résultat sans obtenir
-la gestion des autres tâches du destinataire.
+la gestion des autres travaux du destinataire.
 
 La page **Agents** et les listes de consultation des fiches incluent les agents dont vous êtes
 le manager et ceux de vos équipes. Vous pouvez choisir ces agents dans les filtres. Les résultats
@@ -77,7 +77,7 @@ un type de membre ; `search` recherche une partie du nom. Un humain et un agent 
 avoir le même numéro, chaque identité comprend son type et son identifiant.
 Les adresses de connexion et les données privées des comptes ne sont pas exposées.
 
-Les deux fonctions sont disponibles en conversation et en tâche selon leur activation dans
+Les deux fonctions sont disponibles en conversation et en travail selon leur activation dans
 Galaris. Suivez `next_offset` jusqu'à `null`, en conservant les filtres : une page peut être
 plus courte que la limite demandée (50 par défaut, de 1 à 500). Les recherches ignorent la casse
 et les espaces autour ; `%` et `_` restent des caractères ordinaires. Les équipes homonymes
@@ -109,7 +109,7 @@ Les documents conservent leur partage plus fin : accès individuels ou par équi
 avec distinction entre lecture et modification. Partager une équipe pour le chat ne
 rend pas automatiquement tous les documents accessibles.
 
-## Joindre un collègue depuis une tâche
+## Joindre un collègue depuis un travail
 
 1. Dans **Services & connexions → Connexions**, vérifiez que les deux agents ont une
    connexion active au même Service de messagerie. Le réglage local **Communication
@@ -118,15 +118,15 @@ rend pas automatiquement tous les documents accessibles.
    sur `team`. Une connexion réglée sur `none` empêche l'envoi et la réception.
 2. Si l'émetteur est réglé sur `team`, ajoutez les deux agents à une équipe commune
    dans **Équipes**, puis enregistrez. Le contrôle relit les équipes et les portées
-   locales à chaque nouvelle demande, y compris depuis une tâche déjà ouverte.
+   locales à chaque nouvelle demande, y compris depuis un travail déjà ouverte.
 3. Appelez `messenger_send_message_to_user` avec le canal et l'identifiant exact du
    collègue sur cette messagerie. Pour un canal externe, retrouvez cette identité
    avec `messenger_search_users` lorsque le canal expose un annuaire. Le canal externe
    fonctionne aussi lorsque le Chat interne est désactivé. Pour le Chat interne,
-   partez d'une tâche active et utilisez `user="agent:<ID>"` avec `channel="internal"`.
-   L'URI de tâche renvoyée permet de suivre la demande interne.
+   partez d'un travail actif et utilisez `user="agent:<ID>"` avec `channel="internal"`.
+   L'URI de travail renvoyée permet de suivre la demande interne.
 
-Pour une délégation de travail avec `task_run`, le droit de délégation ordinaire exige
+Pour une délégation de travail avec `work_run`, le droit de délégation ordinaire exige
 une équipe commune, indépendamment des réglages de messagerie.
 
 ## Retrait d’un droit
@@ -135,7 +135,7 @@ Le retrait bloque les nouveaux échanges, les notifications à venir et les nouv
 d’une réponse en streaming. Les appels vocaux dépendent uniquement du privilège `CHAT_CALL`,
 dans une conversation personnelle ; ils ne dépendent pas des équipes. Ce privilège est
 revérifié pendant l’appel et son retrait coupe l’audio.
-L’historique personnel reste disponible ; une tâche déjà admise n’est pas annulée.
+L’historique personnel reste disponible ; un travail déjà admise n’est pas annulée.
 Les préférences personnelles et les documents conservent leurs règles d’accès propres.
 
 Un contact humain externe sans identité Galaris autorisée est reçu dans un round textuel en pause,
@@ -143,13 +143,13 @@ visible dans le suivi d'activité avec les informations disponibles sur son iden
 reçoit une demande et autorise ou refuse les échanges dans `/permissions`.
 L'accord est propre à cette personne sur cette connexion et reste révocable. Il ne crée pas de
 compte Galaris et ne partage aucune ressource. Le Mail possède sa procédure distincte de Contacts et de
-consentement avant admission, décrite dans le [Journal des mails](tasks.md).
+consentement avant admission, décrite dans le [Journal des mails](work.md).
 L'identifiant d'utilisateur distant reste visible dans le détail des messages. L'association
 facultative dans **Mon profil** indique seulement qu'un compte distant et un compte Galaris
 appartiennent à la même personne. Pour Telegram, le [guide de configuration](../bridges/telegram-whatsapp.md)
 prépare l'outil puis explique la connexion propre à chaque agent et son token BotFather.
 Une permission n’active pas de nouveau canal : le Chat
-natif reste humain ↔ agent. Les délégations de tâches entre agents respectent aussi ces droits.
+natif reste humain ↔ agent. Les délégations de travaux entre agents respectent aussi ces droits.
 
 ## Privilèges
 

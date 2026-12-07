@@ -14,7 +14,7 @@ from app.lab.objective_checks import check_output
 @pytest.mark.asyncio
 @pytest.mark.parametrize("corpus_name, count", [
     ("reference", 6), ("latency-fr", 12), ("latency-en", 12), ("dispatcher-boundaries", 15),
-    ("planner-boundaries", 24), ("task-organization", 8),
+    ("planner-boundaries", 24), ("work-organization", 8),
     ("outcomes-fr", 12), ("outcomes-en", 12),
     ("outcome-decisions-fr", 3), ("outcome-decisions-en", 3),
     ("outcome-transfer-fr", 5), ("outcome-transfer-en", 5),
@@ -41,7 +41,7 @@ async def test_reference_import_uses_http_authorization_and_never_overwrites(cli
 @pytest.mark.parametrize("filename", [
     "reference_corpus.json", "latency_corpus_fr.json", "latency_corpus_en.json",
     "dispatcher_boundaries_corpus.json",
-    "task_organization_corpus.json",
+    "work_organization_corpus.json",
     "planner_boundaries_corpus.json",
     "outcome_capabilities_corpus_fr.json", "outcome_capabilities_corpus_en.json",
     "outcome_decisions_corpus_fr.json", "outcome_decisions_corpus_en.json",
@@ -86,8 +86,8 @@ async def test_latency_campaign_uses_native_effect_free_tools_and_separate_measu
 
     corpus = json.loads((Path(__file__).parents[1] / f"latency_corpus_{language}.json").read_text())
     calls = [None, ("memory_search", {"query": "Orbe"}),
-        ("task_get", {"task_id": "galaris://task/00000000-0000-0000-0000-000000000041"}),
-        ("task_run", {"objective": "<p>Compare Orbe, Nacre and Sillage, sources, costs and final report.</p>"})]
+        ("work_get", {"work_id": "galaris://work/00000000-0000-0000-0000-000000000041"}),
+        ("work_run", {"objective": "<p>Compare Orbe, Nacre and Sillage, sources, costs and final report.</p>"})]
     monkeypatch.setattr(structured_service, "UsageLimits", lambda **kw: UsageLimits(**{**kw, "count_tokens_before_request": False}))
     monkeypatch.setattr(structured_service, "estimate_cost_from_usage", lambda *_: 0.01)
     for case, proposed in zip(corpus["cases"][:4], calls, strict=True):
@@ -128,7 +128,7 @@ def test_outcome_references_use_real_galaris_function_signatures_and_hide_oracle
     from app.file_share.mcp import read_file, edit_file, create_file
     from app.process.mcp import process_start
     from app.goal.mcp import mcp_goal_ask_referrer
-    from app.conversation.mcp import task_get
+    from app.conversation.mcp import work_get
     from app.lab.mechanism_registry import get_mechanism
     from app.lab.executor_outcomes import selected_call
     from core.util import validate_schema
@@ -141,9 +141,9 @@ def test_outcome_references_use_real_galaris_function_signatures_and_hide_oracle
 
     functions = {"file_read": read_file, "file_edit": edit_file, "file_create": create_file,
                  "process_start": process_start,
-                 "goal_ask_referrer": mcp_goal_ask_referrer, "task_get": task_get}
+                 "goal_ask_referrer": mcp_goal_ask_referrer, "work_get": work_get}
     functions.update({definition.name: definition.function for definition in load_mcp_tools()
-                      if definition.name in {"memory_search", "task_run",
+                      if definition.name in {"memory_search", "work_run",
                                              "process_start_conversation"}})
     corpus = json.loads((Path(__file__).parents[1] / f"{family}_corpus_{language}.json").read_text())
     for case in corpus["cases"]:
@@ -164,9 +164,9 @@ def test_outcome_references_use_real_galaris_function_signatures_and_hide_oracle
             validate_schema(arguments, schema)
 
 
-@pytest.mark.parametrize("mechanism", ["task_executor", "conversation_executor", "voice_executor"])
+@pytest.mark.parametrize("mechanism", ["work_executor", "conversation_executor", "voice_executor"])
 @pytest.mark.parametrize("referrer_type", [None, "AGENT", "MESSENGER"])
-def test_goal_cycle_context_reaches_only_explicit_goal_task_cases(mechanism, referrer_type):
+def test_goal_cycle_context_reaches_only_explicit_goal_work_cases(mechanism, referrer_type):
     from app.goal.evaluation import goal_cycle_work_instructions
     from app.lab.mechanism_registry import get_mechanism
 
@@ -176,7 +176,7 @@ def test_goal_cycle_context_reaches_only_explicit_goal_task_cases(mechanism, ref
         "message": original, "goal_referrer_type": referrer_type,
         "history": [{"text": "A current fact must be preserved."}],
     }))
-    if mechanism == "task_executor" and referrer_type is not None:
+    if mechanism == "work_executor" and referrer_type is not None:
         assert payload["request"] == original + "\n\n" + goal_cycle_work_instructions(referrer_type)
     else:
         assert payload["request"] == original

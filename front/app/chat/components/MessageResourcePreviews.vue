@@ -379,7 +379,7 @@ const iconByKind: Record<MessageResourcePreviewKind, string> = {
   code: 'code',
   document: 'description',
   memory: 'psychology',
-  task: 'task_alt',
+  work: 'task_alt',
   text: 'forum',
   voice: 'record_voice_over',
   goal: 'flag',

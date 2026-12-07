@@ -15,7 +15,7 @@ from app.connection.models import Connection
 from app.conversation.models import (
     ConversationRound,
     ConversationRoundMessage,
-    ConversationTaskLink,
+    ConversationWorkLink,
 )
 from app.conversation.service import admit_message, claim_next_round
 from app.dream.contracts import DreamClaim
@@ -25,7 +25,7 @@ from app.dream.mechanisms.sequential_topic_classification import (
 )
 from app.dream.mechanisms.topic_classification import (
     TOPIC_APPROVAL_INTERACTION,
-    task_topic_classification_mechanism,
+    work_topic_classification_mechanism,
 )
 from app.dream.models import DreamReceipt
 from app.memory.models import MemoryItem
@@ -42,7 +42,7 @@ from app.messenger.models import (
     Room,
     MessengerUser,
 )
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 from app.topic import Topic, TopicClassification
 from app.services.models import Service
 from core.database import get_db
@@ -457,7 +457,7 @@ async def test_outbound_message_is_not_classified_again_by_dream(
 
 
 @pytest.mark.asyncio
-async def test_late_message_classification_updates_its_derived_task(
+async def test_late_message_classification_updates_its_derived_work(
     db: AsyncSession,
 ) -> None:
     suffix = uuid4().hex[:8]
@@ -508,18 +508,18 @@ async def test_late_message_classification_updates_its_derived_task(
     )
     round_ = await claim_next_round(f"late-topic-worker-{suffix}")
     assert round_ is not None
-    task = Task(
+    work = Work(
         label="Rapport",
         objective="Prépare le rapport.",
-        status=TaskStatus.CREATE,
+        status=WorkStatus.CREATE,
         agent_id=owner.id,
     )
-    db.add(task)
+    db.add(work)
     await db.flush()
     db.add(
-        ConversationTaskLink(
+        ConversationWorkLink(
             round_id=round_.id,
-            task_id=task.id,
+            work_id=work.id,
             action_key=f"late-topic:{suffix}",
         )
     )
@@ -560,15 +560,15 @@ async def test_late_message_classification_updates_its_derived_task(
     await propagate_classified_subject(record)
 
     await db.refresh(round_)
-    await db.refresh(task)
+    await db.refresh(work)
     await db.refresh(output)
     assert round_.topic_id == topic.id
-    assert task.topic_id == topic.id
+    assert work.topic_id == topic.id
     assert output.topic_id == topic.id
 
 
 @pytest.mark.asyncio
-async def test_task_classifier_leaves_conversation_task_topic_to_its_round(
+async def test_work_classifier_leaves_conversation_work_topic_to_its_round(
     db: AsyncSession,
 ) -> None:
     suffix = uuid4().hex[:8]
@@ -603,29 +603,29 @@ async def test_task_classifier_leaves_conversation_task_topic_to_its_round(
     db.add(room)
     await db.flush()
     round_ = ConversationRound(room_id=room.id, topic_id=None, status="SUCCEEDED")
-    task = Task(
-        label="Conversation task without topic",
+    work = Work(
+        label="Conversation work without topic",
         objective="Respect the round topic.",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=owner.id,
     )
-    db.add_all([round_, task])
+    db.add_all([round_, work])
     await db.flush()
     db.add(
-        ConversationTaskLink(
+        ConversationWorkLink(
             round_id=round_.id,
-            task_id=task.id,
+            work_id=work.id,
             action_key=f"conversation-topic:{suffix}",
         )
     )
     await db.commit()
 
-    assert await task_topic_classification_mechanism.count_pending() == 0
-    assert await task_topic_classification_mechanism.claim_one() is None
+    assert await work_topic_classification_mechanism.count_pending() == 0
+    assert await work_topic_classification_mechanism.claim_one() is None
 
 
 @pytest.mark.asyncio
-async def test_task_topic_classifier_replays_success_but_not_terminal_error(
+async def test_work_topic_classifier_replays_success_but_not_terminal_error(
     db: AsyncSession,
 ) -> None:
     suffix = uuid4().hex[:8]
@@ -639,28 +639,28 @@ async def test_task_topic_classifier_replays_success_but_not_terminal_error(
         code=f"topic-replay-{suffix}",
         agent_driver="internal",
     )
-    topic = Topic(title=f"Recovered task topic {suffix}")
+    topic = Topic(title=f"Recovered work topic {suffix}")
     db.add_all([owner, topic])
     await db.flush()
-    replayed_task = Task(
+    replayed_work = Work(
         label="Recover my topic",
         objective="Use the durable classification checkpoint.",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=owner.id,
     )
-    failed_task = Task(
+    failed_work = Work(
         label="Do not retry me",
         objective="The terminal error is not pending work.",
-        status=TaskStatus.ERROR,
+        status=WorkStatus.ERROR,
         agent_id=owner.id,
     )
-    proposed_task = Task(
+    proposed_work = Work(
         label="Wait for approval",
         objective="A proposal is not a missing direct assignment.",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=owner.id,
     )
-    db.add_all([replayed_task, failed_task, proposed_task])
+    db.add_all([replayed_work, failed_work, proposed_work])
     await db.flush()
     payload = {
         "decision": TopicClassification(
@@ -673,26 +673,26 @@ async def test_task_topic_classifier_replays_success_but_not_terminal_error(
         "creation_mode": "auto",
     }
     successful = DreamReceipt(
-        mechanism_key=task_topic_classification_mechanism.key,
-        subject_kind="task",
-        subject_id=str(replayed_task.id),
+        mechanism_key=work_topic_classification_mechanism.key,
+        subject_kind="work",
+        subject_id=str(replayed_work.id),
         status="success",
         attempts=5,
         result_count=1,
         prepared_payload=payload,
     )
     terminal_error = DreamReceipt(
-        mechanism_key=task_topic_classification_mechanism.key,
-        subject_kind="task",
-        subject_id=str(failed_task.id),
+        mechanism_key=work_topic_classification_mechanism.key,
+        subject_kind="work",
+        subject_id=str(failed_work.id),
         status="error",
         attempts=5,
         last_error="Classification failed permanently.",
     )
     proposed = DreamReceipt(
-        mechanism_key=task_topic_classification_mechanism.key,
-        subject_kind="task",
-        subject_id=str(proposed_task.id),
+        mechanism_key=work_topic_classification_mechanism.key,
+        subject_kind="work",
+        subject_id=str(proposed_work.id),
         status="success",
         attempts=1,
         result_count=1,
@@ -711,8 +711,8 @@ async def test_task_topic_classifier_replays_success_but_not_terminal_error(
     db.add_all([successful, terminal_error, proposed])
     await db.commit()
 
-    assert await task_topic_classification_mechanism.count_pending() == 1
-    claim = await task_topic_classification_mechanism.claim_one()
+    assert await work_topic_classification_mechanism.count_pending() == 1
+    claim = await work_topic_classification_mechanism.claim_one()
 
     assert claim is not None
     assert claim.receipt_id == successful.id
@@ -721,7 +721,7 @@ async def test_task_topic_classifier_replays_success_but_not_terminal_error(
 
 
 @pytest.mark.asyncio
-async def test_task_is_classified_before_its_public_topic_memory_is_projected(
+async def test_work_is_classified_before_its_public_topic_memory_is_projected(
     db: AsyncSession,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -745,14 +745,14 @@ async def test_task_is_classified_before_its_public_topic_memory_is_projected(
         )
         db.add(owner)
         await db.flush()
-        task = Task(
+        work = Work(
             label="Préparer le potager du balcon",
             objective="Choisir des légumes adaptés à un petit balcon.",
-            status=TaskStatus.SUCCESS,
+            status=WorkStatus.SUCCESS,
             agent_id=owner.id,
             data={"language": "fr"},
         )
-        db.add(task)
+        db.add(work)
         await db.commit()
 
         async def fake_classify(**kwargs: object) -> tuple[TopicClassification, float]:
@@ -775,25 +775,25 @@ async def test_task_is_classified_before_its_public_topic_memory_is_projected(
         claim = DreamClaim(
             receipt_id=uuid4(),
             lease_token=uuid4(),
-            subject_kind="task",
-            subject_id=str(task.id),
+            subject_kind="work",
+            subject_id=str(work.id),
             attempts=1,
             prepared_payload=None,
         )
-        prepared = await task_topic_classification_mechanism.prepare(claim)
+        prepared = await work_topic_classification_mechanism.prepare(claim)
         assert prepared.cost == 0.02
         prepared_topic_id = prepared.payload["decision"]["topic_id"]
         assert prepared_topic_id is not None
-        assert await task_topic_classification_mechanism.apply(
+        assert await work_topic_classification_mechanism.apply(
             claim, prepared.payload
         ) == 1
-        assert await task_topic_classification_mechanism.apply(
+        assert await work_topic_classification_mechanism.apply(
             claim, prepared.payload
         ) == 0
 
-        await db.refresh(task)
-        assert task.topic_id is not None
-        topic = await db.get(Topic, task.topic_id)
+        await db.refresh(work)
+        assert work.topic_id is not None
+        topic = await db.get(Topic, work.topic_id)
         assert topic is not None and topic.memory_item_id is not None
         assert str(topic.id) == prepared_topic_id
         topic_memory = await db.get(MemoryItem, topic.memory_item_id)
@@ -827,10 +827,10 @@ async def test_proposed_topic_waits_for_the_authorized_user_choice(
         )
         db.add(owner)
         await db.flush()
-        task = Task(
+        work = Work(
             label="Installer un composteur",
             objective="Choisir un composteur adapté au balcon.",
-            status=TaskStatus.SUCCESS,
+            status=WorkStatus.SUCCESS,
             agent_id=owner.id,
             ai=False,
             message_group_id="private-room",
@@ -840,7 +840,7 @@ async def test_proposed_topic_waits_for_the_authorized_user_choice(
                 "message_id": "source-message",
             },
         )
-        db.add(task)
+        db.add(work)
         await db.commit()
 
         async def fake_classify(**_kwargs: object) -> tuple[TopicClassification, float]:
@@ -856,8 +856,8 @@ async def test_proposed_topic_waits_for_the_authorized_user_choice(
 
         messenger = _FakeMessenger()
 
-        async def fake_resolve_task_messaging(
-            _task: Task,
+        async def fake_resolve_work_messaging(
+            _work: Work,
         ) -> tuple[_FakeMessenger, None]:
             return messenger, None
 
@@ -865,25 +865,25 @@ async def test_proposed_topic_waits_for_the_authorized_user_choice(
             "app.dream.mechanisms.topic_classification.classify", fake_classify
         )
         monkeypatch.setattr(
-            "app.dream.mechanisms.topic_classification.resolve_task_messaging",
-            fake_resolve_task_messaging,
+            "app.dream.mechanisms.topic_classification.resolve_work_messaging",
+            fake_resolve_work_messaging,
         )
         monkeypatch.setattr(runtime_settings, "DREAM_TOPIC_CREATION_MODE", "propose")
         claim = DreamClaim(
             receipt_id=uuid4(),
             lease_token=uuid4(),
-            subject_kind="task",
-            subject_id=str(task.id),
+            subject_kind="work",
+            subject_id=str(work.id),
             attempts=1,
             prepared_payload=None,
         )
 
-        prepared = await task_topic_classification_mechanism.prepare(claim)
-        assert await task_topic_classification_mechanism.apply(
+        prepared = await work_topic_classification_mechanism.prepare(claim)
+        assert await work_topic_classification_mechanism.apply(
             claim, prepared.payload
         ) == 1
-        await db.refresh(task)
-        assert task.topic_id is None
+        await db.refresh(work)
+        assert work.topic_id is None
         interaction = await db.scalar(
             select(Interaction).where(
                 Interaction.kind == TOPIC_APPROVAL_INTERACTION
@@ -901,9 +901,9 @@ async def test_proposed_topic_waits_for_the_authorized_user_choice(
         resolution = await resolve_from_message(authorized, agent_id=owner.id)
         assert resolution is not None and resolution.option_id == "create"
 
-        await db.refresh(task)
-        assert task.topic_id is not None
-        topic = await db.get(Topic, task.topic_id)
+        await db.refresh(work)
+        assert work.topic_id is not None
+        topic = await db.get(Topic, work.topic_id)
         assert topic is not None and topic.title == "Compostage urbain"
         await db.refresh(interaction)
         assert interaction.status == "RESOLVED"

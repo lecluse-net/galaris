@@ -68,7 +68,7 @@ async def _make_admin_fixture(db):
     other = UserModel(email=f"other-{uuid4().hex}@example.test", hashed_password="unused", is_active=True)
     title = Title(label="Synthetic title", gender="F")
     privileges = (await db.scalars(select(Privilege).where(Privilege.code.in_(
-        ["AGENT_EDIT", "CONNECTION_EDIT", "TEAM_ACCESS", "TEAM_EDIT", "TEAM_MEMBERS_EDIT", "TASK_EDIT", "PERMISSION_DECIDE"])))).all()
+        ["AGENT_EDIT", "CONNECTION_EDIT", "TEAM_ACCESS", "TEAM_EDIT", "TEAM_MEMBERS_EDIT", "WORK_EDIT", "PERMISSION_DECIDE"])))).all()
     role = Role(code=f"agent-admin-{uuid4().hex}", privileges=list(privileges))
     db.add_all([owner, other, title, role])
     await db.flush()
@@ -444,20 +444,20 @@ async def test_avatar_requires_approval_and_approved_call_completes_without_repl
     inference_db, durable_admin_fixture, durable_admin_subject, durable_image_configuration, monkeypatch, revoked,
 ):
     from app.connection import facade as connections
-    from app.task.models import Task, TaskStatus
+    from app.work.models import Work, WorkStatus
     from app.services.authorization import AUTHORIZATION_META_KEY, answer_action
     from app.services.authorization_models import ActionAuthorization
     from app.services.contracts import ToolExecutionContext, tool_execution
     db = inference_db
     caller, owner, _, _, _, _, connection = durable_admin_fixture
     await connections.set_connection_function_state(connection.id, "agent_avatar_generate", "ask")
-    task = Task(agent_id=caller.id, label="Synthetic portrait", objective="<p>Generate a synthetic portrait</p>", status=TaskStatus.EXEC)
-    db.add(task)
+    work = Work(agent_id=caller.id, label="Synthetic portrait", objective="<p>Generate a synthetic portrait</p>", status=WorkStatus.EXEC)
+    db.add(work)
     await db.commit()
     operation = uuid4()
     async def call():
         with tool_execution(ToolExecutionContext(operation_id=operation, tool_name="agent_avatar_generate")):
-            return await mcp_loader.execute_native_mcp_tool(caller.id, runtime="internal", task_id=task.id,
+            return await mcp_loader.execute_native_mcp_tool(caller.id, runtime="internal", work_id=work.id,
                 tool_name="agent_avatar_generate", arguments={"agent_id": durable_admin_subject.id, "instructions": "Synthetic studio background"})
     provider = AsyncMock(return_value=(image_bytes(), "image/png"))
     import app.image
@@ -499,7 +499,7 @@ async def test_direct_generation_preserves_old_avatar_on_failure(db, admin_fixtu
         if outcome == "success":
             assert prompt.endswith("Appearance, framing and atmosphere: neutral studio background")
         assert kwargs["agent_id"] == caller.id and kwargs["model_id"] == model_id
-        assert kwargs["task_id"] is None
+        assert kwargs["work_id"] is None
         if outcome == "provider_error":
             raise TimeoutError("Synthetic ambiguous timeout")
         if outcome == "revoked":
@@ -650,7 +650,7 @@ async def test_harness_mcp_selection_blockers_supervision_and_cleanup(db, admin_
     from app.harnesses import mcp as harness_mcp, service as harness_service
     from app.harnesses.models import Harness
     from app.harnesses.registry import get_provider
-    from app.task.models import Task, TaskStatus
+    from app.work.models import Work, WorkStatus
     from core.util import get_encryption_service
 
     caller, owner, _, _, title, _, _ = admin_fixture
@@ -660,20 +660,20 @@ async def test_harness_mcp_selection_blockers_supervision_and_cleanup(db, admin_
                       api_token_encrypted=get_encryption_service().encrypt("synthetic-harness-secret"))
     db.add_all([target, harness])
     await db.flush()
-    task = Task(label="Synthetic pending work", agent_id=target.id, status=TaskStatus.CREATE)
-    db.add(task)
+    work = Work(label="Synthetic pending work", agent_id=target.id, status=WorkStatus.CREATE)
+    db.add(work)
     await db.commit()
     ctx = mcp_loader.McpToolContext(caller.id, "internal")
     assert (await harness_mcp.agent_harness_get(ctx, target.id))["internal"]
     assert (await harness_mcp.agent_harness_status(ctx, target.id))["status"] == "internal"
     blockers = await harness_mcp.agent_harness_blockers(ctx, target.id)
-    assert blockers["active_tasks"] == [{"uri": f"galaris://task/{task.id}", "label": task.label}]
+    assert blockers["active_work_items"] == [{"uri": f"galaris://work/{work.id}", "label": work.label}]
     with pytest.raises(harness_service.HarnessConflictError):
         await harness_mcp.agent_harness_set(ctx, target.id, harness.id)
-    with pytest.raises(harness_service.HarnessConflictError, match="non-terminal Tasks"):
+    with pytest.raises(harness_service.HarnessConflictError, match="non-terminal WorkItems"):
         await harness_mcp.agent_harness_reset(ctx, target.id, driver_code="claude_embedded")
     assert (await harness_mcp.agent_harness_get(ctx, target.id))["internal"]
-    task.status = TaskStatus.SUCCESS
+    work.status = WorkStatus.SUCCESS
     await db.commit()
     selected = await harness_mcp.agent_harness_set(ctx, target.id, harness.id)
     assert selected["operation_status"] == "completed" and selected["lifecycle_status"] == "ready"

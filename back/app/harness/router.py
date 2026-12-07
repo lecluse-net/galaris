@@ -83,10 +83,10 @@ async def harness_logs(id: int, lines: int = 300) -> HarnessLogs:
 @authorize(privileges=Privileges.AGENT_EDIT, assertion=AgentOwnerAssertion)
 async def refresh_harness(
     id: int,
-    background_tasks: BackgroundTasks,
+    background_work_items: BackgroundTasks,
 ) -> HarnessActionResult:
     agent = await _supervised_agent_or_404(id)
-    background_tasks.add_task(facade.refresh, agent)
+    background_work_items.add_task(facade.refresh, agent)
     return HarnessActionResult(status="refreshing")
 
 
@@ -98,13 +98,13 @@ async def refresh_harness(
 @authorize(privileges=Privileges.SKILL_ASSIGN, assertion=AgentOwnerAssertion)
 async def sync_harness_skills(
     id: int,
-    background_tasks: BackgroundTasks,
+    background_work_items: BackgroundTasks,
 ) -> HarnessActionResult:
     """Reconcile driver-projected skills through the generic harness facade."""
 
     from app.agent import request_skill_sync
 
-    del background_tasks
+    del background_work_items
     if await get_agent_record(id) is None:
         raise HTTPException(status_code=404, detail="Agent not found.")
     await request_skill_sync(id)

@@ -17,7 +17,7 @@ def _agent() -> Agent:
         SimpleNamespace(
             id=7,
             code="alice",
-            task_harness_id=uuid4(),
+            work_harness_id=uuid4(),
         ),
     )
 

@@ -110,7 +110,7 @@ async def test_human_if_waits_for_assignee_and_replays_one_boolean_receipt(db, n
     await process_service.process_start_jobs(engine_code="galaris")
     for _ in range(4): await process_service.refresh_run(launched.run_id)
     attempt = await db.scalar(select(ProcessNodeAttempt).join(ProcessNodeRun).where(ProcessNodeRun.run_id == launched.run_id))
-    assert attempt.status == "human_waiting" and attempt.task_id is None
+    assert attempt.status == "human_waiting" and attempt.work_id is None
     scope = AgentManagementScope(user.id, frozenset())
     with pytest.raises(PermissionError):
         await complete_human_work(attempt.id, AgentManagementScope(user.id + 9999, frozenset()), {})
@@ -126,7 +126,7 @@ async def test_human_if_waits_for_assignee_and_replays_one_boolean_receipt(db, n
 
 
 @pytest.mark.asyncio
-async def test_code_task_integrates_plain_returned_variables_into_run_dataset(db, native):
+async def test_code_work_integrates_plain_returned_variables_into_run_dataset(db, native):
     from app.process.run_resources import read_run_data
     owner, _ = native
     graph = decision_graph("code")

@@ -32,7 +32,7 @@ class InferenceProfileSelection(BaseModel):
 
 class InferenceInput(BaseModel):
     llm_id: int
-    task_id: UUID | None = None
+    work_id: UUID | None = None
     agent_id: int | None = None
     prompt: str
     system_prompt: str = ""
@@ -81,7 +81,7 @@ class ProtocolInferenceRequest(InferenceInput):
     )
     protocol: Literal["chat", "responses", "compact"]
     body: dict[str, JsonValue]
-    task_attempt_id: UUID | None = None
+    work_attempt_id: UUID | None = None
     embedded_origin: EmbeddedInferenceOrigin | None = None
     deep_session_id: UUID | None = None
     sdk_request: bool = False

@@ -495,7 +495,9 @@ class PendingAdmission:
 
 
 async def pending_admissions(*, exclude: Collection[UUID] = ()) -> list[PendingAdmission]:
+    from .provider_capacity import CHATGPT_CAPACITY_KEY, chatgpt_limit
     from .provider_models import LLM, LLMProvider
+    from .subscription_policy import CHATGPT_CATALOG_CODE
     from .admission import admission_context
     from app.conversation import ConversationRound
     from sqlalchemy.dialects.postgresql import UUID as PGUUID
@@ -504,7 +506,7 @@ async def pending_admissions(*, exclude: Collection[UUID] = ()) -> list[PendingA
         select(
             LLMInference.id, LLMInference.request["purpose"].astext,
             LLMInference.request["conversation_round_id"].astext,
-            LLMInference.request["task_id"].astext,
+            LLMInference.request["work_id"].astext,
             LLMInference.request["agent_run_id"].astext, LLMInference.deadline_at,
             LLMProvider, ConversationRound.voice_session_id,
             LLMInference.request["process_run_id"].astext,
@@ -516,20 +518,24 @@ async def pending_admissions(*, exclude: Collection[UUID] = ()) -> list[PendingA
         .where(LLMInference.status == "queued", LLMInference.id.not_in(exclude))
         .order_by(LLMInference.created_at).limit(PENDING_BATCH_SIZE)
     )
-    from app.task.facade import task_admission_roots
+    from app.work.facade import work_admission_roots
     pending_rows = rows.all()
-    roots = await task_admission_roots({UUID(row[3]) for row in pending_rows if row[3]})
+    roots = await work_admission_roots({UUID(row[3]) for row in pending_rows if row[3]})
     result: list[PendingAdmission] = []
-    for (key, purpose, round_id, task_id, run_id, expiry, raw_provider, voice_session_id,
+    shared_limit: int | None = None
+    for (key, purpose, round_id, work_id, run_id, expiry, raw_provider, voice_session_id,
          process_run_id, agent_id, requester_user_id, authority) in pending_rows:
         # SQLAlchemy's selected entity type does not encode outer-join nulls.
         provider = cast(LLMProvider | None, raw_provider)
+        shared = provider is not None and provider.catalog_code == CHATGPT_CATALOG_CODE
+        if shared and shared_limit is None:
+            shared_limit = await chatgpt_limit()
         result.append(PendingAdmission(
-            id=key, provider_id=provider.id if provider is not None else None,
-            limit=provider.effective_max_concurrent_calls if provider is not None else 0,
+            id=key, provider_id=CHATGPT_CAPACITY_KEY if shared else provider.id if provider is not None else None,
+            limit=shared_limit if shared and shared_limit is not None else provider.effective_max_concurrent_calls if provider is not None else 0,
             context=admission_context(
-                purpose, task_id=UUID(task_id) if task_id else None,
-                task_root=roots.get(UUID(task_id)) if task_id else None,
+                purpose, work_id=UUID(work_id) if work_id else None,
+                work_root=roots.get(UUID(work_id)) if work_id else None,
                 conversation_round_id=UUID(round_id) if round_id else None,
                 agent_run_id=UUID(run_id) if run_id else None,
                 process_run_id=UUID(process_run_id) if process_run_id else None,

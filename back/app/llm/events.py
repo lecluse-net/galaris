@@ -29,7 +29,7 @@ async def _authorize(user: UserModel, action: str, data: Mapping[str, Any]) -> b
 
     # The journal hides archived calls. Use their provenance to authorize
     # the removal notification sent to readers of that journal.
-    from app.task import Task
+    from app.work import Work
     from app.process import ProcessRun
     from app.conversation import ConversationRound
     from app.messenger import Room
@@ -37,9 +37,9 @@ async def _authorize(user: UserModel, action: str, data: Mapping[str, Any]) -> b
 
     if scope.allows(data.get("agent_id")):
         return True
-    task_id = data.get("task_id")
-    if task_id and scope.allows(await get_db().scalar(
-        select(Task.agent_id).where(Task.id == UUID(str(task_id)))
+    work_id = data.get("work_id")
+    if work_id and scope.allows(await get_db().scalar(
+        select(Work.agent_id).where(Work.id == UUID(str(work_id)))
     )):
         return True
     process_id = data.get("process_run_id")

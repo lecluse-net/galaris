@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import select, update
 
 from app.connection import Connection
-from app.conversation import ConversationRound, ConversationRoundMessage, ConversationTaskLink
+from app.conversation import ConversationRound, ConversationRoundMessage, ConversationWorkLink
 from app.conversation.contracts import ConversationTurn
 from app.conversation.facade import current_turn_scope
 from app.dream import live_topics
@@ -30,14 +30,14 @@ async def context(decisions, runtime, *, specialized=True):
     # These scenarios use lexical candidates and stub only decision/text providers.
     initial_profile = (await db.scalars(select(LlmProfile))).one()
     initial_profile.vector_llm_id = None
-    task, profile = await profile_context(
+    work, profile = await profile_context(
         decisions, runtime, specialized=specialized, fallback=False
     )
     round_ = await db.scalar(
         select(ConversationRound)
-        .join(ConversationTaskLink)
+        .join(ConversationWorkLink)
         .where(
-            ConversationTaskLink.task_id == task.id,
+            ConversationWorkLink.work_id == work.id,
         )
     )
     room = await db.get(Room, round_.room_id)
@@ -51,23 +51,23 @@ async def context(decisions, runtime, *, specialized=True):
         service_id=connection.service_id,
         external_id=f"human-{uuid4()}",
         display_name="Morgan",
-        galaris_user_id=task.agent.user_id,
+        galaris_user_id=work.agent.user_id,
         is_ai=False,
     )
     recipient = MessengerUser(
         service_id=connection.service_id,
         external_id=f"agent-{uuid4()}",
-        agent_id=task.agent_id,
+        agent_id=work.agent_id,
         is_ai=True,
     )
     db.add_all([sender, recipient])
     await db.commit()
     mode["selections"] = {"continuity": "same", "topic": str(topic.id)}
-    return task, profile, round_, room, connection, sender, recipient, topic
+    return work, profile, round_, room, connection, sender, recipient, topic
 
 
 async def message(db, scope, *, text="And how should I water the tomatoes?", topic=None):
-    task, _, _, room, connection, sender, recipient, _ = scope
+    work, _, _, room, connection, sender, recipient, _ = scope
     row = Message(
         connection_id=connection.id,
         service_id=connection.service_id,
@@ -78,7 +78,7 @@ async def message(db, scope, *, text="And how should I water the tomatoes?", top
         messenger_room_id=room.id,
         messenger_user_id=sender.id,
         room_id=room.external_id,
-        requester_user_id=task.agent.user_id,
+        requester_user_id=work.agent.user_id,
         topic_id=topic,
         topic_overridden=topic is not None,
         metadata_={"language": "en"},
@@ -110,19 +110,19 @@ async def receipt(db, message_id, status):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("task_before_topic", [False, True])
+@pytest.mark.parametrize("work_before_topic", [False, True])
 async def test_live_topic_runs_alongside_admission_and_dispatch_then_dream_skips_it(
     decisions,
     runtime,
     memory_extraction_storage,
-    task_before_topic,
+    work_before_topic,
 ):
     from app.agent.dispatcher import Dispatcher
-    from app.task import TaskCreate, task_service
+    from app.work import WorkCreate, work_service
 
     db, _, calls, text_calls, mode = decisions
     scope = await context(decisions, runtime)
-    task, _, round_, room, _, _, _, topic = scope
+    work, _, round_, room, _, _, _, topic = scope
     row = await message(db, scope)
     started, gate = asyncio.Event(), asyncio.Event()
 
@@ -139,17 +139,17 @@ async def test_live_topic_runs_alongside_admission_and_dispatch_then_dream_skips
         dispatched = await Dispatcher().run_conversation(
             round_id=round_.id,
             run_id=uuid4(),
-            agent_id=task.agent_id,
+            agent_id=work.agent_id,
             language="en",
             objective=row.text,
             sender_is_ai=False,
         )
         assert dispatched.success and not gate.is_set()
-        direct_task = None
-        if task_before_topic:
-            direct_task, _ = await task_service.create_from_messenger(
-                TaskCreate(
-                    agent_id=task.agent_id,
+        direct_work = None
+        if work_before_topic:
+            direct_work, _ = await work_service.create_from_messenger(
+                WorkCreate(
+                    agent_id=work.agent_id,
                     label="Synthetic direct admission",
                     objective=row.text,
                 ),
@@ -158,7 +158,7 @@ async def test_live_topic_runs_alongside_admission_and_dispatch_then_dream_skips
         turn = ConversationTurn(
             room_id=room.id,
             round_id=round_.id,
-            agent_id=task.agent_id,
+            agent_id=work.agent_id,
             language="en",
             objective=row.text,
             messages=(),
@@ -168,17 +168,17 @@ async def test_live_topic_runs_alongside_admission_and_dispatch_then_dream_skips
         completed = await receipt(db, row.id, "success")
         await db.refresh(row)
         assert row.topic_id == topic.id
-        if direct_task is None:
-            direct_task, _ = await task_service.create_from_messenger(
-                TaskCreate(
-                    agent_id=task.agent_id,
+        if direct_work is None:
+            direct_work, _ = await work_service.create_from_messenger(
+                WorkCreate(
+                    agent_id=work.agent_id,
                     label="Synthetic late admission",
                     objective=row.text,
                 ),
                 row.id,
             )
-        await db.refresh(direct_task)
-        assert direct_task.topic_id == topic.id
+        await db.refresh(direct_work)
+        assert direct_work.topic_id == topic.id
         assert (await current_turn_scope(turn))[0] == topic.id
         # A tool invoked from the already-frozen turn must use the late topic.
         from app.memory import mcp as memory_tools
@@ -191,7 +191,7 @@ async def test_live_topic_runs_alongside_admission_and_dispatch_then_dream_skips
         remembered = json.loads(
             await memory_tools.memory_remember(
                 McpToolContext(
-                    agent_id=task.agent_id,
+                    agent_id=work.agent_id,
                     runtime="internal",
                     resources={"conversation_turn": turn},
                 ),

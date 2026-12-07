@@ -30,7 +30,7 @@ async def test_summary_returns_separate_typed_facts_without_narrating_the_source
     result = await conversation_summary.summarize_transcript(
         "Alice: I will review it tomorrow.",
         agent_id=7,
-        task_id=None,
+        work_id=None,
         language="en",
     )
     assert [fact.model_dump()["value"] for fact in result] == ["draft & follow-up", False]

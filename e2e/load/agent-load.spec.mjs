@@ -7,7 +7,7 @@ import { notificationPrompt } from '../notification-prompt.mjs'
 const duration = 90_000
 const observationTimeout = 120_000
 const roles = ['dialogue', 'mission', 'document', 'stop']
-const modes = { dialogue: 'load-dialogue', mission: 'task', document: 'normal', stop: 'conversation-control' }
+const modes = { dialogue: 'load-dialogue', mission: 'work', document: 'normal', stop: 'conversation-control' }
 
 async function json(response) {
   try {
@@ -204,7 +204,7 @@ async function runLoad({ actors, probes, request, info, users, traffic }) {
   const started = performance.now()
   const end = started + duration
   async function sampleQueue() {
-    const { tasks: groups, rounds, worker_slots, notifications } = await json(await request.post('/api/__test/load/counts', {
+    const { work_items: groups, rounds, worker_slots, notifications } = await json(await request.post('/api/__test/load/counts', {
       data: { agent_ids: ids, room_ids: rooms },
     }))
     const pending = Object.entries(groups).filter(([phase]) => !['SUCCESS', 'ERROR'].includes(phase))

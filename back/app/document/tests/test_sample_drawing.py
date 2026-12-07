@@ -73,7 +73,7 @@ async def test_agent_can_read_and_compare_only_authorized_drawing_revisions(docu
     owner_ctx = McpToolContext(agent_id=owner.id, runtime="internal")
     peer_ctx = McpToolContext(agent_id=peer.id, runtime="internal")
     item = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic canvas",
-        content="", task_id=None, document_format=drawing.code)
+        content="", work_id=None, document_format=drawing.code)
     identity = item.id
     uri = f"document://{identity}"
     output = BytesIO()

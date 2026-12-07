@@ -9,7 +9,7 @@ from sqlalchemy import func, insert, literal, select
 from app.memory import service
 from app.document import DocumentRevision
 from app.memory.schemas import MemoryItemCreate, MemoryPayload
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 
 
 @pytest.mark.asyncio
@@ -35,21 +35,21 @@ async def test_large_history_only_materializes_the_requested_revision_page(db, a
 @pytest.mark.asyncio
 async def test_legacy_version_reads_agree_with_history_and_preserve_content(db, agents, memory_storage):
     owner = agents[0]
-    task = Task(label="Legacy content versions", status=TaskStatus.EXEC, agent_id=owner.id)
-    db.add(task)
+    work = Work(label="Legacy content versions", status=WorkStatus.EXEC, agent_id=owner.id)
+    db.add(work)
     await db.flush()
     item, _ = await create_document_reference(DocumentItemCreate(
         owner_agent_id=owner.id, title="Legacy history",
         node_kind="document", media_type="text/html", payload=DocumentPayload(text="<p>Original content</p>")))
     template = dict(document_id=item.id, provider_code=item.provider_code, resource_id=item.resource_id,
                     title=item.title, content_type=item.content_type, media_type=item.media_type,
-                    document_content_version=None, task_id=task.id)
+                    document_content_version=None, work_id=work.id)
     await db.execute(insert(DocumentRevision), [
         dict(template, revision=2, content_hash=item.content_hash),  # No content change.
         dict(template, revision=4, content_hash="changed"),  # Noncontiguous legacy versions.
         dict(template, revision=5, content_hash="other", document_content_version=False),
         dict(template, revision=6, content_hash="other"),  # Compare to the immediate revision.
-        dict(template, revision=7, content_hash="human", task_id=None),
+        dict(template, revision=7, content_hash="human", work_id=None),
     ])
     await db.commit()
     page = await documents.list_document_content_revisions(item.id, actor_agent_id=owner.id)

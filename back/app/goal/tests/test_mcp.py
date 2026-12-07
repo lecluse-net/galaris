@@ -534,23 +534,23 @@ async def test_goal_run_now_checks_visibility_before_lifecycle_command(
 
 
 @pytest.mark.asyncio
-async def test_goal_ask_referrer_uses_current_task_and_agent(
+async def test_goal_ask_referrer_uses_current_work_and_agent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    task_id = uuid4()
+    work_id = uuid4()
     ask = AsyncMock(return_value="Question envoyée")
     monkeypatch.setattr(mcp, "ask_human_referrer", ask)
     monkeypatch.setattr(mcp, "context_language", AsyncMock(return_value="fr"))
     monkeypatch.setattr("core.database.database.get_db_session", _session)
 
     result = await mcp.mcp_goal_ask_referrer(
-        McpToolContext(agent_id=90, runtime="internal", task_id=task_id),
+        McpToolContext(agent_id=90, runtime="internal", work_id=work_id),
         "Quelle option choisir ?",
     )
 
     assert result == "Question envoyée"
     ask.assert_awaited_once_with(
-        task_id=task_id,
+        work_id=work_id,
         agent_id=90,
         question="Quelle option choisir ?",
         language="fr",

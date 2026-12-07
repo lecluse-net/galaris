@@ -10,33 +10,33 @@ from app.harness import run_control
 
 
 @pytest.mark.asyncio
-async def test_cancel_accepts_task_id_and_releases_resources_once() -> None:
+async def test_cancel_accepts_work_id_and_releases_resources_once() -> None:
     run_id = uuid4()
-    task_id = uuid4()
+    work_id = uuid4()
     resources = run_control.RunResources()
     cleanup = AsyncMock()
     resources.add_cleanup("resource", cleanup)
     entered = asyncio.Event()
 
     async def worker() -> None:
-        await run_control.register(run_id, task_id, resources)
+        await run_control.register(run_id, work_id, resources)
         entered.set()
         try:
             await asyncio.Event().wait()
         finally:
             await asyncio.shield(resources.close())
-            await run_control.unregister(run_id, task_id)
+            await run_control.unregister(run_id, work_id)
 
     execution = asyncio.create_task(worker())
     await entered.wait()
 
     assert run_control.is_active(run_id)
-    assert run_control.is_active(task_id)
-    await run_control.cancel(task_id)
+    assert run_control.is_active(work_id)
+    await run_control.cancel(work_id)
 
     assert execution.cancelled()
     assert not run_control.is_active(run_id)
-    assert not run_control.is_active(task_id)
+    assert not run_control.is_active(work_id)
     cleanup.assert_awaited_once_with()
 
 
@@ -80,28 +80,28 @@ async def test_call_recovery_reaches_only_the_live_owner_without_closing_its_res
 
 @pytest.mark.asyncio
 async def test_cancel_is_idempotent_after_run_completion() -> None:
-    run_id, task_id = uuid4(), uuid4()
+    run_id, work_id = uuid4(), uuid4()
     resources = run_control.RunResources()
     cleanup = AsyncMock()
     resources.add_cleanup("resource", cleanup)
 
     async def worker() -> str:
-        await run_control.register(run_id, task_id, resources)
+        await run_control.register(run_id, work_id, resources)
         try:
             return "completed"
         finally:
             await resources.close()
-            await run_control.unregister(run_id, task_id)
+            await run_control.unregister(run_id, work_id)
 
     execution = asyncio.create_task(worker())
     assert await execution == "completed"
     await run_control.cancel(run_id)
-    await run_control.cancel(task_id)
+    await run_control.cancel(work_id)
     await run_control.cancel(run_id)
 
     assert execution.result() == "completed"
     assert not run_control.is_active(run_id)
-    assert not run_control.is_active(task_id)
+    assert not run_control.is_active(work_id)
     cleanup.assert_awaited_once_with()
 
 

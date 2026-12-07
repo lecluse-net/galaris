@@ -15,16 +15,16 @@ from core.user.models import User
 async def test_resource_audience_preserves_notifications_and_can_limit_live_streams(monkeypatch, joined_only):
     from socketio import AsyncServer
 
-    class TaskRunRoom(websocket.BaseRoom):
+    class WorkRunRoom(websocket.BaseRoom):
         pass
 
     server = AsyncServer(async_mode="asgi")
     server.emit = AsyncMock()
     viewer = await server.manager.connect("viewer-transport", "/")
     other_tab = await server.manager.connect("other-transport", "/")
-    room = TaskRunRoom("selected-task")
+    room = WorkRunRoom("selected-work")
     await server.enter_room(viewer, str(room))
-    await server.enter_room(other_tab, str(TaskRunRoom("another-task")))
+    await server.enter_room(other_tab, str(WorkRunRoom("another-work")))
     user = User(id=1, email="listener@example.test", hashed_password="x", is_active=True)
     db = Mock()
     db.execute = AsyncMock(return_value=Mock())
@@ -46,8 +46,8 @@ async def test_resource_audience_preserves_notifications_and_can_limit_live_stre
     monkeypatch.setattr(websocket, "_resource_room_policies", {})
     monkeypatch.setattr(websocket, "_event_authorizations", {})
     authorize = AsyncMock(return_value=True)
-    websocket.register_resource_room("agent_run", TaskRunRoom,
-        required_privileges="TASK_ACCESS", authorize=authorize,
+    websocket.register_resource_room("agent_run", WorkRunRoom,
+        required_privileges="WORK_ACCESS", authorize=authorize,
         **({"joined_only": True} if joined_only else {}))
     valid = AsyncMock(return_value=True)
     monkeypatch.setattr(websocket, "_identity_is_valid", valid)
@@ -81,7 +81,7 @@ async def test_resource_audience_preserves_notifications_and_can_limit_live_stre
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("subject", ["task", "llm_call", "memory", "goal", "goal_settings", "process_run", "voice_conversation", "chat", "agent_run"])
+@pytest.mark.parametrize("subject", ["work", "llm_call", "memory", "goal", "goal_settings", "process_run", "voice_conversation", "chat", "agent_run"])
 async def test_no_consumer_skips_db_and_delivery_but_subscribed_users_keep_their_rights(monkeypatch, subject):
     user = User(id=1, email="listener@example.test", hashed_password="x", is_active=True)
     server = SimpleNamespace(emit=AsyncMock(), disconnect=AsyncMock())
@@ -103,7 +103,7 @@ async def test_no_consumer_skips_db_and_delivery_but_subscribed_users_keep_their
     })
     subscriptions = {"page": frozenset(), "settings": frozenset()}
     monkeypatch.setattr(websocket, "_event_subscriptions", subscriptions, raising=False)
-    monkeypatch.setitem(websocket._EVENT_PRIVILEGES, subject, ("TASK_ACCESS",))
+    monkeypatch.setitem(websocket._EVENT_PRIVILEGES, subject, ("WORK_ACCESS",))
     authorize = AsyncMock(return_value=True)
     monkeypatch.setitem(websocket._event_authorizations, subject, authorize)
     monkeypatch.setattr(websocket, "_identity_is_valid", AsyncMock(return_value=True))
@@ -138,18 +138,27 @@ async def test_no_consumer_skips_db_and_delivery_but_subscribed_users_keep_their
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("events", [None, "task.update", [1], ["unknown.update"], ["task."], ["task.update"] * 129])
+@pytest.mark.parametrize("events", [None, "work.update", [1], ["bad subject.update"], ["work."], ["work.update"] * 129])
 async def test_invalid_subscriptions_cannot_replace_current_interests(monkeypatch, events):
     monkeypatch.setattr(websocket, "_connected_identities", {"page": websocket._SocketIdentity(1, None)})
-    interests = {"page": frozenset({"task.update"})}
+    interests = {"page": frozenset({"work.update"})}
     monkeypatch.setattr(websocket, "_event_subscriptions", interests)
     assert not await websocket._handle_event_subscriptions("page", {"events": events})
     assert not await websocket._handle_event_subscriptions("unauthenticated", {"events": []})
-    assert interests == {"page": frozenset({"task.update"})}
+    assert interests == {"page": frozenset({"work.update"})}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("events", [None, [], ["task.update"]])
+async def test_unavailable_module_does_not_remove_other_event_interests(monkeypatch):
+    monkeypatch.setattr(websocket, "_connected_identities", {"page": websocket._SocketIdentity(1, None)})
+    interests = {}
+    monkeypatch.setattr(websocket, "_event_subscriptions", interests)
+    assert await websocket._handle_event_subscriptions("page", {"events": ["unavailable_module.changed", "work.update"]})
+    assert interests == {"page": frozenset({"work.update"})}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("events", [None, [], ["work.update"]])
 async def test_handshake_installs_interests_and_disconnect_discards_them(monkeypatch, events):
     monkeypatch.setattr(websocket, "_sio", SimpleNamespace(save_session=AsyncMock(), emit=AsyncMock()))
     monkeypatch.setattr(websocket, "_connected_identities", {})
@@ -160,7 +169,7 @@ async def test_handshake_installs_interests_and_disconnect_discards_them(monkeyp
         auth["events"] = events
     assert await websocket._handle_connect("page", {}, auth)
     # Old cached clients keep receiving their authorized events until reload.
-    assert websocket._event_is_requested("page", "task.update") == (events != [])
+    assert websocket._event_is_requested("page", "work.update") == (events != [])
     assert websocket._event_is_requested("page", "memory.update") == (events is None)
     await websocket._handle_disconnect("page")
     assert "page" not in websocket._event_subscriptions
@@ -170,5 +179,5 @@ async def test_handshake_installs_interests_and_disconnect_discards_them(monkeyp
 async def test_handshake_rejects_malformed_interests_without_authentication_work(monkeypatch):
     authenticate = AsyncMock()
     monkeypatch.setattr(websocket, "_authenticate_socket_token", authenticate)
-    assert not await websocket._handle_connect("page", {}, {"token": "test", "events": "task.update"})
+    assert not await websocket._handle_connect("page", {}, {"token": "test", "events": "work.update"})
     authenticate.assert_not_awaited()

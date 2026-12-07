@@ -4,19 +4,19 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.agent import AgentSnapshot
-from app.task import TaskMessage
-from app.task.models import Task, TaskStatus
+from app.work import WorkMessage
+from app.work.models import Work, WorkStatus
 from app.services.agent_registry import AgentToolAdvertisement
 from bridge.hermes import prompt
 from bridge.hermes.prompt import build_message_context
 
 
-def _task(**kw) -> Task:
+def _work(**kw) -> Work:
     defaults = dict(
         id=uuid4(),
         label="Hermes prompt",
         objective="Current request",
-        status=TaskStatus.CREATE,
+        status=WorkStatus.CREATE,
         data=None,
         messages=None,
         message_group_id="room-1",
@@ -24,11 +24,11 @@ def _task(**kw) -> Task:
         parent_id=None,
     )
     defaults.update(kw)
-    return Task(**defaults)
+    return Work(**defaults)
 
 
-def _message(message_id: str, text: str) -> TaskMessage:
-    return TaskMessage(
+def _message(message_id: str, text: str) -> WorkMessage:
+    return WorkMessage(
         external_message_id=message_id,
         text=text,
         sender_external_id="alice",
@@ -38,7 +38,7 @@ def _message(message_id: str, text: str) -> TaskMessage:
 
 def test_message_context_limits_hermes_history_to_five_previous_messages():
     messages = [_message(f"m{i}", f"Message {i:02d}") for i in range(8)]
-    task = _task(
+    work = _work(
         data={
             "id": "current",
             "text": "Current request",
@@ -47,7 +47,7 @@ def test_message_context_limits_hermes_history_to_five_previous_messages():
         messages=messages,
     )
 
-    context = build_message_context(task)
+    context = build_message_context(work)
 
     assert "<history>" in context
     assert "<current_message>" not in context
@@ -105,7 +105,7 @@ async def test_context_instructions_advertise_only_effectively_available_tools(
     assert "assigned `galaris` skill" in instructions
     assert "image_generate" not in instructions
     assert "messenger_room_send_message" not in instructions
-    assert "task_cancel" not in instructions
+    assert "work_cancel" not in instructions
     assert instructions.index("Current run constraint.") < instructions.index(
         "FINAL EXECUTOR SUFFIX"
     )

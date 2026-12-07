@@ -17,7 +17,7 @@ from sqlalchemy.dialects.postgresql import aggregate_order_by
 from app.conversation import (
     ConversationRound,
     ConversationRoundMessage,
-    ConversationTaskLink,
+    ConversationWorkLink,
 )
 from app.connection import Connection
 from app.llm import llm_service
@@ -64,16 +64,16 @@ class ConversationEvidenceUnavailable(ValueError):
 
 def _round_subject() -> Any:
     """Media additions have their own receipt; legacy text identities stay valid."""
-    from app.task.facade import memory_evidence_task_tree
-    task_ids = memory_evidence_task_tree(select(ConversationTaskLink.task_id).where(
-        ConversationTaskLink.round_id == ConversationRound.id).correlate(ConversationRound))
+    from app.work.facade import memory_evidence_work_tree
+    work_ids = memory_evidence_work_tree(select(ConversationWorkLink.work_id).where(
+        ConversationWorkLink.round_id == ConversationRound.id).correlate(ConversationRound))
     file_ids = select(Attachment.file_id).join(ConversationRoundMessage, ConversationRoundMessage.message_id == Attachment.message_id).where(
         ConversationRoundMessage.round_id == ConversationRound.id, ConversationRoundMessage.role == "input",
     ).correlate(ConversationRound)
     agent_id = select(Connection.agent_id).join(Room, Room.connection_id == Connection.id).where(
         Room.id == ConversationRound.room_id,
     ).correlate(ConversationRound).scalar_subquery()
-    document_revision = document_evidence_revision(task_ids, file_ids, agent_id)
+    document_revision = document_evidence_revision(work_ids, file_ids, agent_id)
     audio_revision = select(func.coalesce(func.string_agg(
         func.concat(Message.id, ":", Message.text, ":", sql_cast(Message.metadata_["conversation_audio_transcripts"], String)), aggregate_order_by(literal("|"), Message.id)), "")).join(
         ConversationRoundMessage, ConversationRoundMessage.message_id == Message.id,
@@ -325,12 +325,12 @@ async def build_conversation_extraction_input(
     if not current:
         raise ConversationEvidenceUnavailable("Conversation evidence is no longer available")
     context = await round_execution_context(round_)
-    from app.task.facade import memory_evidence_task_tree
-    task_ids = tuple(await get_db().scalars(memory_evidence_task_tree(select(ConversationTaskLink.task_id).where(
-        ConversationTaskLink.round_id == round_.id,
+    from app.work.facade import memory_evidence_work_tree
+    work_ids = tuple(await get_db().scalars(memory_evidence_work_tree(select(ConversationWorkLink.work_id).where(
+        ConversationWorkLink.round_id == round_.id,
     ))))
     uris = tuple({part.uri for message in current for part in message.evidence if part.uri})
-    acquired = await acquired_document_evidence(context[0], task_ids, uris) if context else []
+    acquired = await acquired_document_evidence(context[0], work_ids, uris) if context else []
     for message in current:
         message_uris = {part.uri for part in message.evidence}
         terms = {term.casefold() for term in re.findall(r"\w{3,}", message.text)}
@@ -559,7 +559,7 @@ class ConversationMemoryMechanism:
                 llm=llm,
                 input_data=extraction_input,
                 system_prompt=await memory_extraction_system_prompt(),
-                task_id=None,
+                work_id=None,
                 agent_id=agent_id,
                 language_instruction=language_instruction,
                 fact_validator=partial(validate_atomic_fact_references, agent_id=agent_id),

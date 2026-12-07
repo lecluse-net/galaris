@@ -140,7 +140,7 @@ async def complete_screen_request(source: UUID, user_id: int, identifier: UUID, 
 async def eligible_tab(turn: ConversationTurn) -> ChatDesktopScreenSession | None:
     requester = turn.messaging_context.get("requester_user_id")
     if (turn.desktop_screen_session is None or type(requester) is not int or turn.origin != "text"
-            or turn.direct_task_requested or turn.sender_is_ai or turn.messaging_context.get("platform") != "internal"):
+            or turn.direct_work_requested or turn.sender_is_ai or turn.messaging_context.get("platform") != "internal"):
         return None
     row = await get_db().get(ChatDesktopScreenSession, turn.desktop_screen_session, populate_existing=True)
     if (row is None or row.user_id != requester or row.expires_at <= _now()

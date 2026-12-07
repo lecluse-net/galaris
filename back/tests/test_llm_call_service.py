@@ -9,8 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.llm import llm_call_service
 from app.llm.models import LLMCall
 from app.llm.purposes import LLMCallPurpose
-from app.task import task_service
-from app.task.models import Task, TaskStatus
+from app.work import work_service
+from app.work.models import Work, WorkStatus
 
 
 @pytest.mark.asyncio
@@ -36,12 +36,12 @@ async def test_archive_call_preserves_accounting_and_emits_websocket(db: AsyncSe
     from app.conversation.tests.test_service import _scope
 
     agent, _, _ = await _scope(db)
-    task = Task(label="Synthetic archive", agent_id=agent.id, status=TaskStatus.SUCCESS)
-    db.add(task)
+    work = Work(label="Synthetic archive", agent_id=agent.id, status=WorkStatus.SUCCESS)
+    db.add(work)
     await db.flush()
     call = LLMCall(status="completed", completed_at=datetime.now(timezone.utc),
                    prompt="User text", raw_response="Provider payload", cost=.5, total_tokens=12,
-                   task_id=task.id)
+                   work_id=work.id)
     running = LLMCall(status="running", raw_response="Still in use")
     db.add_all([call, running])
     await db.commit()
@@ -64,7 +64,7 @@ async def test_archive_call_preserves_accounting_and_emits_websocket(db: AsyncSe
     assert archived.deleted_at is not None and archived.raw_response == ""
     assert archived.prompt == "User text" and archived.cost == .5 and archived.total_tokens == 12
     emit.assert_awaited_once_with("llm_call", "delete", {
-        "id": str(call.id), "agent_id": None, "task_id": str(task.id),
+        "id": str(call.id), "agent_id": None, "work_id": str(work.id),
         "conversation_round_id": None, "process_run_id": None,
     }, None)
     await llm_call_service.cleanup_all()
@@ -305,30 +305,30 @@ async def test_finalize_subscription_call_keeps_comparable_inference_cost(
 
 
 @pytest.mark.asyncio
-async def test_deleting_task_cancels_call_without_deleting_token_history(
+async def test_deleting_work_cancels_call_without_deleting_token_history(
     db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    task = Task(
+    work = Work(
         id=uuid4(),
-        label="Completed Task",
-        status=TaskStatus.SUCCESS,
+        label="Completed Work",
+        status=WorkStatus.SUCCESS,
         ai=True,
     )
     call = _history_call(uuid4(), datetime.now(timezone.utc), status="running")
-    call.task_id = task.id
+    call.work_id = work.id
     call.usage = {"total_tokens": 77}
     call.input_tokens = 50
     call.output_tokens = 27
     call.total_tokens = 77
     call.cost = 0.19
-    db.add(task)
+    db.add(work)
     await db.flush()
     db.add(call)
     await db.commit()
     monkeypatch.setattr(llm_call_service.websocket, "emit", AsyncMock())
 
-    assert await task_service.delete(task.id)
+    assert await work_service.delete(work.id)
 
     retained = await db.get(LLMCall, call.id)
     assert retained is not None
@@ -362,24 +362,24 @@ async def test_unobserved_stream_with_a_provider_permit_is_not_stale(db: AsyncSe
 
 
 @pytest.mark.asyncio
-async def test_reconciler_detects_recent_call_linked_to_soft_deleted_task(
+async def test_reconciler_detects_recent_call_linked_to_soft_deleted_work(
     db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = datetime.now(timezone.utc)
-    task = Task(
+    work = Work(
         id=uuid4(),
         label="Deleted before trace finalization",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         ai=True,
     )
     call = _history_call(uuid4(), now, status="running")
-    call.task_id = task.id
-    db.add(task)
+    call.work_id = work.id
+    db.add(work)
     await db.flush()
     db.add(call)
     await db.commit()
-    task.soft_delete()
+    work.soft_delete()
     await db.commit()
     monkeypatch.setattr(llm_call_service.websocket, "emit", AsyncMock())
 
@@ -391,26 +391,26 @@ async def test_reconciler_detects_recent_call_linked_to_soft_deleted_task(
     assert reconciled == 1
     await db.refresh(call)
     assert call.status == "cancelled"
-    assert call.error == "LLM trace stopped because its Task was deleted."
+    assert call.error == "LLM trace stopped because its work item was deleted."
 
 
 @pytest.mark.asyncio
-async def test_reconciler_immediately_closes_agent_call_of_terminal_task(
+async def test_reconciler_immediately_closes_agent_call_of_terminal_work(
     db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = datetime.now(timezone.utc)
-    task = Task(
+    work = Work(
         id=uuid4(),
         label="Completed execution",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         ai=True,
     )
     call = _history_call(uuid4(), now - timedelta(minutes=1), status="running")
-    call.task_id = task.id
+    call.work_id = work.id
     call.purpose = LLMCallPurpose.AGENT_EXEC
     call.updated_at = now
-    db.add(task)
+    db.add(work)
     await db.flush()
     db.add(call)
     await db.commit()
@@ -425,7 +425,7 @@ async def test_reconciler_immediately_closes_agent_call_of_terminal_task(
     await db.refresh(call)
     assert call.status == "cancelled"
     assert call.error == (
-        "LLM trace stopped after its Task reached terminal status SUCCESS."
+        "LLM trace stopped after its work item reached terminal status SUCCESS."
     )
 
 
@@ -477,17 +477,17 @@ async def test_call_date_range_is_inclusive_and_updates_global_summary(db: Async
 
 
 @pytest.mark.asyncio
-async def test_serialize_call_includes_task_context_and_call_type(db: AsyncSession) -> None:
+async def test_serialize_call_includes_work_context_and_call_type(db: AsyncSession) -> None:
     now = datetime.now(timezone.utc)
-    task = Task(
+    work = Work(
         id=uuid4(),
         label="Composer le PDF",
         objective="<p>Contrôler l’illustration et composer le PDF final.</p>",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         ai=True,
     )
     call = _history_call(uuid4(), now)
-    call.task_id = task.id
+    call.work_id = work.id
     call.purpose = LLMCallPurpose.AGENT_EXEC
     call.prompt = "<system-reminder>Skill catalogue reminder</system-reminder>"
     call.request_messages = [{
@@ -497,14 +497,14 @@ async def test_serialize_call_includes_task_context_and_call_type(db: AsyncSessi
             {"type": "image_url", "image_url": {"url": "data:image/png;base64,eA=="}},
         ],
     }]
-    db.add(task)
+    db.add(work)
     await db.flush()
     db.add(call)
     await db.commit()
 
     payload = await llm_call_service.serialize_call(call)
 
-    assert payload.task_label == "Composer le PDF"
-    assert payload.task_status == TaskStatus.SUCCESS.value
+    assert payload.work_label == "Composer le PDF"
+    assert payload.work_status == WorkStatus.SUCCESS.value
     assert payload.prompt == "<p>Contrôler l’illustration et composer le PDF final.</p>"
     assert payload.call_type == "vision"

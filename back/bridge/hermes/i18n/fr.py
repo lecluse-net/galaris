@@ -5,7 +5,7 @@ default = {
         "tool_completed": "Terminé.",
         "tool_running": "En cours d'exécution…",
         "kanban_completed_without_summary": (
-            "Hermès a terminé la tâche Kanban sans résumé de passation."
+            "Hermès a terminé le travail Kanban sans résumé de passation."
         ),
         "approval_default_description": "commande potentiellement dangereuse",
         "approval_reason": "Raison",
@@ -51,7 +51,7 @@ default = {
             "kanban_transport_invalid": (
                 "Transport Kanban Hermès non pris en charge : ${transport}."
             ),
-            "kanban_task_id_invalid": "Identifiant de tâche Kanban Hermès invalide.",
+            "kanban_work_id_invalid": "Identifiant de travail Kanban Hermès invalide.",
             "kanban_board_unsupported": (
                 "Tableau Kanban Hermès non pris en charge : ${board}."
             ),

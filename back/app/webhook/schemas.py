@@ -13,4 +13,4 @@ class WebhookResponse(BaseModel):
     """Webhook processing response."""
     status: str
     message: str
-    task_id: Optional[str] = None
+    work_id: Optional[str] = None

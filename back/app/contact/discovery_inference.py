@@ -56,7 +56,7 @@ async def resolve_owner(*, agent_id: int, info: DetectedContactInfo, context: di
     if owner is None:
         with record_structured_inferences():
             owner_call = await run_structured(llm=llm, output_type=ContactOwnerEvidence,
-                prompt=prompt, system_prompt=_OWNER_PROMPT, task_id=None, agent_id=agent_id,
+                prompt=prompt, system_prompt=_OWNER_PROMPT, work_id=None, agent_id=agent_id,
                 temperature=0, request_limit=2, output_retries=1, max_tokens=800,
                 count_tokens_before_request=False, purpose=LLMCallPurpose.CONTACT_OWNER,
                 model_field=model_usages.DREAM)
@@ -92,7 +92,7 @@ async def resolve_owner(*, agent_id: int, info: DetectedContactInfo, context: di
         prompt=json.dumps({"observation": json.loads(prompt), "proposed_owner": owner.model_dump(mode="json"),
                            "requires_messaging_platform": info.type == "instant_messaging",
                            "contacts": [snapshot(item) for item in candidates]}, ensure_ascii=False),
-        system_prompt=_DECISION_PROMPT, task_id=None, agent_id=agent_id,
+        system_prompt=_DECISION_PROMPT, work_id=None, agent_id=agent_id,
         purpose=LLMCallPurpose.CONTACT_OWNER, model_field=model_usages.DREAM)
     if decision_call is None:
         raise RuntimeError("No decision model is configured for contact attribution.")

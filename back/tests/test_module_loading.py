@@ -15,18 +15,18 @@ from core.util import router_loader
 import modules
 
 
-@pytest.mark.parametrize("first_module", ["app.task", "app.llm", "app.lab", "app.conversation", "app.process"])
+@pytest.mark.parametrize("first_module", ["app.work", "app.llm", "app.lab", "app.conversation", "app.process"])
 def test_domain_scheduler_registration_in_fresh_interpreter(first_module):
     """Startup must not rely on MCP tests having imported operation services first."""
     result = subprocess.run(
         [sys.executable, "-c", (
             f"import {first_module}; "
-            "from app.task import task_service, go_next, run_stream, scheduler; "
-            "assert callable(task_service.get_by_id) and callable(go_next) and callable(run_stream); "
+            "from app.work import work_service, go_next, run_stream, scheduler; "
+            "assert callable(work_service.get_by_id) and callable(go_next) and callable(run_stream); "
             "from app.lab import register_scheduler_jobs; "
             "register_scheduler_jobs(scheduler.register_periodic_job); "
             "from app.multimedia import generation_tick; "
-            "from app.task import scheduler; "
+            "from app.work import scheduler; "
             "scheduler.register_periodic_job('multimedia-generations', generation_tick, interval=1.0, timeout=720.0)"
         )],
         capture_output=True,
@@ -36,21 +36,21 @@ def test_domain_scheduler_registration_in_fresh_interpreter(first_module):
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("surface", ["app.task.task_service", "app.task.runner"])
-def test_required_task_import_failure_is_visible(surface):
+@pytest.mark.parametrize("surface", ["app.work.work_service", "app.work.runner"])
+def test_required_work_import_failure_is_visible(surface):
     script = f'''
 import importlib.abc
 import sys
-class BrokenTaskSurface(importlib.abc.MetaPathFinder):
+class BrokenWorkSurface(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path, target=None):
         if fullname == {surface!r}:
-            raise ImportError("synthetic required Task dependency failure")
-sys.meta_path.insert(0, BrokenTaskSurface())
-import app.task
+            raise ImportError("synthetic required Work dependency failure")
+sys.meta_path.insert(0, BrokenWorkSurface())
+import app.work
 '''
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
     assert result.returncode != 0
-    assert "synthetic required Task dependency failure" in result.stderr
+    assert "synthetic required Work dependency failure" in result.stderr
 
 
 @pytest.mark.parametrize(("domain", "expected"), [

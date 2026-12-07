@@ -78,27 +78,27 @@
     },
     {
       "source": "back/app/conversation/mcp.py",
-      "target": "app.task.amendment_service"
+      "target": "app.work.amendment_service"
     },
     {
       "source": "back/app/conversation/mcp.py",
-      "target": "app.task.operational_state"
+      "target": "app.work.operational_state"
     },
     {
       "source": "back/app/conversation/mcp.py",
-      "target": "app.task.runner"
+      "target": "app.work.runner"
     },
     {
       "source": "back/app/conversation/mcp.py",
-      "target": "app.task.task_service"
+      "target": "app.work.work_service"
     },
     {
       "source": "back/app/conversation/mcp.py",
-      "target": "app.task.working_set"
+      "target": "app.work.working_set"
     },
     {
       "source": "back/app/conversation/service.py",
-      "target": "app.task.models"
+      "target": "app.work.models"
     },
     {
       "source": "back/app/dashboard/dashboard_service.py",
@@ -114,7 +114,7 @@
     },
     {
       "source": "back/app/dashboard/dashboard_service.py",
-      "target": "app.task.models"
+      "target": "app.work.models"
     },
     {
       "source": "back/app/dream/mechanisms/memory_extraction.py",
@@ -137,7 +137,7 @@
       "target": "app.memory.service"
     },
     {
-      "source": "back/app/dream/mechanisms/task_outcome_reflection.py",
+      "source": "back/app/dream/mechanisms/work_outcome_reflection.py",
       "target": "app.llm.structured_service"
     },
     {
@@ -166,7 +166,7 @@
     },
     {
       "source": "back/app/goal/goal_service.py",
-      "target": "app.task.models"
+      "target": "app.work.models"
     },
     {
       "source": "back/app/goal/mcp.py",
@@ -186,7 +186,7 @@
     },
     {
       "source": "back/app/goal/models.py",
-      "target": "app.task.models"
+      "target": "app.work.models"
     },
     {
       "source": "back/app/goal/referrer_wait.py",
@@ -198,7 +198,7 @@
     },
     {
       "source": "back/app/goal/referrer_wait.py",
-      "target": "app.task.models"
+      "target": "app.work.models"
     },
     {
       "source": "back/app/goal/runner.py",
@@ -210,11 +210,11 @@
     },
     {
       "source": "back/app/goal/runner.py",
-      "target": "app.task.models"
+      "target": "app.work.models"
     },
     {
       "source": "back/app/goal/runner.py",
-      "target": "app.task.schemas"
+      "target": "app.work.schemas"
     },
     {
       "source": "back/app/harness/checkpoint.py",
@@ -298,7 +298,7 @@
     },
     {
       "source": "back/app/lab/evidence_service.py",
-      "target": "app.task.models"
+      "target": "app.work.models"
     },
     {
       "source": "back/app/lab/executor_prompt_service.py",
@@ -322,7 +322,7 @@
     },
     {
       "source": "back/app/lab/mechanism_evaluation_service.py",
-      "target": "app.dream.mechanisms.task_memory"
+      "target": "app.dream.mechanisms.work_memory"
     },
     {
       "source": "back/app/lab/mechanism_evaluation_service.py",
@@ -382,7 +382,7 @@
     },
     {
       "source": "back/app/llm/llm_call_service.py",
-      "target": "app.task.models"
+      "target": "app.work.models"
     },
     {
       "source": "back/app/llm/llm_service.py",
@@ -398,7 +398,7 @@
     },
     {
       "source": "back/app/llm/mcp.py",
-      "target": "app.task.models"
+      "target": "app.work.models"
     },
     {
       "source": "back/app/llm/mcp.py",
@@ -497,27 +497,27 @@
       "target": "app.agent.models"
     },
     {
-      "source": "back/app/task/agent_adapter.py",
-      "target": "app.agent.task_port"
+      "source": "back/app/work/agent_adapter.py",
+      "target": "app.agent.work_port"
     },
     {
-      "source": "back/app/task/mcp.py",
+      "source": "back/app/work/mcp.py",
       "target": "app.agent.models"
     },
     {
-      "source": "back/app/task/mcp.py",
+      "source": "back/app/work/mcp.py",
       "target": "app.services.mcp_loader"
     },
     {
-      "source": "back/app/task/mcp.py",
+      "source": "back/app/work/mcp.py",
       "target": "core.user.models"
     },
     {
-      "source": "back/app/task/models.py",
+      "source": "back/app/work/models.py",
       "target": "app.agent.models"
     },
     {
-      "source": "back/app/task/models.py",
+      "source": "back/app/work/models.py",
       "target": "app.goal.models"
     },
     {
@@ -534,7 +534,7 @@
     },
     {
       "source": "back/app/services/resource_effects.py",
-      "target": "app.agent.task_port"
+      "target": "app.agent.work_port"
     },
     {
       "source": "back/app/topic/classifier.py",
@@ -1095,7 +1095,7 @@
       "app.messenger",
       "app.process",
       "app.skill",
-      "app.task",
+      "app.work",
       "app.services",
       "app.topic",
       "app.voice"

@@ -10,14 +10,14 @@ const incidentNavigation = loadTypescript(new URL('../incident/navigation.ts', i
 
 const labKeys = [
   'processes',
-  'tasks',
+  'work_items',
   'dispatcher',
   'planner',
   'topic_classification',
   'memory_extraction',
   'outcome_reflection',
   'goal_tracking',
-  'task_executor',
+  'work_executor',
   'conversation_executor',
   'voice_executor',
 ]

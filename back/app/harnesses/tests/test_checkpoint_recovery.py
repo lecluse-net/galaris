@@ -124,7 +124,7 @@ async def test_explicit_retry_creates_new_operation_with_same_parameters_after_s
     prepared = prepare_run_retry({"_agent_run_checkpoint": checkpoint})
     request = _request()
     request = replace(request, driver_code="openai_messages", agent=replace(request.agent, driver_code="openai_messages"),
-        target=ResolvedExecutionTarget(provider_code=provider, target_ref=f"harness:{uuid4()}"), task_data=prepared)
+        target=ResolvedExecutionTarget(provider_code=provider, target_ref=f"harness:{uuid4()}"), work_data=prepared)
     requests, submitted = [], []
     cancelled = False
 

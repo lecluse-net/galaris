@@ -44,7 +44,7 @@ async def test_missing_session_never_replays_an_action_and_allows_explicit_reope
     result = await browser_mcp.browser_open(ctx, "https://example.org/", output="content")
     assert "new-session" in result and "Page reopened" in result
     assert [path for path, _ in requests] == ["/v1/action", "/v1/open"]
-    assert all(payload['owner'] == {'agent_id': 9, 'task_id': None} for _, payload in requests)
+    assert all(payload['owner'] == {'agent_id': 9, 'work_id': None} for _, payload in requests)
 
 
 def test_browser_native_tool_family_is_complete() -> None:
@@ -127,7 +127,7 @@ def test_content_output_includes_session_and_continuation(code, status) -> None:
         assert "no permission request" in issue["guidance"]
 
 
-def test_context_keeps_task_owner_boundary() -> None:
+def test_context_keeps_work_owner_boundary() -> None:
     context = McpToolContext(agent_id=9, runtime="internal")
     assert context.agent_id == 9
 
@@ -157,7 +157,7 @@ async def test_browser_open_registers_owner_cleanup(
         McpToolContext(
             agent_id=9,
             runtime="internal",
-            task_id=None,
+            work_id=None,
             resources={"run": resources},
         ),
         "https://example.com",
@@ -169,13 +169,13 @@ async def test_browser_open_registers_owner_cleanup(
 
     open_call.assert_awaited_once_with(
         agent_id=9,
-        task_id=None,
+        work_id=None,
         url="https://example.com",
         output="content",
         viewport_width=390,
         viewport_height=844,
     )
-    close_owner.assert_awaited_once_with(agent_id=9, task_id=None)
+    close_owner.assert_awaited_once_with(agent_id=9, work_id=None)
 
 
 @pytest.mark.asyncio
@@ -197,7 +197,7 @@ async def test_browser_screenshot_can_select_mobile_viewport(
     monkeypatch.setattr(browser_mcp.browser_executor, "action", action_call)
 
     result = await browser_mcp.browser_screenshot(
-        McpToolContext(agent_id=9, runtime="internal", task_id="task-1"),
+        McpToolContext(agent_id=9, runtime="internal", work_id="work-1"),
         "session-mobile",
         "png",
         390,
@@ -207,7 +207,7 @@ async def test_browser_screenshot_can_select_mobile_viewport(
     assert isinstance(result, ToolResult)
     action_call.assert_awaited_once_with(
         agent_id=9,
-        task_id="task-1",
+        work_id="work-1",
         session_id="session-mobile",
         action="screenshot",
         output="screenshot",

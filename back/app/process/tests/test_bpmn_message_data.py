@@ -1,4 +1,4 @@
-"""Send and Receive Tasks move a scalar through standard BPMN associations."""
+"""Send and Receive WorkItems move a scalar through standard BPMN associations."""
 
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -17,13 +17,13 @@ from app.process.run_data import integrate_workflow_values
 from app.process.values import TypedValue
 from app.process.wait_events import ProcessSignal, signal_run
 
-from .test_bpmn_message_dispatch import task_exchange
+from .test_bpmn_message_dispatch import work_exchange
 from .test_native_bpmn import finish_run, native as native
 from .test_wait_events import armed
 
 
 def message_document():
-    return (task_exchange()
+    return (work_exchange()
         .replace('targetNamespace=', f'xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:galaris="{GALARIS}" targetNamespace=', 1)
         .replace('<bpmn:message id="Dispatched" name="Order dispatched"/>', '''
           <bpmn:itemDefinition id="NoticeText" structureRef="xsd:string"/>
@@ -373,9 +373,9 @@ def test_a_formal_message_transformation_can_supply_a_constant_without_source_pr
     from app.process.bpmn_event_data import outgoing_payload
 
     graph = compile_bpmn(xml, process_ref="Sender")
-    task = graph.node("dispatch")
-    assert task.inputs == [] and graph.variables == []
-    assert outgoing_payload(task.message_data, {}, node=task.id, family="Message") == TypedValue(type="string", value="Synthetic notice")
+    work = graph.node("dispatch")
+    assert work.inputs == [] and graph.variables == []
+    assert outgoing_payload(work.message_data, {}, node=work.id, family="Message") == TypedValue(type="string", value="Synthetic notice")
     assert compile_bpmn(to_bpmn(graph)) == graph
 
 
@@ -455,11 +455,11 @@ def test_bpmn_message_assignment_updates_a_previous_target_without_replacing_its
 
     xml = assigned_message_document().replace("<bpmn:transformation>bpmn:getDataOutput('receiveValue')</bpmn:transformation>", "")
     graph = compile_bpmn(xml, process_ref="Receiver")
-    task = graph.node("awaitDispatch")
-    assert task.message_data is not None
+    work = graph.node("awaitDispatch")
+    assert work.message_data is not None
     previous = order_value("FR", "old")
-    received = received_payload(task.message_data, TypedValue.model_validate(order_value("EU", "456")),
-        {"receivedText": previous}, node=task.id, family="Message")
+    received = received_payload(work.message_data, TypedValue.model_validate(order_value("EU", "456")),
+        {"receivedText": previous}, node=work.id, family="Message")
     result = order_value("456", "ORDER-456")
     result["value"]["lines"]["value"][1]["value"] = 7
     assert received.model_dump() == result

@@ -7,12 +7,12 @@ from uuid import UUID
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, status
 
 from app.agent import (
-    AgentTaskBlockers,
+    AgentWorkBlockers,
     AgentOwnerAssertion,
     current_management_scope,
     get_agent_record,
-    get_agent_task_blockers,
-    terminate_paused_agent_tasks,
+    get_agent_work_blockers,
+    terminate_paused_agent_work_items,
 )
 from core.authorize import Privileges, authorize
 
@@ -31,8 +31,8 @@ from .schemas import (
     HarnessRead,
     HarnessRuntimeState,
     HarnessSelectionUpdate,
-    HarnessTaskBlocker,
-    HarnessTaskBlockers,
+    HarnessWorkBlocker,
+    HarnessWorkBlockers,
 )
 from . import service
 
@@ -48,9 +48,9 @@ from .configuration import (
 
 
 @router.get("/pipeline-options", response_model=list[HarnessPipelineOption])
-@authorize(privileges=[Privileges.TASK_CONFIG_ACCESS, Privileges.TASK_CONFIG_EDIT])
+@authorize(privileges=[Privileges.WORK_CONFIG_ACCESS, Privileges.WORK_CONFIG_EDIT])
 async def read_pipeline_options() -> list[HarnessPipelineOption]:
-    """Runtime eligibility labels for Task settings, without execution policies."""
+    """Runtime eligibility labels for Work settings, without execution policies."""
     return pipeline_options()
 
 
@@ -77,16 +77,16 @@ async def save_execution_configuration(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-def _task_blockers_read(blockers: AgentTaskBlockers) -> HarnessTaskBlockers:
-    return HarnessTaskBlockers(
-        paused_tasks=[
-            HarnessTaskBlocker(id=task.id, label=task.label)
-            for task in blockers.paused_tasks
+def _work_blockers_read(blockers: AgentWorkBlockers) -> HarnessWorkBlockers:
+    return HarnessWorkBlockers(
+        paused_work_items=[
+            HarnessWorkBlocker(id=work.id, label=work.label)
+            for work in blockers.paused_work_items
         ],
         active_count=blockers.active_count,
-        active_tasks=[
-            HarnessTaskBlocker(id=task.id, label=task.label)
-            for task in blockers.active_tasks
+        active_work_items=[
+            HarnessWorkBlocker(id=work.id, label=work.label)
+            for work in blockers.active_work_items
         ],
     )
 
@@ -110,7 +110,7 @@ async def list_harness_providers() -> list[HarnessProviderRead]:
             label=provider.label,
             driver_code=provider.driver_code,
             containerized=provider.containerized,
-            max_parallel_tasks=provider.max_parallel_tasks,
+            max_parallel_work_items=provider.max_parallel_work_items,
             capabilities=sorted(provider.capabilities()),
         )
         for provider in all_providers()
@@ -223,7 +223,7 @@ async def read_agent_harness(id: int) -> HarnessRead:
 async def install_agent_harness(
     id: int,
     data: HarnessSelectionUpdate | EmbeddedHarnessSelectionUpdate,
-    background_tasks: BackgroundTasks,
+    background_work_items: BackgroundTasks,
 ) -> HarnessRead:
     try:
         if isinstance(data, EmbeddedHarnessSelectionUpdate):
@@ -231,7 +231,7 @@ async def install_agent_harness(
         else:
             selected, cleanup = await service.install(id, data)
         if cleanup is not None:
-            background_tasks.add_task(service.cleanup_previous_runtime, cleanup)
+            background_work_items.add_task(service.cleanup_previous_runtime, cleanup)
         return selected
     except Exception as exc:
         raise _http_error(exc) from exc
@@ -245,33 +245,33 @@ async def install_agent_harness(
 @authorize(privileges=Privileges.AGENT_EDIT, assertion=AgentOwnerAssertion)
 async def select_internal_harness(
     id: int,
-    background_tasks: BackgroundTasks,
+    background_work_items: BackgroundTasks,
 ) -> HarnessRead:
     try:
         selected, cleanup = await service.select_internal(id)
         if cleanup is not None:
-            background_tasks.add_task(service.cleanup_previous_runtime, cleanup)
+            background_work_items.add_task(service.cleanup_previous_runtime, cleanup)
         return selected
     except Exception as exc:
         raise _http_error(exc) from exc
 
 
 @router.get(
-    "/agents/{id}/task-blockers",
-    response_model=HarnessTaskBlockers,
+    "/agents/{id}/work-blockers",
+    response_model=HarnessWorkBlockers,
 )
-@authorize(privileges=Privileges.TASK_EDIT, assertion=AgentOwnerAssertion)
-async def harness_task_blockers(id: int) -> HarnessTaskBlockers:
-    return _task_blockers_read(await get_agent_task_blockers(id))
+@authorize(privileges=Privileges.WORK_EDIT, assertion=AgentOwnerAssertion)
+async def harness_work_blockers(id: int) -> HarnessWorkBlockers:
+    return _work_blockers_read(await get_agent_work_blockers(id))
 
 
 @router.post(
-    "/agents/{id}/task-blockers/terminate-paused",
-    response_model=HarnessTaskBlockers,
+    "/agents/{id}/work-blockers/terminate-paused",
+    response_model=HarnessWorkBlockers,
 )
-@authorize(privileges=Privileges.TASK_EDIT, assertion=AgentOwnerAssertion)
-async def terminate_harness_paused_tasks(id: int) -> HarnessTaskBlockers:
-    return _task_blockers_read(await terminate_paused_agent_tasks(id))
+@authorize(privileges=Privileges.WORK_EDIT, assertion=AgentOwnerAssertion)
+async def terminate_harness_paused_work_items(id: int) -> HarnessWorkBlockers:
+    return _work_blockers_read(await terminate_paused_agent_work_items(id))
 
 
 async def _selected(id: int):
@@ -309,7 +309,7 @@ async def harness_status(id: int) -> HarnessRuntimeState:
 async def run_harness_action(
     id: int,
     action: HarnessAction,
-    background_tasks: BackgroundTasks,
+    background_work_items: BackgroundTasks,
 ) -> HarnessActionResult:
     agent, target, _provider = await _selected(id)
     if target.status in {"provisioning", "deprovisioning"}:
@@ -326,7 +326,7 @@ async def run_harness_action(
     if capability not in await configured_provider_capabilities(target.provider_code):
         raise HTTPException(status_code=409, detail=f"Unsupported Harness action: {action}.")
     del agent
-    background_tasks.add_task(service.run_action_in_background, id, action)
+    background_work_items.add_task(service.run_action_in_background, id, action)
     return HarnessActionResult(status=f"{action}_queued")
 
 

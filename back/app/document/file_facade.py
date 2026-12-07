@@ -12,20 +12,20 @@ from core.database import get_db
 from sqlalchemy import select, func, or_
 from .models import Document, DocumentRevision
 from .access import readable_item_clause
-from .creation_keys import task_file_creation_key
+from .creation_keys import work_file_creation_key
 from .formats import document_format_definition
 from .tool_access import require_document_tool_scope
 
 
 async def read_file_resource_text(
-    item_id: UUID, *, agent_id: int, task_id: UUID | None,
+    item_id: UUID, *, agent_id: int, work_id: UUID | None,
     expected_kind: str, offset: int, max_chars: int, revision: int | None = None,
     selector: str | None = None,
 ) -> dict[str, object]:
     if selector is not None:
         await require_document_tool_scope(agent_id, item_id)
     item, body, _, content_type, media_type = await service.get_item(item_id, agent_id=agent_id, revision=revision,
-        record_llm_access=True, task_id=task_id, include_revisions=False)
+        record_llm_access=True, work_id=work_id, include_revisions=False)
     if revision is not None and item.node_kind != "document":
         raise service.DocumentConflictError("The selected resource is not a document.")
     actual_revision = revision if revision is not None else item.revision
@@ -49,7 +49,7 @@ async def read_file_resource_text(
 
 
 async def search_file_resources(
-    *, agent_id: int, task_id: UUID | None, expected_kind: str,
+    *, agent_id: int, work_id: UUID | None, expected_kind: str,
     query: str, mode: Literal["name", "text", "semantic"], limit: int | None,
     offset: int, conversation_turn: object | None = None,
 ) -> dict[str, object]:
@@ -64,7 +64,7 @@ async def search_file_resources(
     from .search_index import document_search_index
     index = document_search_index()
     if index is not None and mode != "name" and query.strip():
-        indexed = await index(agent_id=agent_id, task_id=task_id, expected_kind="document",
+        indexed = await index(agent_id=agent_id, work_id=work_id, expected_kind="document",
             query=query, mode=mode, limit=page_size, offset=offset, conversation_turn=conversation_turn)
         candidates = cast(list[dict[str, object]], indexed.get("hits", []))
         if candidates:
@@ -106,7 +106,7 @@ async def search_file_resources(
 async def create_document_file_resource(
     *,
     agent_id: int,
-    task_id: UUID | None,
+    work_id: UUID | None,
     title: str,
     content: str,
     document_format: DocumentFormat = "text",
@@ -116,33 +116,33 @@ async def create_document_file_resource(
 ) -> dict[str, object]:
     """Create a private working document from an explicit text-file copy."""
 
-    task_link = None
-    if task_id is not None and operation_id is not None:
-        from app.task.facade import TaskFileLink
+    work_link = None
+    if work_id is not None and operation_id is not None:
+        from app.work.facade import WorkFileLink
 
-        task_link = TaskFileLink(task_id, operation_id, agent_id, runtime)
-    creation_key = task_file_creation_key(task_link.agent_id, task_link.task_id, task_link.operation_id) if task_link else None
+        work_link = WorkFileLink(work_id, operation_id, agent_id, runtime)
+    creation_key = work_file_creation_key(work_link.agent_id, work_link.work_id, work_link.operation_id) if work_link else None
     item = await document_service.create_document(
         owner_agent_id=agent_id,
         title=title,
         content=content,
         document_format=document_format,
-        task_id=task_id,
+        work_id=work_id,
         binary_content=binary_content,
         agent_authored=True,
         creation_key=creation_key,
-        task_file_link=task_link,
+        work_file_link=work_link,
     )
     return {"id": str(item.id), "size": item.size_bytes if creation_key is None or item.revision == 1 else None,
             "revision": 1 if creation_key is not None else item.revision}
 
 
-async def recover_document_file_creation(agent_id: int, task_id: UUID, operation_id: UUID) -> dict[str, object] | None:
-    """Read the initial receipt for this task operation through the current document ACL."""
+async def recover_document_file_creation(agent_id: int, work_id: UUID, operation_id: UUID) -> dict[str, object] | None:
+    """Read the initial receipt for this work item operation through the current document ACL."""
     row = (await get_db().execute(select(Document.id, Document.document_format, DocumentRevision.title).join(
         DocumentRevision, DocumentRevision.document_id == Document.id,
     ).where(
-        Document.creation_key == task_file_creation_key(agent_id, task_id, operation_id),
+        Document.creation_key == work_file_creation_key(agent_id, work_id, operation_id),
         Document.provider_code == "native", DocumentRevision.revision == 1,
         Document.deleted_at.is_(None), readable_item_clause(agent_id),
     ))).one_or_none()
@@ -281,7 +281,7 @@ async def write_document_resource_text(
     item_id: UUID,
     *,
     agent_id: int,
-    task_id: UUID | None,
+    work_id: UUID | None,
     content: str | bytes,
     expected_revision: int | None,
     selector: str | None = None,
@@ -319,7 +319,7 @@ async def write_document_resource_text(
                 else DocumentPayload(text=content),
         ),
         actor_agent_id=agent_id,
-        actor_task_id=task_id,
+        actor_work_id=work_id,
         document_revision_author_agent_id=agent_id,
         enforce_tool_scope=selector is not None,
     )
@@ -333,7 +333,7 @@ async def append_document_resource_text(
     item_id: UUID,
     *,
     agent_id: int,
-    task_id: UUID | None,
+    work_id: UUID | None,
     content: str,
     expected_revision: int | None = None,
 ) -> dict[str, object]:
@@ -342,7 +342,7 @@ async def append_document_resource_text(
     return await document_service.append_document(
         item_id,
         actor_agent_id=agent_id,
-        task_id=task_id,
+        work_id=work_id,
         content=content,
         expected_revision=expected_revision,
     )

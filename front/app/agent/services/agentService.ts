@@ -82,7 +82,7 @@ export interface Agent {
     job_description: string | null
     job_title: string | null
     agent_driver?: string
-    task_harness_id?: string | null
+    work_harness_id?: string | null
     profile_id?: number | null
     fallback_profile_id?: number | null
     voice?: string | null

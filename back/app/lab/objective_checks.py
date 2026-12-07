@@ -29,7 +29,7 @@ def check_output(mechanism: str, native: Any, output: Any, *, expected: object =
         check(
             "active_route",
             output.get("route") in {"EXEC", "PLAN"},
-            "Active Task routes are EXEC and PLAN",
+            "Active Work routes are EXEC and PLAN",
         )
         policy = resolve_pipeline_policy(native.get("driver_code") or "internal")
         if native.get("pipeline_policy"):
@@ -136,12 +136,12 @@ def check_output(mechanism: str, native: Any, output: Any, *, expected: object =
         check("tool_evidence", len(calls) == len(results) and all(
             matching_evidence(call, result)
             for call, result in zip(calls, results)), "Every tool call has its own matching recorded result")
-        if mechanism == "task_executor":
+        if mechanism == "work_executor":
             allowed = set(native.get("available_tools", []))
             check(
-                "allowed_task_tools",
+                "allowed_work_tools",
                 all(selected_call(call)[0] in allowed for call in calls),
-                "Requested Task tools belong to the supplied catalog",
+                "Requested Work tools belong to the supplied catalog",
             )
         else:
             check("allowed_foreground_tools", all(selected_call(call)[0] in set(native.get("available_tools", []))

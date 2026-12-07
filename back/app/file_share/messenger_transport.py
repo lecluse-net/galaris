@@ -32,16 +32,16 @@ class MessengerFileTransport:
     """Adapt a ``Messenger`` to the standard ``FileTransport`` interface."""
 
     def __init__(self, messenger: Any, *, language: str | None = None,
-                 task_id: UUID | None = None, service_code: str = "") -> None:
+                 work_id: UUID | None = None, service_code: str = "") -> None:
         self._messenger = messenger
         self._language = language
-        self._task_id = task_id
+        self._work_id = work_id
         self._service_code = service_code
 
-    def for_task(self, task_id: UUID | None, service_code: str) -> MessengerFileTransport:
+    def for_work(self, work_id: UUID | None, service_code: str) -> MessengerFileTransport:
         """Bind operation context without mutating a reusable transport."""
         return MessengerFileTransport(self._messenger, language=self._language,
-                                      task_id=task_id, service_code=service_code)
+                                      work_id=work_id, service_code=service_code)
 
     def _message(self, key: str, **values: Any) -> str:
         return render_prompt(
@@ -176,15 +176,15 @@ class MessengerFileTransport:
         room_locator = (
             str(message.room.external_id) if message.room is not None else room_id
         )
-        if self._task_id is not None and attachment is not None and message.room is not None:
+        if self._work_id is not None and attachment is not None and message.room is not None:
             from app.agent.contracts import WorkingResource
-            from app.task import upsert_working_resource
+            from app.work import upsert_working_resource
 
             uri = str(parse_resource_uri(f"{self._service_code}://{room_locator}/{identifier}"))
             identity = hashlib.sha256(uri.encode()).hexdigest()[:24]
-            await upsert_working_resource(self._task_id, WorkingResource(
+            await upsert_working_resource(self._work_id, WorkingResource(
                 resource_type="delivery_receipt", role=f"delivery_receipt:upload:{identity}",
-                reference=uri, label=filename, producer_task_id=self._task_id,
+                reference=uri, label=filename, producer_work_id=self._work_id,
                 metadata={"tool": "messenger_resource_upload", "uri": uri,
                           "destination": str(message.room.id),
                           "service_code": self._service_code,

@@ -78,7 +78,7 @@ async def test_peer_request_drains_the_tool_batch_without_another_model_request(
     from app.harness.mcp_toolset import ExecutionEvidenceClient
     from app.harness.tests.test_runtime_cancellation import _CountingFunctionModel, _request
     from app.services.execution_evidence import ExecutionEvidenceMiddleware
-    from app.task.collab import request_runtime_wait
+    from app.work.collab import request_runtime_wait
 
     server = FastMCP("synthetic-peer-wait")
     server.add_middleware(ExecutionEvidenceMiddleware({"ask_peer", "save_receipt"}))
@@ -89,7 +89,7 @@ async def test_peer_request_drains_the_tool_batch_without_another_model_request(
         effects.append("peer requested")
         if request_wait:
             request_runtime_wait()
-        return "galaris://task/00000000-0000-0000-0000-000000000001"
+        return "galaris://work/00000000-0000-0000-0000-000000000001"
     @server.tool
     async def save_receipt() -> str:
         await asyncio.sleep(0.02)
@@ -279,7 +279,7 @@ async def test_explicit_retry_cleans_legacy_reasoning_preserving_tool_observatio
     resume = AgentRunCheckpoint(driver_code="internal", runtime_run_id="synthetic-run", status="interrupted",
         data={"version": 3, "resume_safe": True,
               "message_history": HarnessRunCheckpoint._dump_messages(history), "effects": []})
-    request = replace(_request(AsyncMock(), resume_checkpoint=resume), task_data={"reasoning_recovery_requested": True})
+    request = replace(_request(AsyncMock(), resume_checkpoint=resume), work_data={"reasoning_recovery_requested": True})
     journal = HarnessRunCheckpoint(request)
     async def model(messages, _info):
         assert not any(isinstance(p, ThinkingPart) for m in messages for p in m.parts)
@@ -312,7 +312,7 @@ async def test_reasoning_recovery_keeps_original_request_budget(monkeypatch):
                 yield {0: DeltaThinkingPart(content="Reconsider the same unresolved assumption. ")}
         else:
             yield "BLOCKED: the original request budget is exhausted."
-    monkeypatch.setattr(runtime.runtime_settings, "TASK_AGENT_MAX_REQUESTS", 2)
+    monkeypatch.setattr(runtime.runtime_settings, "WORK_AGENT_MAX_REQUESTS", 2)
     monkeypatch.setattr(runtime, "build_model_for_llm", AsyncMock(return_value=_CountingFunctionModel(stream_function=model)))
     monkeypatch.setattr(runtime, "estimate_cost_from_usage", lambda *_: 0.0)
     agent = Agent(cast(Any, SimpleNamespace()))

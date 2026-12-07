@@ -18,11 +18,11 @@ if TYPE_CHECKING:
     from .mcp_loader import McpToolContext, McpToolDefinition
 
 
-def authorization_context_key(task_id: UUID | None, resources: dict[str, Any]) -> str:
+def authorization_context_key(work_id: UUID | None, resources: dict[str, Any]) -> str:
     if explicit := resources.get("authorization_context"):
         return str(explicit)
-    if task_id:
-        return f"task:{task_id}"
+    if work_id:
+        return f"work:{work_id}"
     if turn := resources.get("conversation_turn"):
         if session := turn.messaging_context.get("voice_session_id"):
             return f"voice:{session}:round:{turn.round_id}"
@@ -77,7 +77,7 @@ async def bind_native_action(ctx: McpToolContext, definition: McpToolDefinition,
         arguments = {**arguments, "request": arguments["request"].model_dump(mode="json", exclude_unset=True)}
     action = AuthorizationAction(
         agent_id=ctx.agent_id, runtime=ctx.runtime,
-        context_key=authorization_context_key(ctx.task_id, ctx.resources),
+        context_key=authorization_context_key(ctx.work_id, ctx.resources),
         runtime_grant_id=UUID(str(ctx.resource("runtime_grant_id"))) if ctx.resource("runtime_grant_id") else None,
         callback_key=str(execution.operation_id if execution is not None else uuid4()),
         name=definition.name, arguments=arguments,

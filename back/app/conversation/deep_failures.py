@@ -18,7 +18,7 @@ from .models import DeepEvent, DeepSubmission
 
 
 DeepFailureCode = Literal[
-    "skills", "skills_task_required", "access", "http", "configuration", "unavailable", "protocol", "quota",
+    "skills", "skills_work_required", "access", "http", "configuration", "unavailable", "protocol", "quota",
     "timeout", "cancelled", "effect_unknown", "runtime", "unrecorded",
 ]
 _HARNESS_HTTP = re.compile(r"Harness HTTP request failed \(([45][0-9]{2})\)\.")
@@ -35,8 +35,8 @@ def describe_deep_failure(
     """Project a bounded reason without copying exception text into the Chat."""
     if error_type == "PermissionError":
         return DeepFailureInfo(code="access")
-    if "Skill synchronization requires an admitted Task." in message:
-        return DeepFailureInfo(code="skills_task_required")
+    if "Skill synchronization requires an admitted Work." in message:
+        return DeepFailureInfo(code="skills_work_required")
     if "Skill synchronization " in message or "Skills changed during synchronization" in message:
         return DeepFailureInfo(code="skills")
     match = _HARNESS_HTTP.search(failure.message if failure is not None else message)

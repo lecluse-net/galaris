@@ -16,7 +16,7 @@ Visible screens depend on your account's permissions. For an overview, start wit
 | Show an agent a window on my computer | [Desktop client](desktop.md) |
 | Add a service from the catalog | [Services](services.md) |
 | Find a menu or screen | [Navigation and workflows](navigation.md), [generated map](../architecture/generated/navigation.md) |
-| Assign and track work | [Tasks, milestones and recovery](tasks.md) |
+| Assign and track work | [work items, milestones and recovery](work.md) |
 | Organize authored content | [Document library](documents.md) |
 | Write, link, share and export | [Rich content](rich-content.md) |
 | Manage JSON data | [Data documents](datasets.md) |
@@ -38,7 +38,7 @@ A Galaris Agent is a software collaborator with:
 - governed memory, Working Set documents, and an activity history;
 - an execution driver, that is, the concrete way its work is executed.
 
-Galaris is the orchestrator around these Agents. It receives a request, chooses an Agent, retains the Task, supervises its execution, and returns the result. A model can make mistakes: the interface therefore shows the steps, tools used, and failures instead of pretending that every response is necessarily a successful action.
+Galaris is the orchestrator around these Agents. It receives a request, chooses an Agent, retains the work item, supervises its execution, and returns the result. A model can make mistakes: the interface therefore shows the steps, tools used, and failures instead of pretending that every response is necessarily a successful action.
 
 <a id="first-login"></a>
 ## First Login and Orientation
@@ -102,13 +102,13 @@ The sidebar shows only the screens authorized by your role:
 |---|---|
 | Home | find your teams, the agents you can contact, and the spaces available to your role |
 | Agents | learn the role, personality, and capabilities of each Agent |
-| Activity | separately track text conversations, calls, Tasks, Processes, and LLM calls in real time |
+| Activity | separately track text conversations, calls, work items, Processes, and LLM calls in real time |
 | Goals | track long-running missions, their cycles, evidence, and results |
 | Topics | find global topics and related knowledge across multiple channels |
 | Memory | search, read and correct an Agent’s private memories and authorised document syntheses; forget only standalone memories |
 | [Files](files.md) | choose an Agent, browse their locations and open their files, with the full listing loading automatically before thumbnails |
 | Dream | track background work, inspect its history, and manage file indexing per agent |
-| AI Lab | analyze a Task and measure AI mechanisms on reproducible case sets |
+| AI Lab | analyze a work item and measure AI mechanisms on reproducible case sets |
 | Processes | build and track an internal BPMN workflow, or launch an external workflow such as n8n |
 | Services | view MCP and REST API capabilities and agent connections; primarily intended for administrators |
 
@@ -130,14 +130,14 @@ For a **CalDAV** source, map its URL and HTTP credentials to standard `url`, `lo
 `password` parameters in the protocol tab, then enter their values in the agent connection.
 The URL uses the password type because it may contain a private token.
 **Knowledge → Agenda** offers Month, Week, Day and Schedule views, event creation and editing,
-recurrences and Task launches per event. See [Agenda and Task launches](calendar.md).
+recurrences and Work launches per event. See [Agenda and Work launches](calendar.md).
 Appointments are read from a local replica; remote changes synchronize in the background.
 A pending write is not yet confirmed by the provider. Source kind iCalendar also permits a
-read-only subscription. New internal and synchronized agendas enable Task launches by default;
-saved deactivations are preserved. Without a specific action, each event launches a Task at
+read-only subscription. New internal and synchronized agendas enable Work launches by default;
+saved deactivations are preserved. Without a specific action, each event launches a work item at
 its start. Configured VALARM alarms or actions replace that default for the occurrence.
 **Execution history** follows each occurrence separately with
-its Task link and state. Only a successfully completed Task is marked processed. The Task
+its work item link and state. Only a successfully completed Work is marked processed. The work item
 may start a Process when needed, subject to its ordinary tool permissions.
 
 To configure a REST integration, an administrator enables **API** on the Service, then
@@ -165,7 +165,7 @@ In **Users & Permissions**, privilege categories supplied at installation follow
 interface language. Custom names stay as entered; administrators can rename or delete
 these categories without an update restoring them.
 
-The LLM, settings, users, and permissions sections are administrative. Their absence from your menu is normal. In **Profile**, choose Français, English or 简体中文; this choice translates the interface and also becomes the reference language for your new Tasks. Your account menu lets you change your assignment if you have been assigned multiple roles. The permissions displayed change immediately with the active role.
+The LLM, settings, users, and permissions sections are administrative. Their absence from your menu is normal. In **Profile**, choose Français, English or 简体中文; this choice translates the interface and also becomes the reference language for your new work items. Your account menu lets you change your assignment if you have been assigned multiple roles. The permissions displayed change immediately with the active role.
 
 Before login, the interface follows a supported browser language: French, English or
 Chinese. English remains usable if that language cannot be loaded. After login, your
@@ -187,10 +187,10 @@ The profile also lets you enable two-factor authentication with a TOTP applicati
 Agent managers can choose a **Primary profile** and an optional **Secondary profile (fallback)**
 in **Agents → Edit → Models**. This secondary profile takes precedence over the shared setting.
 Failover uses the model assigned to the same use in the fallback profile, when configured.
-The conversation or Task retains completed work. With the embedded harnesses, a Task continues
+The conversation or Work retains completed work. With the embedded harnesses, a work item continues
 on the fallback model after a tool result while that model is available in the fallback profile.
-A high-effort Task that starts on the standard model because no high-tier model is configured
-uses the standard fallback. A new Task evaluates its primary profile again. LLM call logs show
+A high-effort Work that starts on the standard model because no high-tier model is configured
+uses the standard fallback. A new work item evaluates its primary profile again. LLM call logs show
 the failover details.
 [Fallback rules](../reference/functional-catalogue.md#fallback-profiles)
 
@@ -208,7 +208,7 @@ Galaris is a Progressive Web App (PWA): it can be added to the home screen and l
 - on Android, installation is done from the Chrome menu;
 - on iPhone, it is done in Safari using **Share**, then **Add to Home Screen**.
 
-The address must be provided over HTTPS by the administrator. The PWA caches its interface, but conversations, Tasks, and other data remain online: Galaris is not an offline business application.
+The address must be provided over HTTPS by the administrator. The PWA caches its interface, but conversations, work items, and other data remain online: Galaris is not an offline business application.
 
 The [detailed PWA guide](pwa.md) describes installation step by step, updates, session security, and solutions to common problems.
 
@@ -226,23 +226,23 @@ If a menu is missing, tell the agent your active role and which controls you can
 <a id="first-mission"></a>
 ## Complete a guided first document
 
-Try this with a few notes you would like an agent to turn into a document. After initial setup, open the Welcome page (`/welcome`) and find **Complete your first mission**. You need an active agent you can contact in Chat, permission to create a conversation and send messages, and access to Task monitoring and Document reading.
+Try this with a few notes you would like an agent to turn into a document. After initial setup, open the Welcome page (`/welcome`) and find **Complete your first mission**. You need an active agent you can contact in Chat, permission to create a conversation and send messages, and access to Work monitoring and Document reading.
 
 1. Select the agent, then **Summarize notes**. Replace the sample notes with your own. You can also choose **Prepare a document** or **Organize a project**.
 2. Read the request and select **Start mission**. Galaris opens a conversation and assigns the work to the agent. The mission uses your configured models and may incur a cost.
 3. If the agent needs clarification or approval, select **Open discussion**. Return to Welcome in the same browser tab and select **Refresh progress**.
-4. When the document link appears, open it and review the summary. If the Task is finished and the link is missing, inspect the result in the discussion, check that the agent could save the document and that you can read it, then refresh progress.
+4. When the document link appears, open it and review the summary. If the work item is finished and the link is missing, inspect the result in the discussion, check that the agent could save the document and that you can read it, then refresh progress.
 
 If creating the conversation fails, first check whether it already appears in Chat. If only the send is unconfirmed, **Retry** reuses the same message to avoid starting a second mission.
 
-## Creating Your First Task in the Interface
+## Creating Your First Work in the Interface
 
-1. Open **Monitor → Activity → Tasks**, then **New Task**.
+1. Open **Monitor → Activity → Work**, then **New Work**.
 2. Give it a short label, such as “June invoice summary.”
 3. Choose the Agent whose area of expertise matches the need.
 4. Put the complete instruction in **Objective**: expected result, inputs, constraints, and desired verification.
 5. Leave **Mode** and **Effort** set to **Auto** for a first attempt.
-6. Click **Create & run**. **Create** alone saves a paused Task, which is useful for preparing or having the request reviewed before launch.
+6. Click **Create & run**. **Create** alone saves a paused Work, which is useful for preparing or having the request reviewed before launch.
 
 Service functions use Active, Blocked or On request policies. Handle one-time and permanent
 approvals and **Always deny** decisions under **Monitor → Permissions**. Both can be removed
@@ -254,11 +254,11 @@ without presenting this suspension as an execution failure.
 With the default policy, a screenshot requested in Chat needs tool approval first.
 Then choose the screen or window to share on the desktop that sent the message.
 
-From the list, click a Task to open its details. There you will find the current phase, subtasks, Service calls, related Processes, known LLM costs, and final response. The pause and resume buttons act on the work tree. **Force finish** is an administrative recovery action for a genuinely blocked execution: it marks the Task as failed and releases its lease; it is not an ordinary cancellation of the external work.
+From the list, click a work item to open its details. There you will find the current phase, delegated work items, Service calls, related Processes, known LLM costs, and final response. The pause and resume buttons act on the work tree. **Force finish** is an administrative recovery action for a genuinely blocked execution: it marks the work item as failed and releases its lease; it is not an ordinary cancellation of the external work.
 
 A temporary provider error in DeepSeek triggers automatic continuation in the same session,
-retaining recorded work. Task retry limits apply; an action whose outcome remains unknown
-requires reconciliation before continuing. Partial text after an error does not complete a Task.
+retaining recorded work. Work retry limits apply; an action whose outcome remains unknown
+requires reconciliation before continuing. Partial text after an error does not complete a work item.
 
 New executions and model messages wake their observers as soon as they are saved. For an
 internal inference, pause and stop remain responsive even when the provider stops producing
@@ -268,9 +268,9 @@ a monitoring view alone does not stop it.
 Executions without an explicit response budget automatically request the model's published
 output capacity when known. Existing configured models need no extra setting. This avoids
 small provider defaults; their physical limit still applies, and a cut-off response does
-not complete the Task successfully.
+not complete the work item successfully.
 
-If you ask to replace a running Hermes task, the new work waits for confirmation that its
+If you ask to replace a running Hermes work, the new work waits for confirmation that its
 predecessor has stopped. A network outage or Galaris restart does not automatically launch
 the replacement: verification resumes from the saved information. A pause you requested
 still applies after confirmation. If an older Hermes instance remains waiting, ask your
@@ -285,7 +285,7 @@ With this harness, a tool error may remain visible while the agent continues wor
 state, correct the call, or choose another method. A failed external response does not
 prove that a write had no effect; the agent must verify it before repeating it. Very
 long results may reach the model as explicitly partial previews, with available
-pagination information. Such a preview proves neither missing source data nor task success.
+pagination information. Such a preview proves neither missing source data nor work success.
 
 If the Agent invents a top-level parameter for a tool whose schema strictly lists its
 accepted parameters, Galaris ignores it and tells the Agent which parameters are available
@@ -293,11 +293,11 @@ in the result. Nested objects and composed schemas retain their validation. A mi
 invalid value still rejects the call; the Agent must correct it. Services that accept
 free-form parameters retain them.
 
-For a Hermès Agent configured with its own LLM provider, the Task and its result remain visible, but Galaris cannot display intermediate LLM calls or their detailed cost. This does not mean the Task was lost: these calls take place directly within Hermès.
+For a Hermès Agent configured with its own LLM provider, the work item and its result remain visible, but Galaris cannot display intermediate LLM calls or their detailed cost. This does not mean the work item was lost: these calls take place directly within Hermès.
 
 When an agent delegates work, it checks the recipient's access to cited documents.
-Missing access prevents task creation and identifies the recipient and required right.
-The parent waits for child results before resuming consolidation; tasks with matching
+Missing access prevents work creation and identifies the recipient and required right.
+The parent waits for child results before resuming consolidation; work items with matching
 labels remain distinguishable by their references. An authorization answered from the
 permissions page also displays its decision in Chat.
 
@@ -325,15 +325,15 @@ Describe the final deliverable rather than a step-by-step conversation. When the
 
 Example: “Compare these three offers, produce a reasoned table, verify the totals, and share the file in the Purchasing room.”
 
-A planned Task remains finite work: it ends after the requested delivery. A **durable Goal** is different: Galaris launches successive cycles, evaluates progress after each cycle, and continues until success or explicit termination.
+A planned Work remains finite work: it ends after the requested delivery. A **durable Goal** is different: Galaris launches successive cycles, evaluates progress after each cycle, and continues until success or explicit termination.
 
 You may provide the desired outcome without knowing the method. The Agent can research,
 experiment, improve existing work without external news and consult colleagues. It freely
 organizes strategy and approaches in tracking, preserving reasons for decisions and rejected
-approaches. After each Task, only the profile's decision model may choose to continue or finish.
+approaches. After each work item, only the profile's decision model may choose to continue or finish.
 It does not rewrite tracking or create reviews. A blocker keeps the Goal active for reassessment
 on its schedule. Without a decision model, cycles continue without monitoring or automatic
-completion. A model outage retains its diagnostic without stopping work. Each Task result is
+completion. A model outage retains its diagnostic without stopping work. Each work item result is
 passed to the next cycle. Human pauses and reply waits remain authoritative. Success depends on the original
 criteria and available evidence; this mechanism does not guarantee solving every objective.
 
@@ -345,7 +345,7 @@ The **Goals** tab lists regular Goals and shows the responsible agent’s avatar
 You can ask an authorized agent to run a native process on each cycle by giving it the exact
 process code. The `goal_create` and `goal_update` tools take that code in `process_code`.
 The responsible agent needs access to the process and must have `process_start` enabled
-to select it. To return to ordinary Tasks, use `clear_process=true` in `goal_update`.
+to select it. To return to ordinary work items, use `clear_process=true` in `goal_update`.
 In **Cycles**, each cycle shows the applied decision, monitoring state and recorded evidence.
 No review-opening action is offered.
 Each agent receives a **Self-learning** Goal. The **Self-learning** tab uses the same layout
@@ -357,7 +357,7 @@ can finish, and individual pauses remain in effect.
 
 **Fixed dates in the agenda** supports recurrence in a chosen timezone. The **Goals** layer
 in the [Agenda](calendar.md) shows future passages, then the exact cycle
-and Task for each elapsed passage. Configuration changes preserve the past and replace
+and Work for each elapsed passage. Configuration changes preserve the past and replace
 only future planning.
 Opening details does not load the full history: the **Cycles** tab retrieves its page when
 opened. Live updates preserve the selection and previously displayed information. If loading
@@ -379,7 +379,7 @@ each parent before its descendants. A sub-goal retains its own category, which a
 when detached from its parent. Changing the root’s category therefore reclassifies its entire
 branch without overwriting individual categories.
 
-Each Task result retains its evidence and useful context for the next cycle. Monitoring does
+Each work item result retains its evidence and useful context for the next cycle. Monitoring does
 not rewrite the tracking Document. A requested delivery still requires its authorized action.
 
 In **Preferences → Instructions**, authorized users can customize the `CONTINUE`/`STOP`
@@ -460,7 +460,7 @@ still apply.
 Later synchronizations preserve your restrictions and deactivations; configure an
 already initialized assistant through each connection's form.
 
-Other agents cannot exchange messages, files or Tasks with this assistant, even with global
+Other agents cannot exchange messages, files or work items with this assistant, even with global
 scope or a shared team: they receive an explicit permission refusal. Its internal identity
 survives renaming; naming another agent “Galaris” does not protect that agent.
 
@@ -476,7 +476,7 @@ Their administrative commands require explicit delegation.
 
 In service administration, personal and team scopes apply to connections. Shared definitions
 and global settings require `all`. The **Services** scope also applies to conversations,
-model calls and incidents. **Tasks** and **Documents** have their own personal scope by default.
+model calls and incidents. **Work** and **Documents** have their own personal scope by default.
 Process definitions follow their assigned agent, runs their launcher
 and Goals their responsible agent.
 
@@ -497,7 +497,7 @@ Permissions remain configurable, and updates preserve previously saved choices.
 
 The **Messenger** entry opens Galaris’s native messaging system when it is enabled and your role has the necessary permissions. You can create separate direct conversations with an Agent, search rooms, track unread messages, reply, attach a file, record a voice note, and start a browser call. The **Activity** panel shows publishable steps and Services from the round. Archiving a conversation removes it from the current list without deleting its history; you can find it again in the archives. Internal messaging does not offer group creation or participant management.
 
-In a text conversation, you can ask the agent about its goals, tasks, processes, and
+In a text conversation, you can ask the agent about its goals, work items, processes, and
 upcoming appointments. It uses the available context and authorized operations to
 verify details.
 
@@ -529,7 +529,7 @@ Each current draft has no history; its saved content is cleared after confirmed 
 edits made during that send. Clearing browser data removes edits that have not yet reached
 the server.
 
-In messages, clicking a Task, Contact, Goal, Topic or conversation card opens its usual
+In messages, clicking a work item, Contact, Goal, Topic or conversation card opens its usual
 dialog. This also works for resources added as internal attachments. Existing read and
 edit permissions still apply.
 
@@ -539,7 +539,7 @@ round, including its provisional text. Your message remains visible. **Reply now
 information, without new tools. An already running tool finishes before stopping; completed
 actions are preserved. Resuming uncertain previous effects is refused. Paused responses
 remain visible after reopening; stopped responses remain absent, and you can send a new
-request. Background Tasks and Processes have their own controls.
+request. Background work items and Processes have their own controls.
 
 After your message is admitted, “Thinking” appears as soon as the interface
 receives the queued round, before its first fragments. A response already in
@@ -576,15 +576,19 @@ Before you select a conversation, the Chat home screen first shows **Conversatio
 with the same list as the chat window's **Conversations** section, including older and empty
 ones, with the usual pagination. From a conversation, use the **Chat home** button (arrow and grid)
 at the top left of the panel above the list. On mobile, open **Details** first.
-Agents appear below, under **Who would you like to talk to?**.
+On desktop, agents remain below the conversations. On mobile, use the **Contacts** tab to go
+straight to **Who would you like to talk to?**. An animated indicator updates in real time
+when an agent is working on a conversation you can access or a work item you have permission to see.
 Click an agent to open a new conversation with that agent preselected, then confirm its name
 and preferences. The suggested name accounts for your existing conversations with that agent,
 including archived ones: if the name is already taken, Galaris adds **(2)**, **(3)**, and so on.
 You can edit the name; availability is checked again on creation and a suffix is added if needed.
 **Conversations** appear as cards with the agent, unread messages and
 the date of the last message. Previews respect your privacy preference. On this home screen,
-search and filters remain visible: external conversations, archives and, with the appropriate
-permissions, an agent’s view. Cards adapt to the available width and use one column on phones.
+search and filters remain visible. Use **With whom?** to find conversations with a selected
+agent or person. **View conversations as** switches to an agent’s own view when you have permission.
+The external-channel and archive filters are still available. Cards adapt to the available
+width and use one column on phones.
 The **Unread conversations** button shows the menu count and lists unarchived internal chat
 conversations with unread messages. It clears the current search. Click it again to return
 to the previous filters. Archived conversations are excluded from unread and pending question
@@ -593,7 +597,7 @@ Agents and conversations load in pages of 50. Each list shows pagination only ab
 50 results, with a choice of 10, 20, 50, 100 or 500 items per page. Changing a filter returns
 conversations to the first page.
 
-The panel sections appear in this order: **Conversations, Documents, Tasks, Processes**.
+The panel sections appear in this order: **Conversations, Documents, work items, Processes**.
 They open automatically when they contain items and collapse when empty. You can collapse them
 manually; an ordinary refresh does not reopen them.
 The search button in the **Documents** header finds accessible documents.
@@ -626,21 +630,21 @@ marks rooms with a question waiting for your reply. It stays visible after readi
 disappears when the question is handled or expires.
 In the sidebar, the orange **Chat** counter shows how many questions need your reply.
 It appears to the left of the unread-message counter.
-The **Tasks** section retains Tasks linked to the displayed messages and their subtasks.
-It also shows the Agent’s ongoing Tasks and Tasks awaiting a reply, including work created
-elsewhere or before the visible messages, even in an empty conversation. Queued Tasks and
+The **Work** section retains work items linked to the displayed messages and their delegated work items.
+It also shows the Agent’s ongoing work items and work items awaiting a reply, including work created
+elsewhere or before the visible messages, even in an empty conversation. Queued work items and
 automatic waits remain visible; completed or manually paused work from elsewhere is not
-added. The list updates live, and clicking a Task opens its details, subject to your read permissions.
+added. The list updates live, and clicking a work item opens its details, subject to your read permissions.
 
-Requesting work again does not systematically retry an older failed Task. The Agent must inspect
-the error and partial results: it can retry the same Task when you explicitly request it or the
+Requesting work again does not systematically retry an older failed Work. The Agent must inspect
+the error and partial results: it can retry the same Work when you explicitly request it or the
 failure's cause has been corrected. If the approach or instructions must change, it prefers a new
-Task taking the failure and your corrections into account, through a channel that allows Tasks.
-Manual retry also remains available from the Task detail view.
+Work taking the failure and your corrections into account, through a channel that allows work items.
+Manual retry also remains available from the work item detail view.
 
-A native conversation never opens a Task, even if the message explicitly requests it. It can, however, launch a configured Process. To delegate durable work to a Task, use the Tasks page or another channel whose admission policy allows it.
+A native conversation never opens a work item, even if the message explicitly requests it. It can, however, launch a configured Process. To delegate durable work to a work item, use the work items page or another channel whose admission policy allows it.
 
-If your organization connects Nextcloud Talk, Matrix, OneBot, Telegram, or WhatsApp Business, send your request to the Agent’s account in the designated room. Configured platforms can operate simultaneously, and the response returns through the original connection and conversation. Avoid resending a slow request multiple times: instead, open the created Task or Process, or ask for its status.
+If your organization connects Nextcloud Talk, Matrix, OneBot, Telegram, or WhatsApp Business, send your request to the Agent’s account in the designated room. Configured platforms can operate simultaneously, and the response returns through the original connection and conversation. Avoid resending a slow request multiple times: instead, open the created Work or Process, or ask for its status.
 
 Goal-cycle messages use the messaging connection selected for the Goal's referrer. Keeping
 Nextcloud Talk active therefore does not redirect messages from a Goal assigned to internal Chat.
@@ -655,9 +659,9 @@ which colleagues they can contact. The recipient needs an active connection to t
 set to `team` or `all`. External channels use their own connections even when internal Chat
 is disabled. Human contacts follow their own policy.
 
-When a Task asks another Agent for help over the internal channel, it creates a tracked request
+When a work item asks another Agent for help over the internal channel, it creates a tracked request
 and waits for its result, without requiring a conversation with a human. Follow the request
-through its Task link. Acceptance confirms neither the colleague's reply nor completion of the
+through its work item link. Acceptance confirms neither the colleague's reply nor completion of the
 requested action; contact and sharing permissions still apply.
 
 Attachments remain files. Specify their name and the expected action: “read,” “modify,” “compare,” “return,” or “share.” For a large file, the Agent may transfer it without loading all its content into the model.
@@ -685,8 +689,8 @@ Attaching an image to a document and sending it back in the chat are separate re
 
 ### Understanding Short Conversations and Background Work
 
-An unavailable conversation function does not prove that Tasks lack that capability.
-For work beyond the conversation, the agent can start a Task to discover available means
+An unavailable conversation function does not prove that work items lack that capability.
+For work beyond the conversation, the agent can start a work item to discover available means
 and attempt the requested outcome, even when the method is still unknown. A matching assigned
 Process retains priority. Rights, denials and pending approvals still apply; an unresolved
 human choice requires clarification. This policy is shared by text, turn-based Voice and
@@ -698,23 +702,23 @@ do not consume attempts reserved for errors. If an external action or delivery r
 uncertain, execution tracking reports it for verification before repeating it.
 
 An Agent can consult the agent directory during a conversation to identify a colleague and
-their role, without creating a Task. Asking for a colleague's contribution follows the usual
+their role, without creating a work item. Asking for a colleague's contribution follows the usual
 action policy and contact permissions; reading a profile does not itself contact that Agent.
 
 Conversations can use MCP tools that are enabled for conversation access. Galaris defines
 the list for built-in Services. For custom Services, an administrator enables individual tools
 from **Conversation tools** on its card under **Configure → Services & connections → Services**. Ordinary permissions
-still apply, and Tasks use their own tool catalogue.
+still apply, and work items use their own tool catalogue.
 
-If a Task waits for your consent to read an email, answer its authorization request.
-The Harness continues reading the same message once the Task resumes; denial keeps
+If a work item waits for your consent to read an email, answer its authorization request.
+The Harness continues reading the same message once the work item resumes; denial keeps
 its content private. Reading consent does not authorize sending an email.
-If a Mail settings change blocked a Task, select **Retry** on that Task. If Galaris requests a
-new approval, answer it to continue processing the original email. The result appears on the Task.
-For Tasks created by inbound Mail polling and their child Tasks, Galaris routes calls that
+If a Mail settings change blocked a work item, select **Retry** on that work item. If Galaris requests a
+new approval, answer it to continue processing the original email. The result appears on the work item.
+For work items created by inbound Mail polling and their child work items, Galaris routes calls that
 would use a personal ChatGPT subscription to an eligible API model for the same usage.
 It uses the agent’s secondary profile if set, or the default fallback profile otherwise.
-A banner on the Task shows whether failover occurred or what to configure if no model is
+A banner on the work item shows whether failover occurred or what to configure if no model is
 suitable. The email sender remains visible as a contact in the journal.
 To browse an agent’s mailbox yourself, open **Knowledge → Files**, select the provider Service
 with the Mail protocol, then an IMAP folder
@@ -731,12 +735,12 @@ allow your server's Sent folder.
 Reading a Skill already available in the DeepSeek Harness does not request mutation consent.
 Operations that modify files retain their authorization requirement.
 
-A received message is no longer systematically turned into a Task. The conversational controller aggregates messages arriving in bursts, reconstructs the useful history, and prepares a short response. When a Service must produce a lasting effect or work will take time, it creates a background Task or Process and gives you its reference.
+A received message is no longer systematically turned into a work item. The conversational controller aggregates messages arriving in bursts, reconstructs the useful history, and prepares a short response. When a Service must produce a lasting effect or work will take time, it creates a background Work or Process and gives you its reference.
 
 In **Monitor → Activity → Text conversations**, you can see processed or pending messages, rounds, their attempts, LLM calls, delivery, and any errors. A response between two Agents is admitted only when a fresh request is waiting for it; this safeguard prevents automatic loops of polite exchanges.
 
 Execution details show time to the first observed text or tool call, split into time within
-and between LLM calls. For Tasks, preparation, admission and waiting before the first claim
+and between LLM calls. For work items, preparation, admission and waiting before the first claim
 remain separate. “Not measured” means the required evidence is missing; these server timings
 do not prove delivery.
 
@@ -766,13 +770,13 @@ transcription model such as Scribe v2 Realtime, its text updates while you speak
 Otherwise, the text appears all at once when transcription is ready. The final
 message replaces the listening bubble.
 
-The **Phone Calls** tab shows active or completed calls, their turns, interruptions, responses, LLM calls, and errors. A voice turn can also create a background Task; it then appears in the **Tasks** tab and continues after the call ends.
+The **Phone Calls** tab shows active or completed calls, their turns, interruptions, responses, LLM calls, and errors. A voice turn can also create a background Work; it then appears in the **Work** tab and continues after the call ends.
 
 The voice selected in the Agent record determines the call mode. A realtime voice opens a native
 audio session with its provider. A speech synthesis resource uses Pydantic AI between transcription
 and synthesis.
 
-In a turn's detail in **Phone Calls**, agent managers with Task edit permission can
+In a turn's detail in **Phone Calls**, agent managers with Work edit permission can
 **Force hangup** audio processing. Confirmation retains history; pending teardown
 remains explicit. Deleting a turn retains its content until audio cleanup completes.
 Reopening follows the persisted request through temporary service interruptions.
@@ -922,7 +926,7 @@ or **All agents** does not replace the remembered agent. An explicit selection, 
 one in a link, takes precedence. A full reload or logout clears this choice.
 
 Memory search preserves the current contact context in text conversations, voice calls and their
-associated Tasks. Memory commands and agent searches use the same context.
+associated work items. Memory commands and agent searches use the same context.
 
 Recent conversation memory is reconstructed automatically. For durable context, Galaris can inject a bounded reminder of relevant memories before execution. If semantic search is unavailable, the interface indicates the fallback to lexical search.
 
@@ -941,7 +945,7 @@ Current and upcoming matches appear in the Agenda’s **Memory** source and the 
 context under the same access and contact rules. **Preferences → Memory → Agent temporal context**
 configures the horizon and maximum occurrence count (10 days and 10 events across sources by default).
 The ordinary Memory brief no longer injects these items separately. Calendar tools inspect other
-periods; `memory_upcoming` retains its compatibility read. No Task, notification, availability
+periods; `memory_upcoming` retains its compatibility read. No Work, notification, availability
 reservation or expiration is created. Agents and Dream reserve anchors for intended reminders (appointments,
 birthdays or habits). A historical date stays in the prose and does not itself justify an anchor.
 Adding an anchor reserves automatic presentation for the temporal agenda.
@@ -1055,12 +1059,12 @@ In **Memory**, authorized accounts can:
 - view content, revisions, provenance, relationships, and uses;
 - correct or archive an ordinary memory;
 - share a document for reading or editing from its editor;
-- create HTML working documents that evolve across multiple Tasks;
+- create HTML working documents that evolve across multiple work items;
 - explore the graph over a given period;
 - permanently forget an item, an irreversible action reserved for the appropriate permissions.
 
 Agents are encouraged to consider a Dataset when structured data can serve several
-documents, calculations or Tasks. For example, a company record can hold its share capital
+documents, calculations or work items. For example, a company record can hold its share capital
 and currency for reuse in a presentation or budget. Agents prefer an existing Dataset,
 preserve sources and uncertainty, and read current data when drafting. The choice remains
 suited to the need: an isolated fact or short answer does not systematically require a
@@ -1069,7 +1073,7 @@ Dataset. Prose drafted from this data does not automatically update when the Dat
 Agent profiles, Goals, and cycles are read-only projections: modify their source rather than their memory copy. Contacts retain the required messaging identity and manually entered coordinates and remain private to the owning Agent.
 
 Agents have `contact_list`, `contact_get`, `contact_create` and `contact_update` in the
-**Galaris** MCP service, in Tasks and conversations, subject to function permissions.
+**Galaris** MCP service, in work items and conversations, subject to function permissions.
 They can search and read their own cards, create a contact with an email, phone number or
 postal address, then edit its name, phones and postal addresses. Updates preserve omitted
 coordinates; empty lists clear them. Existing email and messaging identities are preserved.
@@ -1135,12 +1139,12 @@ Cancel closes the dialog without saving the draft.
 File entries remain empty until they have notes or a useful description.
 Their technical metadata (URI, size, type, date, fingerprint) does not fill the description.
 
-**Topics** group knowledge around a global subject, even if it comes from different rooms, Tasks, or calls. Dream performs this classification in the background; authorized accounts can also correct an item’s assignment. Dream can consolidate memories and separately analyze Task results to strengthen Skills specific to the Agent. A self-learned Skill is added to future executions only after reaching the configured evidence and score thresholds; the **Skills → Personal skills** page lets you view its evidence, edit its `SKILL.md`, and disable it.
+**Topics** group knowledge around a global subject, even if it comes from different rooms, work items, or calls. Dream performs this classification in the background; authorized accounts can also correct an item’s assignment. Dream can consolidate memories and separately analyze Work results to strengthen Skills specific to the Agent. A self-learned Skill is added to future executions only after reaching the configured evidence and score thresholds; the **Skills → Personal skills** page lets you view its evidence, edit its `SKILL.md`, and disable it.
 
 Dream also associates documents and Datasets with topics. A topic's **Linked content** tab appears
 first and opens by default, letting you open associated conversations, documents and Datasets you can read.
-Tasks have their own tab, and the **Memories** tab gathers linked memories with their previews and details.
-Counters cover conversations, tasks, memories, documents and Datasets; text and voice rounds are no longer shown separately.
+Work items have their own tab, and the **Memories** tab gathers linked memories with their previews and details.
+Counters cover conversations, work items, memories, documents and Datasets; text and voice rounds are no longer shown separately.
 Merging topics preserves these associations; deleting a topic preserves its resources. Topic creation follows the existing
 Dream setting; in proposal mode, these resources only reuse existing topics.
 
@@ -1152,15 +1156,15 @@ before retrying. The document reference button still copies the complete address
 ## Organizing and following work
 
 Galaris distinguishes effort level, work method and coordination. A simple action can run
-directly; a long mission keeps milestones within one Task; several independent results
+directly; a long mission keeps milestones within one work item; several independent results
 can form a plan. Ambiguous scope requires clarification before execution.
 
-The [Task guide](tasks.md) explains Chat directives, milestones, progress, questions,
+The [Work guide](work.md) explains Chat directives, milestones, progress, questions,
 authorizations and recovery after failure.
 
 ## Measuring Quality with the AI Lab
 
-Authorized accounts have access to an **AI Lab** that separates two uses: full analysis of a real Task and reproducible benchmarks for the Dispatcher, Planner, and Task/Conversation/Voice executors, as well as Dream/Goal mechanisms.
+Authorized accounts have access to an **AI Lab** that separates two uses: full analysis of a real Work and reproducible benchmarks for the Dispatcher, Planner, and Work/Conversation/Voice executors, as well as Dream/Goal mechanisms.
 
 The [complete AI Lab guide](lab-ai.md) explains how to import a real case, build a reference, run a candidate model, assess relevance, and calibrate the automatic judge. A percentage in the Lab is never sufficient proof on its own: it must be interpreted together with the dimensions, coverage, errors, and dataset.
 
@@ -1168,7 +1172,7 @@ The [complete AI Lab guide](lab-ai.md) explains how to import a real case, build
 
 With instruction-configuration privileges, open **Administer → Preferences → Instructions** and
 **Galaris operating knowledge**. This common prompt explains tools, native Goal management,
-Tasks, Processes, Documents, data, Memory, files and collaboration. Task, text-conversation
+Work items, Processes, Documents, data, Memory, files and collaboration. Work, text-conversation
 and voice executors, including realtime, receive it before their executor-specific additions.
 Changing this guide grants no additional permissions.
 
@@ -1189,7 +1193,7 @@ verification commands:
 All profiles share the URLs; the `model` field carries the complete selector.
 
 The **Claude Agent** harness is available in every Agent record. It uses the embedded SDK
-to execute Tasks with the agent’s models, Skills and authorized tools.
+to execute work items with the agent’s models, Skills and authorized tools.
 See the [Claude Agent guide](../components/claude-agent.md).
 
 - [Writing and linking rich content](rich-content.md): editor, links, document images and history.

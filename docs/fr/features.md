@@ -16,7 +16,7 @@ ou un workflow pour poser sa première question.
 
 Après la configuration, Welcome propose une première mission guidée : choisir un exemple
 modifiable, lancer la demande puis retrouver son document. Le suivi distingue la fin de la
-tâche de la disponibilité du livrable ; l'utilisateur garde la revue de son contenu.
+travail de la disponibilité du livrable ; l'utilisateur garde la revue de son contenu.
 
 L’application s’utilise sur ordinateur et mobile, avec une interface française, anglaise ou chinoise simplifiée,
 un thème clair ou sombre et une installation possible comme PWA. La navigation, la recherche,
@@ -32,11 +32,11 @@ Pour les commandes d’installation et de mise à jour, suivre le [guide d’ins
 
 Une conversation peut rester un échange simple ou devenir le point de départ d’une recherche,
 d’une analyse ou d’une production. On y joint des fichiers, utilise la dictée, envoie une note
-vocale et retrouve les documents, tâches et processus qui en sont issus. Un travail long peut
+vocale et retrouve les documents, travaux et processus qui en sont issus. Un travail long peut
 continuer pendant que la discussion reprend.
 
 Cette séparation forme deux boucles complémentaires : la boucle conversationnelle entretient
-l’échange et son contexte ; la boucle de travail confie les tâches aux harnais d’exécution.
+l’échange et son contexte ; la boucle de travail confie les travaux aux harnais d’exécution.
 Un traitement déjà défini peut aussi partir vers un moteur de processus, comme n8n.
 
 Le texte n’est pas le seul canal : des appels vocaux sont possibles avec les ressources adaptées.
@@ -54,9 +54,9 @@ le catalogue global selon les fonctions accordées. Les secrets restent côté s
 délégations administratives restent attribuées par les humains.
 
 Pour préparer une étude, un agent peut solliciter un collègue chargé d’une recherche ou d’une revue.
-La contribution devient une tâche identifiable : on voit qui travaille, ce qui est attendu,
+La contribution devient un travail identifiable : on voit qui travaille, ce qui est attendu,
 les dépendances, les questions en suspens et le résultat. Une mission longue peut conserver des
-jalons dans une seule tâche ; un plan coordonne les résultats indépendamment vérifiables et
+jalons dans une seule travail ; un plan coordonne les résultats indépendamment vérifiables et
 reprenables. Une ambiguïté sur le périmètre peut demander une précision avant l’exécution.
 
 Les documents partagés forment le support commun de cette collaboration. Les agents ne doivent
@@ -126,7 +126,7 @@ transmettre ou archiver un état du travail.
 La mémoire aide l’agent à retrouver des faits, des décisions et des connaissances utiles à la
 demande actuelle. La recherche combine mots, sens et relations entre les ressources, en respectant
 les droits et la validité des informations. Les contacts relient les échanges à leurs interlocuteurs ;
-les sujets rassemblent une activité dispersée entre conversations, tâches et documents.
+les sujets rassemblent une activité dispersée entre conversations, travaux et documents.
 Les fichiers rencontrés par les outils peuvent rejoindre un catalogue privé avec leurs
 emplacements et leurs miniatures. Dream identifie les copies identiques par agent, prépare
 les aperçus et parcourt les providers compatibles, dont Samba / SMB, selon les réglages d’indexation. Le graphe 3D
@@ -136,7 +136,7 @@ des actions explicites permettent de relancer une description, une miniature ou 
 Dream utilise les périodes disponibles pour classer et consolider les connaissances. Il peut
 extraire les éléments durables d’un travail terminé, réutiliser les transcriptions et analyses
 déjà acquises dans une conversation, repérer doublons ou contradictions et,
-si on l’active, décrire des pièces jointes encore sans texte. Chaque agent dispose aussi d’un objectif d’auto-apprentissage. À la cadence choisie, il revoit ses tâches, compare leurs résultats et peut enrichir ses compétences personnelles. [Consulter les preuves d’apprentissage](user/skills.md)
+si on l’active, décrire des pièces jointes encore sans texte. Chaque agent dispose aussi d’un objectif d’auto-apprentissage. À la cadence choisie, il revoit ses travaux, compare leurs résultats et peut enrichir ses compétences personnelles. [Consulter les preuves d’apprentissage](user/skills.md)
 
 L’utilisateur conserve un regard sur cette mémoire : consultation, correction, historique,
 graphe et oubli explicite. Les souvenirs autonomes restent privés à leur agent ; les documents
@@ -144,7 +144,7 @@ portent leurs droits de partage et leur résumé courant, indépendamment de la 
 
 ## Confier un objectif qui dure
 
-Une tâche vise un résultat ; un Goal organise des cycles de travail autour d’un objectif de fond.
+Un travail vise un résultat ; un Goal organise des cycles de travail autour d’un objectif de fond.
 On peut confier une veille ou un suivi régulier, définir des horaires, désigner un référent humain
 et consulter les résultats successifs. Le suivi et les documents produits restent liés à l’objectif.
 
@@ -152,14 +152,14 @@ Avec un modèle Décision, Galaris examine chaque résultat pour continuer ou s�
 générer de revue ni réécrire le suivi. Sans ce modèle, ou s'il échoue, le travail continue
 selon son planning sans clôture automatique. L’agent peut interroger
 son référent lorsqu’une décision manque. L’humain peut suspendre, reprendre, terminer ou demander
-un cycle immédiat. Des calendriers peuvent aussi déclencher des tâches ou des processus à partir
+un cycle immédiat. Des calendriers peuvent aussi déclencher des travaux ou des processus à partir
 d’événements ou d’alarmes.
 
 L'[Agenda](user/calendar.md) rassemble l'agenda personnel de chaque agent, les calendriers
 CalDAV, Google, Microsoft ou iCloud, ainsi que les couches Objectifs et Mémoire. Les événements
 se lisent localement pendant la synchronisation en arrière-plan. Un événement lance par défaut
-une tâche à son début ; les réglages conservés de l'agenda peuvent désactiver ces lancements.
-Les souvenirs datés restent informatifs et ouvrent leur fiche complète sans programmer de tâche.
+un travail à son début ; les réglages conservés de l'agenda peuvent désactiver ces lancements.
+Les souvenirs datés restent informatifs et ouvrent leur fiche complète sans programmer de travail.
 
 ## Donner des moyens d’action concrets
 
@@ -186,7 +186,7 @@ Les échanges humains passent par la messagerie ; le suivi présente le graphe d
 ses données, ses fichiers et ses attentes. Les utilisateurs habilités peuvent créer des
 processus internes depuis le catalogue. Les runs gardent leur propre état dans Process.
 Une condition IA peut confier un travail à un agent ou demander directement une décision
-booléenne à un modèle explicitement choisi, sans outils ni tâche auxiliaire.
+booléenne à un modèle explicitement choisi, sans outils ni travail auxiliaire.
 
 Le [navigateur de fichiers](user/files.md) explore les emplacements accessibles de chaque
 agent. Pour un dépôt Git, l'[éditeur de code conversationnel](user/code-editor.md) permet
@@ -206,7 +206,7 @@ préparer une réponse et, si la connexion l’exige, attendre que l’humain ap
 sera envoyé. Les calendriers ajoutent disponibilités, recherche de créneaux et événements.
 L’approbation d’un mail est accessible dans le chat privé du valideur comme dans son journal.
 À la réception, le journal conserve d'abord les en-têtes : les expéditeurs inconnus demandent
-un accord avant lecture du corps et lancement d'une tâche, selon la politique `mail_process`.
+un accord avant lecture du corps et lancement d'un travail, selon la politique `mail_process`.
 Les Contacts reconnus appartiennent à cet agent ; un accord de traitement ne permet pas l'envoi.
 Pour une fonction d’outil, un accord permanent peut éviter les demandes suivantes sur cette
 connexion ; les droits des ressources et leurs versions restent vérifiés.
@@ -237,7 +237,7 @@ Les profils regroupent les ressources de conversation, d’exécution et les usa
 Ils permettent de faire cohabiter plusieurs fournisseurs ou des modèles locaux. Les harnais
 sont sélectionnables dans la fiche Agent. Pydantic AI et Claude Agent s’exécutent dans le backend. Hermès, Codex et DeepSeek Harness disposent de runtimes dédiés. Dans le Chat, `@deep` ouvre une session avec le harnais affecté à l’agent. [Utiliser Claude Agent](components/claude-agent.md)
 
-Certaines décisions bornées — orienter une tâche, choisir un sujet, reconnaître une connaissance
+Certaines décisions bornées — orienter un travail, choisir un sujet, reconnaître une connaissance
 déjà couverte — peuvent utiliser un **modèle décisionnel**, comme JEV via OpenRouter. La rédaction
 reste confiée à un modèle texte. Cette distinction se retrouve dans les traces et les évaluations ;
 elle ne suppose pas qu’un modèle spécialisé soit toujours meilleur ou moins coûteux.
@@ -247,7 +247,7 @@ avec des identifiants stables et un suivi des appels dans Galaris.
 
 ## Comprendre ce qui s’est passé et mesurer les améliorations
 
-Les vues d’activité montrent les tâches, étapes, délégations, appels de modèles et d’outils,
+Les vues d’activité montrent les travaux, étapes, délégations, appels de modèles et d’outils,
 attentes, résultats et erreurs. Elles permettent d’intervenir sur un travail en cours et de
 retrouver son historique après reconnexion. Les coûts et consommations restent qualifiés selon
 les informations réellement fournies ; les incidents disposent d’un dossier de diagnostic durable.
@@ -263,7 +263,7 @@ automatiquement les réglages de production et un benchmark ne prouve pas tous l
 ## Garder la maîtrise de son installation
 
 L’auto-hébergement rassemble comptes, rôles, équipes, connexions et partage des ressources dans
-une administration commune. Les tâches et processus conservent leur état ; les mécanismes de
+une administration commune. Les travaux et processus conservent leur état ; les mécanismes de
 reprise utilisent les preuves disponibles pour éviter de répéter aveuglément un effet externe.
 Une opération dont l’issue est inconnue peut nécessiter une décision humaine.
 

@@ -1,4 +1,4 @@
-"""Task-scoped receipts and human questions for native AI activities."""
+"""Work-scoped receipts and human questions for native AI activities."""
 
 from datetime import datetime, timezone
 import json
@@ -7,8 +7,8 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import select
 
-from app.task import task_service
-from app.task.facade import request_task_input, answer_task_input, consume_task_input
+from app.work import work_service
+from app.work.facade import request_work_input, answer_work_input, consume_work_input
 from core.database import get_db
 from core.i18n import current_language, render_prompt, t
 from core.user import get_user_record
@@ -22,14 +22,14 @@ from .process_service import TERMINAL_STATUSES
 from .values import Variable, external_patch, normalize_reply, validate_declarations, validate_resource_constraints
 
 
-async def owned_activity(task_id: UUID | None, agent_id: int) -> tuple[ProcessRun, ProcessNodeRun, ProcessNodeAttempt, Node]:
-    if task_id is None:
-        raise PermissionError("This action requires a native activity Task")
+async def owned_activity(work_id: UUID | None, agent_id: int) -> tuple[ProcessRun, ProcessNodeRun, ProcessNodeAttempt, Node]:
+    if work_id is None:
+        raise PermissionError("This action requires a native activity Work")
     row = (await get_db().execute(select(ProcessNodeRun.run_id, ProcessNodeAttempt.id)
         .join(ProcessNodeAttempt, ProcessNodeAttempt.node_run_id == ProcessNodeRun.id)
-        .where(ProcessNodeAttempt.task_id == task_id))).one_or_none()
+        .where(ProcessNodeAttempt.work_id == work_id))).one_or_none()
     if row is None:
-        raise PermissionError("This Task does not belong to a native activity")
+        raise PermissionError("This work item does not belong to a native activity")
     run = await get_db().scalar(select(ProcessRun).where(ProcessRun.id == row.run_id)
         .with_for_update().execution_options(populate_existing=True))
     attempt = await get_db().get(ProcessNodeAttempt, row.id, populate_existing=True)
@@ -38,19 +38,19 @@ async def owned_activity(task_id: UUID | None, agent_id: int) -> tuple[ProcessRu
     assert occurrence is not None
     graph = local_graph(run, occurrence)
     node = decision_activity(graph.node(occurrence.node_key))
-    task = await task_service.get_by_id(task_id)
-    if (task is None or task.agent_id != agent_id or not graph.typed or node.kind != "task"
+    work = await work_service.get_by_id(work_id)
+    if (work is None or work.agent_id != agent_id or not graph.typed or node.kind != "task"
             or execution_agent(graph, node, run.launcher_agent_id) != agent_id):
-        raise PermissionError("Only the assigned activity Task may use this action")
+        raise PermissionError("Only the assigned activity Work may use this action")
     if (run.status in TERMINAL_STATUSES or occurrence.stopping or run.engine_metadata.get("native", {}).get("cancel_requested")
-            or task_service.has_terminal_outcome(task) or task_service.is_held_by_user(task)
+            or work_service.has_terminal_outcome(work) or work_service.is_held_by_user(work)
             or attempt.status != "accepted"):
-        raise ValueError("This activity is no longer accepting Task actions")
+        raise ValueError("This activity is no longer accepting Work actions")
     return run, occurrence, attempt, node
 
 
-async def submit_result(task_id: UUID | None, agent_id: int, output: dict[str, Any], message: str) -> dict[str, Any]:
-    run, occurrence, _, node = await owned_activity(task_id, agent_id)
+async def submit_result(work_id: UUID | None, agent_id: int, output: dict[str, Any], message: str) -> dict[str, Any]:
+    run, occurrence, _, node = await owned_activity(work_id, agent_id)
     if occurrence.context.get("activity_question", {}).get("status") == "pending":
         raise ValueError("Wait for the human answer before completing this activity")
     graph = local_graph(run, occurrence)
@@ -65,16 +65,16 @@ async def submit_result(task_id: UUID | None, agent_id: int, output: dict[str, A
     occurrence.context = {**occurrence.context, "activity_result": receipt}
     question = occurrence.context.get("activity_question", {})
     if question.get("status") == "answered":
-        assert task_id is not None
-        await consume_task_input(task_id=task_id, agent_id=agent_id, request_key=question["id"])
+        assert work_id is not None
+        await consume_work_input(work_id=work_id, agent_id=agent_id, request_key=question["id"])
     await get_db().commit()
     return {"accepted": True}
 
 
-async def ask_input(task_id: UUID | None, agent_id: int, question: str,
+async def ask_input(work_id: UUID | None, agent_id: int, question: str,
                     variables: list[str] | None, *, question_key: str | None = None) -> dict[str, Any]:
-    run, occurrence, _, node = await owned_activity(task_id, agent_id)
-    assert task_id is not None
+    run, occurrence, _, node = await owned_activity(work_id, agent_id)
+    assert work_id is not None
     if occurrence.context.get("activity_result") is not None:
         raise ValueError("The activity already submitted its result")
     question = question.strip()
@@ -111,7 +111,7 @@ async def ask_input(task_id: UUID | None, agent_id: int, question: str,
         return {"waiting_for_human": True}
     user_id = await _activity_requester(run)
     identity = _stage_question(occurrence, user_id, node.title or node.id, question, outputs, question_key=question_key)
-    await request_task_input(task_id=task_id, agent_id=agent_id, request_key=str(identity))
+    await request_work_input(work_id=work_id, agent_id=agent_id, request_key=str(identity))
     # The domain request and its execution suspension are one durable transaction.
     await get_db().commit()
     return {"waiting_for_human": True, "instruction": "Stop this turn. Resume only after the human reply."}
@@ -181,15 +181,15 @@ async def answer_input(run: ProcessRun, occurrence: ProcessNodeRun, *, question_
     await validate_resource_constraints(declarations, result, agent_id=agent_id)
     attempt = await get_db().scalar(select(ProcessNodeAttempt).where(
         ProcessNodeAttempt.node_run_id == occurrence.id, ProcessNodeAttempt.status == "accepted"))
-    if attempt is None or (attempt.task_id is None and not node.direct_call):
+    if attempt is None or (attempt.work_id is None and not node.direct_call):
         raise ValueError("This activity no longer has an active execution")
-    if attempt.task_id is not None:
-        if pending.get("wait_task_id"):
-            from app.task.facade import replace_legacy_input_wait
-            await replace_legacy_input_wait(task_id=attempt.task_id, agent_id=agent_id,
-                request_key=str(question_id), wait_task_id=UUID(pending["wait_task_id"]))
-            pending = {key: value for key, value in pending.items() if key != "wait_task_id"}
-        await answer_task_input(task_id=attempt.task_id, agent_id=agent_id,
+    if attempt.work_id is not None:
+        if pending.get("wait_work_id"):
+            from app.work.facade import replace_legacy_input_wait
+            await replace_legacy_input_wait(work_id=attempt.work_id, agent_id=agent_id,
+                request_key=str(question_id), wait_work_id=UUID(pending["wait_work_id"]))
+            pending = {key: value for key, value in pending.items() if key != "wait_work_id"}
+        await answer_work_input(work_id=attempt.work_id, agent_id=agent_id,
             request_key=str(question_id), response=json.dumps({"question_id": str(question_id),
                 "question": pending["question"], "response": result}, ensure_ascii=False))
     occurrence.context = {**occurrence.context, "activity_question": {**pending,

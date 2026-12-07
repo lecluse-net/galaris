@@ -20,7 +20,7 @@ test('polling reuses unchanged snapshots but applies content, sync and nested so
   assert.deepEqual(retainCalendarEvents([], [event]), [event])
 })
 
-test('badge polling preserves unchanged states, refreshes live Tasks, recovers from errors and removes absent occurrences', () => {
+test('badge polling preserves unchanged states, refreshes live WorkItems, recovers from errors and removes absent occurrences', () => {
   const previous = { first: { total: 1, states: { queued: 1 } }, second: { total: 0, failed: true } }
   assert.equal(retainExecutionStates(previous, structuredClone(previous)), previous)
   const incoming = { first: { total: 1, states: { running: 1 } }, second: { total: 0 } }

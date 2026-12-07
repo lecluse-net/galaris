@@ -22,7 +22,7 @@ front/app/chat
   -> API /chat + authorized room WebSocket
   -> app.chat
        -> app.messenger (journal, direct rooms, identities, files)
-       -> app.conversation (redacted activity and transitive tree of related Tasks)
+       -> app.conversation (redacted activity and transitive tree of related WorkItems)
        -> app.voice (browser CallTransport)
 ```
 
@@ -37,16 +37,16 @@ Each route is protected by a global privilege. Routes carrying a room UUID add `
 | opening a 1-to-1 conversation | `CHAT_MANAGE` | active agent, user obtained from the session |
 | calling and hanging up | `CHAT_CALL` | membership, correlated connection and call |
 | downloading | `CHAT_ACCESS` | room + message carrying the file + file |
-| related-task tree | `TASK_ACCESS` or `TASK_EDIT` | exact room membership |
+| related-work tree | `WORK_ACCESS` or `WORK_EDIT` | exact room membership |
 | AI agent perspective | `CHAT_IMPERSONATE` | selected agent is an exact member of every room |
 
 Absent/inaccessible resources return the same `404`. WebSocket emissions do not blindly target a shared room name: before each emission, `core.websocket` rechecks privilege and membership for each socket. The event is only a signal; the store catches up on durable state over HTTP and purges its contents on disconnection or access denial.
 
-The text flow is idempotent by `(connection_id, client_message_id, direction)`. It first persists the canonical message and then admits a `ConversationRound`. For `platform=internal`, the conversation contract preserves the foreground round without its own Task, but exposes the same durable Task admission as Nextcloud Talk. A Task directive or a request classified as long-running work creates a related Task before confirmation; the controller also keeps Process tools available. The activity projection exposes a bounded and sanitized trace, and the related-Task tree is loaded separately under Task privilege; no system prompt or secret crosses these surfaces.
+The text flow is idempotent by `(connection_id, client_message_id, direction)`. It first persists the canonical message and then admits a `ConversationRound`. For `platform=internal`, the conversation contract preserves the foreground round without its own Work, but exposes the same durable Work admission as Nextcloud Talk. A work item directive or a request classified as long-running work creates a related Work before confirmation; the controller also keeps Process tools available. The activity projection exposes a bounded and sanitized trace, and the related-Work tree is loaded separately under Work privilege; no system prompt or secret crosses these surfaces.
 
 The file flow writes chunks to `.staging`, checks the limit, capacity, declared MIME type, extension, and active signatures, performs an atomic move, and then journals the file with the same UUID as the blob. The reconciler deletes old staging files and orphaned blobs after a grace period. The canonical URI is `chat://<room-locator>/<file-uuid>` and never contains a host path.
 
-The voice flow creates a `BrowserCallTransport` WebRTC instance and then calls the public `app.voice` facade. This facade creates a call session in the current Chat room and voice rounds independent of Tasks. Successive calls therefore share the timeline without sharing their lifecycle. Conferencing and the SFU remain out of scope, in accordance with the plan.
+The voice flow creates a `BrowserCallTransport` WebRTC instance and then calls the public `app.voice` facade. This facade creates a call session in the current Chat room and voice rounds independent of work items. Successive calls therefore share the timeline without sharing their lifecycle. Conferencing and the SFU remain out of scope, in accordance with the plan.
 
 Accepted caveats: the active-call registry is local to the backend process; a multi-replica deployment must use session affinity or evolve this registry before horizontal scaling. No caveat blocks delivery of the reference single-backend deployment.
 
@@ -70,7 +70,7 @@ Its own preferences, including emoji usage and push subscriptions, remain in its
 
 On `messenger_room_users`, `role` identifies the human owner of a direct room, `joined_at` preserves the audit trail, and `muted` and `archived` carry personal preferences. Unread state depends on `read_through_position`, the highest journal position actually seen, which remains monotonic even when older history is imported. `last_read_message_id` remains a real FK; deleting the referenced message resets it to `NULL` without moving the read position backwards.
 
-The “My Profile” screen allows users to set or remove the mapping for each external Service. Chat then displays only the rooms in which that identity is a member. External rooms are viewable, paginated in batches of 100 messages on scroll, and strictly read-only. The source badge distinguishes, in particular, Nextcloud Talk and Telegram. Technical Mail rooms are excluded from this projection: incoming emails remain journaled and are admitted as Tasks without creating a message-visible conversation. The `CHAT_IMPERSONATE` privilege exposes a separate selector for viewing the same projection from the canonical identity of an AI agent.
+The “My Profile” screen allows users to set or remove the mapping for each external Service. Chat then displays only the rooms in which that identity is a member. External rooms are viewable, paginated in batches of 100 messages on scroll, and strictly read-only. The source badge distinguishes, in particular, Nextcloud Talk and Telegram. Technical Mail rooms are excluded from this projection: incoming emails remain journaled and are admitted as work items without creating a message-visible conversation. The `CHAT_IMPERSONATE` privilege exposes a separate selector for viewing the same projection from the canonical identity of an AI agent.
 
 The emoji picker maintains a private, atomic ranking for each account by frequency and then recency. Its first 25 values form the highlighted “Frequently Used” category; this ranking depends neither on the current room nor on the browser used.
 

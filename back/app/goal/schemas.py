@@ -378,12 +378,12 @@ class GoalRead(GoalScheduleConfig):
     completed_at: datetime | None
     last_error: str | None
     cycle_count: int = 0
-    task_cost: float = 0.0
+    work_cost: float = 0.0
     evaluation_cost: float = 0.0
     total_cost: float = 0.0
-    current_task_id: UUID | None = None
+    current_work_id: UUID | None = None
     current_process_run_reference: UUID | None = None
-    last_task_finished_at: datetime | None = None
+    last_work_finished_at: datetime | None = None
     last_cycle_finished_at: datetime | None = None
     last_verdict: GoalVerdict | None = None
     created_at: datetime | None = None
@@ -401,20 +401,20 @@ class GoalCycleRead(BaseModel):
     sequence: int
     trigger_kind: GoalCycleTriggerKind
     source_cycle_id: UUID | None
-    task_id: UUID | None
+    work_id: UUID | None
     process_run_reference: UUID | None = None
     process_run_engine: str | None = None
     process_finished_at: datetime | None = None
-    task_label: str | None = None
-    task_status: str | None = None
-    task_cost: float = 0.0
+    work_label: str | None = None
+    work_status: str | None = None
+    work_cost: float = 0.0
     status: GoalCycleStatus
     verdict: GoalVerdict | None
     reason: str | None
     progress_changed: bool | None
     progress_summary: str | None
     evidence: list[str] = Field(default_factory=list)
-    task_finished_at: datetime | None
+    work_finished_at: datetime | None
     judge_cost: float
     judge_llm_id: int | None
     judge_attempt_count: int
@@ -440,7 +440,7 @@ class GoalAgendaEvent(BaseModel):
     state: str
     cycle_id: UUID | None = None
     sequence: int | None = None
-    task_uri: str | None = None
+    work_uri: str | None = None
     process_run_reference: UUID | None = None
     process_run_engine: str | None = None
     started_at: datetime | None = None

@@ -39,7 +39,7 @@ Les garanties de recherche, de passage lisible et d'isolation restent couvertes 
 `app/memory/tests/test_document_retrieval.py` et les tests de droits du domaine.
 
 Les diagnostics Talk exigent `TALK_ROOM_TOKEN` ; `TALK_CONNECTION_ID` permet de choisir la
-connexion. `executor.py` exige `MANUAL_TASK_ID`. Ne jamais enregistrer les identifiants réels
+connexion. `executor.py` exige `MANUAL_WORK_ID`. Ne jamais enregistrer les identifiants réels
 dans le code. Les traces audio sont écrites sous `/tmp/galaris-diagnostics/` dans le conteneur,
 hors du dépôt ; elles peuvent contenir des données privées et ne sont pas des artefacts publics.
 Les fichiers `*.log`, `*.jsonl` et `*.local.json` de ce répertoire sont ignorés par Git.

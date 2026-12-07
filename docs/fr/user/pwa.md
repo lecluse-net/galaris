@@ -23,7 +23,7 @@ Vous avez besoin :
 - d’une connexion réseau pour utiliser les données et les actions de Galaris.
 
 La PWA conserve des éléments statiques de l’interface, mais ne met pas en cache les conversations,
-les tâches ni les réponses des API. Elle ne remplace donc pas une connexion réseau.
+les travaux ni les réponses des API. Elle ne remplace donc pas une connexion réseau.
 
 ## Installation sur Android
 
@@ -70,7 +70,7 @@ de passe depuis un autre appareil afin de révoquer les sessions persistantes.
 
 La PWA recherche et installe automatiquement les nouvelles versions de son interface. Une mise à
 jour devient généralement visible après avoir fermé complètement l’application puis l’avoir
-rouverte. Les conversations et tâches sont stockées côté serveur et ne dépendent pas de la
+rouverte. Les conversations et travaux sont stockées côté serveur et ne dépendent pas de la
 réinstallation de l’icône.
 
 N’effacez les données du site qu’en dernier recours : cette action supprime la session locale et

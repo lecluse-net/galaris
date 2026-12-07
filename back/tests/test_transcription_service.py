@@ -210,7 +210,7 @@ async def test_openrouter_sends_base64_audio_and_language(
             "voice_dialogue": False,
             "purpose": LLMCallPurpose.AUDIO_TRANSCRIPTION,
             "requester_user_id": None,
-            "task_id": None,
+            "work_id": None,
             "agent_run_id": None,
             "agent_id": None,
             "llm_id": 7,

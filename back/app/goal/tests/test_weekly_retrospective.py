@@ -20,8 +20,8 @@ from app.services.contracts import ToolExecutionContext, ToolPermissionRejectedE
 from app.services.mcp_loader import execute_native_mcp_tool, list_enabled_native_mcp_definitions
 from app.services.mandatory_services import sync_integrated_service_connections
 from app.skill import Skill, SkillLearningEvidence, storage
-from app.task import Task
-from app.task.models import TaskStatus
+from app.work import Work
+from app.work.models import WorkStatus
 from core.i18n import t
 
 
@@ -107,15 +107,15 @@ async def test_scheduled_review_applies_verified_personal_learning_and_continues
         (other.id, anchor - timedelta(hours=2)),
         (owner.id, anchor - timedelta(days=8)),
     ):
-        source = Task(agent_id=agent_id, label="Synthetic check", objective="<p>Check the fixture.</p>",
-                      status=TaskStatus.SUCCESS, created_at=finished, updated_at=finished)
+        source = Work(agent_id=agent_id, label="Synthetic check", objective="<p>Check the fixture.</p>",
+                      status=WorkStatus.SUCCESS, created_at=finished, updated_at=finished)
         source.set_execution_result(ExecutionResult(prompt="Synthetic check", success=True, result="Verified the fixture.", messages=[
             AIMessage(type="tool", tool_name="verify_fixture", content="Fixture verified. token=synthetic-test-value"),
         ]))
         db.add(source)
         await db.flush()
-    recent, foreign, old = list(await db.scalars(select(Task.id).where(Task.label == "Synthetic check")
-                                                 .order_by(Task.created_at.desc())))
+    recent, foreign, old = list(await db.scalars(select(Work.id).where(Work.label == "Synthetic check")
+                                                 .order_by(Work.created_at.desc())))
     await db.commit()
 
     clock.now = anchor + timedelta(seconds=10)
@@ -123,27 +123,27 @@ async def test_scheduled_review_applies_verified_personal_learning_and_continues
     assert await runner.start_due_cycle()
     passage = await calendar.agenda_window(owner.id, anchor - timedelta(minutes=1), anchor + timedelta(minutes=1))
     cycle = await db.scalar(select(GoalCycle).where(GoalCycle.goal_id == goal.id))
-    assert passage.items[0].task_uri == f"galaris://task/{cycle.task_id}"
-    review = await db.get(Task, cycle.task_id)
+    assert passage.items[0].work_uri == f"galaris://work/{cycle.work_id}"
+    review = await db.get(Work, cycle.work_id)
     assert review.forced_route == "EXEC"
-    review.status = TaskStatus.EXEC
+    review.status = WorkStatus.EXEC
     await db.commit()
 
     names = {"goal_retrospective_evidence", "goal_retrospective_learn", "goal_retrospective_record"}
     assert {item.name for item in await list_enabled_native_mcp_definitions(
-        owner.id, runtime="internal", allowed_tool_names=names, task_id=review.id,
+        owner.id, runtime="internal", allowed_tool_names=names, work_id=review.id,
     )} == names
     assert not await list_enabled_native_mcp_definitions(
-        owner.id, runtime="internal", allowed_tool_names=names, task_id=recent,
+        owner.id, runtime="internal", allowed_tool_names=names, work_id=recent,
     )
 
     async def call(name, **arguments):
-        return await execute_native_mcp_tool(owner.id, runtime="internal", task_id=review.id,
+        return await execute_native_mcp_tool(owner.id, runtime="internal", work_id=review.id,
                                              tool_name=name, arguments=arguments)
 
     summary = await call("goal_retrospective_evidence")
-    recent_uri = f"galaris://task/{recent}"
-    assert summary["sources"] == [{"task_uri": recent_uri, "status": "SUCCESS"}]
+    recent_uri = f"galaris://work/{recent}"
+    assert summary["sources"] == [{"work_uri": recent_uri, "status": "SUCCESS"}]
     original_start = summary["period_start"]
     current = await goal_service.get_read(goal.id)
     await goal_service.update(goal.id, GoalUpdate(expected_revision=current.revision,
@@ -152,8 +152,8 @@ async def test_scheduled_review_applies_verified_personal_learning_and_continues
     assert summary["period_start"] == original_start
     for hidden in (foreign, old, review.id):
         with pytest.raises(ToolPermissionRejectedError, match="evidence window"):
-            await retrospective.evidence(owner.id, review.id, f"galaris://task/{hidden}")
-    observed = await call("goal_retrospective_evidence", source_task_uri=recent_uri)
+            await retrospective.evidence(owner.id, review.id, f"galaris://work/{hidden}")
+    observed = await call("goal_retrospective_evidence", source_work_uri=recent_uri)
     assert observed["learning_eligible"] is True
     tool = next(item for item in observed["observations"] if item["kind"] == "tool_result")
     assert "synthetic-test-value" not in tool["detail"]
@@ -169,17 +169,17 @@ async def test_scheduled_review_applies_verified_personal_learning_and_continues
     for bad_uri, bad_proposal, advice in (
         (recent_uri, {**proposal, "evidence_refs": ["fabricated"]}, "only references"),
         (recent_uri, {**proposal, "action": "synthetic-invalid-action"}, "action"),
-        (f"galaris://task/{foreign}", proposal, "evidence window"),
+        (f"galaris://work/{foreign}", proposal, "evidence window"),
     ):
         execution = ToolExecutionContext(uuid4(), "goal_retrospective_learn")
         with tool_execution(execution):
-            rejected = await call("goal_retrospective_learn", source_task_uri=bad_uri, operation=bad_proposal)
+            rejected = await call("goal_retrospective_learn", source_work_uri=bad_uri, operation=bad_proposal)
         assert rejected.is_error and advice in rejected.content[0].text
         assert "synthetic-invalid-action" not in rejected.content[0].text
         assert execution.outcome == "rejected"
         assert await db.scalar(select(Skill.id).where(Skill.code == code)) is None
-    assert (await call("goal_retrospective_learn", source_task_uri=recent_uri, operation=proposal))["changed"] == 1
-    assert (await call("goal_retrospective_learn", source_task_uri=recent_uri, operation=proposal))["changed"] == 0
+    assert (await call("goal_retrospective_learn", source_work_uri=recent_uri, operation=proposal))["changed"] == 1
+    assert (await call("goal_retrospective_learn", source_work_uri=recent_uri, operation=proposal))["changed"] == 0
     package = await db.scalar(select(Skill).where(Skill.code == code))
     proof = (await db.scalars(select(SkillLearningEvidence).where(SkillLearningEvidence.skill_id == package.id))).one()
     assert package.owner_agent_id == owner.id and package.learning_evidence_count == 1
@@ -190,7 +190,7 @@ async def test_scheduled_review_applies_verified_personal_learning_and_continues
     recorded = await call("goal_retrospective_record", expected_revision=summary["goal_revision"], tracking_content=tracking)
     assert await call("goal_retrospective_record", expected_revision=summary["goal_revision"], tracking_content=tracking) == recorded
     assert (await goal_service.get_read(goal.id)).tracking_content == tracking
-    review.status = TaskStatus.SUCCESS
+    review.status = WorkStatus.SUCCESS
     await db.commit()
     judge = AsyncMock(side_effect=AssertionError("The weekly objective has no completion decision."))
     monkeypatch.setattr(goal_service, "get_tracking_llm", judge)
@@ -205,8 +205,8 @@ async def test_scheduled_review_applies_verified_personal_learning_and_continues
     await calendar.materialize_due()
     assert await runner.start_due_cycle()
     next_cycle = await db.scalar(select(GoalCycle).where(GoalCycle.goal_id == goal.id, GoalCycle.sequence == 2))
-    next_review = await db.get(Task, next_cycle.task_id)
-    next_review.status = TaskStatus.EXEC
+    next_review = await db.get(Work, next_cycle.work_id)
+    next_review.status = WorkStatus.EXEC
     await db.commit()
     next_summary = await retrospective.evidence(owner.id, next_review.id, None)
     assert next_summary["period_end"] == next_passage.isoformat()

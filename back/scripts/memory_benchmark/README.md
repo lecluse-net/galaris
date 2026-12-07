@@ -92,7 +92,7 @@ sans changement de fournisseur. Ne pas extraire de clés pour les copier dans le
 entrées exactes dans la base éphémère ; il ne mesure pas la latence réseau du fournisseur.
 La phase de réponse utilise les prompts effectivement assemblés par chaque bras, le même
 modèle configuré et un ordre alterné. Elle reste un contrôle de questions factuelles,
-distinct d'un parcours Task autonome. Un manifeste partiel, une collecte d'entrées ou une
+distinct d'un parcours Work autonome. Un manifeste partiel, une collecte d'entrées ou une
 campagne interrompue ne constituent pas un résultat qualifié.
 
 Les campagnes et leurs sources figées restent sous `artifacts/memory-benchmark/`.

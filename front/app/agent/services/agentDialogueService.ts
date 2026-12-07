@@ -6,6 +6,8 @@ export interface DialogueAgent {
   connection_id: number
   code: string
   display_name: string
+  job_title?: string | null
+  personality_preview?: string
   active: boolean
   suggested_room_label?: string
 }

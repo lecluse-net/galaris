@@ -84,7 +84,7 @@ async def test_context_keeps_an_explicit_document_reference_after_a_long_preambl
     objective = ("Pour préparer notre prochaine séance, je voudrais que tu prennes le temps de relire "
         "attentivement la ressource suivante en tenant compte de toutes les décisions déjà confirmées : "
         f"document://{wanted.id}")
-    contribution = await bootstrap.memory_context_provider(AgentContextRequest(task_id=None,
+    contribution = await bootstrap.memory_context_provider(AgentContextRequest(work_id=None,
         agent=AgentSnapshot(owner.id, owner.code, "Synthetic", "Agent", "internal"),
         label=label, objective=objective))
     assert str(wanted.id) in contribution.metadata.get("memory_context_ids", [])
@@ -219,7 +219,7 @@ async def test_document_search_returns_readable_passages_and_rejects_partial_ind
         page = await resource_read(ctx, hit.resource.uri, offset=hit.passages[0]["block_start"])
         assert "QUARTZ" in page.content
     contribution = await bootstrap.memory_context_provider(AgentContextRequest(
-        task_id=None, agent=AgentSnapshot(owner.id, owner.code, "Synthetic", "Agent", "internal"),
+        work_id=None, agent=AgentSnapshot(owner.id, owner.code, "Synthetic", "Agent", "internal"),
         label="Conversation", objective="QUARTZ",
     ))
     assert f"document://{document.id}" in contribution.memory_context
@@ -472,7 +472,7 @@ async def test_named_person_and_complementary_event_survive_a_small_recall_budge
     monkeypatch.setattr(bootstrap.runtime_settings, "MEMORY_CONTEXT_ENABLED", True)
     monkeypatch.setattr(bootstrap.runtime_settings, "MEMORY_CONTEXT_MAX_ITEMS", 2)
     contribution = await bootstrap.memory_context_provider(AgentContextRequest(
-        task_id=None, objective="C'est Liora Varel qui me l'a offert hier",
+        work_id=None, objective="C'est Liora Varel qui me l'a offert hier",
         agent=AgentSnapshot(id=owner.id, code=owner.code, first_name=owner.first_name,
                             last_name=owner.last_name, driver_code="internal"),
     ))
@@ -574,7 +574,7 @@ async def test_indirect_person_query_keeps_relation_and_target_role(agents, memo
     monkeypatch.setattr(bootstrap.runtime_settings, "MEMORY_CONTEXT_ENABLED", True)
     monkeypatch.setattr(bootstrap.runtime_settings, "MEMORY_CONTEXT_MAX_ITEMS", 2)
     contribution = await bootstrap.memory_context_provider(AgentContextRequest(
-        task_id=None, objective=query,
+        work_id=None, objective=query,
         agent=AgentSnapshot(id=owner.id, code=owner.code, first_name=owner.first_name,
                             last_name=owner.last_name, driver_code="internal"),
     ))

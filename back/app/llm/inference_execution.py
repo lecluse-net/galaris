@@ -51,12 +51,12 @@ async def transaction(action: Callable[[], Awaitable[T]]) -> T:
         async with get_db_session():
             return await action()
 
-    task = asyncio.create_task(writer())
+    work = asyncio.create_task(writer())
     try:
-        return await asyncio.shield(task)
+        return await asyncio.shield(work)
     except asyncio.CancelledError:
         with anyio.CancelScope(shield=True):
-            await asyncio.shield(task)
+            await asyncio.shield(work)
         raise
 
 
@@ -75,7 +75,7 @@ async def submit(
     from .subscription_policy import (
         current_execution_authority,
         allows_automatic_subscription_fallback,
-        enforce_subscription_access,
+        route_subscription_provider,
         LLMExecutionAuthority,
         SubscriptionAccessError,
     )
@@ -86,7 +86,7 @@ async def submit(
             from .models import LLMCall
 
             await check_context_budget(LLMCall(
-                task_id=request.task_id, conversation_round_id=request.conversation_round_id,
+                work_id=request.work_id, conversation_round_id=request.conversation_round_id,
                 process_run_id=request.process_run_id,
                 deep_session_id=request.deep_session_id if isinstance(request, ProtocolInferenceRequest) else None,
             ), get_current_user_id())
@@ -115,16 +115,16 @@ async def submit(
                 )
             resolved.profile_fallback_resolved = True
         try:
-            requester = await enforce_subscription_access(
-                llm.provider, task_id=request.task_id,
+            _, requester = await route_subscription_provider(
+                llm.provider, work_id=request.work_id,
                 conversation_round_id=request.conversation_round_id, process_run_id=request.process_run_id,
             )
         except SubscriptionAccessError as exc:
             if fallback is None or not allows_automatic_subscription_fallback(fallback[1]):
                 raise
             profile_id, secondary, effort = fallback
-            requester = await enforce_subscription_access(
-                secondary.provider, task_id=request.task_id,
+            _, requester = await route_subscription_provider(
+                secondary.provider, work_id=request.work_id,
                 conversation_round_id=request.conversation_round_id, process_run_id=request.process_run_id,
             )
             resolved.llm_id = secondary.id
@@ -357,7 +357,7 @@ async def _execute_admitted(inference_id: UUID) -> None:
         finally:
             inference_owner.reset(token)
 
-    task = asyncio.create_task(invoke(), name=f"inference-attempt:{owner.attempt_id}")
+    work = asyncio.create_task(invoke(), name=f"inference-attempt:{owner.attempt_id}")
     result = partial
     interrupted = False
     lost = False
@@ -371,21 +371,21 @@ async def _execute_admitted(inference_id: UUID) -> None:
                 if status in {"pausing", "stopping", "expired"}:
                     if status == "expired":
                         partial.metadata.update(error="Inference deadline exceeded.", deadline_exceeded=True)
-                    task.cancel()
+                    work.cancel()
                     break
-                if task.done():
+                if work.done():
                     break
                 command_wait = asyncio.create_task(control.wait())
                 try:
                     remaining = (snapshot.deadline_at - datetime.now(timezone.utc)).total_seconds() if snapshot.deadline_at else HEARTBEAT_SECONDS
                     await asyncio.wait(
-                        {task, command_wait}, timeout=max(0, min(HEARTBEAT_SECONDS, remaining)),
+                        {work, command_wait}, timeout=max(0, min(HEARTBEAT_SECONDS, remaining)),
                         return_when=asyncio.FIRST_COMPLETED,
                     )
                 finally:
                     command_wait.cancel()
                     await asyncio.gather(command_wait, return_exceptions=True)
-        result = await task
+        result = await work
     except inference_store.LostInferenceLease:
         lost = True
     except asyncio.CancelledError:
@@ -400,10 +400,10 @@ async def _execute_admitted(inference_id: UUID) -> None:
         if isinstance(exc, BudgetUnavailable):
             result.metadata["inference_budget"] = exc.detail()
     finally:
-        if not task.done():
-            task.cancel()
+        if not work.done():
+            work.cancel()
         with suppress(asyncio.CancelledError, Exception):
-            await task
+            await work
         if not lost:
             with suppress(inference_store.LostInferenceLease):
                 await transaction(
@@ -413,11 +413,11 @@ async def _execute_admitted(inference_id: UUID) -> None:
 
 async def _loop() -> None:
     try:
-        with notifications.subscribe("work") as work:
+        with notifications.subscribe("work") as wakeup:
             loop = asyncio.get_running_loop()
             recover_at = 0.0
             while True:
-                work.clear()
+                wakeup.clear()
                 if loop.time() >= recover_at:
                     recovered = await transaction(inference_store.recover_expired)
                     # A restart can leave more than one recovery page. Drain it
@@ -426,10 +426,10 @@ async def _loop() -> None:
                         0.0 if recovered == inference_store.RECOVERY_BATCH_SIZE
                         else notifications.RECONCILE_SECONDS
                     )
-                for key, task in list(_executions.items()):
-                    if task.done():
+                for key, work in list(_executions.items()):
+                    if work.done():
                         try:
-                            task.result()
+                            work.result()
                         except asyncio.CancelledError:
                             pass
                         except Exception:
@@ -444,13 +444,13 @@ async def _loop() -> None:
                         del _admissions[key]
                     elif ticket.future.done():
                         permit = ticket.future.result()
-                        task = asyncio.create_task(execute(key, permit), name=f"inference:{key}")
-                        _executions[key] = task
+                        work = asyncio.create_task(execute(key, permit), name=f"inference:{key}")
+                        _executions[key] = work
                         del _admissions[key]
                         def admitted_done(done: asyncio.Task[None], held: provider_scheduler.Permit = permit) -> None:
                             held.release()
                             _execution_done(done)
-                        task.add_done_callback(admitted_done)
+                        work.add_done_callback(admitted_done)
                 pending = await transaction(lambda: inference_store.pending_admissions(
                     exclude=(*_executions, *_admissions),
                 ))
@@ -465,33 +465,33 @@ async def _loop() -> None:
                         ticket.future.add_done_callback(lambda _: notifications.notify("work"))
                         _admissions[key] = ticket, admission.deadline_at
                         continue
-                    task = asyncio.create_task(
+                    work = asyncio.create_task(
                         execute(key), name=f"inference:{key}"
                     )
-                    _executions[key] = task
-                    task.add_done_callback(_execution_done)
+                    _executions[key] = work
+                    work.add_done_callback(_execution_done)
                 if len(pending) == inference_store.PENDING_BATCH_SIZE:
                     continue
                 delays = [max(0.0, recover_at - loop.time())]
                 now = datetime.now(timezone.utc)
                 delays.extend(max(0.0, (expiry - now).total_seconds()) for _, expiry in _admissions.values() if expiry)
-                await notifications.wait(work, timeout=min(delays))
+                await notifications.wait(wakeup, timeout=min(delays))
     finally:
         for ticket, _ in _admissions.values():
             provider_scheduler.get_scheduler().cancel(ticket)
         _admissions.clear()
-        tasks = list(_executions.values())
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        work_items = list(_executions.values())
+        for work in work_items:
+            work.cancel()
+        await asyncio.gather(*work_items, return_exceptions=True)
         _executions.clear()
 
 
-def _execution_done(task: asyncio.Task[None]) -> None:
+def _execution_done(work: asyncio.Task[None]) -> None:
     # A failed claim must not create an immediate, unbounded retry loop. The
     # periodic reconciliation will retry it. Successful roots free their slot
     # immediately, including a resume racing with the old root's finalization.
-    if not task.cancelled() and task.exception() is None:
+    if not work.cancelled() and work.exception() is None:
         notifications.notify("work")
 
 

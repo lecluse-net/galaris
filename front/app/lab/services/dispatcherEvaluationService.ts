@@ -29,8 +29,8 @@ export interface DispatcherCase {
   revision: number
   dataset_id: string
   derived_from_case_id?: string | null
-  source_task_id?: string | null
-  source_task_revision?: number | null
+  source_work_id?: string | null
+  source_work_revision?: number | null
   name: string
   enabled: boolean
   readiness: 'draft' | 'ready'
@@ -42,8 +42,8 @@ export interface DispatcherCase {
   updated_at?: string | null
 }
 
-export interface DispatcherTaskCandidate {
-  task_id: string
+export interface DispatcherWorkCandidate {
+  work_id: string
   revision: number
   label: string
   objective?: string | null
@@ -128,13 +128,13 @@ export const dispatcherEvaluationService = {
   createCase(datasetId: string, name: string): Promise<AxiosResponse<DispatcherCase>> {
     return api.post(`/evaluation/dispatcher/datasets/${datasetId}/cases`, { name })
   },
-  candidates(search = ''): Promise<AxiosResponse<DispatcherTaskCandidate[]>> {
+  candidates(search = ''): Promise<AxiosResponse<DispatcherWorkCandidate[]>> {
     return api.get('/evaluation/dispatcher/candidates', {
       params: { search: search || undefined, limit: 50 },
     })
   },
-  importTask(datasetId: string, taskId: string, confirmation_token?: string): Promise<AxiosResponse<DispatcherCase>> {
-    return api.post(`/evaluation/dispatcher/datasets/${datasetId}/cases/from-task`, { task_id: taskId, confirmation_token })
+  importWork(datasetId: string, workId: string, confirmation_token?: string): Promise<AxiosResponse<DispatcherCase>> {
+    return api.post(`/evaluation/dispatcher/datasets/${datasetId}/cases/from-work`, { work_id: workId, confirmation_token })
   },
   updateCase(id: string, data: DispatcherCaseUpdate): Promise<AxiosResponse<DispatcherCase>> {
     return api.patch(`/evaluation/dispatcher/cases/${id}`, data)

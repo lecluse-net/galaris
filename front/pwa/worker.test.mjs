@@ -79,7 +79,7 @@ test('only a visible client displaying the same room suppresses push', async t =
 
 test('notification click focuses an existing client or opens the target conversation', async t => {
   const calls = []
-  const existing = worker(t, { clients: [{ url: 'https://galaris.example.test/task', navigate: async url => calls.push(['navigate', url]), focus: async () => calls.push(['focus']) }] })
+  const existing = worker(t, { clients: [{ url: 'https://galaris.example.test/work', navigate: async url => calls.push(['navigate', url]), focus: async () => calls.push(['focus']) }] })
   const event = { notification: { data: { url: '/chat?room=room-a' }, close: () => calls.push(['close']) } }
   await existing.emit('notificationclick', event)
   assert.deepEqual(calls, [['close'], ['navigate', 'https://galaris.example.test/chat?room=room-a'], ['focus']])

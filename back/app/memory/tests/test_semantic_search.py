@@ -61,7 +61,7 @@ async def test_contact_cards_are_recalled_and_searchable_without_leaking_another
     async def no_embeddings():
         raise MemoryEmbeddingNotConfiguredError("Synthetic offline retrieval")
     monkeypatch.setattr(retrieval, "resolve_embedding_model", no_embeddings)
-    results = await file_facade.search_file_resources(agent_id=owner.id, task_id=None,
+    results = await file_facade.search_file_resources(agent_id=owner.id, work_id=None,
         expected_kind="memory", query="mail de Éloi Fiction", mode="semantic", limit=50, offset=0)
     encoded = str(results)
     assert str(contact.memory_item_id) in encoded
@@ -267,7 +267,7 @@ async def test_memory_file_search_cannot_downgrade_canonical_recall(
 
     result = await file_facade.search_file_resources(
         agent_id=7,
-        task_id=None,
+        work_id=None,
         expected_kind="memory",
         query="deployment decisions",
         mode="text",

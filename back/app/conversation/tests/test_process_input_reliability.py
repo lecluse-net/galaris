@@ -440,16 +440,16 @@ async def test_concurrent_partial_updates_report_a_conflict_then_retry_without_l
     async def submit(patch):
         async with get_db_session():
             return await process_prepare(context(turn), workflow_id=definition.code, input=patch)
-    tasks = []
+    work_items = []
     async with get_db_session():
         await get_db().scalar(select(ConversationRound).where(ConversationRound.id == turn.round_id).with_for_update())
         event.listen(engine, "before_cursor_execute", capture)
         try:
-            tasks = [asyncio.create_task(submit(patch)) for patch in patches]
+            work_items = [asyncio.create_task(submit(patch)) for patch in patches]
             await asyncio.wait_for(both_waiting.wait(), 3)
         finally:
             event.remove(engine, "before_cursor_execute", capture)
-    results = await asyncio.gather(*tasks, return_exceptions=True)
+    results = await asyncio.gather(*work_items, return_exceptions=True)
     assert sum(isinstance(result, RecoverableToolError) for result in results) == 1
     assert sum(isinstance(result, dict) for result in results) == 1
     index = next(index for index, result in enumerate(results) if isinstance(result, RecoverableToolError))

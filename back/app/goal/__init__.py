@@ -1,4 +1,4 @@
-"""Long-running Goals advanced through ordinary scheduled Tasks."""
+"""Long-running Goals advanced through ordinary scheduled WorkItems."""
 
 from core.scheduling import PeriodicJobRegistrar
 from app.agent import register_context_provider
@@ -36,7 +36,7 @@ from .schemas import (
     GoalUpdate,
 )
 from . import goal_service, settings_service
-from .facade import GoalOutcomeObservation, get_goal_outcome_for_task
+from .facade import GoalOutcomeObservation, get_goal_outcome_for_work
 from .context import conversation_goal_context
 from .retrospective import (
     RetrospectiveLearning as RetrospectiveLearning,
@@ -60,7 +60,7 @@ register_context_provider("active_goals", conversation_goal_context)
 
 
 def register_scheduler_jobs(register: PeriodicJobRegistrar) -> None:
-    """Register the Goal worker in the existing durable task scheduler."""
+    """Register the Goal worker in the existing durable work scheduler."""
 
     from .referrer_wait import register_referrer_interaction_handler
     from .runner import process_goals
@@ -99,7 +99,7 @@ __all__ = [
     "GoalOutcomeObservation",
     "GoalContactDirectoryPort",
     "GoalHumanContact",
-    "get_goal_outcome_for_task",
+    "get_goal_outcome_for_work",
     "get_goal_document_store",
     "list_goal_cycle_resources",
     "list_goal_resources",

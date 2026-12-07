@@ -13,7 +13,7 @@ from app.process.native_definitions import create
 from app.process.native_runs import inspect_run
 from app.process.values import Variable
 from app.process.wait_events import activate_timer
-from app.task import task_service
+from app.work import work_service
 
 from .test_bpmn_event_subprocess import event_handler
 from .test_bpmn_multi_instance import collection_workflow, integer
@@ -21,13 +21,13 @@ from .test_native_bpmn import finish_run, native as native
 from .test_wait_events import armed, launch
 
 
-def timer_workflow(*, interrupting=True, nested=False, delay=4, deadline=None, task=False):
+def timer_workflow(*, interrupting=True, nested=False, delay=4, deadline=None, work=False):
     schema = "galaris.bpmn/v2"
     trigger = Node(id="timer_start", kind="start", start_event="timer", start_interrupting=interrupting,
         config={"delay_seconds": delay} if deadline is None else {"at": deadline.isoformat()})
     handler = Workflow(schema_version=schema, nodes=[trigger, Node(id="timeout_end", kind="end", outputs=["timed_out"])],
         flows=[Flow(id="on_timeout", source="timer_start", target="timeout_end")])
-    work = Node(id="work", kind="task", config={"prompt": "Perform synthetic work"}) if task else Node(
+    work = Node(id="work", kind="task", config={"prompt": "Perform synthetic work"}) if work else Node(
         id="work", kind="timer", config={"delay_seconds": 10})
     graph = Workflow(schema_version=schema,
         nodes=[Node(id="start", kind="start"), work, Node(id="normal_end", kind="end", outputs=["completed"]),
@@ -482,15 +482,15 @@ async def test_interrupting_timer_waits_for_effect_shutdown_after_restart(db, na
     owner, _ = native
     clock = datetime.now(timezone.utc)
     monkeypatch.setattr(native_engine, "now", lambda: clock)
-    run_id = await launch(owner, timer_workflow(task=True, deadline=clock + timedelta(seconds=4)))
+    run_id = await launch(owner, timer_workflow(work=True, deadline=clock + timedelta(seconds=4)))
     for _ in range(12):
         await process_service.refresh_run(run_id)
-        task_id = await db.scalar(select(ProcessNodeAttempt.task_id).join(ProcessNodeRun)
+        work_id = await db.scalar(select(ProcessNodeAttempt.work_id).join(ProcessNodeRun)
             .where(ProcessNodeRun.run_id == run_id, ProcessNodeRun.node_key == "work"))
-        if task_id is not None:
+        if work_id is not None:
             break
-    assert task_id is not None
-    held = await task_service.get_by_id(task_id)
+    assert work_id is not None
+    held = await work_service.get_by_id(work_id)
     held.lease_token = uuid4()
     await db.commit()
     clock += timedelta(seconds=4)
@@ -501,7 +501,7 @@ async def test_interrupting_timer_waits_for_effect_shutdown_after_restart(db, na
     assert "timer_start" not in states
     registry.register(native_engine.NativeProcessEngine())
     db.expire_all()
-    held = await task_service.get_by_id(task_id)
+    held = await work_service.get_by_id(work_id)
     held.lease_token = None
     await db.commit()
     result = await finish_run(db, run_id, complete_attempt=lambda _attempt: False)

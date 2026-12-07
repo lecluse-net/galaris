@@ -38,10 +38,10 @@ class _TalkAutoAnswerContext:
     room_retry_after: dict[str, float] = field(default_factory=lambda: {})
     room_error_logged_at: dict[str, float] = field(default_factory=lambda: {})
     signaling_clients: dict[str, Any] = field(default_factory=lambda: {})
-    signaling_tasks: dict[str, asyncio.Task[None]] = field(default_factory=lambda: {})
+    signaling_work_items: dict[str, asyncio.Task[None]] = field(default_factory=lambda: {})
 
 
-_listener_tasks: dict[int, asyncio.Task[None]] = {}
+_listener_work_items: dict[int, asyncio.Task[None]] = {}
 _listener_self_ids: dict[int, str] = {}
 _listener_signatures: dict[int, tuple[tuple[str, str], ...]] = {}
 _listener_supervisor: asyncio.Task[None] | None = None
@@ -147,11 +147,11 @@ async def stop_voice_call_listeners() -> None:
         _listener_supervisor.cancel()
         await asyncio.gather(_listener_supervisor, return_exceptions=True)
         _listener_supervisor = None
-    for task in _listener_tasks.values():
-        task.cancel()
-    if _listener_tasks:
-        await asyncio.gather(*_listener_tasks.values(), return_exceptions=True)
-    _listener_tasks.clear()
+    for work in _listener_work_items.values():
+        work.cancel()
+    if _listener_work_items:
+        await asyncio.gather(*_listener_work_items.values(), return_exceptions=True)
+    _listener_work_items.clear()
     _listener_self_ids.clear()
     _listener_signatures.clear()
     _suppressed_remote_calls.clear()
@@ -161,24 +161,24 @@ async def _reconcile_voice_call_listeners() -> None:
     discovered = dict(await _discover_voice_capable_talk_connections())
     signature = _configuration_signature()
 
-    for connection_id, task in list(_listener_tasks.items()):
+    for connection_id, work in list(_listener_work_items.items()):
         if (
             connection_id in discovered
-            and not task.done()
+            and not work.done()
             and _listener_signatures.get(connection_id) == signature
         ):
             continue
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        _listener_tasks.pop(connection_id, None)
+        if not work.done():
+            work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
+        _listener_work_items.pop(connection_id, None)
         _listener_signatures.pop(connection_id, None)
         if connection_id not in discovered:
             logger.info("Voice auto-answer stopped connection={}", connection_id)
 
-    for connection_id in sorted(set(discovered) - set(_listener_tasks)):
+    for connection_id in sorted(set(discovered) - set(_listener_work_items)):
         agent_id = discovered[connection_id]
-        _listener_tasks[connection_id] = asyncio.create_task(
+        _listener_work_items[connection_id] = asyncio.create_task(
             _run_connection_listener(connection_id, agent_id),
             name=f"voice_auto_answer_{connection_id}",
         )
@@ -384,7 +384,7 @@ async def _reconcile_signaling_rooms(context: _TalkAutoAnswerContext) -> None:
             on_event=_on_event,
         )
         context.signaling_clients[room_id] = sig
-        context.signaling_tasks[room_id] = asyncio.create_task(
+        context.signaling_work_items[room_id] = asyncio.create_task(
             sig.start(),
             name=f"voice_auto_answer_sig_{context.connection_id}_{room_id}",
         )
@@ -396,10 +396,10 @@ async def _reconcile_signaling_rooms(context: _TalkAutoAnswerContext) -> None:
 
     for room_id in sorted(set(context.signaling_clients) - context.room_tokens):
         sig = context.signaling_clients.pop(room_id)
-        task = context.signaling_tasks.pop(room_id, None)
+        work = context.signaling_work_items.pop(room_id, None)
         await sig.stop()
-        if task is not None:
-            task.cancel()
+        if work is not None:
+            work.cancel()
 
 
 async def _handle_signaling_event(
@@ -605,10 +605,10 @@ async def _start_incoming_call(
     from .voice_provider import NEXTCLOUD_TALK_VOICE_PROVIDER
 
     try:
-        # Signaling callbacks run in their own long-lived task, outside the
+        # Signaling callbacks run in their own long-lived work, outside the
         # request/CLI database context.  Transport construction resolves the
         # stored Talk and Nextcloud credentials, so give that short operation a
-        # managed session.  Exit it before spawning the voice task to avoid
+        # managed session.  Exit it before spawning the voice work to avoid
         # copying a soon-to-be-closed session through ContextVar inheritance.
         async with get_db_session():
             transport = await NEXTCLOUD_TALK_VOICE_PROVIDER.create_transport(
@@ -648,12 +648,12 @@ async def _close_context(context: _TalkAutoAnswerContext) -> None:
                 "Voice auto-answer: signaling shutdown failed connection={}",
                 context.connection_id,
             )
-    for task in context.signaling_tasks.values():
-        task.cancel()
-    if context.signaling_tasks:
-        await asyncio.gather(*context.signaling_tasks.values(), return_exceptions=True)
+    for work in context.signaling_work_items.values():
+        work.cancel()
+    if context.signaling_work_items:
+        await asyncio.gather(*context.signaling_work_items.values(), return_exceptions=True)
     context.signaling_clients.clear()
-    context.signaling_tasks.clear()
+    context.signaling_work_items.clear()
     try:
         await context.client.aclose()
     except Exception:

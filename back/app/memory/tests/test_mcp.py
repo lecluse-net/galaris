@@ -26,7 +26,7 @@ from app.document.tests.revision_helpers import revision_clock as revision_clock
 from app.memory.tests.document_fixtures import project_document, edit_document_summary
 from app.memory.tests.fact_fixtures import remember_fact
 from app.messenger.models import Message, Room, MessengerUser
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 from app.services.mcp_loader import (
     McpToolContext,
     load_mcp_tools,
@@ -275,7 +275,7 @@ async def test_memory_remember_normalizes_json_encoded_keywords(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scope_source", ["task", "text", "voice"])
+@pytest.mark.parametrize("scope_source", ["work", "text", "voice"])
 async def test_memory_remember_seals_identical_facts_to_the_exact_contact(
     db: AsyncSession,
     agents: tuple[Agent, Agent],
@@ -300,36 +300,36 @@ async def test_memory_remember_seals_identical_facts_to_the_exact_contact(
             display_name="Bob",
         )
     )
-    alice_task = Task(
+    alice_work = Work(
         label="Conversation with Alice",
-        status=TaskStatus.EXEC,
+        status=WorkStatus.EXEC,
         agent_id=owner.id,
         contact_memory_item_id=alice_contact,
     )
-    bob_task = Task(
+    bob_work = Work(
         label="Conversation with Bob",
-        status=TaskStatus.EXEC,
+        status=WorkStatus.EXEC,
         agent_id=owner.id,
         contact_memory_item_id=bob_contact,
     )
-    db.add_all([alice_task, bob_task])
+    db.add_all([alice_work, bob_work])
     await db.flush()
 
-    async def remember(task: Task) -> dict[str, object]:
+    async def remember(work: Work) -> dict[str, object]:
         return json.loads(
             await remember_fact(
                 McpToolContext(
                     agent_id=owner.id,
                     runtime="internal",
-                    task_id=task.id,
+                    work_id=work.id,
                 ),
                 content="La personne est à la plage.",
                 title="Localisation déclarée",
             )
         )
 
-    alice_memory = await remember(alice_task)
-    bob_memory = await remember(bob_task)
+    alice_memory = await remember(alice_work)
+    bob_memory = await remember(bob_work)
 
     assert alice_memory["memory_id"] != bob_memory["memory_id"]
     memberships = list((await db.scalars(select(MemoryContactItem))).all())
@@ -342,8 +342,8 @@ async def test_memory_remember_seals_identical_facts_to_the_exact_contact(
     }
 
     from app.conversation.contracts import ConversationTurn
-    search_ctx = McpToolContext(agent_id=owner.id, runtime="internal", task_id=alice_task.id)
-    if scope_source != "task":
+    search_ctx = McpToolContext(agent_id=owner.id, runtime="internal", work_id=alice_work.id)
+    if scope_source != "work":
         search_ctx = McpToolContext(agent_id=owner.id, runtime="internal", resources={
             "conversation_turn": ConversationTurn(
                 room_id=uuid4(), round_id=uuid4(), agent_id=owner.id, language="fr",
@@ -378,30 +378,30 @@ async def test_memory_mcp_remember_search_read_and_summarize(
         await db.flush()
     owner, _peer = agents
     start = datetime(2026, 7, 30, 9, 0, tzinfo=timezone.utc)
-    previous_task = Task(
+    previous_work = Work(
         label="Previous conversation subject",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=owner.id,
         created_at=start,
         message_platform="nextcloud_talk",
         message_group_id="room-1",
         data={"message_id": "message-previous"},
     )
-    task = Task(
+    work = Work(
         label="Current conversation subject",
-        status=TaskStatus.EXEC,
+        status=WorkStatus.EXEC,
         agent_id=owner.id,
         created_at=start + timedelta(minutes=1),
         message_platform="nextcloud_talk",
         message_group_id="room-1",
         data={"message_id": "message-current"},
     )
-    db.add_all([previous_task, task])
+    db.add_all([previous_work, work])
     await db.flush()
     previous_ctx = McpToolContext(
         agent_id=owner.id,
         runtime="internal",
-        task_id=previous_task.id,
+        work_id=previous_work.id,
     )
     previous_memory = json.loads(
         await remember_fact(
@@ -410,13 +410,13 @@ async def test_memory_mcp_remember_search_read_and_summarize(
             title="Previous deployment baseline",
         )
     )
-    assert previous_memory["task_associated"] is True
+    assert previous_memory["work_associated"] is True
     assert previous_memory["links_created"] == 0
     assert previous_memory["topic_projection_pending"] is True
     ctx = McpToolContext(
         agent_id=owner.id,
         runtime="internal",
-        task_id=task.id,
+        work_id=work.id,
     )
 
     indexed = json.loads(
@@ -429,13 +429,13 @@ async def test_memory_mcp_remember_search_read_and_summarize(
     )
     memory_id = str(indexed["memory_id"])
     assert indexed["created"] is True
-    assert indexed["task_associated"] is True
+    assert indexed["work_associated"] is True
     assert indexed["links_created"] == 0
     assert indexed["topic_projection_pending"] is True
 
     searched = json.loads(await file_mcp.search_files(ctx, "memory://", "Atlas database", mode="semantic"))
     assert searched["hits"][0]["resource"]["uri"] == f"memory://{memory_id}"
-    assert searched["hits"][0]["source_refs"] == [f"task:{task.id}"]
+    assert searched["hits"][0]["source_refs"] == [f"work:{work.id}"]
     assert searched["retrieval_mode"] == "lexical"
     assert searched["degraded"] is True
     assert searched["degradation_reason"] == (
@@ -462,7 +462,7 @@ async def test_memory_mcp_remember_search_read_and_summarize(
     assert remembered["created"] is True
     assert remembered["status"] == "stored"
     assert remembered["memory_id"]
-    assert remembered["task_associated"] is True
+    assert remembered["work_associated"] is True
     assert remembered["links_created"] == 0
     assert remembered["topic_projection_pending"] is True
 
@@ -515,21 +515,21 @@ async def test_memory_mcp_remember_search_read_and_summarize(
     assert summarized["created"] is True
     assert summarized["status"] == "stored"
     assert summarized["memory_id"]
-    assert summarized["task_associated"] is True
+    assert summarized["work_associated"] is True
     assert summarized["links_created"] == 0
     assert summarized["topic_projection_pending"] is True
 
-    task_sources = list(
+    work_sources = list(
         (
             await db.scalars(
                 select(MemorySource).where(
-                    MemorySource.source_kind == "task",
-                    MemorySource.source_ref == f"task:{task.id}",
+                    MemorySource.source_kind == "work",
+                    MemorySource.source_ref == f"work:{work.id}",
                 )
             )
         ).all()
     )
-    assert {str(source.item_id) for source in task_sources} == {
+    assert {str(source.item_id) for source in work_sources} == {
         memory_id,
         str(remembered["memory_id"]),
         str(summarized["memory_id"]),
@@ -543,34 +543,34 @@ async def test_working_documents_are_bounded_mutable_and_shared_between_agents(
 ) -> None:
     del memory_storage
     owner, peer = agents
-    owner_task = Task(
+    owner_work = Work(
         label="Collaborative research",
-        status=TaskStatus.EXEC,
+        status=WorkStatus.EXEC,
         agent_id=owner.id,
     )
-    peer_task = Task(
+    peer_work = Work(
         label="Collaborative review",
-        status=TaskStatus.EXEC,
+        status=WorkStatus.EXEC,
         agent_id=peer.id,
     )
-    db.add_all([owner_task, peer_task])
+    db.add_all([owner_work, peer_work])
     await db.flush()
     owner_ctx = McpToolContext(
         agent_id=owner.id,
         runtime="internal",
-        task_id=owner_task.id,
+        work_id=owner_work.id,
     )
     peer_ctx = McpToolContext(
         agent_id=peer.id,
         runtime="internal",
-        task_id=peer_task.id,
+        work_id=peer_work.id,
     )
 
     created = await resource_service.resource_create(
         ResourceContext(
             agent_id=owner.id,
             runtime="internal",
-            task_id=owner_task.id,
+            work_id=owner_work.id,
         ),
         "document://",
         b"<h1>Findings</h1><p>The draft uses option A.</p><h2>Evidence</h2><p>Initial.</p>",
@@ -599,7 +599,7 @@ async def test_working_documents_are_bounded_mutable_and_shared_between_agents(
         ResourceContext(
             agent_id=owner.id,
             runtime="internal",
-            task_id=owner_task.id,
+            work_id=owner_work.id,
         ),
         f"document://{document_id}",
         "<p>Initial.</p>",
@@ -632,7 +632,7 @@ async def test_working_documents_are_bounded_mutable_and_shared_between_agents(
             ResourceContext(
                 agent_id=peer.id,
                 runtime="internal",
-                task_id=peer_task.id,
+                work_id=peer_work.id,
             ),
             f"document://{document_id}",
             start_line=2,
@@ -654,7 +654,7 @@ async def test_working_documents_are_bounded_mutable_and_shared_between_agents(
         ResourceContext(
             agent_id=peer.id,
             runtime="internal",
-            task_id=peer_task.id,
+            work_id=peer_work.id,
         ),
         f"document://{document_id}",
         start_line=2,
@@ -667,7 +667,7 @@ async def test_working_documents_are_bounded_mutable_and_shared_between_agents(
         ResourceContext(
             agent_id=peer.id,
             runtime="internal",
-            task_id=peer_task.id,
+            work_id=peer_work.id,
         ),
         f"document://{document_id}",
         "<h2>Review</h2><p>Validated by the peer.</p>",
@@ -678,7 +678,7 @@ async def test_working_documents_are_bounded_mutable_and_shared_between_agents(
         ResourceContext(
             agent_id=peer.id,
             runtime="internal",
-            task_id=peer_task.id,
+            work_id=peer_work.id,
         ),
         f"document://{document_id}",
         "<h2>Review</h2><p>Validated by the peer.</p>",
@@ -691,7 +691,7 @@ async def test_working_documents_are_bounded_mutable_and_shared_between_agents(
         ResourceContext(
             agent_id=owner.id,
             runtime="internal",
-            task_id=owner_task.id,
+            work_id=owner_work.id,
         ),
         f"document://{document_id}",
     )
@@ -710,8 +710,8 @@ async def test_working_documents_are_bounded_mutable_and_shared_between_agents(
             )
         ).all()
     )
-    assert revisions[0].task_id == owner_task.id
-    assert peer_task.id in {revision.task_id for revision in revisions}
+    assert revisions[0].work_id == owner_work.id
+    assert peer_work.id in {revision.work_id for revision in revisions}
     assert peer.id in {
         revision.author_agent_id
         for revision in revisions

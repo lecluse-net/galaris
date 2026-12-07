@@ -289,8 +289,8 @@ class OpenAIHarnessClient:
                     "X-Galaris-Approval-Action": envelope.approval_action,
                 }
             )
-            if envelope.identity.task_id is not None:
-                headers["X-Galaris-Task-Id"] = str(envelope.identity.task_id)
+            if envelope.identity.work_id is not None:
+                headers["X-Galaris-Work-Id"] = str(envelope.identity.work_id)
             if envelope.reasoning_effort is not None:
                 headers["X-Galaris-Reasoning-Effort"] = envelope.reasoning_effort
             if envelope.limits.request_limit is not None:
@@ -370,9 +370,9 @@ class OpenAIHarnessClient:
                 created = await client.post(f"{self.base_url}/galaris/runs", headers=self._headers(envelope),
                     json={**body,
                         "galaris_network_retry": {
-                            "max_attempts": runtime_settings.TASK_NETWORK_MAX_ATTEMPTS,
-                            "base_seconds": runtime_settings.TASK_NETWORK_RETRY_BASE_SECONDS,
-                            "max_seconds": runtime_settings.TASK_NETWORK_RETRY_MAX_SECONDS,
+                            "max_attempts": runtime_settings.WORK_NETWORK_MAX_ATTEMPTS,
+                            "base_seconds": runtime_settings.WORK_NETWORK_RETRY_BASE_SECONDS,
+                            "max_seconds": runtime_settings.WORK_NETWORK_RETRY_MAX_SECONDS,
                         }})
                 created.raise_for_status()
                 if _mapping(created.json()).get("runtime_run_id") != runtime_run_id:

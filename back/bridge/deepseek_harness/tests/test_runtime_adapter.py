@@ -172,11 +172,11 @@ def test_prompt_preserves_order_and_marks_system_instructions_as_governing() -> 
 def test_prompt_includes_trusted_runtime_correlation() -> None:
     prompt = runtime_adapter.render_prompt(
         [{"role": "user", "content": "Prepare the report."}],
-        {"task_id": "task-123", "run_id": "run-456"},
+        {"work_id": "work-123", "run_id": "run-456"},
     )
 
     assert (
-        '<galaris_runtime_context>{"task_id":"task-123","run_id":"run-456"}'
+        '<galaris_runtime_context>{"work_id":"work-123","run_id":"run-456"}'
         "</galaris_runtime_context>"
     ) in prompt
 
@@ -274,7 +274,7 @@ def test_completion_uses_one_isolated_session_and_final_response(
     assert completion.finish_reason == "stop"
     assert completion.id.startswith("chatcmpl-dsh-")
     assert len(calls) == 1
-    assert calls[0][0].startswith("Execute the Galaris task")
+    assert calls[0][0].startswith("Execute the Galaris work")
     assert calls[0][1] == completion.id
     assert (tmp_path / "sessions" / completion.id).is_dir()
 

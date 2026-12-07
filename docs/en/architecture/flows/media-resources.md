@@ -142,7 +142,7 @@ formats use the applicable preparation or analysis path. Prepared blocks are rem
 saved SDK transcripts. Deep starts again from canonical message references and rechecks
 access before sending their contents.
 Image analysis, transcription and video analysis keep their specialist model and purpose.
-Their `LLMCall` belongs to the Task attempt, round or Deep submission that requested
+Their `LLMCall` belongs to the work item attempt, round or Deep submission that requested
 preparation. Galaris verifies the lease again after waiting for provider capacity and
 before dispatch.
 
@@ -159,9 +159,9 @@ For Hermes, the bridge streams binaries over the `raw` channel of the generic ha
 For a conversational resend request, the model selects the attachment and destination, then
 calls an authorized tool with its canonical reference. The transport checks access and size
 before copying existing bytes without regeneration. No keyword shortcut triggers delivery or
-blocks Task creation for a broader request.
+blocks Work creation for a broader request.
 
-In a Task, each produced file is registered with the exact URI of the provider that owns it.
+In a work item, each produced file is registered with the exact URI of the provider that owns it.
 A successful delivery preserves the source, the final artifact at the destination provider, and a receipt (tool, destination, and source). Messenger sending is an outgoing copy and never deletes the source. File labels and names remain untrusted data; only identifiers and references validated by the server are reinjected into subsequent steps.
 
 ## Resource URIs
@@ -177,7 +177,7 @@ as a rejection with no destination effect. The agent can correct the source and 
 Once uploading begins, or during direct streaming, an error retains an uncertain outcome and
 prevents blind replay. The staging file is removed in either case.
 
-The reference exchanged between tools, Tasks, and providers is canonical: `console://path`,
+The reference exchanged between tools, work items, and providers is canonical: `console://path`,
 `galaris://processes/runs/<uuid>` for a read-only JSON run snapshot,
 `galaris://processes/runs/<uuid>/data` for its variables and
 `galaris://processes/runs/<uuid>/attachments/<file-uuid>` for managed run attachments,
@@ -223,11 +223,11 @@ by time, memory and output size, then creates the image through `resource_create
 destination. The whole page is retained at up to 144 dpi, with a 3000-pixel longest side.
 The result includes source and derivative URIs, page, page count, dimensions and MIME.
 The source is unchanged and existing destinations are never overwritten. Cancellation kills
-and drains the worker before removing temporaries. The tool runs in a Task and checks the
+and drains the worker before removing temporaries. The tool runs in a work item and checks the
 Multimedia function grant and both resources' permissions. A Process requiring `image/*` receives the PNG URI,
 never a renamed PDF.
 
-In Tasks, File Sharing also exposes `file_to_pdf` for raster images (all frames,
+In work items, File Sharing also exposes `file_to_pdf` for raster images (all frames,
 up to 100), Office/OpenDocument and RTF, HTML/SVG/Markdown or UTF-8/UTF-16 text, CSV/TSV and
 JSON/XML/YAML. Existing PDFs are validated and copied without reencoding. Native conversions
 run in a bounded child-process group; Office exports reuse document preparation's converter
@@ -257,7 +257,7 @@ Filenames carry no identity. An attachment is resolved by its UUID in the author
 A document's attachments form the collection
 `document://<document-uuid>/attachments/`. `file_list`, `file_info`, `file_read`, and specialized tools that materialize a URI require read permission on the parent document. `file_create`, `file_copy` to this collection, and `file_delete` require write permission on it. A document attachment is immutable: replacing it consists of creating a new one and then, if necessary, deleting the old one. These mutations create no content revision of the document.
 
-Chat and internal Tasks share native attachment preparation: current messages first, then recent
+Chat and internal work items share native attachment preparation: current messages first, then recent
 history, deduplicated by URI. Media stays with its original message; files from an assistant
 message follow it immediately with explicit provenance. `app.file_share` rechecks access and
 metadata on each new run. Temporary files disappear before inference, including on failure or
@@ -367,20 +367,20 @@ not prove decoded text or exhaustive coverage. Confirmed external deletion retai
 `state=deleted` if extraction cleanup fails, with `indexing_status=failed`, so callers
 are not encouraged to replay the source mutation.
 
-In history, an attachment remains nested in the message that transported it and exposes its URI constructed with the exact Service code, the room's provider locator, and the file's local UUID. The projection provided to runtimes prefixes the message with its posting timestamp, sender, and human or AI nature; this rule applies to conversational executions, Tasks, and audio-turn history. Messenger and file-share are capabilities and create no schemes. File-only messages are not eliminated by session or runtime projections.
+In history, an attachment remains nested in the message that transported it and exposes its URI constructed with the exact Service code, the room's provider locator, and the file's local UUID. The projection provided to runtimes prefixes the message with its posting timestamp, sender, and human or AI nature; this rule applies to conversational executions, work items, and audio-turn history. Messenger and file-share are capabilities and create no schemes. File-only messages are not eliminated by session or runtime projections.
 
 Internal resources attached from a Chat composer are stored in the message's
 `resource_uris` metadata and exposed separately from its text. Publication checks the
 human's privileges and the receiving agent's access to each canonical URI without
-copying bytes. `TaskMessage` snapshots retain these structured references for media
+copying bytes. `WorkMessage` snapshots retain these structured references for media
 preparation alongside their presence in `conversation_text`.
 Previews allow these explicit references, including inbound
 ones, without granting access to private links merely typed into the text.
 
-Shared instructions for Task, text and voice executors explain direct URI use with compatible
+Shared instructions for Work, text and voice executors explain direct URI use with compatible
 tools without waiting for a skill to load. A `console://` URI addresses the connected SSH home,
 not the Harness filesystem. A `/files` interface route is not a public download URL.
-Task objective preparation must not turn “open/read this file” into mandatory browser rendering,
+Work objective preparation must not turn “open/read this file” into mandatory browser rendering,
 a screenshot or a local copy unless the user explicitly requested that method or deliverable.
 
 ## Voice Notes

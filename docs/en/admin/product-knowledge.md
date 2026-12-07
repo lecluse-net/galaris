@@ -7,7 +7,7 @@ The capability combines the official documentation shipped with the installed ve
 retrieval and the **Galaris knowledge** system skill (`galaris-knowledge`).
 
 Shared executor instructions also connect features to the mission and current objective:
-answer in the conversation, track a Task, advance a Goal, use an assigned Process, or reuse
+answer in the conversation, track a work item, advance a Goal, use an assigned Process, or reuse
 the appropriate Document/Dataset. They require verification of the outcome and preservation
 of existing contributions, without producing reports or copies merely to demonstrate activity.
 An achieved Goal calls for its evidence, not another cycle of content. These instructions
@@ -36,7 +36,7 @@ new tool call still undergoes server-side authorization.
 
 The Galaris assistant already receives documentation access and this skill when created.
 The internal harness loads its product guide on the first model request in text conversations,
-turn-based voice and Tasks: concepts, source retrieval, menu verification and the distinction
+turn-based voice and work items: concepts, source retrieval, menu verification and the distinction
 between shipped features and plans. Loading still requires effective assignments and access;
 it enables no connection or function. It uses the skill configuration, independently of
 the agent's name, code or installation marker.
@@ -44,9 +44,9 @@ the agent's name, code or installation marker.
 ### Skill loading policy
 
 An optional `runtime.yaml` at a skill's root configures loading in the internal harness:
-`loading: eager` loads instructions on the first request in Tasks, text conversations and
+`loading: eager` loads instructions on the first request in work items, text conversations and
 turn-based voice. Without this file, or with `loading: deferred`, skills remain available
-on demand in Tasks, text conversations and turn-based voice: the model sees the authorized
+on demand in work items, text conversations and turn-based voice: the model sees the authorized
 skill catalogue and loads the skill matching the request. Invalid configuration
 preserves this default. The `SKILL.md` frontmatter remains unchanged.
 
@@ -56,9 +56,9 @@ grants no rights and activates no skills; this skill's global default remains di
 User skills can supply the same file through their resource editor. External harnesses
 retain their own loading mechanism.
 
-Services remain those authorized in the current context. If search is only available in Tasks,
-`file_read` can still read a known source with documentation access; a Task can perform the
-search. Realtime voice retains its limited inventory and Task handoff. Skills without explicit
+Services remain those authorized in the current context. If search is only available in work items,
+`file_read` can still read a known source with documentation access; a work item can perform the
+search. Realtime voice retains its limited inventory and Work handoff. Skills without explicit
 configuration retain their usual loading policy. These instructions and retrieval do not by themselves guarantee every
 answer is correct: check cited sources and tool use in the conversation activity.
 

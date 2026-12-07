@@ -7,14 +7,14 @@ import pytest
 from sqlalchemy import select
 
 from app.agent.models import Agent
-from app.agent.task_port import task_port
+from app.agent.work_port import work_port
 from app.calendar import dispatch, ical, mcp, service, store
 from app.calendar.models import CalendarEvent
 from app.calendar.schemas import CalendarEventCreate, CalendarEventUpdate
 from app.contact import service as contacts
 from app.contact.schemas import ContactCreate
 from app.memory.tests.conftest import memory_storage as memory_storage
-from app.task.models import Task
+from app.work.models import Work
 from app.services import McpToolContext
 
 NOW = datetime(2026, 12, 2, 10, tzinfo=timezone.utc)
@@ -90,17 +90,17 @@ async def test_contact_survives_provider_refresh_and_follows_merge_and_forgettin
 
 
 @pytest.mark.asyncio
-async def test_event_contact_is_carried_to_due_task_without_becoming_requester_scope(db, agent, personal, memory_storage, monkeypatch):
+async def test_event_contact_is_carried_to_due_work_without_becoming_requester_scope(db, agent, personal, memory_storage, monkeypatch):
     _, feed = personal
     linked = await contact(agent.id)
-    monkeypatch.setattr(task_port, "schedule", lambda _: None)
+    monkeypatch.setattr(work_port, "schedule", lambda _: None)
     await service.create_calendar_event(feed.id, agent.id, CalendarEventCreate(summary="Synthetic follow-up", start=NOW,
         end=NOW + timedelta(hours=1), contact_id=linked.memory_item_id))
     assert await dispatch.dispatch_due(now=NOW) == 1
-    task = (await db.scalars(select(Task))).one()
-    assert task.data["contact_id"] == str(linked.memory_item_id)
-    assert task.data["contact_uri"] == f"galaris://contact/{linked.memory_item_id}"
-    assert task.contact_memory_item_id is None
+    work = (await db.scalars(select(Work))).one()
+    assert work.data["contact_id"] == str(linked.memory_item_id)
+    assert work.data["contact_uri"] == f"galaris://contact/{linked.memory_item_id}"
+    assert work.contact_memory_item_id is None
 
 
 @pytest.mark.asyncio

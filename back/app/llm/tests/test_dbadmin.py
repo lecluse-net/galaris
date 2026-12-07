@@ -15,7 +15,7 @@ async def test_retiring_the_cost_register_preserves_paired_and_orphaned_costs(db
     await db.execute(text("""
         CREATE TABLE public.llm_call_costs (
             id uuid PRIMARY KEY, call_id uuid REFERENCES public.llm_calls(id) ON DELETE SET NULL,
-            task_id uuid, agent_id integer, conversation_round_id uuid, correlation_ref varchar(300),
+            work_id uuid, agent_id integer, conversation_round_id uuid, correlation_ref varchar(300),
             purpose varchar(120), status varchar(30), started_at timestamptz, completed_at timestamptz,
             cost double precision, inference_cost double precision, cost_estimated boolean,
             is_subscription boolean, evidence jsonb
@@ -69,7 +69,7 @@ async def test_upgrade_converges_from_the_cost_register_and_no_history_marker():
             await connection.execute(text("""
                 CREATE TABLE public.llm_call_costs (
                     id uuid PRIMARY KEY, call_id uuid REFERENCES public.llm_calls(id) ON DELETE SET NULL,
-                    task_id uuid, agent_id integer, conversation_round_id uuid, correlation_ref varchar(300),
+                    work_id uuid, agent_id integer, conversation_round_id uuid, correlation_ref varchar(300),
                     purpose varchar(120), status varchar(30), started_at timestamptz, completed_at timestamptz,
                     cost double precision, inference_cost double precision, cost_estimated boolean,
                     is_subscription boolean, evidence jsonb

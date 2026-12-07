@@ -19,7 +19,7 @@ async def test_channel_parameter_change_reconciles_voice_once(monkeypatch):
     voice.register_runtime_settings()
     for listener in params_service._change_listeners:
         await listener("MESSENGER_ENABLED_CHANNELS", '["matrix"]')
-        await listener("TASK_ROOT_MAX_TOKENS", "1000")
+        await listener("WORK_ROOT_MAX_TOKENS", "1000")
     reconcile.assert_awaited_once()
 
 

@@ -662,7 +662,7 @@ test(`native find and replace remains usable for ${profile} at ${width}px`, asyn
 
 test('native link form accepts focus inside a Quasar dialog and the backdrop stays dismissible', async ({page}) => {
   await jsonRoute(page, '**/api/agents**', [])
-  await mount(page, 'app/task/components/TaskFormDialog.vue', {props:{modelValue:true}, privileges:['TASK_EDIT']})
+  await mount(page, 'app/work/components/WorkFormDialog.vue', {props:{modelValue:true}, privileges:['WORK_EDIT']})
   const editable = page.locator('[data-editor-surface]')
   await editable.fill('Example')
   await page.keyboard.press('Control+a')

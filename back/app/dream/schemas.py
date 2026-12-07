@@ -60,8 +60,8 @@ class DreamOverview(BaseModel):
     total_operations: int = 0
     completed_operations: int = 0
     pending_operations: int = 0
-    terminal_tasks: int = 0
-    unscanned_tasks: int = 0
+    terminal_work_items: int = 0
+    unscanned_work_items: int = 0
     running_receipts: int = 0
     retry_receipts: int = 0
     successful_receipts: int = 0
@@ -87,8 +87,8 @@ class DreamReceiptSummary(BaseModel):
     updated_at: datetime
     available_at: datetime
     subject_preview: str | None = None
-    task_label: str | None = None
-    task_status: str | None = None
+    work_label: str | None = None
+    work_status: str | None = None
     agent_id: int | None = None
 
 
@@ -110,7 +110,7 @@ class DreamReceiptPage(BaseModel):
 TopicAssignmentSubjectKind = Literal[
     "document",
     "dataset",
-    "task",
+    "work",
     "message",
     "conversation_round",
     "voice_session",

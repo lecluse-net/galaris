@@ -8,7 +8,7 @@ import pytest
 
 from app.llm import LLM
 from app.llm.structured_service import StructuredInferenceResult
-from app.task import TaskMessage as Message
+from app.work import WorkMessage as Message
 from app.topic import TopicCandidate, TopicClassification
 from app.topic import evaluation as topic_evaluation, sequential_detection
 from app.topic.sequential_detection import (

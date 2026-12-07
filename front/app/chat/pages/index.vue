@@ -9,8 +9,15 @@
     <div ref="messengerGrid" v-if="store.enabled" class="messenger-grid" :class="{ 'messenger-grid--empty': !store.selectedRoom, 'messenger-grid--resizing': resizingColumns, 'messenger-grid--document': integratedWorkspace }" :style="messengerGridStyle">
       <main v-if="!store.selectedRoom" class="chat-home q-pa-md">
         <PageHeader help-key="chat" :help-text="t('contextHelpPages.chat')" :icon="navigationIcon('forum')" :title="t('nav.chat')" :description="t('nav.chat_desc')" />
+        <q-tabs v-if="showHomeTabs" v-model="homeTab" active-color="primary" align="justify" dense no-caps class="chat-home-tabs q-mb-md" :aria-label="t('nav.chat')">
+          <q-tab id="chat-home-conversations-tab" name="conversations" :label="t('chat.conversations')" aria-controls="chat-home-conversations" />
+          <q-tab id="chat-home-agents-tab" name="agents" :label="t('chat.home.agentsTab')" aria-controls="chat-home-agents" />
+        </q-tabs>
         <div class="chat-home-content">
-          <section :aria-label="t('chat.conversations')">
+          <section id="chat-home-conversations" v-show="!showHomeTabs || homeTab === 'conversations'"
+            :role="showHomeTabs ? 'tabpanel' : undefined"
+            :aria-labelledby="showHomeTabs ? 'chat-home-conversations-tab' : undefined"
+            :aria-label="showHomeTabs ? undefined : t('chat.conversations')">
             <div class="chat-home-list-header">
               <h2>{{ t('chat.conversations') }}</h2>
               <q-btn v-if="store.viewerAgentId === null" :outline="!homeUnreadOnly" color="primary" no-caps :aria-label="t('chat.home.unreadConversations')" :aria-pressed="homeUnreadOnly" @click="toggleUnreadConversations">
@@ -19,15 +26,22 @@
                 <q-tooltip>{{ t('chat.home.unreadHint') }}</q-tooltip>
               </q-btn>
             </div>
-            <RoomList :search-value="roomSearch" cards :show-filters="!homeUnreadOnly" :rooms="homeRooms" :can-create="canCreateRoom" :can-impersonate="canImpersonate" :viewer-agent-id="store.viewerAgentId" :viewer-agents="viewerAgents" :include-external="store.includeExternalRooms" :include-archived="store.includeArchivedRooms" :has-more="false" :loading-more="loadingHomeRooms" :error="homeRoomsError" @select="selectRoom" @changed="roomUpdated" @search="searchRooms" @toggle-external="toggleExternalRooms" @toggle-archived="toggleArchivedRooms" @view-agent="changeViewerAgent" />
+            <RoomList :search-value="roomSearch" cards :show-filters="!homeUnreadOnly" :rooms="homeRooms" :can-create="canCreateRoom" :can-impersonate="canImpersonate" :viewer-agent-id="store.viewerAgentId" :viewer-agents="viewerAgents" :include-external="store.includeExternalRooms" :include-archived="store.includeArchivedRooms" :has-more="false" :loading-more="loadingHomeRooms" :error="homeRoomsError" @select="selectRoom" @changed="roomUpdated" @search="searchRooms" @toggle-external="toggleExternalRooms" @toggle-archived="toggleArchivedRooms" @view-agent="changeViewerAgent">
+              <template #participant-filter>
+                <ChatParticipantFilter v-model="homeParticipant" :viewer-agent-id="store.viewerAgentId" />
+              </template>
+            </RoomList>
             <div v-if="homeRoomsError" role="alert" class="q-mt-md">
               {{ t('chat.error') }} <q-btn outline color="primary"  :label="t('chat.home.retry')" @click="homeRoomsRevision++" />
             </div>
             <ListPagination v-model:page="homeRoomsPage" v-model:page-size="homeRoomsPageSize" :total="homeRoomsTotal" :loading="loadingHomeRooms" :label="t('chat.home.conversationPages')" :page-size-label="t('chat.home.perPage')" />
           </section>
-          <ChatWelcome v-if="canCreateRoom" :agents="homeAgents" :can-create="canCreateRoom" :loading="loadingRecipients" :error="recipientsError" @create="openCreate" @retry="recipientsRevision++">
-            <template #pagination><ListPagination v-model:page="agentsPage" v-model:page-size="agentsPageSize" :total="agentsTotal" :loading="loadingRecipients" :label="t('chat.home.agentPages')" :page-size-label="t('chat.home.perPage')" /></template>
-          </ChatWelcome>
+          <section v-if="canCreateRoom" id="chat-home-agents" v-show="!showHomeTabs || homeTab === 'agents'"
+            :role="showHomeTabs ? 'tabpanel' : undefined" :aria-labelledby="showHomeTabs ? 'chat-home-agents-tab' : undefined">
+            <ChatWelcome :agents="homeAgents" :working-agent-ids="workingAgentIds" :can-create="canCreateRoom" :loading="loadingRecipients" :error="recipientsError" @create="openCreate" @retry="recipientsRevision++">
+              <template #pagination><ListPagination v-model:page="agentsPage" v-model:page-size="agentsPageSize" :total="agentsTotal" :loading="loadingRecipients" :label="t('chat.home.agentPages')" :page-size-label="t('chat.home.perPage')" /></template>
+            </ChatWelcome>
+          </section>
         </div>
       </main>
       <section v-if="store.selectedRoom" class="chat-workspace" :class="{ 'mobile-hidden': $q.screen.lt.md && mobileView !== 'conversation' }">
@@ -179,8 +193,8 @@
               <RepositoryBrowser v-if="repositoriesExpanded" ref="repositoryBrowser" :room-id="store.selectedRoom.id" :repositories="repositories" :active-path="activeRepositoryPath" :can-discover="store.viewerAgentId === null" @open="openRepository" @discover-open="openDetectedRepository" />
             </div>
           </q-expansion-item>
-          <q-expansion-item v-if="store.selectedRoom" v-model="tasksExpanded" dense-toggle expand-separator icon="account_tree" :label="t('chat.tasks')" class="sidebar-accordion-item" :class="{ 'sidebar-accordion-item--open': tasksExpanded }" header-class="sidebar-accordion-header">
-            <div class="sidebar-section-content"><AgentTasksPanel @has-items="tasksExpanded = $event" ref="agentTasksPanel" embedded :room-id="store.selectedRoom.id" :from-message-id="visibleFromMessageId" :conversation-agent-id="store.selectedRoom.agent_id" :viewer-agent-id="store.viewerAgentId" :can-read="canReadTasks" /></div>
+          <q-expansion-item v-if="store.selectedRoom" v-model="workItemsExpanded" dense-toggle expand-separator icon="account_tree" :label="t('chat.work_items')" class="sidebar-accordion-item" :class="{ 'sidebar-accordion-item--open': workItemsExpanded }" header-class="sidebar-accordion-header">
+            <div class="sidebar-section-content"><AgentWorkItemsPanel @has-items="workItemsExpanded = $event" ref="agentWorkItemsPanel" embedded :room-id="store.selectedRoom.id" :from-message-id="visibleFromMessageId" :conversation-agent-id="store.selectedRoom.agent_id" :viewer-agent-id="store.viewerAgentId" :can-read="canReadWorkItems" /></div>
           </q-expansion-item>
           <q-expansion-item v-if="store.selectedRoom" v-model="processesExpanded" dense-toggle expand-separator icon="schema" :label="t('chat.processes')" class="sidebar-accordion-item" :class="{ 'sidebar-accordion-item--open': processesExpanded }" header-class="sidebar-accordion-header">
             <div class="sidebar-section-content"><ConversationProcessesPanel @has-items="processesExpanded = $event" ref="conversationProcessesPanel" :room-id="store.selectedRoom.id" :from-message-id="visibleFromMessageId" :viewer-agent-id="store.viewerAgentId" :can-read="canReadProcesses" /></div>
@@ -211,13 +225,15 @@ import { apiErrorDetail, sessionGeneration } from '@/core/api'
 import { websocket } from '@/core/websocket'
 import { privileges } from '@/core/authorize'
 import { usePrivilegeStore } from '@/core/authorize/facade'
-import RoomList from '../components/RoomList.vue'; import MessageTimeline from '../components/MessageTimeline.vue'; import Composer from '../components/Composer.vue'; import AgentTasksPanel from '../components/AgentTasksPanel.vue'; import VoiceCallPanel from '../components/VoiceCallPanel.vue'; import InternalAgentAvatar from '../components/InternalAgentAvatar.vue'
+import RoomList from '../components/RoomList.vue'; import MessageTimeline from '../components/MessageTimeline.vue'; import Composer from '../components/Composer.vue'; import AgentWorkItemsPanel from '../components/AgentWorkItemsPanel.vue'; import VoiceCallPanel from '../components/VoiceCallPanel.vue'; import InternalAgentAvatar from '../components/InternalAgentAvatar.vue'
 import { defineAsyncView } from '@/core/util/facade'
 const RoomPreferencesDialog = defineAsyncView(() => import('../components/RoomPreferencesDialog.vue'))
 import ScrollToBottomButton from '../components/ScrollToBottomButton.vue'
 import { useDeepConversation } from '../useDeepConversation'
 const RoomCreateDialog = defineAsyncView(() => import('../components/RoomCreateDialog.vue'))
 import ChatWelcome from '../components/ChatWelcome.vue'
+import ChatParticipantFilter from '../components/ChatParticipantFilter.vue'
+import { useChatHomeActivity } from '../useChatHomeActivity'
 import ConversationDocumentsPanel from '../components/ConversationDocumentsPanel.vue'
 import ConversationDocumentDialog from '../components/ConversationDocumentDialog.vue'
 import ConversationProcessesPanel from '../components/ConversationProcessesPanel.vue'
@@ -225,13 +241,13 @@ import ChatDocumentPane from '../components/ChatDocumentPane.vue'
 import { CodeWorkspacePane, RepositoryBrowser, codeService, codeErrorTranslationKey, useCodeStore, type CodeWorkspace } from '../code'
 const ChatDocumentSearchDialog = defineAsyncView(() => import('../components/ChatDocumentSearchDialog.vue'))
 import { ListPagination, documentNavigationKey, resolveWorkingDocument, useDocumentHistory, type WorkingDocumentReference, type WorkingDocumentSnapshot } from '@/core/util'
-import type { ConversationDocumentReference } from '../types'
+import type { ChatParticipant, ConversationDocumentReference } from '../types'
 import { useChatInboxStore } from '../stores/inbox'
 import { sourceTranslationKey } from '../sourcePresentation'
 import { useChatStore } from '../stores/chat'; import { chatService as service } from '../services/chatService'; import type { ChatViewerAgent, MessageTopicChange, MessengerMessage, MessengerRoom, ReasoningEffort, RecipientCatalog } from '../types'
 import { useConversationVisibility } from '../useConversationVisibility'
 
-const $q=useQuasar(); const {t,locale}=useI18n(); const route=useRoute(); const store=useChatStore(); const inboxStore=useChatInboxStore(); const privilegeStore=usePrivilegeStore(); const mobileView=ref<'conversation'|'details'>('details'); const createDialog=ref(false); const creatingRoom=ref(false); const preferencesDialog=ref(false); const savingRoomPreferences=ref(false); const archivingRoom=ref(false); const conversationsExpanded=ref(false); const tasksExpanded=ref(false); const documentsExpanded=ref(false); const processesExpanded=ref(false); const recipients=ref<RecipientCatalog>({agents:[]}); const viewerAgents=ref<ChatViewerAgent[]>([]); const roomSearch=ref(''); const replyingTo=ref<MessengerMessage|null>(null); const selectedTopicId=ref<string|null>(null)
+const $q=useQuasar(); const {t,locale}=useI18n(); const route=useRoute(); const store=useChatStore(); const inboxStore=useChatInboxStore(); const privilegeStore=usePrivilegeStore(); const mobileView=ref<'conversation'|'details'>('details'); const createDialog=ref(false); const creatingRoom=ref(false); const preferencesDialog=ref(false); const savingRoomPreferences=ref(false); const archivingRoom=ref(false); const conversationsExpanded=ref(false); const workItemsExpanded=ref(false); const documentsExpanded=ref(false); const processesExpanded=ref(false); const recipients=ref<RecipientCatalog>({agents:[]}); const viewerAgents=ref<ChatViewerAgent[]>([]); const roomSearch=ref(''); const replyingTo=ref<MessengerMessage|null>(null); const selectedTopicId=ref<string|null>(null)
 const roomFiltersVisible = ref(false)
 const deep = useDeepConversation(() => {
   const room = store.selectedRoom
@@ -316,6 +332,8 @@ const removeRoomNavigationGuard = router.beforeEach(async (to, from) => {
   }
 })
 const initialAgentId = ref<number | null>(null)
+const homeTab = ref<'conversations' | 'agents'>('conversations')
+const homeParticipant = ref<ChatParticipant | null>(null)
 const loadingRecipients = ref(false)
 const recipientsError = ref(false)
 const recipientsRevision = ref(0)
@@ -332,8 +350,12 @@ const loadingHomeRooms = ref(false)
 const homeRoomsError = ref(false)
 const homeRoomsRevision = ref(0)
 watch(agentsPageSize, () => { agentsPage.value = 1 }, { flush: 'sync' })
-watch([homeRoomsPageSize, homeUnreadOnly, roomSearch, () => store.viewerAgentId, () => store.includeExternalRooms, () => store.includeArchivedRooms], () => { homeRoomsPage.value = 1 }, { flush: 'sync' })
-watch(() => store.viewerAgentId, () => { homeUnreadOnly.value = false }, { flush: 'sync' })
+watch([homeRoomsPageSize, homeUnreadOnly, roomSearch, homeParticipant, () => store.viewerAgentId, () => store.includeExternalRooms, () => store.includeArchivedRooms], () => { homeRoomsPage.value = 1 }, { flush: 'sync' })
+watch(() => store.viewerAgentId, () => {
+  homeUnreadOnly.value = false
+  homeParticipant.value = null
+  homeTab.value = 'conversations'
+}, { flush: 'sync' })
 function toggleUnreadConversations(): void {
   roomSearch.value = ''
   homeUnreadOnly.value = !homeUnreadOnly.value
@@ -639,7 +661,7 @@ type MessageScrollArea = { getScroll: () => { verticalSize: number }; setScrollP
 type MessageScrollInfo = { verticalPosition: number; verticalSize: number; verticalContainerSize: number }
 type BottomScrollablePanelHandle = { scrollToBottom: () => void }
 const messageScrollArea=ref<MessageScrollArea|null>(null)
-const agentTasksPanel=ref<BottomScrollablePanelHandle|null>(null)
+const agentWorkItemsPanel=ref<BottomScrollablePanelHandle|null>(null)
 const conversationProcessesPanel=ref<BottomScrollablePanelHandle|null>(null)
 const conversationDocumentsPanel=ref<(BottomScrollablePanelHandle & { openCreateDocument: () => void; removeDocument: (documentId: string) => void })|null>(null)
 const messengerGrid=ref<HTMLElement|null>(null)
@@ -663,11 +685,13 @@ function startColumnResize(event:PointerEvent){if($q.screen.lt.md)return;resizin
 function moveColumnResize(event:PointerEvent){if(resizingPointerId!==event.pointerId)return;resizeColumnsAt(event.clientX)}
 function finishColumnResize(event:PointerEvent){if(resizingPointerId!==event.pointerId)return;const target=event.currentTarget as HTMLElement;if(target.hasPointerCapture(event.pointerId))target.releasePointerCapture(event.pointerId);resizingPointerId=null;resizingColumns.value=false}
 function resizeColumnsWithKeyboard(event:KeyboardEvent){if(event.key!=='ArrowLeft'&&event.key!=='ArrowRight')return;event.preventDefault();setConversationRatio(conversationRatio.value+(event.key==='ArrowLeft'?-2:2))}
-const canManagePrivilege=computed(()=>privilegeStore.hasPrivilege(privileges.CHAT_MANAGE)); const canSend=computed(()=>privilegeStore.hasPrivilege(privileges.CHAT_SEND)); const canCall=computed(()=>privilegeStore.hasPrivilege(privileges.CHAT_CALL)); const canImpersonate=computed(()=>privilegeStore.hasPrivilege(privileges.CHAT_IMPERSONATE)); const canCreateRoom=computed(()=>canManagePrivilege.value&&store.viewerAgentId===null&&store.status?.chat_enabled===true); const canCustomizeSelectedRoom=computed(()=>store.viewerAgentId===null&&store.selectedRoom!==null); const canWriteSelectedRoom=computed(()=>canSend.value&&store.viewerAgentId===null&&store.selectedRoom?.writable===true); const canReadTasks=computed(()=>privilegeStore.hasPrivilege(privileges.TASK_ACCESS)||privilegeStore.hasPrivilege(privileges.TASK_EDIT)); const canReadDocuments=computed(()=>privilegeStore.hasPrivilege(privileges.DOCUMENT_ACCESS)||privilegeStore.hasPrivilege(privileges.DOCUMENT_EDIT)||privilegeStore.hasPrivilege(privileges.DOCUMENT_ADMIN)); const canEditDocuments=computed(()=>privilegeStore.hasPrivilege(privileges.DOCUMENT_EDIT)&&store.viewerAgentId===null); const canReadProcesses=computed(()=>privilegeStore.hasPrivilege(privileges.PROCESS_READ)||privilegeStore.hasPrivilege(privileges.PROCESS_LAUNCH)||privilegeStore.hasPrivilege(privileges.PROCESS_ADMIN)); const canSelectTopic=computed(()=>privilegeStore.hasPrivilege(privileges.TOPIC_ACCESS)||privilegeStore.hasPrivilege(privileges.TOPIC_EDIT))
+const canManagePrivilege=computed(()=>privilegeStore.hasPrivilege(privileges.CHAT_MANAGE)); const canSend=computed(()=>privilegeStore.hasPrivilege(privileges.CHAT_SEND)); const canCall=computed(()=>privilegeStore.hasPrivilege(privileges.CHAT_CALL)); const canImpersonate=computed(()=>privilegeStore.hasPrivilege(privileges.CHAT_IMPERSONATE)); const canCreateRoom=computed(()=>canManagePrivilege.value&&store.viewerAgentId===null&&store.status?.chat_enabled===true); const canCustomizeSelectedRoom=computed(()=>store.viewerAgentId===null&&store.selectedRoom!==null); const canWriteSelectedRoom=computed(()=>canSend.value&&store.viewerAgentId===null&&store.selectedRoom?.writable===true); const canReadWorkItems=computed(()=>privilegeStore.hasPrivilege(privileges.WORK_ACCESS)||privilegeStore.hasPrivilege(privileges.WORK_EDIT)); const canReadDocuments=computed(()=>privilegeStore.hasPrivilege(privileges.DOCUMENT_ACCESS)||privilegeStore.hasPrivilege(privileges.DOCUMENT_EDIT)||privilegeStore.hasPrivilege(privileges.DOCUMENT_ADMIN)); const canEditDocuments=computed(()=>privilegeStore.hasPrivilege(privileges.DOCUMENT_EDIT)&&store.viewerAgentId===null); const canReadProcesses=computed(()=>privilegeStore.hasPrivilege(privileges.PROCESS_READ)||privilegeStore.hasPrivilege(privileges.PROCESS_LAUNCH)||privilegeStore.hasPrivilege(privileges.PROCESS_ADMIN)); const canSelectTopic=computed(()=>privilegeStore.hasPrivilege(privileges.TOPIC_ACCESS)||privilegeStore.hasPrivilege(privileges.TOPIC_EDIT))
 const canEditConversationTopic=computed(()=>privilegeStore.hasPrivilege(privileges.TOPIC_EDIT)&&store.viewerAgentId===null)
 // A deep link resolves its conversation before the home catalogues are needed.
 // Once initialized, the home remains available after errors or a viewer change.
 const homeVisible = computed(() => !store.selectedRoom && (!initializingChat.value || !requestedRoomId(route.query.room)))
+const showHomeTabs = computed(() => $q.screen.lt.md && canCreateRoom.value)
+const workingAgentIds = useChatHomeActivity(() => canCreateRoom.value && homeVisible.value, () => canReadWorkItems.value)
 watch([canCreateRoom, homeVisible, recipientsRevision, agentsPage, agentsPageSize], ([canCreate, showHome], _, onCleanup) => {
   let cancelled = false
   onCleanup(() => { cancelled = true })
@@ -687,7 +711,7 @@ watch([canCreateRoom, homeVisible, recipientsRevision, agentsPage, agentsPageSiz
     if (!cancelled) loadingRecipients.value = false
   })
 }, { immediate: true })
-watch([() => store.enabled, homeVisible, () => store.rooms, roomSearch,
+watch([() => store.enabled, homeVisible, () => store.rooms, roomSearch, homeParticipant,
   () => store.viewerAgentId, () => store.includeExternalRooms, () => store.includeArchivedRooms,
   homeRoomsPage, homeRoomsPageSize, homeRoomsRevision, homeUnreadOnly], (_, __, onCleanup) => {
   let cancelled = false
@@ -699,7 +723,7 @@ watch([() => store.enabled, homeVisible, () => store.rooms, roomSearch,
   homeRooms.value = []
   void service.rooms(homeRoomsPage.value, homeRoomsPageSize.value, roomSearch.value,
     store.viewerAgentId, homeUnreadOnly.value ? false : store.includeExternalRooms,
-    !homeUnreadOnly.value && store.includeArchivedRooms, null, null, homeUnreadOnly.value).then(result => {
+    !homeUnreadOnly.value && store.includeArchivedRooms, null, null, homeUnreadOnly.value, homeParticipant.value?.value).then(result => {
     if (cancelled) return
     homeRoomsTotal.value = result.total
     if (result.total <= 50) homeRoomsPageSize.value = 50
@@ -730,7 +754,7 @@ function scrollConversationToBottom():void{conversationScrollRevision+=1;followi
 function beginConversationHistoryNavigation():void{conversationScrollRevision+=1;followingConversationBottom=false;historyScrollEnabled=true;historyNavigationRequested=true}
 function keepConversationAtBottom():void{if(!followingConversationBottom)return;window.requestAnimationFrame(()=>{if(followingConversationBottom)messageScrollArea.value?.setScrollPercentage('vertical',1,0)})}
 async function scrollRenderedConversationToBottom():Promise<void>{const revision=++conversationScrollRevision;followingConversationBottom=true;historyScrollEnabled=false;historyNavigationRequested=false;showScrollToBottom.value=false;await scrollInitialConversationToBottom(revision);await nextAnimationFrame();if(revision!==conversationScrollRevision)return;historyScrollEnabled=true}
-async function scrollInitialChatZonesToBottom():Promise<void>{await scrollRenderedConversationToBottom();agentTasksPanel.value?.scrollToBottom();conversationProcessesPanel.value?.scrollToBottom();conversationDocumentsPanel.value?.scrollToBottom()}
+async function scrollInitialChatZonesToBottom():Promise<void>{await scrollRenderedConversationToBottom();agentWorkItemsPanel.value?.scrollToBottom();conversationProcessesPanel.value?.scrollToBottom();conversationDocumentsPanel.value?.scrollToBottom()}
 async function searchRooms(value:string){roomSearch.value=value;await report(()=>store.loadRooms(value))}
 async function toggleExternalRooms(value:boolean){await report(()=>store.loadRooms(roomSearch.value,value))}
 async function toggleArchivedRooms(value:boolean){await report(()=>store.loadRooms(roomSearch.value,store.includeExternalRooms,value))}
@@ -783,13 +807,13 @@ async function prepareMessage(): Promise<boolean> {
   }
   return store.selectedRoom?.id === roomId
 }
-async function sendMessage(text:string,files:File[]|undefined,reasoningEffortOverride:ReasoningEffort|undefined,taskRequested:boolean,acknowledge:(accepted:boolean)=>void,resourceUris:string[],draft:{revision:number;clientMessageId:string}|undefined,expectedDeep:boolean){
+async function sendMessage(text:string,files:File[]|undefined,reasoningEffortOverride:ReasoningEffort|undefined,workRequested:boolean,acknowledge:(accepted:boolean)=>void,resourceUris:string[],draft:{revision:number;clientMessageId:string}|undefined,expectedDeep:boolean){
   let accepted = false
   const roomId = store.selectedRoom?.id
   try {
     const documentId = integratedDocument.value?.id === displayedDocumentId.value
       ? displayedDocumentId.value : null
-    accepted = await store.send(text,files,replyingTo.value?.id ?? null,selectedTopicId.value,reasoningEffortOverride ?? null,taskRequested,documentId,locale.value,documentId ? documentPane.value?.captureFocus() ?? null : null, codeStore.active?.loaded && !codeStore.active.error ? selectedCodeId.value : null,resourceUris,draft,null,canSelectTopic.value ? 'composer_with_topic' : 'composer',expectedDeep)
+    accepted = await store.send(text,files,replyingTo.value?.id ?? null,selectedTopicId.value,reasoningEffortOverride ?? null,workRequested,documentId,locale.value,documentId ? documentPane.value?.captureFocus() ?? null : null, codeStore.active?.loaded && !codeStore.active.error ? selectedCodeId.value : null,resourceUris,draft,null,canSelectTopic.value ? 'composer_with_topic' : 'composer',expectedDeep)
     if (accepted && store.selectedRoom?.id === roomId) { replyingTo.value=null;selectedTopicId.value=null;deep.scheduleRefresh() }
   } catch (error) {
     if (deep.applyModeConflict(roomId, error)) {
@@ -882,8 +906,8 @@ function onObservedEvent(event: { data?: { room_id?: string; document_id?: strin
   --chat-text-secondary: #596274;
   --chat-text-muted: #7c8798;
   --chat-text-subtle: #98a2b3;
-  --chat-task-text-muted: #596274;
-  --chat-task-text-subtle: #667085;
+  --chat-work-text-muted: #596274;
+  --chat-work-text-subtle: #667085;
   --chat-shadow: rgba(35, 46, 66, .12);
   --chat-danger-soft: rgba(193, 0, 21, .05);
   --chat-thinking-bg: #fff2ce;
@@ -909,8 +933,8 @@ function onObservedEvent(event: { data?: { room_id?: string; document_id?: strin
   --chat-text-secondary: #c3ccda;
   --chat-text-muted: #a2adbd;
   --chat-text-subtle: #8490a2;
-  --chat-task-text-muted: #cbd3df;
-  --chat-task-text-subtle: #b4bfce;
+  --chat-work-text-muted: #cbd3df;
+  --chat-work-text-subtle: #b4bfce;
   --chat-shadow: rgba(0, 0, 0, .38);
   --chat-danger-soft: rgba(255, 82, 82, .08);
   --chat-thinking-bg: #40371f;

@@ -1,6 +1,6 @@
 """Clean Galaris conversations before storing and sending them to an LLM gateway.
 
-Task prompts accumulate in agent sessions because each earlier user message embeds the agent
+Work prompts accumulate in agent sessions because each earlier user message embeds the agent
 role, metadata, and room history again. This module removes empty messages, compacts prior user
 turns, promotes removed history entries into real deduplicated user messages, prunes redundant
 history from the current turn, and caps recent non-system messages without splitting tool-call
@@ -16,12 +16,12 @@ from typing import Any, cast
 
 from core.util import as_dict, as_list
 
-# Tags produced by ``build_task_prompt`` in every language. ``role-and-context`` is the legacy
+# Tags produced by ``build_work_prompt`` in every language. ``role-and-context`` is the legacy
 # name retained for active sessions created before the rename.
 _GALARIS_TAGS = (
     "<galaris_role>",
     "<galaris_message_context>",
-    "<message-or-task>",
+    "<message-or-work>",
     "<role-and-context>",
     "<reply_contract>",
 )
@@ -45,7 +45,7 @@ _MESSAGE_CONTEXT_RE = re.compile(
 )
 _HISTORY_RE = re.compile(r"<history>(.*?)</history>", re.DOTALL)
 # Unwrap the message tag so only raw message text remains.
-_MESSAGE_OR_TASK_RE = re.compile(r"<message-or-task>\s*(.*?)\s*</message-or-task>", re.DOTALL)
+_MESSAGE_OR_WORK_RE = re.compile(r"<message-or-work>\s*(.*?)\s*</message-or-work>", re.DOTALL)
 # Keep only identity and time context from a completed turn.
 _CONTEXT_KEPT_KEYS = ("datetime", "weekday", "user_name", "user_id")
 # Remove a conversation wrapper that became empty after history removal.
@@ -134,7 +134,7 @@ def _clean_old_user_content(content: str) -> str:
     cleaned = _MESSAGE_CONTEXT_RE.sub("", content)
     for pattern in _STRIP_BLOCK_RES:
         cleaned = pattern.sub("", cleaned)
-    cleaned = _MESSAGE_OR_TASK_RE.sub(lambda m: m.group(1), cleaned)
+    cleaned = _MESSAGE_OR_WORK_RE.sub(lambda m: m.group(1), cleaned)
     cleaned = _EMPTY_CONVERSATION_CONTEXT_RE.sub("", cleaned)
     cleaned = _HISTORY_INTRO_RE.sub("", cleaned)
     cleaned = _BLANK_LINES_RE.sub("\n\n", cleaned).strip()

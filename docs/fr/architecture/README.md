@@ -11,7 +11,7 @@ automatiquement depuis le code.
 | Besoin | Document |
 |---|---|
 | Comprendre les règles non négociables | [Invariants](invariants.md) |
-| Suivre une tâche et son driver | [Exécution agentique](flows/agent-execution.md) |
+| Suivre un travail et son driver | [Exécution agentique](flows/agent-execution.md) |
 | Suivre un message et son bridge | [Messagerie](flows/messaging.md) |
 | Auditer le Messenger interne | [Validation architecture et données](chat-validation.md) |
 | Comprendre session, rappel et consolidation | [Mémoire](flows/memory.md) |

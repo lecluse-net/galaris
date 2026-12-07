@@ -63,7 +63,7 @@ async def profile_embeddings(body: ProfileEmbeddingRequest) -> tuple[dict[str, A
     selection = await resolve_profile_model(body.model, "embedding")
     llm = selection.llm
     requester = await enforce_subscription_access(
-        llm.provider, task_id=None, conversation_round_id=None, process_run_id=None,
+        llm.provider, work_id=None, conversation_round_id=None, process_run_id=None,
     )
     api_key = llm_provider_service.decrypt_api_key(llm.provider.api_key)
     endpoint = embedding_service.EmbeddingEndpoint(
@@ -73,7 +73,7 @@ async def profile_embeddings(body: ProfileEmbeddingRequest) -> tuple[dict[str, A
         connection=provider_connection(llm.provider, api_key),
     )
     call = await llm_call_service.create_running_call(
-        purpose="profile.embedding", task_id=None, agent_run_id=None, agent_id=None,
+        purpose="profile.embedding", work_id=None, agent_run_id=None, agent_id=None,
         llm_id=llm.id, provider_name=llm.provider.name, provider_code=llm.provider.catalog_code,
         requested_model=selection.selector, effective_model=llm.llm_name, stream=False,
         request_body=body.model_dump(mode="json"), requester_user_id=requester or get_current_user_id(),

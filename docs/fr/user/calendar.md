@@ -1,6 +1,6 @@
 <p align="right"><strong>Français</strong> · <a href="../../en/user/calendar.md">English</a></p>
 
-# Agenda et lancements de tâches
+# Agenda et lancements de travaux
 
 Un événement peut être associé à un contact Galaris de l’agent, de manière facultative.
 Le champ **Contact associé** permet de rechercher et choisir ce contact dans l’éditeur ;
@@ -35,7 +35,7 @@ automatiquement. L’agent peut utiliser ses outils autorisés pour consulter d�
 vérifier une disponibilité ou se poser un rappel dans le cadre du travail confié.
 
 L’agenda est le pense-bête daté de l’agent, utilisable depuis une conversation comme depuis
-une tâche : rendez-vous, échéances et choses à se rappeler à un moment donné. Une demande
+un travail : rendez-vous, échéances et choses à se rappeler à un moment donné. Une demande
 telle que « rappelle-moi vers 15 h que je dois partir » doit créer un événement dans son agenda
 personnel lorsque la création est autorisée et que les actions de cet agenda sont activées.
 Le reçu confirme le rendez-vous. Les actions planifiées déterminent si et quand un rappel peut partir.
@@ -49,7 +49,7 @@ heure couvre la journée, un mois seul couvre ce mois. Les souvenirs restent dan
 Cette source figure aussi dans le contexte temporel de l’agent, avec un lien vers le souvenir,
 sans deuxième injection dans le brief Memory. Elle respecte les droits et le contact de la
 conversation ; les gestionnaires doivent disposer de l’accès Mémoire pour la consulter.
-Ces occurrences sont informatives : aucune tâche, aucun réveil automatique, aucune réservation
+Ces occurrences sont informatives : aucune travail, aucun réveil automatique, aucune réservation
 de disponibilité ni export vers un agenda externe. Les masquer dans l’IHM ne modifie pas
 le contexte de l’agent. Les objectifs conservent leur propre fonctionnement.
 
@@ -113,11 +113,11 @@ Un déplacement par glisser-déposer conserve la durée et demande confirmation 
 Une modification concurrente bloque l’écriture et conserve le brouillon : rechargez la
 version actuelle avant de reprendre. Les abonnements iCalendar restent en lecture seule.
 
-## Remplacer une notification par une tâche
+## Remplacer une notification par un travail
 
 Dans la modale de création ou de modification, **Action à déclencher** permet de choisir un
 processus accessible à l’agent de l’agenda si vous avez le droit de lancer des processus.
-**Pas de processus, lance une tâche** est l’option par défaut. Le choix est visible dans la fiche
+**Pas de processus, lance un travail** est l’option par défaut. Le choix est visible dans la fiche
 de l’événement et s’applique à toute la série pour un événement récurrent. Dans son propre
 agenda, l’agent peut programmer un processus natif autorisé en passant son `process_code` à
 `calendar_create_event` ou à `calendar_update_event`. Le code figure dans son catalogue de
@@ -127,7 +127,7 @@ En l’absence de rappel ou d’action planifiée, le lancement a lieu au début
 Les lancements sont activés par défaut sur les nouveaux agendas internes et synchronisés,
 y compris ceux découverts automatiquement. Une désactivation explicite dans les réglages
 reste conservée lors des synchronisations suivantes.
-La tâche reçoit aussi les dates, le fuseau, le lieu et le contexte complet de l’événement,
+Le travail reçoit aussi les dates, le fuseau, le lieu et le contexte complet de l’événement,
 avec les dernières modifications disponibles au lancement. Chaque occurrence répétée possède
 sa propre exécution, sans doublon lors d’une nouvelle lecture ou d’une reprise.
 
@@ -137,20 +137,20 @@ Si un lancement anticipé a été manqué au-delà de son délai de rattrapage, 
 début de l’événement, avec le même identifiant pour éviter une double admission. Un lancement
 déjà admis n’est pas redémarré au début de l’événement.
 Les réglages d’activation de l’agenda, de la connexion et des exécutions restent applicables, ainsi que la
-politique de retard maximal. Les tâches utilisent l’agent de la connexion et ses autorisations.
+politique de retard maximal. Les travaux utilisent l’agent de la connexion et ses autorisations.
 
-Les tâches lancées par les agendas sont des travaux d’arrière-plan, comme les cycles
+Les travaux lancées par les agendas sont des travaux d’arrière-plan, comme les cycles
 d’objectifs. Les demandes issues des discussions passent avant elles dans la file, même
 si un lancement d’agenda attend depuis plus longtemps. Cette priorité ne force pas l’arrêt
 d’un travail déjà en cours.
 
 Les cartes du calendrier affichent le dernier état de chaque action, pour l’occurrence
 concernée. Le détail affiche tous les lancements, leurs échéances, erreurs et liens vers les
-tâches ou les exécutions de processus accessibles. Pour une série, le bouton **Toute la série** élargit cet historique. Les
+travaux ou les exécutions de processus accessibles. Pour une série, le bouton **Toute la série** élargit cet historique. Les
 états se rafraîchissent automatiquement ; le bouton Actualiser permet une lecture immédiate.
 
 **Lancer à nouveau** crée une nouvelle exécution de l’action actuellement configurée après une
-tâche ou un processus terminé, ou après un lancement échoué, annulé ou ignoré. Les retries de
+travail ou un processus terminé, ou après un lancement échoué, annulé ou ignoré. Les retries de
 sauvegarde d’une même action et de relance utilisent une clé
 stable pour éviter les doublons.
 
@@ -221,7 +221,7 @@ du réseau privé de l’entreprise (IPv4 privée et IPv6 locale unique). Le ser
 joignable depuis le backend Galaris et présenter un certificat valide. Les adresses de
 boucle locale et de liaison locale restent exclues.
 
-Les boutons **Ouvrir la tâche** et **Ouvrir l’objectif** affichent leur
+Les boutons **Ouvrir le travail** et **Ouvrir l’objectif** affichent leur
 modale de détail au-dessus de l’agenda. Leur fermeture retrouve l’événement et conserve la
 période, la vue et les filtres de l’agenda.
 Pour un agenda synchronisé, **Paramètres de connexion** ouvre directement la modale de sa
@@ -234,8 +234,8 @@ comparez les versions puis choisissez explicitement la version locale ou distant
 
 `CALENDAR_ACCESS` permet la consultation ; `CALENDAR_EDIT` permet les mutations. La modification
 d’événements exige aussi un agenda inscriptible. Les actions locales restent configurables
-sur un abonnement en lecture seule, avec le droit d’édition Agenda. Ouvrir une Task demande
-les droits Task correspondants. Les paramètres de connexion gardent leurs droits distincts.
+sur un abonnement en lecture seule, avec le droit d’édition Agenda. Ouvrir une Work demande
+les droits Work correspondants. Les paramètres de connexion gardent leurs droits distincts.
 
 ## Objectifs dans l’agenda
 
@@ -246,15 +246,15 @@ Les plages autorisées et la disponibilité de l’agent restent applicables : l
 n’est pas une réservation ni une promesse de démarrage exact.
 
 Les passages futurs sont prévisionnels. À leur échéance, ils deviennent des événements
-individuels conservés, en attente puis liés à leur cycle et à sa Task exacte. Ouvrir le
-passage de lundi donne accès à la Task de lundi, même si elle a commencé plus tard.
+individuels conservés, en attente puis liés à leur cycle et à sa Work exacte. Ouvrir le
+passage de lundi donne accès à la Work de lundi, même si elle a commencé plus tard.
 Le détail distingue la date prévue, le démarrage réel et la fin du travail ; la revue
-éventuelle reste accessible séparément avec les droits Task.
+éventuelle reste accessible séparément avec les droits Work.
 
 Modifier la récurrence ou le titre ne change que le futur. Le passé, les passages déjà
 arrivés à échéance et les cycles en cours conservent leur date, leur titre et leurs liens.
 Une pause ou une clôture retire les passages futurs ; la reprise repart de son instant
-d’activation. Un passage trop ancien est conservé comme **Ignoré**, sans créer de Task.
+d’activation. Un passage trop ancien est conservé comme **Ignoré**, sans créer de Work.
 Les dates mensuelles inexistantes et les heures sautées au changement d’heure sont omises.
 
 Les Goals existants gardent leurs cycles et leur mode par délai ou par objectif parent.
@@ -262,4 +262,4 @@ Le mode par délai montre seulement son prochain passage connu. Les anciens cycl
 affichés à leur date réelle de création, sans reconstruire une planification historique.
 Leur libellé disponible lors de la reprise est conservé pour les futurs renommages.
 Un lancement manuel produit un passage distinct. La couche Objectifs n’ajoute jamais un
-rappel Agenda qui lancerait une seconde Task pour le même cycle.
+rappel Agenda qui lancerait une seconde Work pour le même cycle.

@@ -19,7 +19,6 @@ from .provider_models import LLM, LLMProvider
 
 
 CHATGPT_CATALOG_CODE = "openai-codex"
-_chatgpt_acknowledged: bool | None = None
 
 
 class SubscriptionAccessError(ValueError):
@@ -35,22 +34,9 @@ def allows_automatic_subscription_fallback(model: LLM) -> bool:
             and not model.is_subscription)
 
 
-def update_subscription_confirmation(catalog_code: str | None, acknowledged: bool) -> None:
-    """Publish committed configuration to the application-wide confirmation flag."""
-    global _chatgpt_acknowledged
-    if catalog_code == CHATGPT_CATALOG_CODE:
-        _chatgpt_acknowledged = acknowledged is True
-
-
 async def ensure_subscription_confirmation(provider: LLMProvider) -> None:
-    """Check the global flag without querying SQL or caching a session/ORM object."""
-    if provider.catalog_code != CHATGPT_CATALOG_CODE:
-        return
-    # The first caller already loaded its provider for routing/authentication. Later reads
-    # use only this boolean; successful configuration writes publish changes immediately.
-    if _chatgpt_acknowledged is None:
-        update_subscription_confirmation(provider.catalog_code, provider.subscription_acknowledged)
-    if _chatgpt_acknowledged is not True:
+    """Consent belongs to the selected connection, never to the catalog entry."""
+    if provider.catalog_code == CHATGPT_CATALOG_CODE and provider.subscription_acknowledged is not True:
         raise SubscriptionAccessError(
             await tr("llm_api.errors.subscription_confirmation_required")
         )
@@ -146,11 +132,11 @@ async def _round_evidence(round_id: UUID, evidence: _Evidence) -> None:
         evidence.messenger_origin = True
 
 
-async def _task_evidence(task_id: UUID, evidence: _Evidence) -> None:
-    from app.conversation import ConversationTaskLink
-    from app.task import Task
+async def _work_evidence(work_id: UUID, evidence: _Evidence) -> None:
+    from app.conversation import ConversationWorkLink
+    from app.work import Work
 
-    pending = [(task_id, True)]
+    pending = [(work_id, True)]
     visited: set[tuple[UUID, bool]] = set()
     while pending and len(visited) < 100:
         upstream = pending.pop()
@@ -158,28 +144,28 @@ async def _task_evidence(task_id: UUID, evidence: _Evidence) -> None:
             continue
         visited.add(upstream)
         current_id, include_requester = upstream
-        task = await get_db().get(Task, current_id, execution_options={"include_historized": True})
-        if task is None:
+        work = await get_db().get(Work, current_id, execution_options={"include_historized": True})
+        if work is None:
             continue
         # An archived ancestor can still prove Mail origin, but cannot grant access.
-        include_requester = include_requester and task.deleted_at is None
-        if task.messenger_message_id is not None:
-            await _message_evidence(task.messenger_message_id, evidence, include_requester=include_requester)
+        include_requester = include_requester and work.deleted_at is None
+        if work.messenger_message_id is not None:
+            await _message_evidence(work.messenger_message_id, evidence, include_requester=include_requester)
         if include_requester:
-            evidence.add(task.requester_user_id)
-            if task.requester_user_id is None:
-                evidence.add(task.created_by)
-            if task.messenger_connection_id is not None or task.messenger_message_id is not None:
-                evidence.add_messenger(task.requester_user_id)
+            evidence.add(work.requester_user_id)
+            if work.requester_user_id is None:
+                evidence.add(work.created_by)
+            if work.messenger_connection_id is not None or work.messenger_message_id is not None:
+                evidence.add_messenger(work.requester_user_id)
             round_id = await get_db().scalar(
-                select(ConversationTaskLink.round_id).where(ConversationTaskLink.task_id == task.id)
+                select(ConversationWorkLink.round_id).where(ConversationWorkLink.work_id == work.id)
             )
             if round_id is not None:
                 await _round_evidence(round_id, evidence)
-        if task.parent_id is not None:
-            pending.append((task.parent_id, include_requester))
-        if task.source_task_id is not None:
-            pending.append((task.source_task_id, include_requester))
+        if work.parent_id is not None:
+            pending.append((work.parent_id, include_requester))
+        if work.source_work_id is not None:
+            pending.append((work.source_work_id, include_requester))
 
 
 async def _process_evidence(process_run_id: UUID, evidence: _Evidence) -> None:
@@ -189,8 +175,8 @@ async def _process_evidence(process_run_id: UUID, evidence: _Evidence) -> None:
     if run is None:
         return
     evidence.add(run.created_by)
-    if run.task_id is not None:
-        await _task_evidence(run.task_id, evidence)
+    if run.work_id is not None:
+        await _work_evidence(run.work_id, evidence)
 
 
 async def _scope_evidence(authority: LLMExecutionAuthority, evidence: _Evidence) -> None:
@@ -206,8 +192,8 @@ async def _scope_evidence(authority: LLMExecutionAuthority, evidence: _Evidence)
         source_id = UUID(raw_id)
     except ValueError:
         return
-    if kind in {"task", "task_outcome", "task_skill_learning"}:
-        await _task_evidence(source_id, evidence)
+    if kind in {"work", "work_outcome", "work_skill_learning"}:
+        await _work_evidence(source_id, evidence)
     elif kind == "message":
         await _message_evidence(source_id, evidence)
     elif kind == "conversation_round":
@@ -216,23 +202,19 @@ async def _scope_evidence(authority: LLMExecutionAuthority, evidence: _Evidence)
         await _process_evidence(source_id, evidence)
 
 
-async def enforce_subscription_access(
-    provider: LLMProvider,
+async def resolve_subscription_requester(
     *,
-    task_id: UUID | None,
+    work_id: UUID | None,
     conversation_round_id: UUID | None = None,
     process_run_id: UUID | None = None,
-) -> int | None:
-    """Resolve and verify the requester for ChatGPT; leave other providers unchanged."""
-
-    if provider.catalog_code != CHATGPT_CATALOG_CODE:
-        return None
+) -> int:
+    """Resolve the same durable identity for routing and physical admission."""
     evidence = _Evidence(user_ids=set())
     authority = _execution_authority.get()
     if authority is not None:
         await _scope_evidence(authority, evidence)
-    if task_id is not None:
-        await _task_evidence(task_id, evidence)
+    if work_id is not None:
+        await _work_evidence(work_id, evidence)
     if conversation_round_id is not None:
         await _round_evidence(conversation_round_id, evidence)
     if process_run_id is not None:
@@ -240,36 +222,19 @@ async def enforce_subscription_access(
     if evidence.mail_origin:
         raise MailSubscriptionAccessError(await tr("llm_api.errors.subscription_mail_background"))
 
-    await ensure_subscription_confirmation(provider)
-    owner_id = provider.user_id
-    if owner_id is None:
-        raise SubscriptionAccessError(await tr("llm_api.errors.subscription_owner_required"))
-    owner_is_active = await get_db().scalar(
-        select(UserModel.is_active).where(UserModel.id == owner_id)
-    )
-    if owner_is_active is not True:
-        raise SubscriptionAccessError(await tr("llm_api.errors.subscription_owner_invalid"))
-
     # An authenticated direct request is also evidence. Managed runtime requests have no user
-    # context and are resolved only from their durable Task/round/process provenance.
+    # context and are resolved only from their durable Work/round/process provenance.
     evidence.add(get_current_user_id())
 
     messenger_user_ids = evidence.messenger_user_ids
     if evidence.messenger_origin and not messenger_user_ids:
         raise SubscriptionAccessError(await tr("llm_api.errors.subscription_messenger_unlinked"))
-    if evidence.messenger_origin and messenger_user_ids != {owner_id}:
+    if len(evidence.user_ids) > 1 or (
+        evidence.messenger_origin and messenger_user_ids != evidence.user_ids
+    ):
         raise SubscriptionAccessError(await tr("llm_api.errors.subscription_user_mismatch"))
-    if evidence.user_ids == {owner_id}:
-        return owner_id
     if evidence.user_ids:
-        logger.warning(
-            "Denied ChatGPT subscription provider={} owner={} requesters={} messenger_origin={}",
-            provider.id,
-            owner_id,
-            sorted(evidence.user_ids),
-            evidence.messenger_origin,
-        )
-        raise SubscriptionAccessError(await tr("llm_api.errors.subscription_user_mismatch"))
+        return next(iter(evidence.user_ids))
     active_user_count = int(
         await get_db().scalar(
             select(func.count(UserModel.id)).where(UserModel.is_active.is_(True))
@@ -280,10 +245,67 @@ async def enforce_subscription_access(
         sole_user_id = await get_db().scalar(
             select(UserModel.id).where(UserModel.is_active.is_(True)).limit(1)
         )
-        if sole_user_id == owner_id:
-            return owner_id
+        if sole_user_id is not None:
+            return sole_user_id
 
     raise SubscriptionAccessError(await tr("llm_api.errors.subscription_requester_unknown"))
+
+
+async def _verify_subscription_owner(provider: LLMProvider, requester: int) -> None:
+    await ensure_subscription_confirmation(provider)
+    if provider.user_id is None:
+        raise SubscriptionAccessError(await tr("llm_api.errors.subscription_owner_required"))
+    if provider.user_id != requester:
+        logger.warning("Denied ChatGPT subscription provider={} requester={}", provider.id, requester)
+        raise SubscriptionAccessError(await tr("llm_api.errors.subscription_user_mismatch"))
+    owner_is_active = await get_db().scalar(
+        select(UserModel.is_active).where(UserModel.id == requester)
+    )
+    if owner_is_active is not True:
+        raise SubscriptionAccessError(await tr("llm_api.errors.subscription_owner_invalid"))
+
+
+async def enforce_subscription_access(
+    provider: LLMProvider,
+    *,
+    work_id: UUID | None,
+    conversation_round_id: UUID | None = None,
+    process_run_id: UUID | None = None,
+) -> int | None:
+    """Revalidate the selected physical connection before sending a request."""
+    if provider.catalog_code != CHATGPT_CATALOG_CODE:
+        return None
+    requester = await resolve_subscription_requester(
+        work_id=work_id, conversation_round_id=conversation_round_id, process_run_id=process_run_id,
+    )
+    await _verify_subscription_owner(provider, requester)
+    return requester
+
+
+async def route_subscription_provider(
+    provider: LLMProvider,
+    *,
+    work_id: UUID | None,
+    conversation_round_id: UUID | None = None,
+    process_run_id: UUID | None = None,
+) -> tuple[LLMProvider, int | None]:
+    """Keep the requested model and select only the actual requester's connection."""
+    if provider.catalog_code != CHATGPT_CATALOG_CODE:
+        return provider, None
+    requester = await resolve_subscription_requester(
+        work_id=work_id, conversation_round_id=conversation_round_id, process_run_id=process_run_id,
+    )
+    connection = provider if provider.user_id == requester else await get_db().scalar(
+        select(LLMProvider).where(
+            LLMProvider.catalog_code == CHATGPT_CATALOG_CODE, LLMProvider.user_id == requester,
+        )
+    )
+    if connection is None:
+        raise SubscriptionAccessError(await tr("llm_api.errors.subscription_connection_missing"))
+    await _verify_subscription_owner(connection, requester)
+    if not connection.is_active:
+        raise SubscriptionAccessError(await tr("llm_api.errors.subscription_connection_inactive"))
+    return connection, requester
 
 
 __all__ = [

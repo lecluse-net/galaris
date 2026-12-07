@@ -8,9 +8,9 @@ from pydantic import BaseModel, Field
 class DashboardTotals(BaseModel):
     """Headline indicators for one calendar month."""
 
-    tasks: int = 0
-    successful_tasks: int = 0
-    task_errors: int = 0
+    work_items: int = 0
+    successful_work_items: int = 0
+    work_errors: int = 0
     llm_calls: int = 0
     llm_errors: int = 0
     incidents: int = 0
@@ -18,7 +18,7 @@ class DashboardTotals(BaseModel):
     cost: float = 0.0
     inference_cost: float = 0.0
     average_llm_duration: float = 0.0
-    task_success_rate: float = 0.0
+    work_success_rate: float = 0.0
     llm_success_rate: float = 0.0
 
 
@@ -45,16 +45,16 @@ class AgentUsage(BaseModel):
     agent_name: str
     job_title: str | None = None
     has_avatar: bool = False
-    tasks: int = 0
-    successful_tasks: int = 0
-    task_errors: int = 0
+    work_items: int = 0
+    successful_work_items: int = 0
+    work_errors: int = 0
     llm_calls: int = 0
     llm_errors: int = 0
     incidents: int = 0
     tokens: int = 0
     cost: float = 0.0
     average_llm_duration: float = 0.0
-    task_success_rate: float = 0.0
+    work_success_rate: float = 0.0
 
 
 class DashboardResponse(BaseModel):

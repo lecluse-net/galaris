@@ -21,11 +21,11 @@ from .budget import BudgetUnavailable, automatic_budget_blocked
 
 
 async def start_analysis(agent_id: int, input_data: dict[str, Any], *,
-                         task_id: UUID | None = None, idempotency_key: str | None = None) -> dict[str, Any]:
+                         work_id: UUID | None = None, idempotency_key: str | None = None) -> dict[str, Any]:
     from .document_analysis import DocumentAdmission
 
     admission = DocumentAdmission.model_validate(input_data)
-    await require_document_source_scope(ResourceContext(agent_id=agent_id, runtime=admission.runtime, task_id=task_id),
+    await require_document_source_scope(ResourceContext(agent_id=agent_id, runtime=admission.runtime, work_id=work_id),
         admission.uri)
     if idempotency_key is not None and len(idempotency_key) > 255:
         raise ValueError("Document analysis idempotency key exceeds 255 characters")
@@ -49,7 +49,7 @@ async def start_analysis(agent_id: int, input_data: dict[str, Any], *,
         dispatch["authorization_permit"] = str(permit)
     key = uuid4()
     added = await db.scalar(insert(LLMDocumentAnalysis).values(
-        id=key, agent_id=agent_id, task_id=task_id, input=payload,
+        id=key, agent_id=agent_id, work_id=work_id, input=payload,
         idempotency_key=idempotency_key or None, authority=asdict(authority), dispatch=dispatch,
     ).on_conflict_do_nothing().returning(LLMDocumentAnalysis.id))
     await db.commit()
@@ -80,7 +80,7 @@ async def _scoped_analysis(agent_id: int, analysis_id: UUID) -> LLMDocumentAnaly
 
 async def _analysis_source_context(row: LLMDocumentAnalysis, agent_id: int, runtime: str) -> ResourceContext:
     owns_run = row.agent_id == agent_id
-    ctx = ResourceContext(agent_id=agent_id, runtime=runtime, task_id=row.task_id if owns_run else None)
+    ctx = ResourceContext(agent_id=agent_id, runtime=runtime, work_id=row.work_id if owns_run else None)
     reference = await require_document_source_scope(ctx, str(row.input["uri"]))
     if not owns_run and reference.scheme not in {"document", "data"}:
         raise PermissionError("Only analyses of native documents can be accessed through delegation")
@@ -161,7 +161,7 @@ async def analysis_tick() -> None:
     dispatch, agent_id = dict(row.dispatch), row.agent_id
     deferred_until = None
     if row.status not in TERMINAL_STATUSES and not row.checkpoint.get("pending_inference") and not row.checkpoint.get("cancelled"):
-        if await automatic_budget_blocked(task_id=row.task_id, requester_user_id=authority.requester_user_id,
+        if await automatic_budget_blocked(work_id=row.work_id, requester_user_id=authority.requester_user_id,
                                           source_kind=authority.source_kind, source_id=authority.source_id):
             row.lease_token, row.lease_expires_at = None, now + timedelta(seconds=60)
             await db.commit()

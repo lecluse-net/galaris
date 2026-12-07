@@ -15,7 +15,7 @@ from app.harness.claude_session import ClaudeSession
 from app.services.facade import AuthorizationRequired
 
 
-async def _invoke_task_tool(bridge, name, call_id, arguments):
+async def _invoke_work_tool(bridge, name, call_id, arguments):
     assert await bridge.hook().hooks[0]({"hook_event_name": "PreToolUse", "tool_name": f"mcp__galaris__{name}",
         "tool_use_id": call_id, "tool_input": arguments}, call_id, {}) == {}
     return await bridge._call_tool(None, CallToolRequestParams(name=name, arguments=arguments,
@@ -42,7 +42,7 @@ async def test_claude_resolves_approval_at_the_request_limit_without_preparing_m
                             hook=lambda: None, failure_hook=lambda _: None, resolve_pending=resolve, drain=list)
     prepare_media = AsyncMock()
     [event] = [event async for event in stream_turn(gateway="http://127.0.0.1:1", credential="synthetic",
-        model="claude-sonnet-4-6", prompt="Synthetic task", system_prompt="Synthetic instructions",
+        model="claude-sonnet-4-6", prompt="Synthetic work", system_prompt="Synthetic instructions",
         workspace_root=tmp_path, tools=tools, journal=journal, authorization_decision="approved",
         prepare_media=prepare_media, model_budget_available=AsyncMock(return_value=False))]
     assert event.result.failure.code == "quota"
@@ -57,7 +57,7 @@ async def test_claude_reports_confirmed_effect_separately_from_response_failure(
     await journal.start(operation_id=uuid4(), tool_id="change-call", name="synthetic_write",
                         arguments={}, effect_policy="non_idempotent")
     await journal.finish(status, receipt={"changed": True} if status == "completed" else None)
-    result = ExecutionResult(prompt="Synthetic task", success=False,
+    result = ExecutionResult(prompt="Synthetic work", success=False,
                              failure=HarnessFailure(code="unavailable", message="Synthetic provider unavailable"))
 
     await journal.finalize(result)
@@ -77,7 +77,7 @@ async def test_claude_reports_confirmed_effect_separately_from_response_failure(
     ("skills_list", {"include_unavailable": True}),
     ("skill_read", {"skill_id": 42}),
 ])
-async def test_task_retry_reads_current_catalog_instead_of_blocking_on_legacy_effect(name, arguments):
+async def test_work_retry_reads_current_catalog_instead_of_blocking_on_legacy_effect(name, arguments):
     from app.services.mcp_loader import load_mcp_tools
 
     policy = next(tool.effect_policy for tool in load_mcp_tools() if tool.name == name)
@@ -95,7 +95,7 @@ async def test_task_retry_reads_current_catalog_instead_of_blocking_on_legacy_ef
                        authorize=AsyncMock(), tool_limit=3, policies={name: policy},
                        journal=journal, durable_tool_budget=True)
 
-    result = await _invoke_task_tool(bridge, name, "current", arguments)
+    result = await _invoke_work_tool(bridge, name, "current", arguments)
 
     assert not result.is_error
     assert result.structured_content == {"generation": "current"}
@@ -135,12 +135,12 @@ async def test_replay_compares_effective_arguments_and_allows_a_prior_rejection(
         mounted = MountedMcpTools(client, definitions, {name: "non_idempotent"}, frozenset({name}))
         bridge = ClaudeMcp(client, definitions, authorize=AsyncMock(), tool_limit=3, policies=mounted.effects,
                            journal=journal, replay_arguments=mounted.replay_arguments)
-        same = await _invoke_task_tool(bridge, name, "same", {**arguments, "encoding": "utf-8"})
+        same = await _invoke_work_tool(bridge, name, "same", {**arguments, "encoding": "utf-8"})
         if status == "completed":
             assert same.is_error and "already recorded" in same.content[0].text
             native_call.assert_not_awaited()
             changed = {**arguments, "content": "Different content"}
-            assert not (await _invoke_task_tool(bridge, name, "changed", changed)).is_error
+            assert not (await _invoke_work_tool(bridge, name, "changed", changed)).is_error
             native_call.assert_awaited_once_with(name, changed)
         else:
             assert not same.is_error
@@ -198,11 +198,11 @@ async def test_reconciliation_reads_only_the_exact_file_and_requires_a_live_enab
                            journal=journal, durable_tool_budget=True)
         for call_id, arguments in (("wrong-target", {"uri": "console://reports/other.md"}),
                                    ("checksum", {"uri": path, "include_checksum": True})):
-            assert (await _invoke_task_tool(bridge, observe.name, call_id, arguments)).is_error
+            assert (await _invoke_work_tool(bridge, observe.name, call_id, arguments)).is_error
         claim.assert_not_awaited()
-        outcome = await _invoke_task_tool(bridge, observe.name, "observe", {"uri": path})
+        outcome = await _invoke_work_tool(bridge, observe.name, "observe", {"uri": path})
         assert outcome.is_error == (not enabled or state == "waiting_for_authorization")
-        assert (await _invoke_task_tool(bridge, mutate.name, "retry-write", {"path": path})).is_error
+        assert (await _invoke_work_tool(bridge, mutate.name, "retry-write", {"path": path})).is_error
         if state != "waiting_for_authorization":
             interrupt = AsyncMock()
             assert await bridge.failure_hook(interrupt).hooks[0]({}, "retry-write", {}) == {}
@@ -247,7 +247,7 @@ async def test_sdk_mcp_dispatch_requires_a_matching_unconsumed_proposal_and_live
     assert (await invoke("first", {"n": 1})).is_error
 
     assert await propose("second") == {}
-    authorize.side_effect = PermissionError("Task lease expired")
+    authorize.side_effect = PermissionError("Work lease expired")
     assert (await invoke("second", {"n": 1})).is_error
     assert (await propose("third"))["hookSpecificOutput"]["permissionDecision"] == "deny"
     native_call.assert_awaited_once_with(name, {"n": 1})
@@ -291,7 +291,7 @@ async def test_concurrent_conversation_tool_hooks_cannot_reserve_the_same_slot(c
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("lost_receipt", [False, True], ids=["confirmed", "uncertain"])
-async def test_chat_task_run_ignores_delegation_options_through_claude_mcp(monkeypatch, lost_receipt):
+async def test_chat_work_run_ignores_delegation_options_through_claude_mcp(monkeypatch, lost_receipt):
     from fastmcp import FastMCP
     from sqlalchemy import false
 
@@ -304,15 +304,15 @@ async def test_chat_task_run_ignores_delegation_options_through_claude_mcp(monke
 
     definitions = {
         tool.__galaris_mcp_tool__.name: tool.__galaris_mcp_tool__
-        for tool in (conversation_mcp.task_run, conversation_mcp.task_list)
+        for tool in (conversation_mcp.work_run, conversation_mcp.work_list)
     }
-    task_uri = f"galaris://task/{uuid4()}"
-    submit = AsyncMock(return_value={"created": True, "resource_uri": task_uri},
+    work_uri = f"galaris://work/{uuid4()}"
+    submit = AsyncMock(return_value={"created": True, "resource_uri": work_uri},
                        side_effect=TimeoutError("Synthetic lost receipt") if lost_receipt else None)
     authorize_native = AsyncMock(return_value=None)
     before_effect = AsyncMock()
-    monkeypatch.setattr(conversation_mcp, "task_submit", submit)
-    monkeypatch.setattr(conversation_mcp, "agent_task_filter", AsyncMock(return_value=false()))
+    monkeypatch.setattr(conversation_mcp, "work_submit", submit)
+    monkeypatch.setattr(conversation_mcp, "agent_work_filter", AsyncMock(return_value=false()))
     monkeypatch.setattr(agent, "effective_capabilities", AsyncMock(return_value=frozenset({"execute"})))
     monkeypatch.setattr(mcp_loader, "list_enabled_native_mcp_definitions", AsyncMock(return_value=tuple(definitions.values())))
     monkeypatch.setattr(mcp_authorization, "authorize_native_call", authorize_native)
@@ -326,7 +326,7 @@ async def test_chat_task_run_ignores_delegation_options_through_claude_mcp(monke
         agent_id=7, runtime="internal", conversation_only=True,
         resources={"conversation_turn": turn, "before_tool_effect": before_effect},
     )
-    server = FastMCP("claude-task-admission")
+    server = FastMCP("claude-work-admission")
     server.add_middleware(ExecutionEvidenceMiddleware(set(definitions)))
     for definition in definitions.values():
         server.add_tool(mcp_loader._native_tool_template(definition).bind(ctx))
@@ -349,16 +349,16 @@ async def test_chat_task_run_ignores_delegation_options_through_claude_mcp(monke
             return await bridge._call_tool(None, CallToolRequestParams(name=name, arguments=arguments,
                 meta={"claudecode/toolUseId": call_id}))
 
-        assert not (await invoke("task_list", "list", {})).is_error
-        invalid = await invoke("task_run", "invalid", {**args, "objective": " "})
+        assert not (await invoke("work_list", "list", {})).is_error
+        invalid = await invoke("work_run", "invalid", {**args, "objective": " "})
         assert invalid.is_error and "objective is required" in invalid.content[0].text
         submit.assert_not_awaited()
         assert not journal.unresolved
         assert not journal.applied
-        assert [call.args[1].name for call in authorize_native.await_args_list] == ["task_list"]
+        assert [call.args[1].name for call in authorize_native.await_args_list] == ["work_list"]
         before_effect.assert_not_awaited()
 
-        corrected = await invoke("task_run", "corrected", {
+        corrected = await invoke("work_run", "corrected", {
             **args, "effort": "high", "document_access": "irrelevant invalid value", "expected_revision": "unused",
         })
         assert corrected.is_error == lost_receipt
@@ -367,21 +367,21 @@ async def test_chat_task_run_ignores_delegation_options_through_claude_mcp(monke
             interrupt = AsyncMock()
             directive = await bridge.failure_hook(interrupt).hooks[0]({}, "corrected", {})
             assert directive["continue_"] is False
-            assert "task_run" in directive["stopReason"]
+            assert "work_run" in directive["stopReason"]
             interrupt.assert_awaited_once()
-            blocked = await invoke("task_run", "after-lost-receipt", {**args, "label": "Another report"})
+            blocked = await invoke("work_run", "after-lost-receipt", {**args, "label": "Another report"})
             assert blocked.is_error and "must be reconciled" in blocked.content[0].text
         else:
             assert not journal.unresolved
-            assert corrected.structured_content == {"result": {"created": True, "resource_uri": task_uri}}
+            assert corrected.structured_content == {"result": {"created": True, "resource_uri": work_uri}}
 
     result = ExecutionResult(prompt=args["objective"], result="Submitted.", success=True)
     await journal.finalize(result)
     assert result.success is not lost_receipt
     assert (result.failure.code if result.failure else None) == ("effect_unknown" if lost_receipt else None)
     submit.assert_awaited_once_with(ctx, **args, mode="auto", disposition="CREATE_NEW",
-                                   target_task_id=None, expected_revision=None, reason=None)
-    assert [call.args[1].name for call in authorize_native.await_args_list] == ["task_list", "task_run"]
+                                   target_work_id=None, expected_revision=None, reason=None)
+    assert [call.args[1].name for call in authorize_native.await_args_list] == ["work_list", "work_run"]
     authorized_arguments = authorize_native.await_args_list[-1].args[2]
     assert authorized_arguments["effort"] is None
     assert authorized_arguments["document_access"] == "read"
@@ -390,7 +390,7 @@ async def test_chat_task_run_ignores_delegation_options_through_claude_mcp(monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("save_fails", [False, True], ids=["read-consumes-budget", "no-read-without-checkpoint"])
-async def test_task_tool_budget_fences_reads_without_recording_a_mutation(save_fails):
+async def test_work_tool_budget_fences_reads_without_recording_a_mutation(save_fails):
     name = "file_schemes"
     tool = Tool(name=name, inputSchema={"type": "object", "properties": {}})
     checkpoints = []

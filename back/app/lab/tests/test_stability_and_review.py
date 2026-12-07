@@ -244,7 +244,7 @@ async def test_review_is_blind_immutable_and_isolated_by_reviewer_and_campaign(
     other = await human_review_service.review_queue("planner", run.id)
     assert other.items[0].judge is None and other.calibration.paired == 0
     with pytest.raises(LookupError):
-        await human_review_service.review_queue("task_executor", run.id)
+        await human_review_service.review_queue("work_executor", run.id)
     monkeypatch.setattr(human_review_service, "get_current_user_id", lambda: reviewers[0].id)
     await rejudge("planner", run.id, EvaluationRejudge())
     assert (await human_review_service.review_queue("planner", run.id)).calibration.paired == 0

@@ -15,7 +15,7 @@ Create only for a genuinely missing, durable subject area. Before proposing one,
 all concrete details and move one or two levels up the category hierarchy. The resulting title
 must be a concise noun phrase that could label a library section and cover at least three varied,
 independent future activities. If changing the concrete action or solution would make the title
-stop fitting, it is too specific. Avoid both task-sized labels and empty catch-alls such as
+stop fitting, it is too specific. Avoid both work-sized labels and empty catch-alls such as
 "Miscellaneous" or "General".
 
 A private identity can be the central subject of an activity without belonging in the public Topic

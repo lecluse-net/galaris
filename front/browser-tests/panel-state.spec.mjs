@@ -20,11 +20,11 @@ test('panel states announce loading, empty and denied access and expose keyboard
 for (const [component, resource, emptyMessage] of [
   ['ConversationDocumentsPanel', 'documents', 'No working document is linked to the displayed messages.'],
   ['ConversationProcessesPanel', 'processes', 'No process is linked to the displayed messages.'],
-  ['AgentTasksPanel', 'tasks', 'No tasks are linked to this conversation or ongoing for this agent.'],
+  ['AgentWorkItemsPanel', 'work_items', 'No work items are linked to this conversation or ongoing for this agent.'],
 ]) {
   test(`${resource} panel keeps the retry action connected to its loader`, async ({ page }) => {
     let pending, failed = true
-    await jsonRoute(page, '**/api/tasks/activity', [])
+    await jsonRoute(page, '**/api/work/activity', [])
     await jsonRoute(page, '**/api/chat/recipients?*', { agents: [], users: [] })
     await page.route(`**/api/chat/rooms/synthetic-room/${resource}?*`, route => {
       if (failed) { pending = route; return }

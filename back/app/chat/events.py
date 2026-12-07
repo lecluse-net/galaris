@@ -97,6 +97,11 @@ async def _publish_activity(round_id: UUID, room_id: UUID) -> None:
         {"room_id": str(room_id), "round_id": str(round_id)},
         room=ChatRoom(room_id),
     )
+    await _publish_personal_activity(room_id)
+
+
+async def _publish_personal_activity(room_id: UUID) -> None:
+    await websocket.emit("chat", "personal_activity", {"room_id": str(room_id)}, room=ChatRoom(room_id))
 
 
 async def _publish_runtime(room_id: UUID, event: ConversationRuntimeEvent) -> None:
@@ -147,6 +152,7 @@ async def _publish_voice_transcription(event: VoiceTranscriptionEvent) -> None:
 
 async def _publish_deep(room_id: UUID) -> None:
     await websocket.emit("chat", "deep", {"room_id": str(room_id)}, room=ChatRoom(room_id))
+    await _publish_personal_activity(room_id)
 
 
 async def _link_deep_checkout(workspace_id: UUID, room_id: UUID, agent_id: int) -> None:
@@ -172,6 +178,7 @@ def register_events() -> None:
     register_voice_transcription_listener(_publish_voice_transcription)
     websocket.register_event_authorization("chat", _can_receive_event)
     websocket.register_candidate_filter("chat", "personal_message", _personal_candidates)
+    websocket.register_candidate_filter("chat", "personal_activity", _personal_candidates)
     websocket.register_candidate_filter("chat", "scope_changed", _scope_candidates)
     websocket.register_resource_room(
         "chat",
@@ -203,7 +210,7 @@ async def _can_receive_event(user: User, action: str, data: Mapping[str, Any]) -
         return websocket.AuthorizedEvent({}) if user.id == data.get("user_id") else False
     access = await _live_room_access(
         user.id, str(data.get("room_id", "")),
-        voice=action in {"call", "voice_transcription"}, personal_only=action == "personal_message",
+        voice=action in {"call", "voice_transcription"}, personal_only=action in {"personal_message", "personal_activity"},
     )
     if access is None:
         return False

@@ -240,7 +240,7 @@ async def test_library_unites_owned_and_granted_documents(
 
     dataset = await legacy_dataset(
         owner_agent_id=managed.id, title="Synthetic legacy dataset", content="{}",
-        task_id=None, document_format="dataset", keywords=["dataset-only"],
+        work_id=None, document_format="dataset", keywords=["dataset-only"],
     )
 
     page = await service.browse_document_library(
@@ -417,7 +417,7 @@ async def test_legacy_dataset_document_read_returns_common_data_payload(
     owner, other = agents
     dataset = await legacy_dataset(
         owner_agent_id=owner.id, title="Synthetic legacy data", content='{"amount":1200}',
-        task_id=None, document_format="dataset",
+        work_id=None, document_format="dataset",
     )
     monkeypatch.setattr(router, "current_management_scope", AsyncMock(return_value=AgentManagementScope(
         user_id=1, agent_ids=frozenset({owner.id, other.id}),

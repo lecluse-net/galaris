@@ -60,7 +60,7 @@ class SyntheticToolResult(SyntheticToolCall):
 
 
 class SyntheticExecutorOutput(BaseModel):
-    action: Literal["reply", "start_task", "start_process", "read_status", "use_tool"]
+    action: Literal["reply", "start_work", "start_process", "read_status", "use_tool"]
     response: str = Field(min_length=1)
     tool_calls: list[SyntheticToolCall]
     tool_results: list[SyntheticToolResult]

@@ -137,7 +137,7 @@ class N8NProcessEngine:
         body = dict(payload.input)
         if payload.files:
             body["files"] = [
-                item.model_dump(mode="json", exclude={"uri", "runtime", "task_id"})
+                item.model_dump(mode="json", exclude={"uri", "runtime", "work_id"})
                 for item in payload.files
             ]
         response = await (await self._client()).call_webhook(webhook_url, body, headers)

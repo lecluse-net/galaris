@@ -177,8 +177,8 @@ def _record_message(
                 )
         attachments.append(item)
     return {
-        # Flat TaskMessage-compatible fields preserve the canonical snapshot when a
-        # conversation admits a durable Task.
+        # Flat WorkMessage-compatible fields preserve the canonical snapshot when a
+        # conversation admits a durable Work.
         "messenger_message_id": str(row.id),
         "external_message_id": row.remote_message_id,
         "id": row.remote_message_id,
@@ -263,7 +263,7 @@ async def build_conversation_session(
     preserve_complete_messages: bool = False,
     contact_memory_item_id: UUID | None = None,
 ) -> ConversationSessionSnapshot:
-    """Merge task fallback history with authoritative journal rows and bound it."""
+    """Merge work fallback history with authoritative journal rows and bound it."""
 
     safe_limit = min(max(runtime_settings.MESSENGER_SESSION_MAX_MESSAGES * 3, 50), 500)
     canonical_room_id = None
@@ -330,7 +330,7 @@ async def build_conversation_session(
         else [Message.connection_id == connection_id, or_(*room_filters)]
     )
     if current is not None:
-        # Freeze the session at the triggering inbound message. A Task may start
+        # Freeze the session at the triggering inbound message. A work item may start
         # later, after acknowledgements, progress notices, or a newer user turn
         # were journaled; none of those future rows belong to this request.
         history_filters.append(
@@ -436,9 +436,9 @@ async def build_conversation_session(
 async def _resolve_connection_id(request: AgentContextRequest) -> int | None:
     raw: object = request.messenger_connection_id
     if raw is None:
-        raw = request.task_data.get("messenger_connection_id")
+        raw = request.work_data.get("messenger_connection_id")
     if raw is None:
-        raw = request.task_data.get("connection_id")
+        raw = request.work_data.get("connection_id")
     try:
         connection_id = int(raw) if isinstance(raw, (int, str)) else 0
     except ValueError:
@@ -453,7 +453,7 @@ async def _resolve_connection_id(request: AgentContextRequest) -> int | None:
         ):
             return None
         return connection_id
-    # The upgrade backfills only unambiguous historical Tasks. Inferring at runtime
+    # The upgrade backfills only unambiguous historical WorkItems. Inferring at runtime
     # could bind an old room to a replacement account of the same bridge kind.
     return None
 
@@ -483,13 +483,13 @@ async def session_context_provider(
     if connection_id is None:
         return AgentContextContribution()
     current_id = str(
-        request.task_data.get("id")
-        or request.task_data.get("message_id")
+        request.work_data.get("id")
+        or request.work_data.get("message_id")
         or ""
     )
     if (
         not current_id
-        and request.task_data.get("origin") in {"conversation", "voice_conversation"}
+        and request.work_data.get("origin") in {"conversation", "voice_conversation"}
         and request.fallback_history
     ):
         latest = request.fallback_history[-1]
@@ -498,9 +498,9 @@ async def session_context_provider(
             or latest.get("id")
             or ""
         )
-    # A human Messenger task without a proven canonical contact must not inherit
+    # A human Messenger work without a proven canonical contact must not inherit
     # room-wide history: group rooms may contain several unrelated people.
-    human_messenger = not bool(request.task_data.get("sender_is_ai"))
+    human_messenger = not bool(request.work_data.get("sender_is_ai"))
     if human_messenger and request.contact_memory_item_id is None:
         return AgentContextContribution(
             conversation_history=(),
@@ -513,7 +513,7 @@ async def session_context_provider(
         room_id=room_id,
         current_message_id=current_id,
         excluded_message_ids=tuple(
-            str(item) for item in request.task_data.get("excluded_message_ids", ())
+            str(item) for item in request.work_data.get("excluded_message_ids", ())
         ),
         fallback_history=request.fallback_history,
         contact_memory_item_id=request.contact_memory_item_id,

@@ -52,7 +52,7 @@ async def _native(request: DecisionInferenceRequest, timeout: float | None) -> D
     if "decision" not in (llm.service_capabilities or []):
         raise ValueError("The selected model does not support decisions.")
     requester = await enforce_subscription_access(
-        llm.provider, task_id=request.task_id,
+        llm.provider, work_id=request.work_id,
         conversation_round_id=request.conversation_round_id, process_run_id=request.process_run_id,
     )
     connection = provider_connection(llm.provider, llm_provider_service.decrypt_api_key(llm.provider.api_key))
@@ -71,7 +71,7 @@ async def _native(request: DecisionInferenceRequest, timeout: float | None) -> D
     failure: BaseException | None = None
     try:
         call = await transaction(lambda: llm_call_service.create_running_call(
-            purpose=request.purpose, task_id=request.task_id, agent_id=request.agent_id,
+            purpose=request.purpose, work_id=request.work_id, agent_id=request.agent_id,
             agent_run_id=request.agent_run_id, conversation_round_id=request.conversation_round_id,
             process_run_id=request.process_run_id, requester_user_id=requester,
             llm_id=llm.id, provider_name=llm.provider.name, provider_code=llm.provider.catalog_code,

@@ -4,7 +4,7 @@
 
 Cette expérience compare les outils MCP actuels et une copie locale du même corpus,
 avec le SDK Hermes amont épinglé par le Dockerfile du bridge. Elle n'installe aucun
-montage FUSE et ne crée ni Task ni ressource métier dans l'instance.
+montage FUSE et ne crée ni Work ni ressource métier dans l'instance.
 
 ## Préparer puis mesurer
 
@@ -66,7 +66,7 @@ recherchée après lecture des résultats.
 
 ## Limites et vérification
 
-Les snapshots Task et les arborescences Mail/Messenger sont des fichiers inventés
+Les snapshots Work et les arborescences Mail/Messenger sont des fichiers inventés
 du provider de campagne : ils ne qualifient pas les ACL ni les adapters de ces
 domaines. Les latences du répertoire local sont optimistes. Les caches fournisseur
 sont observés, sans remise à zéro. Les gros binaires, les lectures vidéo, FUSE et

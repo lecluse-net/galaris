@@ -37,7 +37,7 @@ async def backfill_snapshots(session: AsyncSession, _delta: SchemaTransitionSet)
 def register_agenda_upgrade(registry: DbAdminRegistry) -> None:
     registry.register_action(DbAdminAction(
         key="app.goal.agenda_cycle_snapshots", phase=DbAdminPhase.AFTER_EXPAND,
-        checksum="append-only-cycle-date-title-and-task-links-v1",
+        checksum="append-only-cycle-date-title-and-work-links-v1",
         predicate=needs_agenda_snapshots, handler=backfill_snapshots,
         postcondition=snapshots_complete,
         requires_schema=frozenset({"goal_occurrences", "goals.recurrence"}),

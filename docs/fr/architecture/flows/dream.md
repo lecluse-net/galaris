@@ -3,21 +3,21 @@
 # Flux Dream
 
 `app.dream` exécute les travaux qui peuvent attendre une période d'inactivité. Il ne crée
-pas de tâche agentique et ne passe jamais par un driver.
+pas de travail agentique et ne passe jamais par un driver.
 
 ```text
 runtime supervisor
        │
        ▼
-app.dream scheduler ──► garde Voice + activité tâche
+app.dream scheduler ──► garde Voice + activité travail
        │                         │ activité
        │                         └──────────► attente / préemption
        ▼
 mécanismes ordonnés, un par un
        │
-       ├─► classement Topic des messages, tours Voice, tâches et sessions Voice
-       ├─► extraction Memory des tâches, rounds textuels et tours Voice
-       ├─► apprentissage fondé sur les résultats observables des tâches
+       ├─► classement Topic des messages, tours Voice, travaux et sessions Voice
+       ├─► extraction Memory des travaux, rounds textuels et tours Voice
+       ├─► apprentissage fondé sur les résultats observables des travaux
        ├─► projection déterministe des Process
        ├─► préparation des miniatures persistantes des fichiers
        ├─► détection et maintenance déterministes pilotées par Memory
@@ -28,7 +28,7 @@ mécanismes ordonnés, un par un
 ## Cycle
 
 `resource.index_current_content` extrait et indexe les contenus courants détectés par
-le catalogue, les Documents, le stockage natif et les tâches métier terminées.
+le catalogue, les Documents, le stockage natif et les travaux métier terminées.
 Les e-mails admis utilisent le même mécanisme à partir des URI privées du compte.
 Les analyses compatibles sont réutilisées avant toute lecture de contenu ou appel
 d'embedding supplémentaire. La recherche par mots est disponible dès publication.
@@ -46,11 +46,11 @@ Les formats sans rendu disponible conservent leur téléchargement et leur icôn
 
 Un réveil appelle les mécanismes dans l'ordre de leur enregistrement. Chacun réclame au maximum un
 sujet. Un mécanisme sans sujet ne produit aucun appel LLM. Une nouvelle activité prioritaire arrête
-la séquence. Le début d'une conversation Voice annule en plus la sous-tâche courante.
+la séquence. Le début d'une conversation Voice annule en plus la travail délégué courante.
 
 Dream ne déduit pas l'inactivité d'un délai approximatif : il lit la présence d'appels actifs dans
 `app.voice` et l'existence de travail agentique runnable ou leased par la surface publique
-`app.task`. Le worker est non critique pour la readiness.
+`app.work`. Le worker est non critique pour la readiness.
 
 ## Témoin et reprise
 
@@ -74,7 +74,7 @@ redemande donc pas une nouvelle décision au modèle.
 
 ## Classement et extraction
 
-Les mécanismes `topic.classify_message`, `topic.classify_task` et
+Les mécanismes `topic.classify_message`, `topic.classify_work` et
 `topic.classify_voice_session` affectent les activités à un dossier thématique global. Les
 messages couvrent les conversations textuelles comme vocales. Leur
 politique de création est checkpointée avant application et respecte le mode
@@ -91,12 +91,12 @@ Ces ressources réutilisent les sujets existants ; une création n'est appliqué
 La fiche d'un sujet présente les documents et datasets lisibles par le compte courant,
 sans étendre leurs droits. La fusion transfère les associations ; la suppression les détache.
 
-Les mécanismes `memory.extract_task` et `memory.extract_conversation_round` attendent un Topic et,
+Les mécanismes `memory.extract_work` et `memory.extract_conversation_round` attendent un Topic et,
 pour les sources conversationnelles textuelles comme vocales, le contact
 exact. Ils utilisent une unique décision structurée `CREATE`, `LINK` ou `IGNORE`, sans outil ni
 MCP. Chaque acquisition conserve le reçu et la clé stable du mécanisme.
 Le round réutilise aussi les transcriptions persistées et les analyses documentaires réussies
-de ses tâches directement liées, pour l'agent et l'URI exacte d'une pièce jointe. Il ne lance
+de ses travaux directement liées, pour l'agent et l'URI exacte d'une pièce jointe. Il ne lance
 aucune acquisition supplémentaire. Écrit, transcription, extraction et interprétation restent
 distincts, avec couverture, localisateur et version attestée ou inconnue. Un apport tardif
 ouvre un nouveau reçu idempotent. L'application revalide le checkpoint ; lecture et rappel
@@ -113,7 +113,7 @@ touché. La maintenance de `topic_contains`, `contact_contains`, `cycle_of`, `re
 suggestions thématiques n'est donc plus un mécanisme Dream : elle n'a ni reçu, ni jauge Dream, ni
 appel de modèle. `MEMORY_LINK_RECONCILIATION_TRIGGER_MODE` permet de conserver ou désactiver ce
 hook ciblé. Un sweep global peut aussi être inscrit selon l'intervalle
-`MEMORY_LINK_RECONCILIATION_INTERVAL_HOURS`; il attend toujours que tâches et Voice soient inactifs.
+`MEMORY_LINK_RECONCILIATION_INTERVAL_HOURS`; il attend toujours que travaux et Voice soient inactifs.
 La page des préférences Dream affiche la prochaine échéance et permet un lancement manuel
 immédiat, exécuté dans la requête HTTP sans attendre l'inactivité.
 
@@ -131,7 +131,7 @@ Le mécanisme existant `memory.file_catalogue` prend aussi en charge la découve
 Pour chaque connexion en mode récursif, un premier travail liste la racine du schéma. Chaque
 sous-répertoire trouvé rejoint la frontière durable File Share et devient un sujet Dream lors
 d'un tour ultérieur. Une opération traite une seule page directe, bornée à 500 entrées ; elle
-n'utilise ni LLM, ni tâche agentique, ni worker supplémentaire. Les reçus `file_directory`
+n'utilise ni LLM, ni travail agentique, ni worker supplémentaire. Les reçus `file_directory`
 utilisent les leases, tentatives, interruptions et jauges habituels. La projection Memory,
 l'avancement et le checkpoint du résultat sont atomiques ; une reprise n'en double pas les effets.
 

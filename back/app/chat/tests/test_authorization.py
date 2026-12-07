@@ -74,6 +74,8 @@ def test_every_route_has_the_expected_privilege_and_resource_assertion() -> None
         "read_viewer_agents": (IMPERSONATE, None),
         "read_agent_avatar": (ACCESS, AgentDialogueAssertion),
         "read_agent_profile": (ACCESS, AgentDialogueAssertion),
+        "read_room_participants": (ACCESS, ChatScopeAssertion),
+        "read_room_active_agents": (ACCESS, None),
         "read_rooms": (ACCESS, ChatScopeAssertion),
         "create_room": (MANAGE, None),
         "read_room": (ACCESS, ChatRoomAccessAssertion),
@@ -84,6 +86,7 @@ def test_every_route_has_the_expected_privilege_and_resource_assertion() -> None
         "read_deep_room": (ACCESS, InternalRoomAccessAssertion),
         "read_deep_events": (ACCESS, InternalRoomAccessAssertion),
         "stop_deep_room_submission": (SEND, InternalRoomAccessAssertion),
+        "fork_deep_room_submission": (MANAGE, InternalRoomAccessAssertion),
         "read_messages": (ACCESS, ChatRoomAccessAssertion),
         "open_message_mcp_app": (SEND, InternalRoomAccessAssertion),
         "filter_message_mcp_app": (SEND, InternalRoomAccessAssertion),
@@ -101,7 +104,7 @@ def test_every_route_has_the_expected_privilege_and_resource_assertion() -> None
         "read_activity": (ACCESS, ChatRoomAccessAssertion),
         "read_activity_detail": (ACCESS, ChatRoomAccessAssertion),
         "control_response": (SEND, InternalRoomAccessAssertion),
-        "read_room_tasks": (["TASK_ACCESS", "TASK_EDIT"], ChatRoomAccessAssertion),
+        "read_room_work_items": (["WORK_ACCESS", "WORK_EDIT"], ChatRoomAccessAssertion),
         "read_room_documents": (
             ["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"],
             ChatRoomAccessAssertion,
@@ -516,7 +519,7 @@ def test_message_create_rejects_unknown_reasoning_effort() -> None:
         MessageCreate.model_validate(
             {
                 "client_message_id": str(uuid4()),
-                "text": "@task Analyse ce rapport",
+                "text": "@work Analyse ce rapport",
                 "reasoning_effort_override": "extreme",
             }
         )
@@ -596,7 +599,7 @@ def test_message_create_normalizes_supported_reasoning_effort(
     message = MessageCreate.model_validate(
         {
             "client_message_id": str(uuid4()),
-            "text": "@task Analyse ce rapport",
+            "text": "@work Analyse ce rapport",
             "reasoning_effort_override": requested,
         }
     )
@@ -611,9 +614,9 @@ def test_message_create_normalizes_supported_reasoning_effort(
     [
         (
             "internal",
-            ["task", "exec", "plan", "standard", "high", "effort", "approve"],
+            ["work", "exec", "plan", "standard", "high", "effort", "approve"],
         ),
-        ("hermes", ["task", "standard", "high", "effort", "approve"]),
+        ("hermes", ["work", "standard", "high", "effort", "approve"]),
     ],
 )
 async def test_room_commands_follow_the_selected_agent_driver(
@@ -635,7 +638,7 @@ async def test_room_commands_follow_the_selected_agent_driver(
         AsyncMock(
             return_value=(
                 (
-                    "task",
+                    "work",
                     "exec",
                     "plan",
                     "standard",
@@ -644,7 +647,7 @@ async def test_room_commands_follow_the_selected_agent_driver(
                     "approve",
                 )
                 if driver == "internal"
-                else ("task", "standard", "high", "effort", "approve")
+                else ("work", "standard", "high", "effort", "approve")
             )
         ),
     )
@@ -724,7 +727,7 @@ async def test_attachment_message_publishes_all_uploaded_files_together(
     ]
     assert [attachment.size for attachment in attachments] == [3, 6]
     assert publish.await_args.kwargs["text"] == "Documents"
-    assert publish.await_args.kwargs["task_requested"] is True
+    assert publish.await_args.kwargs["work_requested"] is True
     assert publish.await_args.kwargs["displayed_document_id"] == displayed_document_id
 
 

@@ -153,7 +153,7 @@ class SshExecutionTransport:
         loop = asyncio.get_running_loop()
 
         async def close_if_idle() -> None:
-            # A fired timer may already have queued its task when another user
+            # A fired timer may already have queued its work item when another user
             # acquires the connection. Only the current idle period may close it.
             if self._idle_handle is handle and not self._active_operations and not self._persistent:
                 await self.close()
@@ -473,8 +473,8 @@ class SshExecutionTransport:
         connection = await self.connection()
         started = time.perf_counter()
         process = await connection.create_process(shell_command, encoding=None)
-        stderr_task = asyncio.create_task(_read_bounded(process.stderr, _OUTPUT_LIMIT))
-        stdout_task: asyncio.Task[tuple[bytes, bool]] | None = None
+        stderr_work = asyncio.create_task(_read_bounded(process.stderr, _OUTPUT_LIMIT))
+        stdout_work: asyncio.Task[tuple[bytes, bool]] | None = None
         timed_out = False
         limit = timeout_s if timeout_s is not None else self.config.command_timeout_s
         limit = max(1.0, min(float(limit), 86400.0))
@@ -485,7 +485,7 @@ class SshExecutionTransport:
                 if stdin is not None:
                     process.stdin.write(stdin)
                 process.stdin.write_eof()
-                stdout_task = asyncio.create_task(_read_bounded(process.stdout, _OUTPUT_LIMIT))
+                stdout_work = asyncio.create_task(_read_bounded(process.stdout, _OUTPUT_LIMIT))
                 await process.wait_closed()
         except TimeoutError:
             timed_out = True
@@ -493,16 +493,16 @@ class SshExecutionTransport:
             await process.wait_closed()
         except BaseException:
             process.close()
-            if stdout_task is not None:
-                stdout_task.cancel()
-            stderr_task.cancel()
+            if stdout_work is not None:
+                stdout_work.cancel()
+            stderr_work.cancel()
             await asyncio.gather(
-                *(task for task in (stdout_task, stderr_task) if task is not None),
+                *(work for work in (stdout_work, stderr_work) if work is not None),
                 return_exceptions=True,
             )
             raise
-        stdout_data, stdout_truncated = await stdout_task if stdout_task is not None else (b"", False)
-        stderr_data, stderr_truncated = await stderr_task
+        stdout_data, stdout_truncated = await stdout_work if stdout_work is not None else (b"", False)
+        stderr_data, stderr_truncated = await stderr_work
         exit_code = process.exit_status
         status = (
             "outcome_unknown"
@@ -968,7 +968,7 @@ class SshExecutionTransport:
         command: str,
         cwd: str = ".",
         *,
-        task_id: UUID | None = None,
+        work_id: UUID | None = None,
         operation_id: UUID | None = None,
     ) -> ConsoleResult:
         helper_path = await self._require_helper()
@@ -976,7 +976,7 @@ class SshExecutionTransport:
             run = operation_id or uuid4()
             absolute_cwd, _ = await self.resolve_path(cwd)
             payload = json.dumps({
-                "cwd": absolute_cwd, "command": command, "task": str(task_id) if task_id is not None else None,
+                "cwd": absolute_cwd, "command": command, "work": str(work_id) if work_id is not None else None,
             }).encode()
             result = self._session_result(await self.native_command(authorization, ["console", "start", str(run)], payload), run)
             if result.status == "running":
@@ -988,7 +988,7 @@ class SshExecutionTransport:
         helper = (
             f"{shlex.quote(helper_path)} start --cwd "
             f"{shlex.quote(absolute_cwd)} "
-            f"{'--task-id ' + str(task_id) + ' ' if task_id is not None else ''}"
+            f"{'--work-id ' + str(work_id) + ' ' if work_id is not None else ''}"
             f"{'--run-id ' + str(operation_id) + ' ' if operation_id is not None else ''}"
             f"-- {shlex.quote(command)}"
         )
@@ -998,13 +998,13 @@ class SshExecutionTransport:
         return result
 
     async def exec_operation(
-        self, command: str, *, operation_id: UUID, task_id: UUID | None,
+        self, command: str, *, operation_id: UUID, work_id: UUID | None,
         cwd: str = ".", timeout_s: float | None = None,
     ) -> ConsoleResult:
         if not await self.supports_recovery():
             # Standard SSH remains available, with conservative unknown-outcome handling.
             return await self.exec(command, cwd, timeout_s)
-        result = await self.start(command, cwd, task_id=task_id, operation_id=operation_id)
+        result = await self.start(command, cwd, work_id=work_id, operation_id=operation_id)
         deadline = time.monotonic() + max(1.0, min(timeout_s if timeout_s is not None else self.config.command_timeout_s, 86400.0))
         while result.status == "running" and time.monotonic() < deadline:
             await asyncio.sleep(0.1)
@@ -1073,7 +1073,7 @@ class SshExecutionTransport:
             self._active_runs.discard(run_id)
 
     async def cancel_active(self) -> None:
-        """Best-effort cancellation of enhanced runs started by this task action."""
+        """Best-effort cancellation of enhanced runs started by this work item action."""
         run_ids = tuple(self._active_runs)
         if not run_ids:
             return

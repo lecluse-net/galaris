@@ -266,10 +266,10 @@ test('reconnection authenticates with current subscriptions and logout drops que
   const { websocket, socket, finishHandshake, changeToken, serverDisconnect } = fixture
   websocket.createWebsocket()
   const listener = () => {}
-  websocket.onEvent('task', 'update', listener)
+  websocket.onEvent('work', 'update', listener)
   finishHandshake()
   serverDisconnect('transport close')
-  websocket.offEvent('task', 'update', listener)
+  websocket.offEvent('work', 'update', listener)
   websocket.onEvent('memory', 'update', listener)
   socket.connect()
   assert.deepEqual(fixture.authPayload.events, ['memory.update'])

@@ -209,7 +209,7 @@ async def test_realtime_tool_backlog_is_bounded_and_shutdown_cancels_active_tool
         await asyncio.wait_for(started.wait(), 1)
         if waiting_approval:
             await asyncio.wait_for(engine._tool_calls.join(), 1)
-            assert len(engine._authorization_tasks) == 1
+            assert len(engine._authorization_work_items) == 1
         assert engine._tool_calls.maxsize > 0
         with pytest.raises(RuntimeError, match="too many pending"):
             for index in range(engine._tool_calls.maxsize + 1):
@@ -218,7 +218,7 @@ async def test_realtime_tool_backlog_is_bounded_and_shutdown_cancels_active_tool
                     tool_name="synthetic_lookup", arguments="{}",
                 ))
     if waiting_approval:
-        assert not engine._authorization_tasks
+        assert not engine._authorization_work_items
     else:
         assert cancelled.is_set()
     assert engine._tool_calls.empty()
@@ -284,12 +284,12 @@ async def test_barge_in_cancels_authorization_continuations(monkeypatch):
         ))
         await asyncio.wait_for(checked.wait(), 1)
         await asyncio.wait_for(engine._tool_calls.join(), 1)
-        pending = tuple(engine._authorization_tasks)
+        pending = tuple(engine._authorization_work_items)
         assert len(pending) == 1
         events.put_nowait(RealtimeConversationEvent(kind="speech_started"))
         await asyncio.wait_for(interrupted.wait(), 0.1)
         await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), 1)
-        assert all(task.cancelled() for task in pending)
+        assert all(work.cancelled() for work in pending)
         assert not resumed.is_set()
         provider.send_function_output.assert_not_awaited()
 

@@ -18,7 +18,7 @@ from app.harnesses.schemas import (
     HarnessRead,
     HarnessSelectionUpdate,
 )
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from core.params import Params, params_service
 from core.user.models import User
 from sqlalchemy import select
@@ -79,12 +79,12 @@ async def test_embedded_selection_survives_reconciliation_and_external_cleanup(d
     await db.commit()
     assert (await service.get_for_agent(agent.id)).driver_code == "claude_embedded"
 
-    task = Task(agent_id=agent.id, label="Synthetic open task", objective="Test the selection guard.")
-    db.add(task)
+    work = Work(agent_id=agent.id, label="Synthetic open work", objective="Test the selection guard.")
+    db.add(work)
     await db.commit()
-    with pytest.raises(service.HarnessConflictError, match="non-terminal Tasks"):
+    with pytest.raises(service.HarnessConflictError, match="non-terminal WorkItems"):
         await service.select_internal(agent.id)
-    task.status = TaskStatus.SUCCESS
+    work.status = WorkStatus.SUCCESS
     await db.commit()
 
     selection, cleanup = await service.install(agent.id, HarnessSelectionUpdate(harness_id=remote.id))
@@ -109,7 +109,7 @@ class _Provider:
     label = "Replacement"
     containerized = True
     enabled_param: str | None = "harness.test.enabled"
-    max_parallel_tasks = 1
+    max_parallel_work_items = 1
 
     def __init__(self, code: str, calls: list[str]) -> None:
         self.code = code
@@ -152,7 +152,7 @@ async def test_activity_source_is_frozen_in_target_and_builtin_harnesses_stay_na
                       settings={"streams_ai_messages": False, "secret": "not-in-target"}, capabilities=["execute", "stream"])
     assignment = AgentHarness(id=uuid4(), agent_id=8, harness_id=harness.id, provider_code=provider_code,
                               revision=3, lifecycle_status="ready", capabilities=["execute", "stream"])
-    agent = Agent(id=8, task_harness_id=harness.id)
+    agent = Agent(id=8, work_harness_id=harness.id)
     monkeypatch.setattr(service, "_assignment_for_agent", AsyncMock(return_value=assignment))
     monkeypatch.setattr(service, "_harness_for_assignment", AsyncMock(return_value=harness))
     monkeypatch.setattr(service, "get_provider", lambda code: _Provider(code, []))
@@ -200,7 +200,7 @@ async def test_replacement_only_saves_preference_and_returns_background_cleanup(
             id=7,
             code="alice",
             agent_driver="old-driver",
-            task_harness_id=old_harness.id,
+            work_harness_id=old_harness.id,
         ),
     )
 
@@ -249,7 +249,7 @@ async def test_replacement_only_saves_preference_and_returns_background_cleanup(
     assert calls == []
     assert cleanup is not None
     assert cleanup.provider_code == "old-provider"
-    assert agent.task_harness_id is None
+    assert agent.work_harness_id is None
     assert agent.agent_driver == "replacement-driver"
     assert result.harness_id == new_harness.id
     assert result.provider_code == "new-provider"
@@ -259,12 +259,12 @@ async def test_replacement_only_saves_preference_and_returns_background_cleanup(
 
 
 @pytest.mark.asyncio
-async def test_non_terminal_tasks_block_replacement(
+async def test_non_terminal_work_items_block_replacement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(service, "agent_has_open_tasks", AsyncMock(return_value=True))
+    monkeypatch.setattr(service, "agent_has_open_work_items", AsyncMock(return_value=True))
 
-    with pytest.raises(service.HarnessConflictError, match="non-terminal Tasks"):
+    with pytest.raises(service.HarnessConflictError, match="non-terminal WorkItems"):
         await service._require_switchable(9)
 
 
@@ -294,7 +294,7 @@ async def test_explicit_recreate_deprovisions_then_provisions_selected_runtime(
             id=7,
             code="alice",
             agent_driver="replacement-driver",
-            task_harness_id=None,
+            work_harness_id=None,
         ),
     )
     db = SimpleNamespace(commit=AsyncMock())
@@ -530,7 +530,7 @@ async def test_deleting_catalogue_harness_returns_assigned_agents_to_internal(
             id=7,
             code="alice",
             agent_driver="openai_messages",
-            task_harness_id=harness.id,
+            work_harness_id=harness.id,
         ),
     )
     rows = SimpleNamespace(all=lambda: [assignment])

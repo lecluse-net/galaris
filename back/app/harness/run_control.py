@@ -18,7 +18,7 @@ CallRecoveryRequest = Callable[[], bool]
 
 @dataclass
 class RunResources:
-    """Collect task-scoped resources that must be released exactly once."""
+    """Collect work-scoped resources that must be released exactly once."""
 
     _cleanups: dict[str, Cleanup] = field(default_factory=dict[str, Cleanup])
     _closed: bool = False
@@ -50,7 +50,7 @@ class RunResources:
 
 @dataclass
 class _ActiveRun:
-    task: asyncio.Task[object]
+    work: asyncio.Task[object]
     resources: RunResources
     driver_code: str
     cancel_request: CancelRequest | None = None
@@ -63,32 +63,32 @@ _registry_lock = asyncio.Lock()
 
 async def register(
     run_id: UUID,
-    task_id: UUID | None,
+    work_id: UUID | None,
     resources: RunResources,
     *, driver_code: str = "internal",
 ) -> None:
     current = asyncio.current_task()
     if current is None:
-        raise RuntimeError("A harness run must execute inside an asyncio task.")
-    active = _ActiveRun(task=current, resources=resources, driver_code=driver_code)
+        raise RuntimeError("A harness run must execute inside an asyncio work.")
+    active = _ActiveRun(work=current, resources=resources, driver_code=driver_code)
     async with _registry_lock:
         if run_id in _active_runs:
             raise RuntimeError(f"Harness run {run_id} is already active.")
-        if task_id is not None and task_id in _active_runs:
-            raise RuntimeError(f"Task {task_id} is already active in the internal harness.")
+        if work_id is not None and work_id in _active_runs:
+            raise RuntimeError(f"Work {work_id} is already active in the internal harness.")
         _active_runs[run_id] = active
-        if task_id is not None:
-            _active_runs[task_id] = active
+        if work_id is not None:
+            _active_runs[work_id] = active
 
 
-async def unregister(run_id: UUID, task_id: UUID | None) -> None:
+async def unregister(run_id: UUID, work_id: UUID | None) -> None:
     current = asyncio.current_task()
     async with _registry_lock:
-        for identifier in (run_id, task_id):
+        for identifier in (run_id, work_id):
             if identifier is None:
                 continue
             active = _active_runs.get(identifier)
-            if active is not None and active.task is current:
+            if active is not None and active.work is current:
                 _active_runs.pop(identifier, None)
 
 
@@ -101,7 +101,7 @@ async def set_cancel_request(
     current = asyncio.current_task()
     async with _registry_lock:
         active = _active_runs.get(run_id)
-        if active is not None and active.task is current:
+        if active is not None and active.work is current:
             active.cancel_request = cancel_request
 
 
@@ -116,18 +116,18 @@ async def cancel(run_id: UUID, *, driver_code: str = "internal") -> None:
         return
 
     if active.cancel_request is None:
-        active.task.cancel()
+        active.work.cancel()
     else:
         try:
             active.cancel_request()
         except Exception:
             logger.exception(
-                "Harness cooperative cancellation failed; cancelling asyncio task"
+                "Harness cooperative cancellation failed; cancelling asyncio work"
             )
-            active.task.cancel()
-    if active.task is not asyncio.current_task():
+            active.work.cancel()
+    if active.work is not asyncio.current_task():
         try:
-            await active.task
+            await active.work
         except asyncio.CancelledError:
             pass
     await active.resources.close()
@@ -137,21 +137,21 @@ async def set_call_recovery_request(run_id: UUID, request: CallRecoveryRequest |
     current = asyncio.current_task()
     async with _registry_lock:
         active = _active_runs.get(run_id)
-        if active is not None and active.task is current:
+        if active is not None and active.work is current:
             active.call_recovery_request = request
 
 
 async def request_call_recovery(run_id: UUID) -> bool:
     async with _registry_lock:
         active = _active_runs.get(run_id)
-        if active is None or active.task.done() or active.call_recovery_request is None:
+        if active is None or active.work.done() or active.call_recovery_request is None:
             return False
         return active.call_recovery_request()
 
 
 def is_active(run_id: UUID, *, driver_code: str = "internal") -> bool:
     active = _active_runs.get(run_id)
-    return active is not None and active.driver_code == driver_code and not active.task.done()
+    return active is not None and active.driver_code == driver_code and not active.work.done()
 
 
 async def request_cancellation(run_id: UUID, *, driver_code: str = "internal") -> HarnessCancellationReceipt:

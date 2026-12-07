@@ -147,7 +147,7 @@ async def _correlate_process_agent_call(
         raw_process_run_id=raw_process_run_id,
         workflow_id=workflow_id,
         engine_run_id=engine_run_id,
-        task_id=None,
+        work_id=None,
         agent_ids=scope.agent_ids,
     )
     if process_run_id is None:

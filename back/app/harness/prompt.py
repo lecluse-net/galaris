@@ -49,7 +49,7 @@ def harness_system_prompt_tree(
     galaris_tools: str = "",
     run_context_instructions: str = "",
 ) -> "PromptTree":
-    """Insert internal-harness nodes before the Task executor's final suffix."""
+    """Insert internal-harness nodes before the work item executor's final suffix."""
 
     from app.agent.prompt_tree import insert_before_suffix, section
 

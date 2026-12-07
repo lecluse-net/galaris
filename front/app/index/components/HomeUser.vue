@@ -102,7 +102,7 @@ const canBrowseAgents = computed(() => access.loaded && Boolean(navigation.findB
 const destinations = computed(() => [
   ...navigation.getSortedNodes(navigation.getTreeByRoot('act')),
   ...navigation.getSortedNodes(navigation.getTreeByRoot('knowledge')),
-  navigation.findByRoute('/task'),
+  navigation.findByRoute('/work'),
 ].flatMap(entry => {
   if (!entry?.to || !entry.label || !entry.description) return []
   const { to, label, icon } = entry

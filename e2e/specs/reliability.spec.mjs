@@ -48,7 +48,7 @@ test('keyboard resolution preserves work and message counts after reopening', as
   const [round] = await (await request.get(`/api/__test/rounds/${fixture.rooms[0]}`)).json()
   expect((await request.post(`/api/__test/notifications/${round.id}`)).ok()).toBeTruthy()
   const initial = await (await request.get(`/api/__test/notification-resolutions/${round.id}`)).json()
-  await page.goto('/task')
+  await page.goto('/work')
   const row = page.locator('.conversation-message-row').filter({ hasText: marker })
   await expect(row).toHaveCount(1)
   await row.focus()

@@ -82,7 +82,7 @@ async def test_contact_follow_up_keeps_the_named_person_across_short_acknowledge
     monkeypatch.setattr(agent_context, "_providers", {})
     agent_context.register_context_provider("long_term_memory", bootstrap.memory_context_provider, priority=20)
     prepared = await agent_context.build_agent_run_context(AgentContextRequest(
-        task_id=None, agent=AgentSnapshot(owner.id, owner.code, "Synthetic", "Agent", "internal"),
+        work_id=None, agent=AgentSnapshot(owner.id, owner.code, "Synthetic", "Agent", "internal"),
         label="Conversation", objective="Et son email ?",
         fallback_history=({"role": "user", "text": "Retrouvons la fiche de Éloi Fiction."},
             {"role": "assistant", "text": "Je vérifie. Nina Fiction est une autre personne."},
@@ -107,7 +107,7 @@ async def test_follow_up_recalls_the_prior_subject_without_an_embedding_provider
     hidden, _ = await service.create_item(MemoryItemCreate(owner_agent_id=peer.id,
         title='Ariane Velo — données privées',
         payload=MemoryPayload(text='<p>Ariane Velo utilise un accès confidentiel de 83 unités.</p>')))
-    request = AgentContextRequest(task_id=None,
+    request = AgentContextRequest(work_id=None,
         agent=AgentSnapshot(owner.id, owner.code, 'Synthetic', 'Agent', 'internal'),
         label='Conversation', objective=message,
         fallback_history=({'role': 'user', 'text': 'Nous parlions du projet Solstice avec Ariane Velo.'},
@@ -169,8 +169,8 @@ def test_spoken_preamble_and_previous_turn_do_not_displace_the_final_question():
 
 
 @pytest.mark.parametrize('seed', [19, 139, 1877])
-def test_query_bounds_and_explicit_task_independence_for_generated_histories(seed):
-    """Deterministic metamorphic checks: history must not redefine an explicit task.
+def test_query_bounds_and_explicit_work_independence_for_generated_histories(seed):
+    """Deterministic metamorphic checks: history must not redefine an explicit work.
 
     Generate 120 histories per seed, including empty values, unicode, long messages,
     speaker markup and instruction-shaped data. No provider or test dependency needed.
@@ -245,9 +245,9 @@ async def test_overlapping_follow_ups_and_reopened_capsules_keep_agent_and_conta
 
     async def recall(fixture):
         agent, contact, fact, marker = fixture
-        request = AgentContextRequest(task_id=None, agent=agent, label='Conversation',
+        request = AgentContextRequest(work_id=None, agent=agent, label='Conversation',
             objective='Et son choix ?', contact_memory_item_id=contact,
-            messenger_connection_id=1, task_data={'sender_is_ai': False},
+            messenger_connection_id=1, work_data={'sender_is_ai': False},
             fallback_history=({'role': 'user', 'text': 'Ariane Velo pour Solstice.'},))
         async with get_db_session():
             first = await agent_context.build_agent_run_context(request)

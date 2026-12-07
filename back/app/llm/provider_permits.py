@@ -8,13 +8,15 @@ from random import uniform
 from uuid import UUID
 
 from loguru import logger
-from sqlalchemy import String, cast, delete, func, insert, select, update
+from sqlalchemy import String, case, cast, delete, func, insert, select, update
 from sqlalchemy.sql.dml import Delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from .capacity_notifications import CHANNEL, subscribe
 from .models import LLMCall, LLMProviderPermit
 from .provider_models import LLMProvider
+from .provider_capacity import CHATGPT_CAPACITY_KEY, chatgpt_limit, lock_chatgpt_capacity
 from .provider_scheduler import active_call_ids, provider_has_capacity
+from .subscription_policy import CHATGPT_CATALOG_CODE
 from core.database import get_db, get_db_session
 
 
@@ -34,18 +36,29 @@ async def lock_capacity(provider_id: int, priority: int) -> LLMProvider:
                                        .with_for_update(key_share=True).execution_options(populate_existing=True))
             if provider is None or not provider.is_active:
                 raise LookupError("LLM provider is unavailable.")
-            limit = provider.effective_max_concurrent_calls
+            shared = provider.catalog_code == CHATGPT_CATALOG_CODE
+            if shared:
+                await lock_chatgpt_capacity()
+                limit = await chatgpt_limit()
+                scope = LLMProviderPermit.provider_id.in_(
+                    select(LLMProvider.__table__.c.id).where(LLMProvider.__table__.c.catalog_code == CHATGPT_CATALOG_CODE),
+                )
+            else:
+                limit = provider.effective_max_concurrent_calls
+                scope = LLMProviderPermit.provider_id == provider_id
             if not limit:
                 return provider
             counts = (await db.execute(select(
                 func.count(), func.count().filter(LLMProviderPermit.priority == 2),
                 func.count().filter(LLMProviderPermit.priority == priority),
-            ).where(LLMProviderPermit.provider_id == provider_id))).one()
+            ).where(scope))).one()
             if provider_has_capacity(limit, priority, counts[0], counts[1], counts[2]):
                 return provider
             await db.commit()
             if event is None:
-                event = subscriptions.enter_context(subscribe(db.get_bind().engine, provider_id))
+                event = subscriptions.enter_context(subscribe(
+                    db.get_bind().engine, CHATGPT_CAPACITY_KEY if shared else provider_id,
+                ))
                 continue
             try:
                 async with asyncio.timeout(uniform(1.5, 2.5)):
@@ -60,7 +73,7 @@ async def insert_permit(call_id: UUID, provider_id: int, priority: int) -> None:
 
 
 def start_renewal() -> None:
-    """Calls also originate in standalone workers that don't run Task maintenance."""
+    """Calls also originate in standalone workers that don't run Work maintenance."""
     global _renewal
     if _renewal is None or _renewal.done() or _renewal.get_loop() != asyncio.get_running_loop():
         _renewal = asyncio.create_task(_renew_while_active(), name="llm-provider-permit-renewal", context=Context())
@@ -93,6 +106,12 @@ async def release_permit(db: AsyncSession, call_id: UUID) -> None:
 
 async def _release(db: AsyncSession, statement: Delete) -> None:
     released = statement.returning(LLMProviderPermit.provider_id).cte("released")
-    providers = select(released.c.provider_id).distinct().subquery()
-    await db.execute(select(func.pg_notify(CHANNEL, cast(providers.c.provider_id, String)))
+    provider = LLMProvider.__table__
+    providers = select(case(
+        (provider.c.catalog_code == CHATGPT_CATALOG_CODE, CHATGPT_CAPACITY_KEY),
+        else_=released.c.provider_id,
+    ).label("queue_key")).select_from(
+        released.outerjoin(provider, provider.c.id == released.c.provider_id),
+    ).distinct().subquery()
+    await db.execute(select(func.pg_notify(CHANNEL, cast(providers.c.queue_key, String)))
                      .execution_options(include_historized=True))

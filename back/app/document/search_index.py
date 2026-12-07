@@ -5,7 +5,7 @@ from uuid import UUID
 
 
 class DocumentSearchIndex(Protocol):
-    async def __call__(self, *, agent_id: int, task_id: UUID | None,
+    async def __call__(self, *, agent_id: int, work_id: UUID | None,
         expected_kind: Literal["document"], query: str, mode: Literal["name", "text", "semantic"],
         limit: int | None, offset: int, conversation_turn: object | None = None,
     ) -> dict[str, object]: ...

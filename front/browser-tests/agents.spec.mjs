@@ -393,7 +393,7 @@ test('embedded harnesses save, reopen, and switch back to Python', async ({ page
   await page.route('**/api/agents?*', route => route.fulfill({ json: [saved] }))
   await page.route('**/api/agents/drivers', route => route.fulfill({ json: [
     ...embeddedDrivers(claudeAvailable),
-    { name: 'rust_task_pilot', label_key: 'agent.harnessRust', transport: 'embedded', available: true, manages_runtime: false },
+    { name: 'rust_work_pilot', label_key: 'agent.harnessRust', transport: 'embedded', available: true, manages_runtime: false },
   ] }))
   await jsonRoute(page, '**/api/agents/managers', [agent.user])
   await jsonRoute(page, '**/api/agents/titles?*', [{ id: agent.title_id, label: 'agent_titles.ms', gender: 'F' }])
@@ -433,13 +433,13 @@ test('embedded harnesses save, reopen, and switch back to Python', async ({ page
   await page.getByRole('option', { name: 'Rust Harness', exact: true }).click()
   await dialog.getByRole('button', { name: 'Edit', exact: true }).click()
   await expect(dialog).toHaveCount(0)
-  expect(writes).toEqual([{ driver_code: 'rust_task_pilot' }])
+  expect(writes).toEqual([{ driver_code: 'rust_work_pilot' }])
   await open('Rust Harness')
   await selection.click()
   await page.getByRole('option', { name: 'Claude Agent', exact: true }).click()
   await dialog.getByRole('button', { name: 'Edit', exact: true }).click()
   await expect(dialog).toHaveCount(0)
-  expect(writes).toEqual([{ driver_code: 'rust_task_pilot' }, { driver_code: 'claude_embedded' }])
+  expect(writes).toEqual([{ driver_code: 'rust_work_pilot' }, { driver_code: 'claude_embedded' }])
   await open('Claude Agent')
   await dialog.screenshot({ path: testInfo.outputPath('embedded-claude-desktop.png'), animations: 'disabled' })
   await page.keyboard.press('Escape')
@@ -459,12 +459,12 @@ test('embedded harnesses save, reopen, and switch back to Python', async ({ page
   await dialog.getByRole('button', { name: 'Edit', exact: true }).click()
   await expect(dialog).toHaveCount(0)
   expect(writes).toEqual([
-    { driver_code: 'rust_task_pilot' }, { driver_code: 'claude_embedded' }, { driver_code: 'internal' },
+    { driver_code: 'rust_work_pilot' }, { driver_code: 'claude_embedded' }, { driver_code: 'internal' },
   ])
 })
 
-const activeHarnessTask = { id: '00000000-0000-4000-8000-000000000081', label: 'Synthetic active task' }
-const pausedHarnessTask = { id: '00000000-0000-4000-8000-000000000082', label: 'Synthetic paused task' }
+const activeHarnessWork = { id: '00000000-0000-4000-8000-000000000081', label: 'Synthetic active work' }
+const pausedHarnessWork = { id: '00000000-0000-4000-8000-000000000082', label: 'Synthetic paused work' }
 
 async function requestEmbeddedHarnessSwitch(page, { active = [], paused = [], inspectionFails = false } = {}) {
   const saved = { ...agent, agent_driver: 'internal' }
@@ -492,18 +492,18 @@ async function requestEmbeddedHarnessSwitch(page, { active = [], paused = [], in
     }
     return route.fulfill({ json: selection() })
   })
-  await page.route('**/api/harnesses/agents/7/task-blockers', route => {
+  await page.route('**/api/harnesses/agents/7/work-blockers', route => {
     requests.push('inspect')
     return inspectionFails
       ? route.fulfill({ status: 503, json: { detail: 'Service unavailable' } })
-      : route.fulfill({ json: { active_tasks: active, active_count: active.length, paused_tasks: paused } })
+      : route.fulfill({ json: { active_work_items: active, active_count: active.length, paused_work_items: paused } })
   })
-  await page.route('**/api/harnesses/agents/7/task-blockers/terminate-paused', route => {
+  await page.route('**/api/harnesses/agents/7/work-blockers/terminate-paused', route => {
     requests.push('terminate')
-    return route.fulfill({ json: { active_tasks: [], active_count: 0, paused_tasks: [] } })
+    return route.fulfill({ json: { active_work_items: [], active_count: 0, paused_work_items: [] } })
   })
 
-  await mount(page, 'app/index/pages/agent.vue', { privileges: ['AGENT_EDIT', 'TASK_EDIT'] })
+  await mount(page, 'app/index/pages/agent.vue', { privileges: ['AGENT_EDIT', 'WORK_EDIT'] })
   await page.getByRole('button', { name: 'Edit agent', exact: true }).click()
   const editor = page.getByRole('dialog').filter({ has: page.getByLabel('First name *', { exact: true }) })
   const harness = editor.getByLabel('Harness', { exact: true })
@@ -511,19 +511,19 @@ async function requestEmbeddedHarnessSwitch(page, { active = [], paused = [], in
   await harness.click()
   await page.getByRole('option', { name: 'Claude Agent', exact: true }).click()
   await editor.getByRole('button', { name: 'Edit', exact: true }).click()
-  const confirmation = page.getByRole('dialog').filter({ hasText: 'Tasks are blocking the harness change' })
-  const terminate = confirmation.getByRole('button', { name: 'Terminate tasks and continue', exact: true })
+  const confirmation = page.getByRole('dialog').filter({ hasText: 'WorkItems are blocking the harness change' })
+  const terminate = confirmation.getByRole('button', { name: 'Terminate work_items and continue', exact: true })
   return { editor, confirmation, terminate, requests }
 }
 
-for (const paused of [[], [pausedHarnessTask]]) {
-  test(`active tasks prevent a harness switch (${paused.length} paused)`, async ({ page }) => {
+for (const paused of [[], [pausedHarnessWork]]) {
+  test(`active work items prevent a harness switch (${paused.length} paused)`, async ({ page }) => {
     const { editor, confirmation, terminate, requests } = await requestEmbeddedHarnessSwitch(page, {
-      active: [activeHarnessTask], paused,
+      active: [activeHarnessWork], paused,
     })
-    await expect(confirmation.getByText(activeHarnessTask.label, { exact: true })).toBeVisible()
-    for (const task of paused) {
-      await expect(confirmation.getByText(task.label, { exact: true })).toBeVisible()
+    await expect(confirmation.getByText(activeHarnessWork.label, { exact: true })).toBeVisible()
+    for (const work of paused) {
+      await expect(confirmation.getByText(work.label, { exact: true })).toBeVisible()
     }
     await expect(terminate).toHaveCount(0)
     await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click()
@@ -532,16 +532,16 @@ for (const paused of [[], [pausedHarnessTask]]) {
   })
 }
 
-test('dismissing a harness switch preserves paused tasks', async ({ page }) => {
-  const { editor, confirmation, requests } = await requestEmbeddedHarnessSwitch(page, { paused: [pausedHarnessTask] })
-  await expect(confirmation.getByText(pausedHarnessTask.label, { exact: true })).toBeVisible()
+test('dismissing a harness switch preserves paused work_items', async ({ page }) => {
+  const { editor, confirmation, requests } = await requestEmbeddedHarnessSwitch(page, { paused: [pausedHarnessWork] })
+  await expect(confirmation.getByText(pausedHarnessWork.label, { exact: true })).toBeVisible()
   await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(editor.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled()
   expect(requests).toEqual(['inspect'])
 })
 
-test('confirming a harness switch terminates paused tasks before saving', async ({ page }) => {
-  const { editor, terminate, requests } = await requestEmbeddedHarnessSwitch(page, { paused: [pausedHarnessTask] })
+test('confirming a harness switch terminates paused work items before saving', async ({ page }) => {
+  const { editor, terminate, requests } = await requestEmbeddedHarnessSwitch(page, { paused: [pausedHarnessWork] })
   await expect(terminate).toBeVisible()
   expect(requests).toEqual(['inspect'])
   await terminate.click()
@@ -557,7 +557,7 @@ test('a harness switch with no blockers saves without termination', async ({ pag
 
 test('failed blocker inspection prevents a harness switch', async ({ page }) => {
   const { editor, requests } = await requestEmbeddedHarnessSwitch(page, { inspectionFails: true })
-  await expect(page.getByText('Unable to check which tasks are blocking the harness change.')).toBeVisible()
+  await expect(page.getByText('Unable to check which work_items are blocking the harness change.')).toBeVisible()
   await expect(editor.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled()
   expect(requests).toEqual(['inspect'])
 })

@@ -18,9 +18,9 @@ from .provider_facade import ReasoningEffort
 
 
 EMBEDDED_ROUND_TOKEN_PREFIX = "galaris-round-v1."
-EMBEDDED_TASK_TOKEN_PREFIX = "galaris-task-v1."
+EMBEDDED_WORK_TOKEN_PREFIX = "galaris-work-v1."
 EMBEDDED_DEEP_TOKEN_PREFIX = "galaris-deep-v1."
-EMBEDDED_TOKEN_PREFIXES = (EMBEDDED_ROUND_TOKEN_PREFIX, EMBEDDED_TASK_TOKEN_PREFIX, EMBEDDED_DEEP_TOKEN_PREFIX)
+EMBEDDED_TOKEN_PREFIXES = (EMBEDDED_ROUND_TOKEN_PREFIX, EMBEDDED_WORK_TOKEN_PREFIX, EMBEDDED_DEEP_TOKEN_PREFIX)
 
 
 class EmbeddedRequestLimitExceeded(ValueError):
@@ -104,17 +104,17 @@ class EmbeddedRoundInference(_EmbeddedInference):
         )
 
 
-class EmbeddedTaskInference(_EmbeddedInference):
-    token_prefix = EMBEDDED_TASK_TOKEN_PREFIX
-    payload_prefix = "galaris:embedded-task:v1:"
+class EmbeddedWorkInference(_EmbeddedInference):
+    token_prefix = EMBEDDED_WORK_TOKEN_PREFIX
+    payload_prefix = "galaris:embedded-work:v1:"
 
-    task_id: UUID
+    work_id: UUID
     executor_profile_effort: Literal["standard", "high"] | None = None
 
     async def authorize_tool_dispatch(self) -> None:
-        from app.task.facade import authorize_task_tool_dispatch
+        from app.work.facade import authorize_work_tool_dispatch
 
-        await authorize_task_tool_dispatch(self.task_id, self.attempt_id, self.agent_id, run_id=self.run_id)
+        await authorize_work_tool_dispatch(self.work_id, self.attempt_id, self.agent_id, run_id=self.run_id)
 
     @property
     def purpose(self) -> LLMCallPurpose:
@@ -122,13 +122,13 @@ class EmbeddedTaskInference(_EmbeddedInference):
 
     @property
     def correlation_ref(self) -> str:
-        return f"task:{self.task_id}:attempt:{self.attempt_id}"
+        return f"work:{self.work_id}:attempt:{self.attempt_id}"
 
     async def authorize(self, *, model_loop: bool = False) -> int | None:
-        from app.task.facade import authorize_task_inference
+        from app.work.facade import authorize_work_inference
 
-        return await authorize_task_inference(
-            self.task_id, self.attempt_id, self.agent_id, run_id=self.run_id,
+        return await authorize_work_inference(
+            self.work_id, self.attempt_id, self.agent_id, run_id=self.run_id,
             model_id=self.model_id, model_code=self.model_code, reasoning_effort=self.reasoning_effort,
             executor_profile_effort=self.executor_profile_effort, model_loop=model_loop,
         )
@@ -159,22 +159,22 @@ class EmbeddedDeepInference(_EmbeddedInference):
         )
 
 
-EmbeddedInferenceOrigin = EmbeddedRoundInference | EmbeddedTaskInference | EmbeddedDeepInference
+EmbeddedInferenceOrigin = EmbeddedRoundInference | EmbeddedWorkInference | EmbeddedDeepInference
 
 
 @dataclass(frozen=True)
 class EmbeddedLineage:
     source_kind: str
     source_id: UUID
-    task_id: UUID | None = None
-    task_attempt_id: UUID | None = None
+    work_id: UUID | None = None
+    work_attempt_id: UUID | None = None
     round_id: UUID | None = None
     deep_session_id: UUID | None = None
 
 
 def embedded_lineage(origin: EmbeddedInferenceOrigin) -> EmbeddedLineage:
-    if isinstance(origin, EmbeddedTaskInference):
-        return EmbeddedLineage("task", origin.task_id, task_id=origin.task_id, task_attempt_id=origin.attempt_id)
+    if isinstance(origin, EmbeddedWorkInference):
+        return EmbeddedLineage("work", origin.work_id, work_id=origin.work_id, work_attempt_id=origin.attempt_id)
     if isinstance(origin, EmbeddedRoundInference):
         return EmbeddedLineage("conversation_round", origin.round_id, round_id=origin.round_id)
     return EmbeddedLineage("deep_submission", origin.run_id, deep_session_id=origin.session_id)
@@ -182,15 +182,15 @@ def embedded_lineage(origin: EmbeddedInferenceOrigin) -> EmbeddedLineage:
 
 def bind_embedded_call(
     origin: EmbeddedInferenceOrigin, *, agent_id: int | None, agent_run_id: UUID | None,
-    task_id: UUID | None, task_attempt_id: UUID | None, conversation_round_id: UUID | None,
+    work_id: UUID | None, work_attempt_id: UUID | None, conversation_round_id: UUID | None,
     process_run_id: UUID | None, deep_session_id: UUID | None = None,
 ) -> EmbeddedLineage:
     lineage = embedded_lineage(origin)
     if any(given is not None and given != expected for given, expected in (
-        (agent_id, origin.agent_id), (agent_run_id, origin.run_id), (task_id, lineage.task_id),
-        (task_attempt_id, lineage.task_attempt_id), (conversation_round_id, lineage.round_id),
+        (agent_id, origin.agent_id), (agent_run_id, origin.run_id), (work_id, lineage.work_id),
+        (work_attempt_id, lineage.work_attempt_id), (conversation_round_id, lineage.round_id),
         (deep_session_id, lineage.deep_session_id),
-    )) or (process_run_id is not None and lineage.task_id is None):
+    )) or (process_run_id is not None and lineage.work_id is None):
         raise PermissionError("The call lineage conflicts with the admitted embedded attempt.")
     return lineage
 
@@ -217,7 +217,7 @@ async def embedded_media_inference(origin: EmbeddedInferenceOrigin) -> AsyncGene
     try:
         with llm_execution_scope(
             requester_user_id=requester, source_kind=lineage.source_kind, source_id=str(lineage.source_id),
-            messenger_origin=lineage.task_id is None or (previous is not None and previous.messenger_origin),
+            messenger_origin=lineage.work_id is None or (previous is not None and previous.messenger_origin),
             api_token_label=previous.api_token_label if previous is not None else None,
         ):
             yield
@@ -232,4 +232,4 @@ async def authenticate_embedded_inference(
         raise PermissionError("The embedded Claude runtime is unavailable for ordinary conversation rounds.")
     if credential.startswith(EMBEDDED_DEEP_TOKEN_PREFIX):
         return await EmbeddedDeepInference.authenticate(credential)
-    return await EmbeddedTaskInference.authenticate(credential)
+    return await EmbeddedWorkInference.authenticate(credential)

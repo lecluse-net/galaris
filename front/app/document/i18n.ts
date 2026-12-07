@@ -1,6 +1,6 @@
 export default {
 fr: {
-contextHelpPages: { "documents": "Dans Galaris, les documents sont le support durable des contenus que vous rédigez avec les agents : analyses, rapports, comptes rendus ou autres livrables. Une conversation sert à échanger ; le document permet de conserver et de faire évoluer le résultat, y compris au fil de plusieurs tâches. Vous pouvez le travailler avec un agent depuis le Chat, le retrouver dans cette bibliothèque et consulter ses révisions. Les agents peuvent réutiliser les documents auxquels ils ont accès dans leurs travaux suivants. Les dossiers aident à les organiser, et le partage détermine qui peut les lire ou les modifier : transmettre un lien ne donne pas à lui seul de nouveaux droits." },
+contextHelpPages: { "documents": "Dans Galaris, les documents sont le support durable des contenus que vous rédigez avec les agents : analyses, rapports, comptes rendus ou autres livrables. Une conversation sert à échanger ; le document permet de conserver et de faire évoluer le résultat, y compris au fil de plusieurs travaux. Vous pouvez le travailler avec un agent depuis le Chat, le retrouver dans cette bibliothèque et consulter ses révisions. Les agents peuvent réutiliser les documents auxquels ils ont accès dans leurs travaux suivants. Les dossiers aident à les organiser, et le partage détermine qui peut les lire ou les modifier : transmettre un lien ne donne pas à lui seul de nouveaux droits." },
 nav: { documents: 'Documents', documents_desc: 'Retrouver et classer vos documents accessibles' },
 document: {
       dream: {
@@ -502,7 +502,7 @@ documents: {
       historyCurrent: 'Contenu actuel',
       historyAgent: 'Modifié par {agent}',
       historyHumanRestore: 'Modification manuelle',
-      historyTask: 'Tâche {task}',
+      historyWork: 'Travail {work}',
       historyPreview: 'Aperçu',
       historyDiff: 'Différences',
       historyIdentical: 'Cette version est identique au contenu actuel.',
@@ -527,7 +527,7 @@ documents: {
     }
 },
 en: {
-contextHelpPages: { "documents": "In Galaris, documents are the durable home for content you write with agents: analyses, reports, meeting notes and other deliverables. A conversation supports the exchange; a document keeps the result and lets it evolve across multiple tasks. Work on it with an agent in Chat, find it in this library and review its revisions. Agents can reuse documents they can access in later work. Folders help organize them, and sharing determines who can read or edit them: sending a link alone does not grant new access." },
+contextHelpPages: { "documents": "In Galaris, documents are the durable home for content you write with agents: analyses, reports, meeting notes and other deliverables. A conversation supports the exchange; a document keeps the result and lets it evolve across multiple work items. Work on it with an agent in Chat, find it in this library and review its revisions. Agents can reuse documents they can access in later work. Folders help organize them, and sharing determines who can read or edit them: sending a link alone does not grant new access." },
 nav: { documents: 'Documents', documents_desc: 'Find and organize your accessible documents' },
 document: {
       dream: {
@@ -1029,7 +1029,7 @@ documents: {
       historyCurrent: 'Current content',
       historyAgent: 'Changed by {agent}',
       historyHumanRestore: 'Manual edit',
-      historyTask: 'Task {task}',
+      historyWork: 'Work {work}',
       historyPreview: 'Preview',
       historyDiff: 'Changes',
       historyIdentical: 'This version is identical to the current content.',
@@ -1054,7 +1054,7 @@ documents: {
     }
 },
 zh: {
-contextHelpPages: { "documents": "在 Galaris 中，文档是您与智能体共同编写内容的持久载体，包括分析、报告、会议记录和其他成果。对话用于交流，文档则保存结果，并支持跨多个任务持续完善。您可以在聊天中与智能体编辑文档，在此库中再次找到它并查看修订记录。智能体可在后续工作中复用有权访问的文档。文件夹帮助组织内容，共享设置决定谁可阅读或编辑；仅发送链接不会自动授予新的权限。" },
+contextHelpPages: { "documents": "在 Galaris 中，文档是您与智能体共同编写内容的持久载体，包括分析、报告、会议记录和其他成果。对话用于交流，文档则保存结果，并支持跨多个工作事项持续完善。您可以在聊天中与智能体编辑文档，在此库中再次找到它并查看修订记录。智能体可在后续工作中复用有权访问的文档。文件夹帮助组织内容，共享设置决定谁可阅读或编辑；仅发送链接不会自动授予新的权限。" },
 nav: { documents: '文档', documents_desc: '查找并整理您可访问的文档' },
 document: {
       dream: {
@@ -1309,7 +1309,7 @@ documents: {
       openAttachment: '打开 {name} 的预览', downloadAttachment: '下载 {name}', removeAttachment: '移除 {name}', removeAttachmentTitle: '移除附件', removeAttachmentConfirm: '从附件列表移除“{name}”？文件仍会保留供正文和历史记录使用。',
       remove: '移除', attachmentError: '附件操作失败。', attachmentsFailed: '无法添加 {count} 个附件。', history: '内容历史', historyOpen: '打开内容历史',
       historyHint: '每次内容更改都会保留并可恢复。其他属性不在历史记录中。', historyEmpty: '没有可用的内容版本。', historyLoadError: '无法加载内容历史。', historyLoadMore: '加载以前的版本',
-      historyVersion: '版本 {revision}', historyCurrent: '当前内容', historyAgent: '由 {agent} 更改', historyHumanRestore: '手动编辑', historyTask: '任务 {task}', historyPreview: '预览',
+      historyVersion: '版本 {revision}', historyCurrent: '当前内容', historyAgent: '由 {agent} 更改', historyHumanRestore: '手动编辑', historyWork: '工作事项 {work}', historyPreview: '预览',
       historyDiff: '更改', historyIdentical: '此版本与当前内容相同。', historyAdditions: '{count} 处新增', historyDeletions: '{count} 处删除', historyRestore: '恢复此版本',
       historyRestoreTitle: '恢复内容', historyRestoreConfirm: '仅用版本 {revision} 替换当前内容？标题、文件夹、所有者、共享、关键词和附件将保持不变。',
       historyRestoreDone: '内容已恢复为新版本。', historyRestoreError: '无法恢复内容。请重新加载文档后再试。', historyBack: '返回文档', historyClose: '关闭', historyCancel: '取消',

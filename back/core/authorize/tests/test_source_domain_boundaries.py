@@ -12,7 +12,7 @@ from app.process.bpmn import Workflow, Node, Flow
 from app.process.native_definitions import create
 from app.process.models import ProcessRun
 from app.topic.models import Topic
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 from app.connection.models import Connection
 from app.services.models import Service
 from bridge.mail.models import MailOutboundDelivery
@@ -71,7 +71,7 @@ async def test_memory_reader_does_not_gain_process_payloads(client):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("code", [
-    "TASK_ACCESS", "TASK_EDIT", "CONVERSATION_ACCESS", "CONVERSATION_CONTROL",
+    "WORK_ACCESS", "WORK_EDIT", "CONVERSATION_ACCESS", "CONVERSATION_CONTROL",
     "VOICE_HISTORY_ACCESS", "VOICE_HISTORY_CONTROL", "CHAT_ACCESS",
     "DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN",
     "MEMORY_ACCESS", "MEMORY_EDIT", "MEMORY_ADMIN",
@@ -91,23 +91,23 @@ async def test_source_reader_can_resolve_only_topic_labels(client, code):
 
 
 @pytest.mark.asyncio
-async def test_topic_access_does_not_imply_task_content_access(client):
+async def test_topic_access_does_not_imply_work_content_access(client):
     headers, user_id = await actor(["TOPIC_ACCESS"])
     agent_id = await owned_agent(user_id)
     async with get_db_session() as db:
         topic = Topic(title="Synthetic dossier boundary")
         db.add(topic)
         await db.flush()
-        task = Task(label="Synthetic protected task", objective="<p>Synthetic private Task objective</p>",
-            agent_id=agent_id, topic_id=topic.id, status=TaskStatus.SUCCESS,
+        work = Work(label="Synthetic protected work", objective="<p>Synthetic private Work objective</p>",
+            agent_id=agent_id, topic_id=topic.id, status=WorkStatus.SUCCESS,
             ai=False, paused=False, cost=0.0, effort="standard", auto_approve=False)
-        db.add(task)
+        db.add(work)
         await db.flush()
-        topic_id, task_id = topic.id, task.id
-    assert (await client.get(f"/api/tasks/{task_id}", headers=headers)).status_code == 403
+        topic_id, work_id = topic.id, work.id
+    assert (await client.get(f"/api/work/{work_id}", headers=headers)).status_code == 403
     content = await client.get(f"/api/topics/{topic_id}/content", headers=headers)
     assert content.status_code == 200, content.text
-    assert content.json()["tasks"] == [], content.json()["tasks"]
+    assert content.json()["work_items"] == [], content.json()["work_items"]
 
 
 @pytest.mark.asyncio
@@ -136,7 +136,7 @@ async def test_mail_decision_does_not_use_connection_read_only(client):
 @pytest.mark.asyncio
 async def test_topic_content_requires_each_source_right_and_keeps_agent_scope(client):
     for source, own_visible in [(False, False), (True, True)]:
-        headers, user_id = await actor(["TOPIC_ACCESS", *(["TASK_ACCESS"] if source else [])])
+        headers, user_id = await actor(["TOPIC_ACCESS", *(["WORK_ACCESS"] if source else [])])
         own = await owned_agent(user_id)
         _, other_user = await actor([])
         foreign = await owned_agent(other_user)
@@ -144,17 +144,17 @@ async def test_topic_content_requires_each_source_right_and_keeps_agent_scope(cl
             topic = Topic(title="Synthetic mixed dossier")
             db.add(topic)
             await db.flush()
-            tasks = [Task(label=f"Synthetic {label}", objective=f"<p>{label}</p>", agent_id=identity,
-                topic_id=topic.id, status=TaskStatus.SUCCESS, ai=False, cost=0, effort="standard", auto_approve=False)
+            work_items = [Work(label=f"Synthetic {label}", objective=f"<p>{label}</p>", agent_id=identity,
+                topic_id=topic.id, status=WorkStatus.SUCCESS, ai=False, cost=0, effort="standard", auto_approve=False)
                 for label, identity in [("visible-source", own), ("foreign-source", foreign)]]
-            db.add_all(tasks)
+            db.add_all(work_items)
             await db.flush()
             topic_id = topic.id
         response = await client.get(f"/api/topics/{topic_id}/content", headers=headers)
         assert response.status_code == 200
         content = response.json()
-        assert len(content["tasks"]) == int(own_visible)
-        assert content["summary"]["tasks"] == int(own_visible)
+        assert len(content["work_items"]) == int(own_visible)
+        assert content["summary"]["work_items"] == int(own_visible)
         assert "foreign-source" not in response.text
 
 

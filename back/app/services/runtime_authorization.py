@@ -1,6 +1,6 @@
 """Opaque server-issued authority for a concrete managed runtime run.
 
-A reusable agent token identifies a principal. It never selects an active Task or run.
+A reusable agent token identifies a principal. It never selects an active Work or run.
 The orchestrator issues the extra credential and owns its lifetime and replacement.
 """
 
@@ -51,7 +51,7 @@ async def runtime_dispatch_ready(grant: RuntimeRunGrant, *, decided_at: datetime
     prefix = grant.context_key.split(":", 1)[0]
     callback = _runtime_dispatch_guards.get(prefix)
     if callback is None:
-        return prefix != "task"
+        return prefix != "work"
     return await callback(grant.agent_id, grant.context_key, grant.attempt_key, decided_at)
 
 
@@ -104,11 +104,11 @@ async def runtime_grant_snapshot(agent_id: int, runtime: str, context: str) -> d
 
 
 def _run_context(request: AgentRunRequest) -> str:
-    if request.task_id:
-        return f"task:{request.task_id}"
-    round_key = request.messaging_context.get("round_id") or request.task_data.get("conversation_round_id")
+    if request.work_id:
+        return f"work:{request.work_id}"
+    round_key = request.messaging_context.get("round_id") or request.work_data.get("conversation_round_id")
     if round_key:
-        session = request.messaging_context.get("voice_session_id") or request.task_data.get("voice_session_id")
+        session = request.messaging_context.get("voice_session_id") or request.work_data.get("voice_session_id")
         return f"voice:{session}:round:{round_key}" if session else f"round:{round_key}"
     return f"principal:runtime:{request.run_id}"
 
@@ -118,7 +118,7 @@ async def issue_runtime_run_grant(request: AgentRunRequest) -> str:
         raise PermissionError("A frozen managed Harness target is required")
     return await _issue_runtime_grant(
         request.agent_id, request.target, _run_context(request), request.run_id, request.attempt_id,
-        None if request.task_id is not None else timedelta(hours=24),
+        None if request.work_id is not None else timedelta(hours=24),
     )
 
 

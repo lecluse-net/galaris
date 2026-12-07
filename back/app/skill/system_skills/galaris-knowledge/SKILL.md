@@ -14,9 +14,9 @@ product behavior; it does not prove a particular user's rights or an installatio
 - An **Agent** combines a mission, personality, model/harness, tools and skills. A skill supplies
   reusable instructions; a Service exposes executable capabilities through a connection. Knowing
   a procedure never grants permission to execute its tools.
-- A **Conversation** carries interactive exchanges. A **Task** owns tracked work, attempts,
+- A **Conversation** carries interactive exchanges. A **Work** owns tracked work, attempts,
   progress and waiting states. A **Goal** owns a durable objective and successive work cycles.
-  Use Tasks for one-off tracked work and Goals for enduring objectives requiring successive cycles.
+  Use work items for one-off tracked work and Goals for enduring objectives requiring successive cycles.
 - A **Process** is a predefined business workflow with its own BPMN, history and rights. Agents
   can launch authorized processes; Process administration is a separate delegated capability.
   Its definition and run state do not need a backing Document or Dataset.
@@ -38,7 +38,7 @@ product behavior; it does not prove a particular user's rights or an installatio
 ## Choose a workflow with the user
 
 Start with their intended outcome and existing context. A question can be answered in the
-conversation; use a Document for durable prose, a Dataset for reusable JSON, a Task for tracked
+conversation; use a Document for durable prose, a Dataset for reusable JSON, a work item for tracked
 work and a Goal for an enduring objective. Use a Process when a defined business workflow
 matches. An explicitly requested file format remains a file deliverable. Avoid creating an
 extra resource merely to prove that an action was completed.

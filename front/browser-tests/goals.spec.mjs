@@ -21,7 +21,7 @@ async function goals(page, status = 'ACTIVE', id = 'goal-a', changes = {}) {
   return commands
 }
 
-test('a fixed Goal cadence can select a process and switch back to starting a task', async ({ page }) => {
+test('a fixed Goal cadence can select a process and switch back to starting a work', async ({ page }) => {
   await goals(page)
   let current = { ...goal, referrer: { type: 'MESSENGER', connection_id: 1,
     user_id: 'user:1', display_name: 'Synthetic supervisor', platform: 'internal' } }
@@ -46,7 +46,7 @@ test('a fixed Goal cadence can select a process and switch back to starting a ta
   await page.getByRole('option', { name: 'UTC', exact: true }).click()
   await dialog.getByLabel('First passage', { exact: true }).fill('2026-11-17T09:00')
   const cycleProcess = dialog.getByRole('combobox', { name: 'Cycle process', exact: true })
-  await expect(dialog.getByText('No process, start a task', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('No process, start a work', { exact: true })).toBeVisible()
   await cycleProcess.click()
   await page.getByRole('option', { name: 'Synthetic stock check', exact: true }).click()
   await dialog.getByRole('button', { name: 'Save', exact: true }).click()
@@ -58,11 +58,11 @@ test('a fixed Goal cadence can select a process and switch back to starting a ta
   await expect(dialog.getByLabel('First passage', { exact: true })).toHaveValue('2026-11-17T09:00')
   await expect(dialog.getByText('Synthetic stock check', { exact: true })).toBeVisible()
   await cycleProcess.click()
-  await page.getByRole('option', { name: 'No process, start a task', exact: true }).click()
+  await page.getByRole('option', { name: 'No process, start a work', exact: true }).click()
   await dialog.getByRole('button', { name: 'Save', exact: true }).click()
   await expect.poll(() => writes[1]?.process_definition_id).toBeNull()
   await dialog.getByRole('tab', { name: 'Edit', exact: true }).click()
-  await expect(dialog.getByText('No process, start a task', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('No process, start a work', { exact: true })).toBeVisible()
 })
 
 test('a self-learning Goal can pause, resume and save a different recurrence', async ({ page }) => {
@@ -541,19 +541,19 @@ for (const mode of ['create', 'edit']) test(`a late category creation cannot sel
 
 test('Goal history loads on demand, recovers from an error and stays lazy after reopening', async ({ page }, testInfo) => {
   await goals(page)
-  const taskId = '00000000-0000-0000-0000-000000000173'
+  const workId = '00000000-0000-0000-0000-000000000173'
   const cycle = { id: 'synthetic-completed-cycle', goal_id: 'goal-a', sequence: 2, trigger_kind: 'TEMPORAL',
-    task_id: taskId,
-    task_label: 'Synthetic cycle Task', task_status: 'SUCCESS', task_cost: 0, status: 'DECIDED', verdict: 'CONTINUE',
+    work_id: workId,
+    work_label: 'Synthetic cycle Work', work_status: 'SUCCESS', work_cost: 0, status: 'DECIDED', verdict: 'CONTINUE',
     reason: 'Synthetic evidence was inspected.', progress_summary: 'Synthetic milestone verified.',
-    evidence: ['Synthetic acceptance checks passed.'], task_finished_at: '2026-09-01T12:00:00Z',
+    evidence: ['Synthetic acceptance checks passed.'], work_finished_at: '2026-09-01T12:00:00Z',
     judge_cost: 0, judge_llm_id: 1, judge_attempt_count: 1, error: null, created_at: '2026-09-01T11:00:00Z' }
   const runId = '00000000-0000-0000-0000-000000000174'
-  const processCycle = { ...cycle, id: 'synthetic-process-cycle', sequence: 3, task_id: null,
+  const processCycle = { ...cycle, id: 'synthetic-process-cycle', sequence: 3, work_id: null,
     process_run_reference: runId, process_run_engine: 'n8n', process_finished_at: '2026-09-01T13:00:00Z' }
   await jsonRoute(page, `**/api/processes/runs/${runId}`, {
     id: runId, status: 'success', service_code: 'n8n', summary: 'Synthetic stock check completed',
-    engine_metadata: {}, events: [], task_ids: [], llm_calls: [],
+    engine_metadata: {}, events: [], work_ids: [], llm_calls: [],
   })
   let reads = 0
   await page.route('**/api/goals/goal-a/cycles?*', route => {
@@ -582,11 +582,11 @@ test('Goal history loads on demand, recovers from an error and stays lazy after 
   await expect(dialog.getByRole('alert')).toHaveCount(0)
   expect(reads).toBe(2)
   await expect(dialog).toContainText('Synthetic acceptance checks passed.')
-  await expect(dialog.getByRole('button', { name: 'Task - Cycle 2', exact: true })).toHaveCount(0)
-  await setPrivileges(page, ['GOAL_ACCESS', 'TASK_ACCESS'])
-  await expect(dialog.getByRole('button', { name: 'Task - Cycle 2', exact: true })).toBeVisible()
-  await setPrivileges(page, ['GOAL_ACCESS', 'TASK_ACCESS', 'PROCESS_READ'])
-  await expect(dialog.getByRole('button', { name: 'Task - Cycle 3', exact: true })).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: 'Work - Cycle 2', exact: true })).toHaveCount(0)
+  await setPrivileges(page, ['GOAL_ACCESS', 'WORK_ACCESS'])
+  await expect(dialog.getByRole('button', { name: 'Work - Cycle 2', exact: true })).toBeVisible()
+  await setPrivileges(page, ['GOAL_ACCESS', 'WORK_ACCESS', 'PROCESS_READ'])
+  await expect(dialog.getByRole('button', { name: 'Work - Cycle 3', exact: true })).toHaveCount(0)
   await dialog.getByRole('button', { name: 'View process run', exact: true }).click()
   const processDialog = page.getByRole('dialog').filter({ hasText: 'Synthetic stock check completed' })
   await expect(processDialog).toBeVisible()
@@ -652,7 +652,7 @@ test('live Goal updates preserve the editing revision and a conflict preserves t
     ...current, revision: current.revision + 1, title: 'Synthetic concurrent title',
   })
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/goals/goal-a') && response.request().method() === 'GET')
-  await page.evaluate(() => window.testApp.emitSocket('task.update', { data: { goal_id: 'goal-a' } }))
+  await page.evaluate(() => window.testApp.emitSocket('work.update', { data: { goal_id: 'goal-a' } }))
   await (await refresh).finished()
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   await expect(dialog.getByRole('textbox', { name: 'Title', exact: true })).toBeFocused()

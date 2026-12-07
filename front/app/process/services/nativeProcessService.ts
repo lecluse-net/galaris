@@ -207,7 +207,7 @@ export interface NodeOccurrence {
 }
 export interface NodeAttempt {
   id: string; number: number; status: string; input: Record<string, unknown> | null; prompt: string | null
-  receipt: Record<string, unknown> | null; task_uri: string | null; child_run_id: string | null; error: string | null
+  receipt: Record<string, unknown> | null; work_uri: string | null; child_run_id: string | null; error: string | null
 }
 export interface NodeExecutionDetail extends NodeOccurrence { attempts: NodeAttempt[] }
 export interface NodeOccurrencePage { items: NodeOccurrence[]; total: number; page: number; page_size: number }
@@ -217,7 +217,7 @@ export interface RunActivity {
   user_id?: number | null; assignee?: string | null; delivered?: boolean; sent_at?: string | null; conversation_room_id?: string
   waits?: { node_key: string; due_at?: string | null; name?: string | null; correlation?: string | null; message_ref?: BpmnMessageReference; signal_ref?: BpmnSignalReference }[]
   wake_received?: boolean
-  task?: { last_error: string | null; pause_reasons: string[]; waits: { kind: string; question?: string }[] }
+  work?: { last_error: string | null; pause_reasons: string[]; waits: { kind: string; question?: string }[] }
 }
 export interface RunObservation {
   input_preparation?: { status: string; missing: string[]; names?: string[]; question: string; issues: Record<string, string> } | null
@@ -239,7 +239,7 @@ export interface NativeRun {
   event_cursor: number; events: { id: number; type: string; payload: Record<string, unknown> }[]; duration_seconds: number | null
 }
 export interface Accounting { calls: number; cost: number | null; inference_cost: number | null; tokens: number | null; estimated_calls: number; duration_seconds?: number | null }
-export interface NativeMetrics { direct: Accounting; inclusive: Accounting; tasks: Record<string, Accounting>; nodes: Record<string, Accounting>; partial: boolean
+export interface NativeMetrics { direct: Accounting; inclusive: Accounting; work_items: Record<string, Accounting>; nodes: Record<string, Accounting>; partial: boolean
   occurrences?: Record<string, { node_key: string; direct: Accounting; inclusive: Accounting; duration_seconds: number | null }> }
 export interface NativeRunSummary { id: string; status: string; process_label: string; engine_code: string; result_preview?: string; started_at?: string | null; finished_at?: string | null }
 export interface NativeChildren { items: NativeRunSummary[]; total: number; page: number; page_size: number }

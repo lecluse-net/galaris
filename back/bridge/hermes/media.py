@@ -9,19 +9,19 @@ from loguru import logger
 
 from app.agent.contracts import AgentRunRequest
 from app.messenger import File
-from app.agent.contracts import TaskMessage
+from app.agent.contracts import WorkMessage
 
 # Hermes transport supports text and images reliably. Audio, file, and video content use
 # Galaris local fallbacks even when the underlying model supports those modalities.
 _HERMES_TRANSPORT_MODALITIES = frozenset({"text", "image"})
 
 
-async def current_content(task: AgentRunRequest, messenger: Any | None, text: str) -> Any:
+async def current_content(work: AgentRunRequest, messenger: Any | None, text: str) -> Any:
     """Return multimodal parts or enriched text for the current Hermes message."""
-    if messenger is None or not isinstance(task.data, dict):
+    if messenger is None or not isinstance(work.data, dict):
         return text
     try:
-        current = TaskMessage.model_validate(task.data)
+        current = WorkMessage.model_validate(work.data)
     except Exception:
         return text
     if not current.file_ids:
@@ -48,7 +48,7 @@ async def current_content(task: AgentRunRequest, messenger: Any | None, text: st
     from app.llm import caps_for_llm, get_vision_llm, llm_service
     from app.messenger import as_openai_content
 
-    llm = await llm_service.get_llm(task.model.id)
+    llm = await llm_service.get_llm(work.model.id)
 
     # Intersect model capabilities with Hermes transport capabilities.
     allow = _HERMES_TRANSPORT_MODALITIES
@@ -66,7 +66,7 @@ async def current_content(task: AgentRunRequest, messenger: Any | None, text: st
     if "image" in allow and has_image and not caps.image:
         vision_llm = await get_vision_llm(
             exclude_llm_id=llm.id if llm else None,
-            agent_id=task.agent.id,
+            agent_id=work.agent.id,
         )
         if vision_llm is not None:
             caps = replace(caps, image=True)
@@ -79,5 +79,5 @@ async def current_content(task: AgentRunRequest, messenger: Any | None, text: st
         files,
         text,
         caps,
-        language=str(task.task_data.get("language") or ""),
+        language=str(work.work_data.get("language") or ""),
     )

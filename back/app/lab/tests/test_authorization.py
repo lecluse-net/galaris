@@ -33,13 +33,13 @@ from core.user.models import User
 def test_every_evaluation_lab_has_a_distinct_read_edit_pair() -> None:
     assert set(MECHANISM_PRIVILEGES) == {
         "dispatcher",
-        "task_analysis",
+        "work_analysis",
         "planner",
         "topic_classification",
         "memory_extraction",
         "outcome_reflection",
         "goal_tracking",
-        "task_executor",
+        "work_executor",
         "conversation_executor",
         "voice_executor",
     }

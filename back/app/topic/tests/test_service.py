@@ -31,7 +31,7 @@ from core.storage import (
     register_storage,
     reset_storage_registry,
 )
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 from app.messenger.models import Message, Room
 from app.topic import service
 from app.topic.models import Topic
@@ -73,12 +73,12 @@ async def test_topic_content_http_resolves_domain_privileges_before_reading(clie
         assert response.status_code == 200, response.text
         payload = response.json()
         assert payload['topic']['id'] == identity
-        assert payload['tasks'] == [] and payload['conversation_rounds'] == []
+        assert payload['work_items'] == [] and payload['conversation_rounds'] == []
 
 
 def test_topic_foreign_key_delete_policies_are_explicit() -> None:
     for model in (
-        Task,
+        Work,
         Message,
         ConversationRound,
     ):
@@ -142,9 +142,9 @@ async def test_manual_crud_split_and_merge_preserve_memory_items(
                 memory_item_id=item.id,
             )
 
-        task = Task(
-            label="Tâche classée",
-            status=TaskStatus.SUCCESS,
+        work = Work(
+            label="Travail classée",
+            status=WorkStatus.SUCCESS,
             agent_id=owner.id,
             topic_id=updated.id,
         )
@@ -154,7 +154,7 @@ async def test_manual_crud_split_and_merge_preserve_memory_items(
             description="",
             connection_schema={},
         )
-        db.add_all([task, tool])
+        db.add_all([work, tool])
         await db.flush()
         connection = Connection(service_id=tool.id, agent_id=owner.id, active=True)
         db.add(connection)
@@ -191,7 +191,7 @@ async def test_manual_crud_split_and_merge_preserve_memory_items(
         linked_items = await service.list_items(updated.id, limit=50)
         assert linked_items.total == 5
         assert {item.item_type for item in linked_items.items} == {
-            "task",
+            "work",
             "message",
             "conversation_round",
             "memory",
@@ -235,7 +235,7 @@ async def test_manual_crud_split_and_merge_preserve_memory_items(
             TopicSelectionSplitRequest(
                 title="Travaux maison",
                 items=[
-                    TopicItemSelector(item_type="task", item_id=task.id),
+                    TopicItemSelector(item_type="work", item_id=work.id),
                     TopicItemSelector(
                         item_type="conversation_round",
                         item_id=audio_round.id,
@@ -243,23 +243,23 @@ async def test_manual_crud_split_and_merge_preserve_memory_items(
                 ],
             ),
         )
-        assert selected_split.reassigned_tasks == 1
+        assert selected_split.reassigned_work_items == 1
         assert selected_split.reassigned_conversation_rounds == 1
         selected_merged = await service.merge(
             selected_split.topic.id,
             split.topic.id,
         )
-        assert selected_merged.reassigned_tasks == 1
+        assert selected_merged.reassigned_work_items == 1
         assert selected_merged.reassigned_conversation_rounds == 1
 
         merged = await service.merge(updated.id, split.topic.id)
         assert merged.moved_memory_links == 1
-        assert merged.reassigned_tasks == 0
+        assert merged.reassigned_work_items == 0
         assert merged.reassigned_messages == 0
         assert merged.reassigned_conversation_rounds == 0
-        await db.refresh(task)
+        await db.refresh(work)
         await db.refresh(audio_round)
-        assert task.topic_id == split.topic.id
+        assert work.topic_id == split.topic.id
         assert audio_round.topic_id == split.topic.id
         source_record = await db.get(
             Topic,
@@ -271,10 +271,10 @@ async def test_manual_crud_split_and_merge_preserve_memory_items(
         deleted_projection_id = split.topic.memory_item_id
         assert deleted_projection_id is not None
         assert await service.delete_topic(split.topic.id)
-        await db.refresh(task)
+        await db.refresh(work)
         await db.refresh(audio_round)
         await db.refresh(message)
-        assert task.topic_id is None
+        assert work.topic_id is None
         assert audio_round.topic_id is None
         assert message.topic_id is None
         assert (
@@ -331,15 +331,15 @@ async def test_physical_topic_delete_cascades_only_its_memory_projection(
             topic_item_id=topic.memory_item_id,
             memory_item_id=linked_memory.id,
         )
-        task = Task(
-            label="Topic FK task",
-            status=TaskStatus.SUCCESS,
+        work = Work(
+            label="Topic FK work",
+            status=WorkStatus.SUCCESS,
             agent_id=owner.id,
             topic_id=topic.id,
         )
-        db.add(task)
+        db.add(work)
         await db.commit()
-        task_id = task.id
+        work_id = work.id
         projection_id = topic.memory_item_id
         linked_memory_id = linked_memory.id
         db.expunge_all()
@@ -350,8 +350,8 @@ async def test_physical_topic_delete_cascades_only_its_memory_projection(
         await db.commit()
         db.expire_all()
 
-        persisted_task = await db.get(Task, task_id)
-        assert persisted_task is not None and persisted_task.topic_id is None
+        persisted_work = await db.get(Work, work_id)
+        assert persisted_work is not None and persisted_work.topic_id is None
         assert await db.get(MemoryItem, projection_id) is None
         assert await db.get(MemoryItem, linked_memory_id) is not None
         assert await db.scalar(
@@ -466,7 +466,7 @@ async def test_list_keywords_returns_unique_sorted_active_values(
 
 
 @pytest.mark.asyncio
-async def test_topic_content_recaps_tasks_rooms_and_round_kinds(
+async def test_topic_content_recaps_work_items_rooms_and_round_kinds(
     db: AsyncSession,
 ) -> None:
     suffix = uuid4().hex[:8]
@@ -508,10 +508,10 @@ async def test_topic_content_recaps_tasks_rooms_and_round_kinds(
     )
     db.add(session)
     await db.flush()
-    task = Task(
+    work = Work(
         label="Water tomatoes",
         objective="Check soil moisture",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=agent.id,
         topic_id=topic.id,
         messenger_connection_id=connection.id,
@@ -531,16 +531,16 @@ async def test_topic_content_recaps_tasks_rooms_and_round_kinds(
         status="COMPLETED",
         effective_objective="Water the tomatoes",
     )
-    db.add_all([task, text_round, voice_round])
+    db.add_all([work, text_round, voice_round])
     await db.commit()
 
     content = await service.get_content(topic.id)
 
     assert content.summary.rooms == 1
-    assert content.summary.tasks == 1
+    assert content.summary.work_items == 1
     assert content.summary.conversation_rounds == 1
     assert content.summary.voice_turns == 1
-    assert content.tasks[0].agent_name == "Alice Recap"
+    assert content.work_items[0].agent_name == "Alice Recap"
     assert content.conversation_rounds[0].preview == "How is the garden?"
     assert content.voice_turns[0].session_id == session.id
 
@@ -573,13 +573,13 @@ async def test_list_page_aggregates_monthly_llm_costs_from_topic_activities(
     db.add(agent)
     await db.flush()
     connection = Connection(service_id=tool.id, agent_id=agent.id, active=True)
-    task = Task(
+    work = Work(
         label="Compare solar quotes",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=agent.id,
         topic_id=first_topic.id,
     )
-    db.add_all([connection, task])
+    db.add_all([connection, work])
     await db.flush()
     room = Room(
         connection_id=connection.id,
@@ -612,13 +612,13 @@ async def test_list_page_aggregates_monthly_llm_costs_from_topic_activities(
         status="COMPLETED",
         created_at=datetime(2026, 7, 3, 8, 0, tzinfo=timezone.utc),
     )
-    second_task = Task(
+    second_work = Work(
         label="Plant tomatoes",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=agent.id,
         topic_id=second_topic.id,
     )
-    db.add_all([round_, audio_round, second_task])
+    db.add_all([round_, audio_round, second_work])
     await db.flush()
     process = ProcessDefinition(
         agent_id=agent.id,
@@ -631,7 +631,7 @@ async def test_list_page_aggregates_monthly_llm_costs_from_topic_activities(
     process_run = ProcessRun(
         process_id=process.id,
         launcher_agent_id=agent.id,
-        task_id=task.id,
+        work_id=work.id,
         engine_code="n8n",
         correlation_id=f"topic-cost-correlation-{suffix}",
         callback_token=f"topic-cost-token-{suffix}",
@@ -658,7 +658,7 @@ async def test_list_page_aggregates_monthly_llm_costs_from_topic_activities(
     db.add_all(
         [
             LLMCall(
-                task_id=task.id,
+                work_id=work.id,
                 cost=0.10,
                 inference_cost=0.10,
                 started_at=datetime(2026, 7, 2, 10, 0, tzinfo=timezone.utc),
@@ -688,7 +688,7 @@ async def test_list_page_aggregates_monthly_llm_costs_from_topic_activities(
                 started_at=datetime(2026, 7, 4, 12, 0, tzinfo=timezone.utc),
             ),
             LLMCall(
-                task_id=second_task.id,
+                work_id=second_work.id,
                 cost=0.05,
                 inference_cost=0.05,
                 started_at=datetime(2026, 7, 5, 10, 0, tzinfo=timezone.utc),
@@ -700,7 +700,7 @@ async def test_list_page_aggregates_monthly_llm_costs_from_topic_activities(
             ),
             # This is August 1st in Europe/Paris.
             LLMCall(
-                task_id=task.id,
+                work_id=work.id,
                 cost=0.40,
                 inference_cost=0.40,
                 started_at=datetime(2026, 7, 31, 22, 30, tzinfo=timezone.utc),
@@ -795,9 +795,9 @@ async def test_list_page_includes_related_participants_teams_and_documents(
             topic_id=topic.id, expected_topic_id=None, expected_lock_version=document.lock_version,
         )
         db.add(
-            Task(
+            Work(
                 label="Prepare renovation",
-                status=TaskStatus.SUCCESS,
+                status=WorkStatus.SUCCESS,
                 agent_id=agent.id,
                 topic_id=topic.id,
                 contact_memory_item_id=contact_item_id,
@@ -852,7 +852,7 @@ async def test_list_page_includes_related_participants_teams_and_documents(
         db.add_all([
             AgentTeam(agent_id=other_agent.id, team_id=other_team.id),
             AgentTeam(agent_id=other_agent.id, team_id=shared_team.id),
-            Task(label="Other work", agent_id=other_agent.id, topic_id=topic.id),
+            Work(label="Other work", agent_id=other_agent.id, topic_id=topic.id),
         ])
         await db.commit()
         for scope, expected_teams in (

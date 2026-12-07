@@ -14,7 +14,7 @@ from app.agent import AIMessage, AIResult
 from app.agent.contracts import AgentRunCheckpoint, ReasoningEffort, ResolvedModel, ScopedInferenceAdmission
 from app.process import ProcessRunRead
 from app.services.contracts import EditorToolSurface, McpPresentation
-from app.task import TaskRead
+from app.work import WorkRead
 
 from .trace_projection import public_mapping, public_text
 
@@ -71,8 +71,8 @@ class ConversationLeaseLostError(RuntimeError):
     """The caller no longer owns the active conversation attempt."""
 
 
-class BackgroundTaskAdmission(Protocol):
-    """Create one durable Task from a deterministic conversation directive."""
+class BackgroundWorkAdmission(Protocol):
+    """Create one durable Work from a deterministic conversation directive."""
 
     async def __call__(
         self,
@@ -173,10 +173,10 @@ class ConversationTurn:
     should_interrupt: FreshnessGuard | None = None
     wait_for_interrupt: Callable[[], Awaitable[None]] | None = None
     should_suspend: Callable[[], bool] | None = None
-    admit_background_task: BackgroundTaskAdmission | None = None
+    admit_background_work: BackgroundWorkAdmission | None = None
     origin: Literal["text", "voice"] = "text"
     topic_id: UUID | None = None
-    direct_task_requested: bool = False
+    direct_work_requested: bool = False
     reasoning_effort_override: ReasoningEffort | None = None
     contact_memory_item_id: UUID | None = None
     publish_progress: ConversationProgressPublisher | None = None
@@ -185,7 +185,7 @@ class ConversationTurn:
     resume_checkpoint: AgentRunCheckpoint | None = None
     save_checkpoint: Callable[[AgentRunCheckpoint], Awaitable[None]] | None = None
     force_response: bool = False
-    # Trusted successful receipts from this execution, refreshed before Task admission.
+    # Trusted successful receipts from this execution, refreshed before Work admission.
     # They identify context; the current human request still authorizes the work.
     produced_document_references: Callable[[], tuple[str, ...]] | None = None
     # Server-rendered annotations for the newest input, kept separate from the full source.
@@ -293,17 +293,17 @@ class ConversationActivityDetail(BaseModel):
     finished_at: datetime | None = None
 
 
-class ConversationTask(TaskRead):
-    """One Task in the transitive work tree started by a conversation."""
+class ConversationWork(WorkRead):
+    """One work item in the transitive work tree started by a conversation."""
 
     tree_parent_id: UUID | None = None
     directly_linked: bool = False
 
 
-class ConversationTaskTree(BaseModel):
-    """One recent-first page of the Task tree for one Messenger room."""
+class ConversationWorkTree(BaseModel):
+    """One recent-first page of the work item tree for one Messenger room."""
 
-    items: list[ConversationTask] = Field(default_factory=list[ConversationTask])
+    items: list[ConversationWork] = Field(default_factory=list[ConversationWork])
     total: int = Field(ge=0)
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=10, ge=1, le=500)
@@ -316,7 +316,7 @@ class ConversationDocument(BaseModel):
     uri: str
     label: str = Field(default="", max_length=500)
     revision: int | None = Field(default=None, ge=1)
-    source_task_id: UUID | None = None
+    source_work_id: UUID | None = None
     updated_at: datetime | None = None
 
 
@@ -349,15 +349,15 @@ __all__ = [
     "ConversationActivityDetail",
     "ConversationActivityInteraction",
     "ConversationActivityPage",
-    "ConversationTask",
-    "ConversationTaskTree",
+    "ConversationWork",
+    "ConversationWorkTree",
     "ConversationOutcome",
     "ConversationProgressPublisher",
     "ConversationProgressResetter",
     "ConversationProcessList",
     "ConversationRuntimeEvent",
     "ConversationTurn",
-    "BackgroundTaskAdmission",
+    "BackgroundWorkAdmission",
     "FreshnessGuard",
     "public_ai_message",
     "public_ai_result",

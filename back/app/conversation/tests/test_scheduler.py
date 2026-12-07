@@ -147,26 +147,26 @@ async def test_tool_only_effect_persists_its_visible_acknowledgement(
             round_id=round_id,
             agent_id=1,
             language="fr",
-            objective="@task dis bonjour",
+            objective="@work dis bonjour",
             messages=(),
         )
 
     async def run(_turn: ConversationTurn) -> ConversationOutcome:
         acknowledgement = (
-            "J’ai créé et lancé la tâche « Dire bonjour ». "
+            "J’ai créé et lancé le travail « Dire bonjour ». "
             "Je publierai son résultat ici dès qu’elle sera terminée."
         )
         return ConversationOutcome(
             text=acknowledgement,
             effect_started=True,
             execution_result=AIResult(
-                prompt="@task dis bonjour",
+                prompt="@work dis bonjour",
                 result=acknowledgement,
                 messages=[
                     AIMessage(
                         type="tool",
-                        tool_name="task_submit",
-                        content="Task admission completed",
+                        tool_name="work_submit",
+                        content="Work admission completed",
                     )
                 ],
             ),
@@ -188,10 +188,10 @@ async def test_tool_only_effect_persists_its_visible_acknowledgement(
         (message.type, message.content)
         for message in completed_outcome.execution_result.messages
     ] == [
-        ("tool", "Task admission completed"),
+        ("tool", "Work admission completed"),
         (
             "text",
-            "J’ai créé et lancé la tâche « Dire bonjour ». "
+            "J’ai créé et lancé le travail « Dire bonjour ». "
             "Je publierai son résultat ici dès qu’elle sera terminée.",
         ),
     ]
@@ -293,7 +293,7 @@ async def test_long_rounds_leave_capacity_for_all_three_notification_kinds(monke
     monkeypatch.setattr(scheduler.settings, "CONVERSATION_WORKER_CONCURRENCY", 2)
     monkeypatch.setattr(scheduler, "_claim", claim)
     monkeypatch.setattr(scheduler, "_execute", run_round)
-    for kind in ("round", "task", "process"):
+    for kind in ("round", "work", "process"):
         install_notifications(kind)
     monkeypatch.setattr(scheduler, "_running", {})
     monkeypatch.setattr(scheduler, "_notifications", {})

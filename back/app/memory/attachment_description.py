@@ -25,7 +25,7 @@ from .urls import associate_memory_url
 
 
 async def record_attachment_description(
-    uri: str, description: str, *, agent_id: int, task_id: UUID | None = None,
+    uri: str, description: str, *, agent_id: int, work_id: UUID | None = None,
 ) -> UUID:
     """Store a successful description only while the source is still readable.
 
@@ -49,7 +49,7 @@ async def record_attachment_description(
             owner_agent_id=agent_id, memory_item_id=None,
             title=filename[:500],  content=description,
             filename="", keywords=(), metadata={
-                "task_ref": str(task_id) if task_id is not None else None},
+                "work_ref": str(work_id) if work_id is not None else None},
         ))
         await associate_memory_url(item.id, uri)
         await get_db().commit()
@@ -79,11 +79,11 @@ async def record_attachment_description(
         raise service.MemoryNotFoundError("Attachment memory not found")
     if not (item.file_media_type or "").startswith("image/"):
         raise ValueError("Only image attachments accept an image description")
-    return await write_attachment_description(item, description, agent_id=agent_id, task_id=task_id)
+    return await write_attachment_description(item, description, agent_id=agent_id, work_id=work_id)
 
 
 async def write_attachment_description(
-    item: MemoryItem, description: str, *, agent_id: int | None, task_id: UUID | None = None,
+    item: MemoryItem, description: str, *, agent_id: int | None, work_id: UUID | None = None,
 ) -> UUID:
     """Write under the caller's document/item locks, preserving the revision history."""
     db = get_db()
@@ -108,7 +108,7 @@ async def write_attachment_description(
         item.updated_at = datetime.now(timezone.utc)
         stage_embedding_refresh(item)
         db.add(MemoryRevision(
-            item_id=item.id, revision=item.revision, task_id=task_id,
+            item_id=item.id, revision=item.revision, work_id=work_id,
             provider_code=item.provider_code, resource_id=resource_id, content=item.content,
             content_hash=digest, content_type="text", media_type="text/html",
             content_profile_version=1, title=item.title, filename=item.filename,

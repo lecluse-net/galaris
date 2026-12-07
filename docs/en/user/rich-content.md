@@ -6,7 +6,7 @@ Document text, memories and historical versions are stored in the database.
 Attachments remain separate files; saving, restoration and access rights retain
 their existing behavior.
 
-Memories, documents, Goal descriptions/tracking, Task objectives, job descriptions and
+Memories, documents, Goal descriptions/tracking, Work objectives, job descriptions and
 personalities use Tiptap with a Quasar interface and no editor badge. Headings, lists, underlines, highlights, quotes, code and
 tables survive saving. The Table menu adds/deletes rows and columns, merges/splits cells and
 toggles header rows. Drag a column boundary to resize it. The toolbar also includes alignment,
@@ -163,7 +163,7 @@ history. The browser's **Back** and **Forward** buttons also retrace these visit
 Chat and dialogs. In Chat or a dialog, the conversation or underlying page stays open while
 the document changes. Chat history resets when the pane closes or the conversation changes;
 dialog history resets when the dialog reopens. The arrows have rounded blue borders and tooltips.
-Document URLs copied from this installation use the same navigation. Agents, tasks, goals,
+Document URLs copied from this installation use the same navigation. Agents, work items, goals,
 processes, runs, Datasets and memories open in their modal without leaving the document.
 Paste a `data://` address or a Dataset URL from this installation to retrieve its title,
 then choose **Show card** to create a clickable reference opening the Dataset modal.
@@ -200,12 +200,12 @@ text: renaming the target later does not replace it.
 
 ### Cite business objects
 
-**Galaris link → Galaris objects** searches Tasks, Goals, Topics, discussions, text rounds,
+**Galaris link → Galaris objects** searches work items, Goals, Topics, discussions, text rounds,
 calls and voice turns. Their details and menus offer **Copy reference**. Paste it into a
 Document with **Ctrl+V** or the **Paste** menu to insert a titled link, then choose **Show card** from its context
 menu while editing. **Show URL** restores the link.
 
-Task and exchange cards retain essential information from insertion time without copying
+Work and exchange cards retain essential information from insertion time without copying
 execution content. The link or title opens current details in a modal under the viewer's
 permissions. While editing, **Open** or **Alt+Enter** also opens the target. In read-only
 mode, use left-click; right-click menus and contextual toolbars are disabled. Sharing the
@@ -341,7 +341,7 @@ drop controls. The context menu provides alternative text, captions and width se
 Uploads show progress. Embedded images appear in the content without also being listed as
 attachments. Their files are retained for rendering, content history and undo.
 
-Images are unavailable in other memories, agent profiles, tasks and Goal descriptions/tracking,
+Images are unavailable in other memories, agent profiles, work items and Goal descriptions/tracking,
 including the tracking Document in the library. Images pasted from external HTML are copied
 into the document before insertion; the saved image belongs to the document.
 

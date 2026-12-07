@@ -109,10 +109,10 @@ def _pump(
     monkeypatch.setattr(scheduler, "_claim_timeout", lambda: 0.1)
     monkeypatch.setattr(scheduler, "has_active_voice_calls", lambda: False)
 
-    async def no_task_work() -> bool:
+    async def no_work_work() -> bool:
         return False
 
-    monkeypatch.setattr(scheduler, "has_active_task_work", no_task_work)
+    monkeypatch.setattr(scheduler, "has_active_work", no_work_work)
 
 
 def test_claim_timeout_clamps_below_lease(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -177,7 +177,7 @@ async def test_hanging_selection_times_out_without_stopping_future_cycles(
     monkeypatch.setattr(scheduler.runtime_settings, "DREAM_ENABLED", True)
     monkeypatch.setattr(scheduler, "_claim_timeout", lambda: 0.01)
     monkeypatch.setattr(scheduler, "has_active_voice_calls", lambda: False)
-    monkeypatch.setattr(scheduler, "has_active_task_work", AsyncMock(return_value=False))
+    monkeypatch.setattr(scheduler, "has_active_work", AsyncMock(return_value=False))
     try:
         assert await asyncio.wait_for(scheduler.run_cycle(), timeout=0.5) == 0
         assert entered.is_set() and cancelled.is_set()
@@ -307,7 +307,7 @@ async def test_claim_timeout_survives_hanging_failure_recovery(
     finally:
         release.set()
         reset_registry()
-        # Let the shielded failure task finish before the loop closes.
+        # Let the shielded failure work finish before the loop closes.
         await asyncio.sleep(0)
 
     # The expired lease is reclaimed by the next mechanism claim.

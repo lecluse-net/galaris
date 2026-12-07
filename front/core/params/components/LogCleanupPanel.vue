@@ -17,26 +17,26 @@
           <q-card-section class="row items-start no-wrap q-gutter-md">
             <q-avatar color="solaire-blue-light" text-color="primary" icon="task_alt" />
             <div>
-              <div class="text-subtitle1 text-weight-medium">{{ t('params.logs.tasks.title') }}</div>
-              <div class="text-body2 text-grey-7 q-mt-xs">{{ t('params.logs.tasks.description') }}</div>
+              <div class="text-subtitle1 text-weight-medium">{{ t('params.logs.work_items.title') }}</div>
+              <div class="text-body2 text-grey-7 q-mt-xs">{{ t('params.logs.work_items.description') }}</div>
             </div>
           </q-card-section>
           <q-space />
           <q-card-section class="q-pt-none">
             <div class="preserved-note">
               <q-icon name="shield" color="positive" size="18px" />
-              <span>{{ t('params.logs.tasks.preserved') }}</span>
+              <span>{{ t('params.logs.work_items.preserved') }}</span>
             </div>
           </q-card-section>
           <q-card-actions align="right" class="cleanup-actions">
             <q-btn
-              v-if="canPurgeTasks"
+              v-if="canPurgeWorkItems"
 
               no-caps
               color="negative"
               icon="delete_sweep"
-              :label="t('params.logs.tasks.button')"
-              @click="openCleanup('tasks')"
+              :label="t('params.logs.work_items.button')"
+              @click="openCleanup('work_items')"
             />
           </q-card-actions>
         </q-card>
@@ -139,7 +139,7 @@ import { useI18n } from 'vue-i18n'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { logCleanupService } from '../services/logCleanupService'
 
-type CleanupTarget = 'tasks' | 'llm' | 'incidents'
+type CleanupTarget = 'work_items' | 'llm' | 'incidents'
 
 const { t } = useI18n()
 const $q = useQuasar()
@@ -148,7 +148,7 @@ const cleanupTarget = ref<CleanupTarget | null>(null)
 const cleanupLoading = ref(false)
 let dialogGeneration = 0
 
-const canPurgeTasks = computed(() => privilegeStore.hasPrivilege(privileges.TASK_PURGE))
+const canPurgeWorkItems = computed(() => privilegeStore.hasPrivilege(privileges.WORK_PURGE))
 const canPurgeLlmCalls = computed(() => privilegeStore.hasPrivilege(privileges.LLM_CALL_PURGE))
 const canPurgeIncidents = computed(() => privilegeStore.hasPrivilege(privileges.INCIDENT_PURGE))
 const cleanupAllowed = computed(() => cleanupTarget.value !== null && canPurge(cleanupTarget.value))
@@ -164,7 +164,7 @@ function openCleanup(target: CleanupTarget): void {
 }
 
 function canPurge(target: CleanupTarget): boolean {
-  if (target === 'tasks') return canPurgeTasks.value
+  if (target === 'work_items') return canPurgeWorkItems.value
   if (target === 'llm') return canPurgeLlmCalls.value
   return canPurgeIncidents.value
 }

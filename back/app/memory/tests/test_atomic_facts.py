@@ -14,7 +14,7 @@ from app.memory.schemas import MemoryItemUpdate, MemoryPayload
 
 
 @pytest.mark.parametrize("reference", ["memory://contact/not-a-uuid", "document://not-a-uuid",
-    "galaris://task/00000000-0000-0000-0000-000000000001", "https://example.org/fact"])
+    "galaris://work/00000000-0000-0000-0000-000000000001", "https://example.org/fact"])
 def test_fact_references_reject_unsupported_or_malformed_identities_before_checkpointing(reference):
     from app.memory.facts import MemoryFactReference
 
@@ -31,7 +31,7 @@ async def test_document_fact_reference_uses_document_rights_without_requiring_a_
 
     owner, peer = agents
     document = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic policy",
-        content="<p>Weekly meetings.</p>", task_id=None)
+        content="<p>Weekly meetings.</p>", work_id=None)
     assert await db.get(MemoryItem, document.id) is None
     fact = AtomicMemoryFact(subject_ref=f"document://{document.id}", predicate="meeting_frequency", value="weekly")
     with pytest.raises(DocumentPermissionError):

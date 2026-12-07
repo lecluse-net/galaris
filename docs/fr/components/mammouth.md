@@ -47,7 +47,7 @@ ne promet pas une taille exacte et n'envoie pas de paramètres Images API non pu
 Responses utilise l'historique explicite avec `store=false`, sans réinjecter les
 identifiants de raisonnement d'un modèle dans un autre ; la compaction passe par le
 contrat Responses existant. Les opérations distantes de stockage, consultation ou
-annulation des réponses ne remplacent pas les tâches persistées par Galaris.
+annulation des réponses ne remplacent pas les travaux persistées par Galaris.
 
 ## Catalogue et facturation
 

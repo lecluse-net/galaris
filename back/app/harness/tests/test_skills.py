@@ -70,8 +70,8 @@ async def test_authorized_product_guide_loads_without_agent_identity_and_respect
     assert len(observed) == 1 and guide in observed[0]
     assert [skill.id for skill in await build_eager_skill_capabilities(other.id)] == ["galaris-knowledge"]
     assert await build_eager_skill_capabilities(unassigned.id) == []
-    task_skills = await build_internal_skill_capabilities(assistant.id)
-    assert next(skill for skill in task_skills if skill.id == "galaris-knowledge").defer_loading is False
+    work_skills = await build_internal_skill_capabilities(assistant.id)
+    assert next(skill for skill in work_skills if skill.id == "galaris-knowledge").defer_loading is False
     other_skills = await build_internal_skill_capabilities(other.id)
     assert next(skill for skill in other_skills if skill.id == "galaris-knowledge").defer_loading is False
     assert [(connection.id, connection.active) for connection in connections] == before
@@ -125,10 +125,10 @@ async def test_runtime_loading_is_generic_opt_in_and_never_loads_unassigned_skil
     monkeypatch.setattr(skill_service, "get_assigned_codes", assigned_codes)
     conversation_skills = await build_eager_skill_capabilities(42)
     assert [skill.id for skill in conversation_skills] == (["research"] if eager else [])
-    task_skills = await build_internal_skill_capabilities(42)
-    assert len(task_skills) == 1
-    assert task_skills[0].id == "research"
-    assert task_skills[0].defer_loading is not eager
+    work_skills = await build_internal_skill_capabilities(42)
+    assert len(work_skills) == 1
+    assert work_skills[0].id == "research"
+    assert work_skills[0].defer_loading is not eager
     observed: list[str] = []
 
     def respond(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:

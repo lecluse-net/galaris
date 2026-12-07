@@ -732,7 +732,7 @@ async def translate_proxy_stream(
 ) -> AsyncIterator[str]:
     """Relay a proxy stream as Anthropic SSE, adding keep-alive pings.
 
-    The upstream consumer runs as a separate task so a silence timeout never
+    The upstream consumer runs as a separate work so a silence timeout never
     cancels the proxy's `relay()` mid-read (which would poison its trace
     finalization); the queue simply stays empty and we ping instead.
     """
@@ -817,8 +817,8 @@ def error_status_type(status_code: int) -> str:
 async def call_proxy(
     body: dict[str, Any],
     *,
-    task_id: Any = None,
-    task_attempt_id: UUID | None = None,
+    work_id: Any = None,
+    work_attempt_id: UUID | None = None,
     agent_run_id: Any = None,
     conversation_round_id: Any = None,
     process_run_id: Any = None,
@@ -842,14 +842,14 @@ async def call_proxy(
         deep_scope = (deep_inference_scope(lineage.deep_session_id) if lineage.deep_session_id is not None else nullcontext())
         with deep_scope, llm_execution_scope(
             requester_user_id=embedded_requester, source_kind=lineage.source_kind, source_id=str(lineage.source_id),
-            messenger_origin=lineage.task_id is None,
+            messenger_origin=lineage.work_id is None,
         ):
             return await proxy_chat_completion(
                 {**body, "model": embedded_origin.model_code},
                 llm_override=llm,
                 route_executor_model=False,
-                task_id=lineage.task_id,
-                task_attempt_id=lineage.task_attempt_id,
+                work_id=lineage.work_id,
+                work_attempt_id=lineage.work_attempt_id,
                 agent_id=embedded_origin.agent_id,
                 agent_run_id=embedded_origin.run_id,
                 conversation_round_id=lineage.round_id,
@@ -863,8 +863,8 @@ async def call_proxy(
     return await proxy_chat_completion(
         body,
         profile_model=profile_model,
-        task_id=task_id,
-        task_attempt_id=task_attempt_id,
+        work_id=work_id,
+        work_attempt_id=work_attempt_id,
         agent_run_id=agent_run_id,
         conversation_round_id=conversation_round_id,
         process_run_id=process_run_id,

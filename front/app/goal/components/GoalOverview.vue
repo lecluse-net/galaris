@@ -199,8 +199,8 @@
             <div>
               <div class="text-caption text-grey-7">{{ t('goal.nextCycle') }}</div>
               <div>{{ formatDate(goal.next_cycle_at) }}</div>
-              <q-badge v-if="goal.current_task_id" color="primary" outline>
-                {{ t('goal.currentTask') }}
+              <q-badge v-if="goal.current_work_id" color="primary" outline>
+                {{ t('goal.currentWork') }}
               </q-badge>
               <q-badge v-else-if="goal.current_process_run_reference" color="primary" outline>
                 {{ t('goal.cycleProcess.running') }}
@@ -225,12 +225,12 @@
             <div class="text-caption text-grey-7">{{ t('goal.totalCost') }}</div>
           </div>
           <div class="goal-activity-metric goal-activity-metric--wide">
-            <div class="text-weight-medium">{{ formatDate(goal.last_cycle_finished_at ?? goal.last_task_finished_at) }}</div>
+            <div class="text-weight-medium">{{ formatDate(goal.last_cycle_finished_at ?? goal.last_work_finished_at) }}</div>
             <div class="text-caption text-grey-7">{{ t('goal.lastCycle') }}</div>
           </div>
         </div>
         <div class="goal-cost-breakdown text-caption text-grey-7">
-          {{ t('goal.taskCost') }} {{ formatCost(goal.task_cost) }}
+          {{ t('goal.workCost') }} {{ formatCost(goal.work_cost) }}
           · {{ t('goal.evaluationCost') }} {{ formatCost(goal.evaluation_cost) }}
         </div>
       </section>

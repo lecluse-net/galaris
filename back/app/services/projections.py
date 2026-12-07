@@ -13,7 +13,7 @@ from .schemas import (
     ListenerConfigPublic,
     MessengerConfig,
     McpConfigPublic,
-    TaskConfig,
+    WorkConfig,
     ServicePublic,
     ServiceCatalogMetadata,
     ServiceIcon,
@@ -77,7 +77,7 @@ def to_public(record: ServiceModel) -> ServicePublic:
         ),
         connection_schema=ConnectionSchema(**public_connection_schema(service.connection_schema_for_service(record))),
         global_params=service.public_global_params(record),
-        task_config=TaskConfig(**record.task_config) if record.task_config else None,
+        work_config=WorkConfig(**record.work_config) if record.work_config else None,
         created_at=record.created_at,
         updated_at=record.updated_at,
     )

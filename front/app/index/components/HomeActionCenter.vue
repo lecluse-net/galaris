@@ -166,7 +166,7 @@
           <q-card-section class="quick-actions">
             <q-btn v-if="canReadAgents" outline no-caps color="primary" icon="people" :label="t('index.actionCenter.quick.agents')" to="/agent" />
             <q-btn v-if="canReadChat" outline no-caps color="primary" icon="forum" :label="t('index.actionCenter.quick.chat')" to="/chat" />
-            <q-btn v-if="canReadTasks" outline no-caps color="primary" icon="monitor_heart" :label="t('index.actionCenter.quick.tasks')" to="/task" />
+            <q-btn v-if="canReadWorkItems" outline no-caps color="primary" icon="monitor_heart" :label="t('index.actionCenter.quick.work_items')" to="/work" />
             <q-btn v-if="canSeeDashboard" outline no-caps color="primary" icon="dashboard" :label="t('index.actionCenter.quick.dashboard')" to="/dashboard" />
           </q-card-section>
         </q-card>
@@ -211,8 +211,8 @@
               :key="activity.key"
               clickable
               :to="activity.to"
-              :role="activity.taskId ? 'button' : undefined"
-              @click="activity.taskId && (selectedTaskId = activity.taskId)"
+              :role="activity.workId ? 'button' : undefined"
+              @click="activity.workId && (selectedWorkId = activity.workId)"
               class="activity-item"
             >
               <q-item-section avatar>
@@ -300,8 +300,8 @@
       </div>
 
     </div>
-    <ResourceDetailDialog v-if="selectedTaskTarget && canReadTasks" :target="selectedTaskTarget"
-      @close="selectedTaskId = null" />
+    <ResourceDetailDialog v-if="selectedWorkTarget && canReadWorkItems" :target="selectedWorkTarget"
+      @close="selectedWorkId = null" />
   </q-page>
 </template>
 
@@ -322,7 +322,7 @@ import {
   type HomeRecentIncident,
 } from '../services/homeService'
 
-type ActivityKind = 'message' | 'task' | 'process' | 'memory'
+type ActivityKind = 'message' | 'work' | 'process' | 'memory'
 
 interface HomeActivity {
   key: string
@@ -331,14 +331,14 @@ interface HomeActivity {
   detail: string
   timestamp: string
   to?: string
-  taskId?: string
+  workId?: string
   badge?: string
 }
 
 const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const privilegeStore = usePrivilegeStore()
-const { id: selectedTaskId, target: selectedTaskTarget } = useResourceDetail('task')
+const { id: selectedWorkId, target: selectedWorkTarget } = useResourceDetail('work')
 const onboardingStore = useOnboardingStore()
 const dashboardStore = useDashboardStore()
 const unreadConversations = ref<HomeConversation[]>([])
@@ -355,9 +355,9 @@ const incidentError = ref(false)
 
 const canReadAgents = computed(() => privilegeStore.hasPrivilege(privileges.AGENT_ACCESS))
 const canReadChat = computed(() => privilegeStore.hasPrivilege(privileges.CHAT_ACCESS))
-const canReadTasks = computed(() => (
-  privilegeStore.hasPrivilege(privileges.TASK_ACCESS)
-  || privilegeStore.hasPrivilege(privileges.TASK_EDIT)
+const canReadWorkItems = computed(() => (
+  privilegeStore.hasPrivilege(privileges.WORK_ACCESS)
+  || privilegeStore.hasPrivilege(privileges.WORK_EDIT)
 ))
 const canReadProcesses = computed(() => (
   privilegeStore.hasPrivilege(privileges.PROCESS_READ)
@@ -372,11 +372,11 @@ const canReadMemory = computed(() => (
 const canReadIncidents = computed(() => privilegeStore.hasPrivilege(privileges.INCIDENT_ACCESS))
 const canSeeDashboard = computed(() => privilegeStore.hasPrivilege(privileges.DASHBOARD_ACCESS))
 const canSeeQuickActions = computed(() => (
-  canReadAgents.value || canReadChat.value || canReadTasks.value
+  canReadAgents.value || canReadChat.value || canReadWorkItems.value
 ))
 const canSeeRecentActivity = computed(() => (
   canReadChat.value
-  || canReadTasks.value
+  || canReadWorkItems.value
   || canReadProcesses.value
   || canReadMemory.value
 ))
@@ -409,7 +409,7 @@ const homeLoading = computed(() => (
 ))
 const activityAccessKey = computed(() => [
   canReadChat.value,
-  canReadTasks.value,
+  canReadWorkItems.value,
   canReadProcesses.value,
   canReadMemory.value,
   canReadIncidents.value,
@@ -443,14 +443,14 @@ function apiCostDetail(billedCost: number, apiCost: number): string | undefined 
 
 function activityIcon(kind: ActivityKind): string {
   if (kind === 'message') return 'forum'
-  if (kind === 'task') return 'task_alt'
+  if (kind === 'work') return 'task_alt'
   if (kind === 'process') return 'account_tree'
   return 'neurology'
 }
 
 function activityColor(kind: ActivityKind): string {
   if (kind === 'message') return 'secondary'
-  if (kind === 'task') return 'primary'
+  if (kind === 'work') return 'primary'
   if (kind === 'process') return 'accent'
   return 'positive'
 }
@@ -498,14 +498,14 @@ async function loadConversations(): Promise<void> {
 
 async function loadDomainActivities(): Promise<void> {
   const requests: Array<Promise<HomeActivity[]>> = []
-  if (canReadTasks.value) {
-    requests.push(homeService.getRecentTasks().then(tasks => tasks.map(task => ({
-      key: `task:${task.id}`,
-      kind: 'task' as const,
-      title: task.label,
-      detail: t('index.actionCenter.recent.events.task'),
-      timestamp: task.created_at,
-      taskId: task.id,
+  if (canReadWorkItems.value) {
+    requests.push(homeService.getRecentWorkItems().then(work_items => work_items.map(work => ({
+      key: `work:${work.id}`,
+      kind: 'work' as const,
+      title: work.label,
+      detail: t('index.actionCenter.recent.events.work'),
+      timestamp: work.created_at,
+      workId: work.id,
     }))))
   }
   if (canReadProcesses.value) {

@@ -116,10 +116,10 @@ async def test_conversation_audio_catalog_tracks_each_configured_model(db, media
 
     async with Client(await conversation_server()) as client:
         assert not await client.list_tools()
-    task_definitions = await mcp_loader.list_enabled_native_mcp_definitions(
+    work_definitions = await mcp_loader.list_enabled_native_mcp_definitions(
         item.agent.id, runtime="internal", allowed_tool_names={"audio_transcribe"},
     )
-    assert [definition.name for definition in task_definitions] == ["audio_transcribe"]
+    assert [definition.name for definition in work_definitions] == ["audio_transcribe"]
 
     item.profile.transcription_llm_id = transcription.id
     await db.commit()

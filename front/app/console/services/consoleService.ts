@@ -20,7 +20,7 @@ export interface ExecutorSession {
   command: string
   cwd: string
   started_at?: number
-  task_id?: string | null
+  work_id?: string | null
 }
 
 export interface ExecutorStatus {

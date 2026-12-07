@@ -41,7 +41,7 @@ n’est nécessaire et aucun rôle sélectionné dans une requête HTTP ne rempl
 | Création/modification/suppression des groupes | `TEAM_ACCESS`, `TEAM_EDIT`, `AGENT_MANAGE_ALL` |
 | Création/modification/suppression des civilités | `AGENT_MANAGE_ALL` |
 | Changement de responsable | `AGENT_MANAGE_ALL` |
-| Blocages du harnais | `TASK_EDIT` |
+| Blocages du harnais | `WORK_EDIT` |
 
 L’appelant ne peut ni se supprimer ni changer son propre responsable. Les connexions
 des services système sont protégées. Les connexions donnant des pouvoirs administratifs
@@ -87,8 +87,8 @@ Sans ce paramètre, il rétablit Pydantic AI.
 Une action n’est admissible que si le fournisseur et l’état courant la proposent.
 Les résultats distinguent `completed`, `in_progress` et `error`. Les logs sont bornés
 à 5 000 lignes, 2 000 caractères par ligne et 200 000 caractères au total, avec expurgation
-des credentials et chemins. Les tâches bloquantes sont référencées par URI complète ;
-aucune commande d’arrêt de tâche n’est fournie.
+des credentials et chemins. Les travaux bloquantes sont référencées par URI complète ;
+aucune commande d’arrêt de travail n’est fournie.
 
 ## Portrait généré
 
@@ -118,7 +118,7 @@ Avant enregistrement, les droits, le responsable, le profil et la date de modifi
 sont revérifiés. Une erreur fournisseur, une révocation ou une modification concurrente
 conserve l'état courant ; la fonction ne resoumet pas automatiquement la génération.
 DbAdmin purge les anciennes définitions `agent_admin:<agent>:avatar` et leurs exécutions,
-jobs et événements, après résolution de leurs éventuelles tâches d'attente.
+jobs et événements, après résolution de leurs éventuelles travaux d'attente.
 
 `agent_avatar_set` lit une URI canonique autorisée avec `app.file_share` dans un temporaire
 borné, ensuite nettoyé. Upload, URI et génération partagent le décodage réel JPEG/PNG/GIF/WebP,
@@ -143,7 +143,7 @@ son URL temporaire est libérée.
 le périmètre, les protections des connexions, les 34 fonctions, la révocation et la disponibilité
 image sur un serveur monté, ainsi que la génération directe sans Process et ses issues d’échec.
 Il exerce aussi le transfert URI réel derrière une frontière fournisseur synthétique,
-le nettoyage des temporaires et le parcours MCP des harnais avec tâches bloquantes.
+le nettoyage des temporaires et le parcours MCP des harnais avec travaux bloquantes.
 `e2e/specs/agent-admin.spec.mjs` exerce l’API et l’UI assemblées avec un fournisseur synthétique :
 création, génération, remplacement, réouverture par navigation Vue sans rechargement,
 civilité renommée et refus après révocation.

@@ -31,10 +31,10 @@
     <template #body-cell-success="scope">
       <q-td :props="scope">
         <div class="success-cell">
-          <span>{{ scope.row.tasks ? formatPercent(scope.row.task_success_rate) : '—' }}</span>
+          <span>{{ scope.row.work_items ? formatPercent(scope.row.work_success_rate) : '—' }}</span>
           <q-linear-progress
-            :value="scope.row.task_success_rate / 100"
-            :color="successColor(scope.row.task_success_rate)"
+            :value="scope.row.work_success_rate / 100"
+            :color="successColor(scope.row.work_success_rate)"
             track-color="grey-3"
             rounded
             size="5px"
@@ -68,7 +68,7 @@
         >
           <q-tooltip>
             {{ t('index.dashboard.errorBreakdown', {
-              tasks: scope.row.task_errors,
+              work_items: scope.row.work_errors,
               llm: scope.row.llm_errors,
             }) }}
           </q-tooltip>
@@ -106,8 +106,8 @@ onBeforeUnmount(() => {
 
 const columns = computed<QTableColumn[]>(() => [
   { name: 'agent', label: t('index.dashboard.agent'), field: 'agent_name', align: 'left', sortable: true },
-  { name: 'tasks', label: t('index.dashboard.tasks'), field: 'tasks', align: 'right', sortable: true },
-  { name: 'success', label: t('index.dashboard.successRate'), field: 'task_success_rate', align: 'right', sortable: true },
+  { name: 'work_items', label: t('index.dashboard.work_items'), field: 'work_items', align: 'right', sortable: true },
+  { name: 'success', label: t('index.dashboard.successRate'), field: 'work_success_rate', align: 'right', sortable: true },
   { name: 'llm_calls', label: t('index.dashboard.llmCalls'), field: 'llm_calls', align: 'right', sortable: true },
   { name: 'tokens', label: t('index.dashboard.tokens'), field: 'tokens', align: 'right', sortable: true },
   { name: 'cost', label: t('index.dashboard.cost'), field: 'cost', align: 'right', sortable: true },

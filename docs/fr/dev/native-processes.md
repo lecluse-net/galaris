@@ -140,7 +140,7 @@ les erreurs et les `ItemDefinition` depuis ces sources. Une collaboration
 peut relier des processus provenant de fichiers différents. Les deux
 révisions doivent pouvoir résoudre la collaboration via leurs imports.
 Le moteur reprend ou démarre le destinataire désigné par la référence
-qualifiée. Les tâches Send et Receive peuvent déduire le Message d’un
+qualifiée. Les travaux Send et Receive peuvent déduire le Message d’un
 flux importé si sa déclaration est unique. Lorsqu’un processus déclare
 `definitionalCollaborationRef`, le moteur utilise les flux de cette
 collaboration. La corrélation distingue les
@@ -233,7 +233,7 @@ Lorsqu’un participant déclare un abonnement, ses `dataPath` XPath 1.0
 lient les valeurs aux données courantes de son processus.
 Le moteur privilégie une attente avec une clé déjà renseignée et revérifie
 la correspondance sous verrou. La livraison reste en attente si le destinataire
-est absent ou ambigu. Un début Message, une tâche Receive instanciante ou
+est absent ou ambigu. Un début Message, un travail Receive instanciante ou
 une passerelle événementielle peut enregistrer la clé dès l’admission.
 Une relance restaure les clés des messages acceptés si les flux et leurs
 déclarations sont compatibles avec la révision courante. La projection
@@ -260,8 +260,8 @@ et défauts nuls notnull sont refusés à la sauvegarde. Les valeurs suivent l'e
 `{"type":"int","value":7}`. Le codec commun prend en charge les scalaires, `array`, `object`
 et les références métier. `Agent`, `User`, `Team`, `Service`, `Connection`, `Model` et `Skill`
 portent un identifiant entier positif ; `Topic`, `Conversation` et `VoiceSession` un UUID.
-`Task`, `Goal`, `GoalCycle`, `Contact`, `ConversationRound`, `VoiceConversation` et `CodeWorkspace`
-emploient leurs URI `galaris://` existantes (`task`, `goal`, `goal_cycle`, `contact`, `text`, `voice`, `code`).
+`Work`, `Goal`, `GoalCycle`, `Contact`, `ConversationRound`, `VoiceConversation` et `CodeWorkspace`
+emploient leurs URI `galaris://` existantes (`work`, `goal`, `goal_cycle`, `contact`, `text`, `voice`, `code`).
 `Process` utilise `galaris://process/<code>`, `ProcessRun` utilise
 `galaris://processes/runs/<uuid>` et `Memory` utilise `memory://<uuid>`.
 Les conteneurs sont récursifs et chaque élément reste typé. Le sélecteur humain masque
@@ -373,7 +373,7 @@ réessai ; la reprise d'un run déjà créé n'autorise pas un nouveau lancement
 Le moteur prépare et fige les entrées locales, contrôle les sorties avant intégration,
 puis écrit atomiquement le delta fonctionnel dans `process_runs.data`, les liens dans
 `process_run_files` et son reçu dans `process_runs.execution_state`.
-Les tâches IA remettent leurs résultats
+Les travaux IA remettent leurs résultats
 avec `process_activity_complete(output={...}, message="...")` : les valeurs JSON ordinaires
 sont converties et validées selon les variables du processus, indépendamment du texte final du driver.
 Un objet vide n'apporte aucune modification. Les anciennes réponses JSON
@@ -387,14 +387,14 @@ non initialisées. Les fichiers et documents gardent leurs URI canoniques, y com
 les conteneurs ; les paramètres préparés sont ajoutés séparément si un mappage les transforme.
 Les sorties attendues indiquent leurs noms exacts, types, nullabilité, sous-type documentaire
 et MIME éventuels, sans présenter les défauts comme résultats à produire. Ce contrat est
-conservé dans le prompt de la tentative et dans l'objectif de la tâche agentique. Les IF en
+conservé dans le prompt de la tentative et dans l'objectif du travail agentique. Les IF en
 LLM simple réutilisent le même prompt préparé, avec seulement un résultat de contrôle booléen
 et aucune sortie métier. Sans outils, une URI reste une référence et ne vaut pas lecture du contenu.
 
 `process_activity_question(variables=["age"])` sélectionne des noms du registre du processus,
 sans créer de nouvelles déclarations, et ouvre une demande au lanceur humain authentifié, dans la
-conversation d'origine. L'attente appartient à l'activité ; aucune tâche auxiliaire n'est
-créée. La tâche IA existante est suspendue pour raison `input`, puis reprend avec la réponse.
+conversation d'origine. L'attente appartient à l'activité ; aucune travail auxiliaire n'est
+créée. Le travail IA existante est suspendue pour raison `input`, puis reprend avec la réponse.
 Le contexte de reprise associe explicitement la question et sa réponse typée. Une nouvelle
 formulation pour les mêmes variables restitue la réponse déjà reçue sans créer d'attente ;
 une nouvelle `question_key` stable demande volontairement une nouvelle réponse et reste
@@ -405,7 +405,7 @@ ou une réponse identique ne modifie jamais la question suivante. L'historique l
 à 2 Mo et n'est pas transmis aux activités suivantes. Découverte, livraison et retrait
 contrôlent l'identité de la question, en plus de celle de la tentative.
 Le lanceur du processus porte les échanges humains dans sa conversation d'origine, même
-si l'activité est exécutée par un autre agent ; la réponse réveille la tâche de cet exécutant.
+si l'activité est exécutée par un autre agent ; la réponse réveille le travail de cet exécutant.
 `process_respond` reçoit des valeurs JSON ordinaires comme `{"age": 27}` ;
 Conversation les valide et les convertit en valeurs typées avant de contrôler les fichiers.
 `typed_values: true` permet les enveloppes historiques, notamment pour les objets ; un objet
@@ -415,13 +415,13 @@ arrivées avant la fin du tour IA. Une pause utilisateur reste prioritaire. Chaq
 question est corrélée et idempotente. L'activité termine après la reprise et la remise
 des résultats. Le contexte en lecture seule contient aussi les données du run.
 Les rôles inutilisés ne bloquent pas le lancement.
-Les anciennes tâches d'attente inertes sont retirées lors de l'observation du run ou de la
+Les anciennes travaux d'attente inertes sont retirées lors de l'observation du run ou de la
 réponse ; la question et sa référence restent conservées, sans nouvelle exécution.
 
 Après un tour réussi, la finalisation conserve le nettoyage de l'identité et du checkpoint
 effectué par la façade Agent. Le rafraîchissement des réponses concurrentes applique les
 changements locaux aux données fraîches au lieu de restaurer l'ancien checkpoint.
-La réponse humaine déclenche un nouveau tour du harnais sur la même tâche ; un checkpoint
+La réponse humaine déclenche un nouveau tour du harnais sur le même travail ; un checkpoint
 interrompu ou en attente d'autorisation conserve sa politique de reprise et ses reçus.
 Après une perte de transport, observer le résultat de l'ancien tour ne signifie pas que
 ce tour a lu la réponse reçue entre-temps. Le marqueur d'attente conserve l'identité du
@@ -429,7 +429,7 @@ tour qui a posé la question ; sa réconciliation laisse un nouveau tour prêt �
 la réponse. Un résultat explicitement remis après consommation de la réponse peut terminer
 dans le même tour. Le retrait asynchrone d'une ancienne demande ne ferme pas la suivante,
 même après un échec de transport et un rollback.
-À l'admission du tour, la tâche recharge sous son lease les données et la révision courantes
+À l'admission du tour, le travail recharge sous son lease les données et la révision courantes
 avant d'appliquer ses changements locaux. Une réponse arrivée pendant la préparation du
 contexte ne provoque donc pas de conflit de version ; une pause humaine concurrente interdit
 le départ du tour.
@@ -444,7 +444,7 @@ Les appels d'enfants typés transmettent les entrées locales ; les autres contr
 leur JSON ordinaire. Les prédécesseurs activés convergent sans gateway imposée, y compris
 après des splits imbriqués ; une branche IF non choisie ne bloque pas la convergence.
 Les fichiers conservent leur URI source : aucun transfert automatique n'accompagne le
-passage entre tâches. Un lien ne confère aucun droit sur la ressource.
+passage entre travaux. Un lien ne confère aucun droit sur la ressource.
 
 Une passerelle parallèle explicite (`parallelGateway`) consomme le plus ancien
 jeton de chaque flux entrant, puis émet un jeton sur chaque sortie. Le moteur
@@ -588,9 +588,9 @@ Il reste à couvrir l’association de ce début avec un groupe de démarrage
 d’une Conversation.
 [BPMN 2.0.2, § 10.5.2](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=270)
 
-Un `intermediateThrowEvent` Message ou un `sendTask` peut reprendre
-automatiquement un `intermediateCatchEvent` ou un `receiveTask` relié par un
-`messageFlow`. Les types se combinent dans la même collaboration. Une tâche
+Un `intermediateThrowEvent` Message ou un `sendWork` peut reprendre
+automatiquement un `intermediateCatchEvent` ou un `receiveWork` relié par un
+`messageFlow`. Les types se combinent dans la même collaboration. Un travail
 peut déclarer `messageRef` ou le déduire d’un flux qui désigne un message unique.
 Chaque participant exécute son processus sélectionné dans sa copie de la même
 collaboration BPMN. Le moteur fige les références dans les deux exécutions.
@@ -599,8 +599,8 @@ même demandeur. Si les deux événements utilisent `correlation_variable`, leur
 valeurs doivent correspondre. Le moteur conserve le message si l’attente n’est
 pas encore armée ou si le destinataire reste ambigu. Le moteur enregistre la
 livraison avec la reprise de l’attente. Une passerelle événementielle exclusive
-peut arbitrer entre une tâche Receive et un minuteur. Une tâche multi-instance
-émet ou attend un message par instance. Une tâche Receive de premier niveau
+peut arbitrer entre un travail Receive et un minuteur. Un travail multi-instance
+émet ou attend un message par instance. Un travail Receive de premier niveau
 avec `instantiate="true"` et sans flux de séquence entrant crée son exécution
 à la réception du message. Elle consomme ce message dès son démarrage et rend
 la donnée associée disponible pour l’activité suivante. Les opérations externes
@@ -610,7 +610,7 @@ restent à implémenter.
 Une passerelle événementielle exclusive de premier niveau avec
 `instantiate="true"` et sans flux de séquence entrant peut démarrer le
 processus sur un Message ou un Signal. Elle a au moins deux
-branches. Une branche commence par une tâche Receive, une attente Message ou une attente Signal. Une seule branche s’exécute et sa donnée est disponible
+branches. Une branche commence par un travail Receive, une attente Message ou une attente Signal. Une seule branche s’exécute et sa donnée est disponible
 avant la suite du flux. Si plusieurs branches acceptent le même Signal, la
 première dans l’ordre des flux sortants dont la donnée est compatible démarre.
 Avec `eventGatewayType="Parallel"`, le premier message crée l’exécution et
@@ -776,8 +776,8 @@ plusieurs Erreurs, avec Cancel et Error ou avec une Escalade et un autre
 résultat interruptif restent à traiter.
 [BPMN 2.0.2, § 10.5.3](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=275)
 
-Une tâche Send ou un événement Message émetteur peut lire une propriété du
-processus par `dataInputAssociation`. Une tâche Receive, un événement Message
+Un travail Send ou un événement Message émetteur peut lire une propriété du
+processus par `dataInputAssociation`. Un travail Receive, un événement Message
 intermédiaire récepteur ou un début Message peut écrire une propriété par
 `dataOutputAssociation`. La propriété, le port et la déclaration `Message` référencent le même
 `itemDefinition`. Le moteur déduit la variable de la propriété. Il accepte
@@ -792,7 +792,7 @@ message et écrit la variable destinataire avant la suite de la séquence. L’A
 de signal accepte aussi une `payload` typée pour un message adressé à un run.
 Une `transformation` XPath 1.0 peut relier des définitions de types
 différentes. En entrée, zéro, une ou plusieurs propriétés peuvent servir de
-sources. Une tâche Send attend les sources déclarées qui manquent. Un
+sources. Un travail Send attend les sources déclarées qui manquent. Un
 événement émetteur traite l’association au moment du déclenchement.
 En sortie, l’expression lit le port du message ou les propriétés accessibles.
 `getProcessProperty('nom')` lit une propriété locale, `getDataInput('nom')`
@@ -922,14 +922,14 @@ qualifier. Il reste aussi les affectations au-delà de la destination déclarée
 et les transformations des associations de collection externes.
 [BPMN 2.0.2, § 10.3.6 et § 10.4](https://www.omg.org/spec/BPMN/2.0.2/PDF/)
 
-### Tâches globales BPMN
+### Travaux globales BPMN
 
-Une activité d’appel peut référencer un `globalScriptTask`, un
-`globalUserTask`, un `globalBusinessRuleTask`, un `globalManualTask` ou un
-`globalTask` du fichier courant ou des imports. Le moteur vérifie les ports
-et ensembles de la définition référencée. Une tâche
+Une activité d’appel peut référencer un `globalScriptWork`, un
+`globalUserWork`, un `globalBusinessRuleWork`, un `globalManualWork` ou un
+`globalWork` du fichier courant ou des imports. Le moteur vérifie les ports
+et ensembles de la définition référencée. Un travail
 globale s’exécute dans l’occurrence de l’appel, dans l’exécution courante.
-Les tâches manuelles et abstraites sont traversées comme éléments
+Les travaux manuelles et abstraites sont traversées comme éléments
 non opérationnels.
 
 Pour un script déclaré avec `scriptLanguage="text/x-python"` ou
@@ -939,10 +939,10 @@ sorties typées dans `output`. La révision admise conserve la définition
 référencée et ses ports après modification ou redémarrage. Le résultat n’est
 appliqué qu’après validation des sorties.
 
-Une tâche globale utilisateur attend la réponse de la personne désignée.
+Un travail globale utilisateur attend la réponse de la personne désignée.
 Le `humanPerformer` peut contenir une affectation XPath 1.0 qui sélectionne
 un acteur humain déclaré dans le processus appelant. L’expression peut lire
-les entrées préparées pour la tâche. Le rôle sur l’activité d’appel prime
+les entrées préparées pour le travail. Le rôle sur l’activité d’appel prime
 sur celui de la définition. Le moteur accepte également l’acteur configuré
 sur l’appel. La demande présente les ports BPMN du travail demandé, et seuls
 les résultats validés du répondant assigné alimentent les associations de
@@ -958,7 +958,7 @@ redémarrage. Une implémentation indisponible interrompt l’appel avant
 d’admettre une opération.
 
 Les liaisons de règles métier par service Web BPMN, les autres formes
-d’affectation et de rendu des tâches utilisateur et les autres langages de
+d’affectation et de rendu des travaux utilisateur et les autres langages de
 script restent à qualifier.
 [BPMN 2.0.2, § 10.3.7 et § 13.1](https://www.omg.org/spec/BPMN/2.0.2/PDF/)
 
@@ -1048,7 +1048,7 @@ sur une partie commune du flux.
 
 ### Boucle standard BPMN
 
-`standardLoopCharacteristics` s’applique aux tâches, aux appels de processus
+`standardLoopCharacteristics` s’applique aux travaux, aux appels de processus
 et aux sous-processus incorporés pris en charge. `testBefore="true"` évalue
 `loopCondition` avant le premier passage. Par défaut, l’activité effectue
 un passage avant de tester la condition. `loopMaximum` borne le nombre de
@@ -1068,14 +1068,14 @@ aux activités qui ne portent pas d’événement de bordure.
 
 ### Activités multi-instances
 
-L’import et l’export utilisent `multiInstanceLoopCharacteristics` sur les tâches,
+L’import et l’export utilisent `multiInstanceLoopCharacteristics` sur les travaux,
 les appels de processus et les sous-processus incorporés pris en charge.
 En XML, `isSequential="true"` sélectionne le mode
 séquentiel et la valeur par défaut est le mode parallèle. Le profil exécutable
 accepte une cardinalité entière littérale, une référence à une variable entière,
 une expression XPath 1.0 qui calcule le nombre d’instances ou un objet de données
 local de type collection. Pour un sous-processus,
-`loopDataInputRef` référence directement la collection visible. Pour une tâche
+`loopDataInputRef` référence directement la collection visible. Pour un travail
 ou un appel, cette référence désigne son `dataInput` de type collection, lié à
 l’objet de données par une `dataInputAssociation`.
 Dans le profil typé, le nom de la collection et celui de `inputDataItem`
@@ -1143,9 +1143,9 @@ créée. En parallèle, chaque instance a une portée de convergence distincte e
 elles peuvent se terminer dans n’importe quel ordre. Les écritures métier
 explicites passent par l’intégration habituelle du processus et ses règles de
 conflit.
-Une tâche multi-instance garde ses sélections d’entrées et de sorties. Chaque
-instance a son propre reçu d’activité. L’inspection agrège l’état sur la tâche et
-donne accès aux occurrences d’exécution. Sur une tâche ou un appel, le profil
+Un travail multi-instance garde ses sélections d’entrées et de sorties. Chaque
+instance a son propre reçu d’activité. L’inspection agrège l’état sur le travail et
+donne accès aux occurrences d’exécution. Sur un travail ou un appel, le profil
 typé prend aussi en charge `loopDataOutputRef` et `outputDataItem`. Le premier
 référence un `dataOutput` de type collection lié au tableau de résultats par
 `dataOutputAssociation`. Le second désigne une sortie scalaire sélectionnée sur
@@ -1264,7 +1264,7 @@ La création graphique des associations reste à couvrir.
 Un événement intermédiaire ou de fin de type Compensation peut demander le
 traitement d’une activité nommée par `activityRef`, ou des activités achevées
 dans sa portée. Une bordure intercepte cette demande après l’achèvement de
-l’activité. L’association BPMN relie la bordure à la tâche ou au sous-processus
+l’activité. L’association BPMN relie la bordure au travail ou au sous-processus
 marqué `isForCompensation`. L’activité associée reste hors du flux de séquence.
 L’import et l’export conservent les définitions intégrées et les références
 partagées du document, ainsi que les extrémités de l’association.
@@ -1417,7 +1417,7 @@ sélectionnée de type `string`. Une activité précédente peut construire cett
 est figé avant l'envoi des boutons Oui/Non dans Messenger. Les IF agentiques historiques et
 les IF historiques sans mode restent exécutables avec leur comportement d'origine.
 
-Pour un IF `mode: ai`, `config.ai_mode` vaut `task` (défaut historique) ou `llm`.
+Pour un IF `mode: ai`, `config.ai_mode` vaut `work` (défaut historique) ou `llm`.
 Le sous-mode `llm` utilise `config.llm_profile` avec `model_field: decision_llm_id`.
 `profile_id` et `fallback_profile_id` omis ou nuls héritent du profil courant et du profil de
 secours par défaut. Le secours utilise sa propre colonne Décision après un échec récupérable.
@@ -1426,16 +1426,16 @@ reste liée à l'occurrence et un reçu acquis est réutilisé après reprise. L
 l'arrêt de l'inférence. Les appels restent corrélés au run et à la tentative pour les coûts.
 Voir [0231](../../../project/decisions/0231-native-if-ai-execution-modes.md).
 
-Les tâches typées proposent quatre traitements : `task` agentique (défaut), `task` avec
-`ai_mode: llm`, `code` et `human_task`. Les tâches LLM sélectionnent dans `llm_profile`
+Les travaux typées proposent quatre traitements : `work` agentique (défaut), `work` avec
+`ai_mode: llm`, `code` et `human_work`. Les travaux LLM sélectionnent dans `llm_profile`
 un niveau de texte parmi ultra low, low, standard et high, partagé par les deux profils.
 Chaque profil fournit le modèle et l'effort de raisonnement de ce niveau. L'inférence durable
 applique le secours de profil sur les échecs fournisseur éligibles et conserve un budget
 d'une requête logique, sans réessai de sortie. Leur contrat
 structuré est `{"output": {...}}` en valeurs JSON ordinaires ; Process le convertit selon
 les seules sorties sélectionnées puis applique son intégration atomique habituelle.
-Elles exigent un modèle texte et ne créent aucune Task. Code, tâches LLM et IF LLM/code
-peuvent référencer tout acteur ou aucun. Les tâches agentiques et humaines conservent
+Elles exigent un modèle texte et ne créent aucune Work. Code, travaux LLM et IF LLM/code
+peuvent référencer tout acteur ou aucun. Les travaux agentiques et humaines conservent
 leurs restrictions d'acteur ; déplacer un nœud ne change jamais son type.
 Voir [0272](../../../project/decisions/0272-explicit-process-activity-types.md).
 
@@ -1447,10 +1447,10 @@ Les intentions et reçus sont persistés ; seule une computation pure peut être
 après perte de son résultat. L'intégration Process reste idempotente. Une phase absente conserve
 son comportement par défaut ; une phase enregistrée vide prépare ou intègre des valeurs vides.
 
-Avec `dataset_code: true`, la tâche reçoit un snapshot JSON détaché des données du run. Les clés
+Avec `dataset_code: true`, le travail reçoit un snapshot JSON détaché des données du run. Les clés
 utilisables comme identifiants Python deviennent des paramètres locaux ; toutes les clés restent
 accessibles par `dataset["nom"]`. Un IF peut utiliser `return variable_2 != "pas mon projet"` ;
-une tâche retourne un dictionnaire de sorties ordinaires, converties et validées avant intégration.
+un travail retourne un dictionnaire de sorties ordinaires, converties et validées avant intégration.
 Les données passent par le snapshot JSON. Le calcul Monty utilise uniquement ses entrées locales.
 
 <a id="python-capabilities"></a>
@@ -1491,8 +1491,8 @@ Si un effet externe a été admis et que son reçu manque, l'arrêt du runner co
 diagnostic `effect_outcome_unknown` et bloque la reprise en attendant une réconciliation.
 Pour une création locale `file://` approuvée, Services peut confirmer la création dans
 son journal. Le moteur utilise cette preuve liée à l'appel original pour terminer l'arrêt
-et clôturer la Task de contexte sans recréer le fichier. Un appel sans preuve reste en attente.
-La réponse MCP est persistée avant la clôture de sa Task de contexte. En cas d'interruption
+et clôturer la Work de contexte sans recréer le fichier. Un appel sans preuve reste en attente.
+La réponse MCP est persistée avant la clôture de sa Work de contexte. En cas d'interruption
 à cette frontière, le worker poursuit la clôture à partir du reçu.
 
 #### Réconciliation d'une insertion n8n
@@ -1549,7 +1549,7 @@ Configurer `PROCESS_PYTHON_RUNNER_URL=https://<runner>:8443` et
 `PROCESS_PYTHON_RUNNER_TOKEN` dans le backend. Les limites initiales sont quatre
 sandboxes simultanées, 128 Mio de mémoire, un demi-cœur, 8 Mio de stockage temporaire,
 quinze minutes et seize appels de capacité par exécution. Linux borne le groupe Docker
-à 128 tâches, y compris les threads de gVisor et des hooks OCI. Dans la sandbox, Python
+à 128 travaux, y compris les threads de gVisor et des hooks OCI. Dans la sandbox, Python
 et ses descendants partagent une limite stricte de seize processus et threads.
 Si le daemon Docker devient indisponible, le superviseur garde la place de la sandbox
 occupée et réessaie le nettoyage avec un intervalle progressif plafonné à 30 secondes.
@@ -1591,7 +1591,7 @@ brut. Les cycles métier utilisent FOR/WHILE structurés.
 
 | Nœud | Configuration |
 |---|---|
-| `task` / `human_task` | `prompt`, acteur facultatif pour l'agent ; accès automatique au pool du run. |
+| `work` / `human_work` | `prompt`, acteur facultatif pour l'agent ; accès automatique au pool du run. |
 | `if` | Conditions sur les flows, exactement une sortie par défaut sans condition. |
 | `parallel` | Passerelle parallèle BPMN. Elle attend un jeton de chaque flux entrant et émet un jeton sur chaque sortie. |
 | `for` | Expression de tableau `items`, `body` séquentiel. |
@@ -1611,28 +1611,28 @@ formats de résultat sont retirés à la lecture d'une définition, sans effet c
 
 Chaque run possède son JSON métier dans `process_runs.data` et ses liens de fichiers dans
 `process_run_files`, sans Dataset ni Document. Les données et pièces jointes héritent des
-droits du processus. Les tâches v1 peuvent écrire `galaris://processes/runs/<uuid>/data` avec
+droits du processus. Les travaux v1 peuvent écrire `galaris://processes/runs/<uuid>/data` avec
 `expected_revision` et utiliser `galaris://processes/runs/<uuid>/attachments/` pour les fichiers.
-Dans une tâche, `file_create` sur cette collection accepte le grant sourcé du run exact,
+Dans un travail, `file_create` sur cette collection accepte le grant sourcé du run exact,
 sans exiger que l'utilisateur nomme à l'avance l'URI de sa sous-collection. Les droits
 Process restent vérifiés et un run terminé ne reçoit plus de fichiers. Pour les runs
 typés v2, les activités rendent leurs `output_files` au moteur au lieu de publier directement.
 Le moteur ne réécrit pas les modifications v1. États et reçus restent séparés des variables.
 Les URI canoniques ne contiennent jamais de token ou d'URL de transport.
 La première erreur d'exécution non interceptée interdit toute nouvelle admission et demande l'arrêt
-des tâches et Runs enfants actifs. Une fois les arrêts confirmés, le run termine en
+des travaux et Runs enfants actifs. Une fois les arrêts confirmés, le run termine en
 `error`. `error_code` est renvoyé dans l'inspection et affiché dans le suivi ; un code
 fourni par un moteur enfant est conservé, sinon l'échec d'activité est `node_failed`.
 Les anciens `catch`, `retry` et `error_handler` sont ignorés ; les branches réservées
 à leurs traitements de secours sont retirées à la lecture des anciennes définitions.
 Un effet Service ambigu n'est pas rejoué. Une écriture sur une révision dépassée échoue ;
-la tâche relit puis réapplique sa modification en préservant les autres données.
+le travail relit puis réapplique sa modification en préservant les autres données.
 Un effet ambigu arrête aussi les nouvelles admissions et demande l'arrêt du run,
 avec le code `effect_outcome_unknown`. Le debugger refuse reprise/pas avant réconciliation ; l'arrêt
 reste incertaine tant que l'arrêt externe n'est pas confirmé.
-Les activités Service ont une tâche de contexte non agentique, sous lease et soumise à la
-capacité du harnais. Une demande d'autorisation suspend cette tâche ; sa décision reprend
-la même tentative, tandis qu'un refus connu ferme proprement tâche et tentative.
+Les activités Service ont un travail de contexte non agentique, sous lease et soumise à la
+capacité du harnais. Une demande d'autorisation suspend ce travail ; sa décision reprend
+la même tentative, tandis qu'un refus connu ferme proprement travail et tentative.
 
 Les routes `/api/processes/internal` exposent définitions, validation, histoire,
 restauration, partage, lancement, runs, occurrences, enfants, métriques et debugger.
@@ -1653,7 +1653,7 @@ une réponse perdue rend ce reçu sans effectuer un second pas. L'interface cons
 la clé tant que la réponse est incertaine et détecte les commandes concurrentes.
 
 Les métriques distinguent coût facturé et valeur d'inférence, notamment pour les
-abonnements. Elles exposent les totaux directs/inclusifs, par tâche et par occurrence
+abonnements. Elles exposent les totaux directs/inclusifs, par travail et par occurrence
 exacte (boucles et retries compris), la devise USD et la date du calcul. Les descendants
 non autorisés sont exclus et le total visible est marqué partiel. Le temps écoulé du
 run part de l'admission ; les durées cumulées d'appels LLM restent une mesure séparée,
@@ -1665,7 +1665,7 @@ matérialisés via File Sharing puis publiés dans `core.storage` et liés par
 réutilise les reçus. Les URI exposées sont `galaris://processes/runs/<uuid>/attachments/<file-uuid>`.
 Les références conservent URI d'origine, MIME et SHA-256. En v2, les références externes
 conservent leur provider sans copie. Une révocation ou annulation pendant la préparation
-n'admet aucune tâche.
+n'admet aucune travail.
 Les métadonnées moteur sont réservées au serveur. Les leases et quanta courts ne sont
 pas des budgets métier ; il n'y a pas de plafond Process de coût, tokens, durée,
 itérations ou profondeur. Les programmes documentaires restent conditionnels à leur
@@ -1683,7 +1683,7 @@ et le [parcours utilisateur](../user/internal-processes.md).
 
 ## Acteurs et activités humaines
 
-`execution_agent_id` est facultatif et nul par défaut. Les tâches utilisent l'agent du
+`execution_agent_id` est facultatif et nul par défaut. Les travaux utilisent l'agent du
 lancement, sauf agent imposé par ce champ ou affectation explicite sur leur acteur (prioritaire).
 Les corps de boucle héritent de ce défaut ; chaque processus appelé applique sa propre
 définition. Le XML et le snapshot du run conservent ce champ. L'agent lance le processus

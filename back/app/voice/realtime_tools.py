@@ -180,23 +180,23 @@ def realtime_tools(
             "memory_id": str(memory_id) if memory_id is not None else None,
         }
 
-    async def task_run(arguments: dict[str, Any]) -> dict[str, Any]:
-        from app.agent import submit_realtime_task
+    async def work_run(arguments: dict[str, Any]) -> dict[str, Any]:
+        from app.agent import submit_realtime_work
 
         objective = str(arguments.get("objective") or "").strip()
         label = str(arguments.get("label") or "").strip()
         raw_disposition = str(arguments.get("disposition") or "CREATE_NEW")
         if raw_disposition not in {"CREATE_NEW", "AMEND_CURRENT", "AMEND_QUEUED", "REPLACE"}:
-            raise ValueError(f"Unsupported Task disposition: {raw_disposition}")
+            raise ValueError(f"Unsupported Work disposition: {raw_disposition}")
         disposition = cast(
             Literal["CREATE_NEW", "AMEND_CURRENT", "AMEND_QUEUED", "REPLACE"],
             raw_disposition,
         )
-        raw_target = str(arguments.get("target_task_id") or "").strip()
-        target_selector = raw_target.removeprefix("galaris://task/")
+        raw_target = str(arguments.get("target_work_id") or "").strip()
+        target_selector = raw_target.removeprefix("galaris://work/")
         raw_revision = arguments.get("expected_revision")
         async with get_db_session():
-            return await submit_realtime_task(
+            return await submit_realtime_work(
                 agent_id=agent_id,
                 objective=objective,
                 label=label,
@@ -204,14 +204,14 @@ def realtime_tools(
                 transport_kind=transport_kind,
                 language=language,
                 disposition=disposition,
-                target_task_id=UUID(target_selector) if target_selector else None,
+                target_work_id=UUID(target_selector) if target_selector else None,
                 expected_revision=(
                     int(raw_revision) if isinstance(raw_revision, int) else None
                 ),
                 reason=str(arguments.get("reason") or "").strip() or None,
             )
 
-    async def task_list(arguments: dict[str, Any]) -> dict[str, Any]:
+    async def work_list(arguments: dict[str, Any]) -> dict[str, Any]:
         del arguments
         from app.conversation import linked_work_snapshot
 
@@ -223,14 +223,14 @@ def realtime_tools(
             items = await linked_work_snapshot(room_id)
         return {"items": list(items)}
 
-    async def task_get(arguments: dict[str, Any]) -> dict[str, Any]:
-        from app.agent import realtime_task_status
+    async def work_get(arguments: dict[str, Any]) -> dict[str, Any]:
+        from app.agent import realtime_work_status
 
-        raw_id = str(arguments.get("task_id") or "").strip()
-        raw_id = raw_id.removeprefix("galaris://task/")
-        task_id = UUID(raw_id)
+        raw_id = str(arguments.get("work_id") or "").strip()
+        raw_id = raw_id.removeprefix("galaris://work/")
+        work_id = UUID(raw_id)
         async with get_db_session():
-            return await realtime_task_status(task_id, agent_id=agent_id)
+            return await realtime_work_status(work_id, agent_id=agent_id)
 
     async def read_process_file_tool(name: Literal["file_list", "file_read"], **arguments: Any) -> dict[str, Any]:
         from app.services import McpToolContext, load_mcp_tools
@@ -263,7 +263,7 @@ def realtime_tools(
                 workflow_id=workflow_id,
                 input_data=input_data,
                 wait_for_completion=False,
-                task_id=None,
+                work_id=None,
                 runtime="internal",
             )
         return {"created": not response.deduplicated, **response.model_dump(mode="json")}
@@ -344,48 +344,48 @@ def realtime_tools(
         ),
         RealtimeTool(
             definition=RealtimeToolDefinition(
-                name="task_list",
+                name="work_list",
                 description=(
-                    "List the canonical recent Task candidates for this conversation. Call this before "
+                    "List the canonical recent Work candidates for this conversation. Call this before "
                     "submitting background work. Amend only the same primary artifact or target "
                     "with substantially unchanged success criteria; related independent work "
-                    "must receive a new Task, even within the same document."
+                    "must receive a new work item, even within the same document."
                 ),
                 parameters={"type": "object", "properties": {}, "additionalProperties": False},
             ),
-            execute=task_list,
+            execute=work_list,
         ),
         RealtimeTool(
             definition=RealtimeToolDefinition(
-                name="task_run",
+                name="work_run",
                 description=(
-                    "Create or amend a durable Galaris Task after comparing the request with "
-                    "task_list. Use CREATE_NEW for a different target, repository, "
+                    "Create or amend a durable Galaris Work after comparing the request with "
+                    "work_list. Use CREATE_NEW for a different target, repository, "
                     "resource, deliverable, or independently verifiable outcome, even when the "
                     "same document or incident connects them. If either outcome can be completed "
                     "without the other, leave existing work unchanged. Ask the caller when the relationship is "
                     "ambiguous. Use REPLACE for an explicit replacement; the successor waits "
-                    "for confirmed stop of target_task_id at expected_revision."
+                    "for confirmed stop of target_work_id at expected_revision."
                 ),
                 parameters={
                     "type": "object",
                     "properties": {
                         "objective": {
                             "type": "string",
-                            "description": "Complete actionable task objective.",
+                            "description": "Complete actionable work objective.",
                         },
                         "label": {
                             "type": "string",
-                            "description": "Short task title.",
+                            "description": "Short work title.",
                         },
                         "disposition": {
                             "type": "string",
                             "enum": ["CREATE_NEW", "AMEND_CURRENT", "AMEND_QUEUED", "REPLACE"],
                             "default": "CREATE_NEW",
                         },
-                        "target_task_id": {
+                        "target_work_id": {
                             "type": "string",
-                            "description": "Canonical galaris://task/<uuid> URI.",
+                            "description": "Canonical galaris://work/<uuid> URI.",
                         },
                         "expected_revision": {"type": "integer", "minimum": 1},
                         "reason": {"type": "string"},
@@ -394,25 +394,25 @@ def realtime_tools(
                     "additionalProperties": False,
                 },
             ),
-            execute=task_run,
+            execute=work_run,
         ),
         RealtimeTool(
             definition=RealtimeToolDefinition(
-                name="task_get",
-                description="Read the current status and result of a Galaris task.",
+                name="work_get",
+                description="Read the current status and result of a Galaris work.",
                 parameters={
                     "type": "object",
                     "properties": {
-                        "task_id": {
+                        "work_id": {
                             "type": "string",
-                            "description": "Canonical galaris://task/<uuid> URI.",
+                            "description": "Canonical galaris://work/<uuid> URI.",
                         }
                     },
-                    "required": ["task_id"],
+                    "required": ["work_id"],
                     "additionalProperties": False,
                 },
             ),
-            execute=task_get,
+            execute=work_get,
         ),
         RealtimeTool(
             definition=RealtimeToolDefinition(

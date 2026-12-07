@@ -6,7 +6,7 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
-from app.llm.call_router import _llm_api_auth, _resolve_llm_task_id
+from app.llm.call_router import _llm_api_auth, _resolve_llm_work_id
 from bridge.hermes.manager import (
     _build_compose_dict,
     _compression_threshold,
@@ -190,81 +190,81 @@ def test_provider_keys_are_removed_from_compose_overrides() -> None:
 
 
 @pytest.mark.asyncio
-async def test_llm_task_id_prefers_explicit_value(monkeypatch: pytest.MonkeyPatch) -> None:
-    explicit_task_id = uuid4()
+async def test_llm_work_id_prefers_explicit_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    explicit_work_id = uuid4()
 
     import app.agent as agent_module
 
-    def fail_get_current_task(agent_id: int) -> None:
-        raise AssertionError("current task fallback must not be used")
+    def fail_get_current_work(agent_id: int) -> None:
+        raise AssertionError("current work item fallback must not be used")
 
     monkeypatch.setattr(
         agent_module,
-        "get_current_task",
-        fail_get_current_task,
+        "get_current_work",
+        fail_get_current_work,
     )
 
-    assert await _resolve_llm_task_id(
-        raw_task_id=str(explicit_task_id),
+    assert await _resolve_llm_work_id(
+        raw_work_id=str(explicit_work_id),
         messages=[],
         agent_id=42,
-    ) == explicit_task_id
+    ) == explicit_work_id
 
 
 @pytest.mark.asyncio
-async def test_llm_task_id_prefers_prompt_context_over_current_agent_task(
+async def test_llm_work_id_prefers_prompt_context_over_current_agent_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    prompt_task_id = uuid4()
+    prompt_work_id = uuid4()
 
     import app.agent as agent_module
 
-    def get_current_task(agent_id: int) -> UUID:
+    def get_current_work(agent_id: int) -> UUID:
         return uuid4()
 
-    monkeypatch.setattr(agent_module, "get_current_task", get_current_task)
+    monkeypatch.setattr(agent_module, "get_current_work", get_current_work)
 
-    assert await _resolve_llm_task_id(
-        raw_task_id=None,
+    assert await _resolve_llm_work_id(
+        raw_work_id=None,
         messages=[
             {
                 "role": "user",
                 "content": (
                     "<galaris_message_context>\n"
-                    f'{{"task_id": "{prompt_task_id}"}}\n'
+                    f'{{"work_id": "{prompt_work_id}"}}\n'
                     "</galaris_message_context>"
                 ),
             }
         ],
         agent_id=42,
-    ) == prompt_task_id
+    ) == prompt_work_id
 
 
 @pytest.mark.asyncio
-async def test_llm_task_id_falls_back_to_current_hermes_agent_task(
+async def test_llm_work_id_falls_back_to_current_hermes_agent_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    current_task_id = uuid4()
+    current_work_id = uuid4()
 
     import app.agent as agent_module
 
-    def get_current_task(agent_id: int) -> UUID:
+    def get_current_work(agent_id: int) -> UUID:
         assert agent_id == 42
-        return current_task_id
+        return current_work_id
 
-    monkeypatch.setattr(agent_module, "get_current_task", get_current_task)
+    monkeypatch.setattr(agent_module, "get_current_work", get_current_work)
 
-    assert await _resolve_llm_task_id(
-        raw_task_id=None,
+    assert await _resolve_llm_work_id(
+        raw_work_id=None,
         messages=[],
         agent_id=42,
-    ) == current_task_id
+    ) == current_work_id
 
 
 @pytest.mark.asyncio
-async def test_llm_task_id_stays_empty_without_hermes_agent() -> None:
-    assert await _resolve_llm_task_id(
-        raw_task_id=None,
+async def test_llm_work_id_stays_empty_without_hermes_agent() -> None:
+    assert await _resolve_llm_work_id(
+        raw_work_id=None,
         messages=[],
         agent_id=None,
     ) is None

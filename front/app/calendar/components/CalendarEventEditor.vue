@@ -64,10 +64,10 @@ onBeforeUnmount(() => { alive = false })
 const form = reactive({ summary: '', description: '', location: '', calendarId: props.calendarId ?? props.feeds.find(feed => feed.is_default && feed.writable && feed.active)?.id ?? props.feeds.find(feed => feed.writable && feed.active)?.id ?? null,
   contactId: null as string | null,
   allDay: !props.time, startDate: props.date, endDate: props.date, startTime: props.time ?? '09:00', endTime: props.time ? `${String(Math.min(23, Number(props.time.slice(0, 2)) + 1)).padStart(2, '0')}:${props.time.slice(3)}` : '10:00', timezone: props.timezone, rrule: null as string | null })
-const processSelection = ref<number | 'task'>(props.detail?.process_definition_id ?? 'task')
+const processSelection = ref<number | 'work'>(props.detail?.process_definition_id ?? 'work')
 const processes = ref<CalendarProcessOption[]>([])
 const processLoading = ref(false), processLoadError = ref(false), processRetry = ref(0)
-const processOptions = computed(() => [{ id: 'task', label: t('agenda.defaultTask') }, ...processes.value])
+const processOptions = computed(() => [{ id: 'work', label: t('agenda.defaultWork') }, ...processes.value])
 const processLabel = computed(() => processOptions.value.find(option => option.id === processSelection.value)?.label
   ?? props.detail?.process_label ?? t('agenda.processUnavailable'))
 function fill(detail: EventDetail): void {
@@ -80,7 +80,7 @@ function fill(detail: EventDetail): void {
 if (props.detail) fill(props.detail)
 else if (props.endTime) { form.endTime = props.endTime === '24:00' ? '00:00' : props.endTime; if (props.endTime === '24:00') form.endDate = addDays(props.date, 1) }
 else if (props.time?.startsWith('23:')) { form.endDate = addDays(props.date, 1); form.endTime = `00:${props.time.slice(3)}` }
-watch(() => form.calendarId, () => { processSelection.value = 'task' })
+watch(() => form.calendarId, () => { processSelection.value = 'work' })
 watch([() => form.calendarId, canConfigureProcess, processRetry], async ([id, allowed], _previous, onCleanup) => {
   const request = new AbortController()
   onCleanup(() => request.abort())
@@ -135,7 +135,7 @@ async function save(): Promise<void> {
         if (!start || !end || (form.allDay ? end <= start : Date.parse(end) <= Date.parse(start))) throw new Error('invalidDate')
         data = { summary: form.summary.trim(), description: form.description, location: form.location, start, end, timezone: form.timezone }
         if (!props.detail || scope.value === 'series') data.contact_id = form.contactId
-        const processId = processSelection.value === 'task' ? null : processSelection.value
+        const processId = processSelection.value === 'work' ? null : processSelection.value
         if (canConfigureProcess.value && scope.value === 'series' && processId !== (props.detail?.process_definition_id ?? null)) {
           data.process_definition_id = processId
         }

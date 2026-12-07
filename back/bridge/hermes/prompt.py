@@ -34,7 +34,7 @@ Mail, HTTPS, or Messenger URI into one of them before calling an image, audio, f
 Messenger tool.
 
 Canonical conversation-history messages may start with `[timestamp | author]`; use that envelope
-for chronology and speaker identity without echoing it. Current Task routing remains in the
+for chronology and speaker identity without echoing it. Current work item routing remains in the
 Galaris message context, whose `language` controls user-facing text.
 """.strip()
 
@@ -74,7 +74,7 @@ async def build_context_instructions(
             "The rights-filtered inventory above remains authoritative."
         )
     runtime_rules.append(_HERMES_TURN_RULES)
-    executor_rules = await executor_instructions("task")
+    executor_rules = await executor_instructions("work")
     context = ExecutorPromptContext(
         agent_name=f"{agent.first_name} {agent.last_name}".strip() or agent.code,
         gender="female" if agent.gender == "F" else "male",
@@ -86,7 +86,7 @@ async def build_context_instructions(
         process_advertisement=process_advertisement,
         runtime_rules="\n\n".join(runtime_rules),
     )
-    tree = build_executor_prompt_tree("task", context, suffix=executor_rules)
+    tree = build_executor_prompt_tree("work", context, suffix=executor_rules)
     if run_context_instructions.strip():
         tree = insert_before_suffix(
             tree,
@@ -101,9 +101,9 @@ async def build_context_instructions(
     return render_prompt_tree(tree)
 
 
-def hermes_context_values(task: AgentRunRequest) -> dict[str, str]:
-    """Return Hermes values merged into the task prompt's JSON message context."""
-    values = build_tool_context_values(task, runtime="hermes")
+def hermes_context_values(work: AgentRunRequest) -> dict[str, str]:
+    """Return Hermes values merged into the work item prompt's JSON message context."""
+    values = build_tool_context_values(work, runtime="hermes")
     if values is None:
         return {}
     return {
@@ -114,10 +114,10 @@ def hermes_context_values(task: AgentRunRequest) -> dict[str, str]:
     }
 
 
-def build_message_context(task: AgentRunRequest) -> str:
+def build_message_context(work: AgentRunRequest) -> str:
     """Build dynamic turn context containing a reminder of recent room messages."""
     history_block = conversation_context_block(
-        task,
+        work,
         max_messages=_HERMES_HISTORY_MAX_MESSAGES,
         include_current=False,
     )

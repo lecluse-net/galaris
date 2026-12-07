@@ -15,11 +15,11 @@ test('repository references open the code editor with their path and selected ag
 
 test('system label codes use the selected locale while custom names and unknown codes keep their fallback', () => {
   const translate = locale => key => messages[locale].files.resourceLabels[key.split('.').at(-1)] ?? key
-  const resource = { label_code: 'collection_task', name: 'Tasks' }
-  assert.equal(resourceLabel(resource, translate('fr')), 'Tâches')
-  assert.equal(resourceLabel(resource, translate('en')), 'Tasks')
+  const resource = { label_code: 'collection_work', name: 'Work' }
+  assert.equal(resourceLabel(resource, translate('fr')), 'Travaux')
+  assert.equal(resourceLabel(resource, translate('en')), 'Work')
   assert.equal(resourceLabel({ label_code: 'scheme_galaris' }, translate('fr')), 'Ressources Galaris')
-  assert.equal(resourceLabel({ name: 'Tasks' }, translate('fr')), null)
+  assert.equal(resourceLabel({ name: 'Work' }, translate('fr')), null)
   assert.equal(resourceLabel({ label_code: 'future_provider' }, translate('fr')), null)
 })
 

@@ -32,7 +32,7 @@ Le [contrat des références documentaires](document-references.md) décrit les 
 
 ## Cartes mentales et agents
 
-Le Service **Partage de fichiers** expose ces outils dans le Chat et dans les tâches selon
+Le Service **Partage de fichiers** expose ces outils dans le Chat et dans les travaux selon
 les fonctions autorisées et le contexte d’exécution. Les opérations avec `selector`
 appliquent les droits du document et la portée Documents. Le format interprète le sélecteur.
 
@@ -140,7 +140,7 @@ la version du codec. Le résultat doit être un objet JSON d'au plus 12 000 cara
 sérialisés. Dessin indique le nombre de pixels modifiés et le rectangle qui les contient.
 En l'absence de codec compatible, le résultat indique si les empreintes diffèrent.
 L'agent utilise `document_revision_list`, `file_read(revision=…)` et
-`document_revision_compare`. Une tâche d'analyse avec un modèle visuel peut utiliser
+`document_revision_compare`. Un travail d'analyse avec un modèle visuel peut utiliser
 `document_analyze(revision=…)` sur une version historique en image.
 
 ## Barre d'outils

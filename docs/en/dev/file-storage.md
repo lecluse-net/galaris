@@ -15,7 +15,7 @@ The MCP facade exposes `file_rename(uri, name, expected_lock_version=...)` for
 `document://` and `data://` titles. Read the token from `file_info.lock_version`;
 a content revision cannot detect concurrent renames. The operation delegates to the
 owning domain, preserves identity and content, and returns the saved title, URI and
-new token. ACLs, Task scope and Goal-controlled titles still apply. For mutable
+new token. ACLs, Work scope and Goal-controlled titles still apply. For mutable
 path-based files, only the basename changes, without overwriting an existing entry,
 and callers retain the returned URI.
 

@@ -306,9 +306,9 @@ async def test_claude_deep_keeps_its_lease_while_waiting_for_a_process_slot(
         assert claimed is not None and claimed.lease_until is not None
         original_lease = claimed.lease_until
         try:
-            async with asyncio.TaskGroup() as tasks:
+            async with asyncio.TaskGroup() as work_items:
                 async with claude_slot(slots):
-                    worker = tasks.create_task(deep._run(*claim))
+                    worker = work_items.create_task(deep._run(*claim))
                     await waiting.wait()
                     done, _ = await asyncio.wait({worker}, timeout=progress_timeout + 0.25)
                     [running] = (await room_info(context, room))["submissions"]
@@ -351,9 +351,9 @@ async def test_claude_deep_parks_and_resumes_only_the_approved_submission(attach
     approved = decision.startswith("approved") or decision == "recovered-approval"
     initial_limit = 4 if tool_budget else 1 if exhausted else 3
     current_limit = 6 if tool_budget else 4 if legacy else 2
-    monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_REQUESTS", initial_limit)
+    monkeypatch.setattr(runtime_settings, "WORK_AGENT_MAX_REQUESTS", initial_limit)
     if tool_budget:
-        monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_TOOL_CALLS", 1)
+        monkeypatch.setattr(runtime_settings, "WORK_AGENT_MAX_TOOL_CALLS", 1)
     monkeypatch.setattr(claude_driver, "CLAUDE_WORKSPACE_ROOT", workspace)
     mode["concurrent"] = True
     profile = LlmProfile(label="Synthetic Deep approval profile", text_standard_llm_id=model.id)
@@ -442,9 +442,9 @@ async def test_claude_deep_parks_and_resumes_only_the_approved_submission(attach
             if legacy:
                 row.inference_admission = {key: value for key, value in row.inference_admission.items() if key != "request_limit"}
                 await db.commit()
-            monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_REQUESTS", current_limit)
+            monkeypatch.setattr(runtime_settings, "WORK_AGENT_MAX_REQUESTS", current_limit)
             if tool_budget:
-                monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_TOOL_CALLS", 4)
+                monkeypatch.setattr(runtime_settings, "WORK_AGENT_MAX_TOOL_CALLS", 4)
 
             if decision == "cancelled":
                 stopped = await context["client"].post(f"/api/chat/rooms/{room}/deep/{submission_id}/stop", headers=context["headers"])
@@ -538,7 +538,7 @@ async def test_deep_sends_literal_input_and_recovers_without_a_saved_transcript(
     mode["concurrent"] = True
 
     first_text = "/help @synthetic-draft.md"
-    continuation = "  Continue the synthetic exchange. @task\n    indented  "
+    continuation = "  Continue the synthetic exchange. @work\n    indented  "
     async with _gateway(monkeypatch), asyncio.timeout(40):
         with monkeypatch.context() as limited:
             limited.setattr(claude_session, "_MAX_TRANSCRIPT", 1)
@@ -677,7 +677,7 @@ async def test_embedded_claude_deep_continues_history_and_fences_each_submission
                     assert call.deep_session_id == session_id and call.agent_run_id == identifier
                     assert call.correlation_ref == f"deep:{session_id}:submission:{identifier}"
                     assert call.requester_user_id == context["user_id"] and call.purpose == "conversation.deep"
-                    assert call.task_id is None and call.task_attempt_id is None and call.conversation_round_id is None
+                    assert call.work_id is None and call.work_attempt_id is None and call.conversation_round_id is None
                     wire = json.dumps(call.request_messages)
                     assert text in wire
                     assert (other_text in wire) is (text == other_text)

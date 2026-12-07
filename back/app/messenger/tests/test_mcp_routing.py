@@ -25,7 +25,7 @@ from app.services.mcp_loader import McpToolContext
 @pytest.mark.asyncio
 @pytest.mark.parametrize("wait_for_reply", [None, True])
 @pytest.mark.parametrize("scenario", [
-    "accepted", "canonical_uuid", "denied", "paused", "round_limit", "terminal", "outside_task", "self",
+    "accepted", "canonical_uuid", "denied", "paused", "round_limit", "terminal", "outside_work", "self",
     "scope_none", "scope_all", "scope_invalid", "receiver_none", "receiver_inactive",
     "sender_inactive", "sender_missing", "receiver_missing", "sender_deleted", "receiver_deleted",
     "sender_team_revoked", "receiver_team_revoked", "sender_team_added", "receiver_team_added",
@@ -45,7 +45,7 @@ async def test_internal_peer_message_creates_an_awaited_request_without_a_human_
 ):
     from app.agent.models import Agent, AgentTeam, Title
     from app.connection import Connection, ConnectionParam
-    from app.task import Task, TaskStatus, runner
+    from app.work import Work, WorkStatus, runner
     from app.services import ServiceModel
     from app.messenger.facade import require_internal_peer_contact
     from app.services.contracts import ToolExecutionContext, tool_execution
@@ -83,8 +83,8 @@ async def test_internal_peer_message_creates_an_awaited_request_without_a_human_
     db.add(identity)
     connection = Connection(agent_id=sender.id, service_id=tool.id, active=True)
     peer_connection = Connection(agent_id=peer.id, service_id=tool.id, active=scenario != "receiver_inactive")
-    parent = Task(agent_id=sender.id, label="Synthetic update", objective="<p>Ask the peer.</p>",
-                  status=TaskStatus.EXEC, data={"language": "en"})
+    parent = Work(agent_id=sender.id, label="Synthetic update", objective="<p>Ask the peer.</p>",
+                  status=WorkStatus.EXEC, data={"language": "en"})
     db.add_all([connection, peer_connection, parent])
     await db.flush()
     if matrix:
@@ -102,9 +102,9 @@ async def test_internal_peer_message_creates_an_awaited_request_without_a_human_
         parent.paused = True
         parent.data = {"language": "en", "pause_reasons": ["user"]}
     elif scenario == "round_limit":
-        parent.data = {"language": "en", "collab_rounds": runtime_settings.TASK_ASK_AGENT_MAX_ROUNDS}
+        parent.data = {"language": "en", "collab_rounds": runtime_settings.WORK_ASK_AGENT_MAX_ROUNDS}
     elif scenario == "terminal":
-        parent.status = TaskStatus.SUCCESS
+        parent.status = WorkStatus.SUCCESS
     await db.flush()
     if scenario.endswith("_scope_revoked") or scenario.endswith("_scope_restored"):
         changing_connection = connection if scenario.startswith("sender") else peer_connection
@@ -139,15 +139,15 @@ async def test_internal_peer_message_creates_an_awaited_request_without_a_human_
         (sender if scenario == "sender_deleted" else peer).soft_delete()
     await db.flush()
     scheduled = []
-    monkeypatch.setattr(runner, "go_next", lambda task_id, **kwargs: scheduled.append(task_id))
+    monkeypatch.setattr(runner, "go_next", lambda work_id, **kwargs: scheduled.append(work_id))
 
     ctx = McpToolContext(agent_id=sender.id, runtime="internal",
-                         task_id=None if scenario == "outside_task" else parent.id)
+                         work_id=None if scenario == "outside_work" else parent.id)
     recipient = str(identity.id) if scenario == "canonical_uuid" else f"agent:{peer.id}"
     if scenario == "self":
         recipient = f"agent:{sender.id}"
     errors = {"denied": "not authorized", "paused": "paused", "round_limit": "limit",
-              "terminal": "terminal", "outside_task": "from a Task", "self": "another agent",
+              "terminal": "terminal", "outside_work": "from a Work", "self": "another agent",
               "scope_none": "not authorized", "scope_invalid": "not authorized",
               "receiver_none": "not authorized", "receiver_inactive": "not authorized",
               "sender_inactive": "no active", "sender_missing": "no active", "receiver_missing": "not authorized",
@@ -163,7 +163,7 @@ async def test_internal_peer_message_creates_an_awaited_request_without_a_human_
                 **({"wait_for_reply": wait_for_reply} if wait_for_reply is not None else {}))
         assert execution.wait_for_children is False
         assert scheduled == []
-        assert await db.scalar(select(Task.id).where(Task.parent_id == parent.id)) is None
+        assert await db.scalar(select(Work.id).where(Work.parent_id == parent.id)) is None
         return
 
     execution = ToolExecutionContext(uuid4(), "messenger_send_message_to_user")
@@ -173,15 +173,15 @@ async def test_internal_peer_message_creates_an_awaited_request_without_a_human_
     assert execution.wait_for_children is (wait_for_reply is True)
     await db.flush()
     assert len(scheduled) == 1
-    child = await db.get(Task, scheduled[0])
+    child = await db.get(Work, scheduled[0])
     assert child is not None
     assert child.agent_id == peer.id
     assert child.requester_agent_id == sender.id
-    assert child.parent_id == child.source_task_id == parent.id
+    assert child.parent_id == child.source_work_id == parent.id
     assert child.data["delegated"] is True
     assert child.auto_approve is False
     assert "<strong>Synthetic</strong>" in child.objective
-    assert f"galaris://task/{child.id}" in result
+    assert f"galaris://work/{child.id}" in result
     assert "waiting" in result.lower()
 
 
@@ -212,7 +212,7 @@ async def test_messaging_binding_respects_explicit_channel_and_rejects_unavailab
     monkeypatch.setattr(service, "messenger_for_agent_kind", resolver)
     fallback = AsyncMock()
     monkeypatch.setattr(mcp, "_resolve_agent_messenger", fallback)
-    context = McpToolContext(agent_id=7, runtime="internal", task_id=uuid4())
+    context = McpToolContext(agent_id=7, runtime="internal", work_id=uuid4())
     bound = await mcp.bind_messenger_tool_context(context, {"channel": "telegram"})
     assert bound.resource("connection_id") == 23
     close.assert_awaited_once()
@@ -233,7 +233,7 @@ async def test_delivery_reuses_the_authorized_connection_without_selecting_again
     monkeypatch.setattr(service, "messenger_for_agent_connection", AsyncMock(return_value=messenger))
     reselection = AsyncMock()
     monkeypatch.setattr(service, "messenger_for_agent_kind", reselection)
-    monkeypatch.setattr(mcp, "_resolve_task_recipient_id", AsyncMock(return_value="human-42"))
+    monkeypatch.setattr(mcp, "_resolve_work_recipient_id", AsyncMock(return_value="human-42"))
     resolved, user = await mcp._resolve_user_delivery(
         McpToolContext(agent_id=7, runtime="internal", resources={"connection_id": 23}),
         "Synthetic human", "en", channel="telegram",
@@ -268,7 +268,7 @@ async def test_explicit_channel_is_strict_and_never_uses_context_fallback(
     recipient_resolver = AsyncMock(return_value="@nicolas:example.test")
     monkeypatch.setattr(service, "messenger_for_agent_kind", exact_resolver)
     monkeypatch.setattr(mcp, "_resolve_context_messenger", fallback)
-    monkeypatch.setattr(mcp, "_resolve_task_recipient_id", recipient_resolver)
+    monkeypatch.setattr(mcp, "_resolve_work_recipient_id", recipient_resolver)
 
     resolved, user_id = await mcp._resolve_user_delivery(  # pyright: ignore[reportPrivateUsage]
         McpToolContext(agent_id=7, runtime="internal"),
@@ -284,13 +284,13 @@ async def test_explicit_channel_is_strict_and_never_uses_context_fallback(
 
 
 @pytest.mark.asyncio
-async def test_task_pinned_connection_must_keep_declared_platform(
+async def test_work_pinned_connection_must_keep_declared_platform(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    task_id = uuid4()
+    work_id = uuid4()
     monkeypatch.setattr(
         mcp,
-        "_task_data",
+        "_work_data",
         AsyncMock(
             return_value={
                 "messenger_connection_id": 19,
@@ -309,20 +309,20 @@ async def test_task_pinned_connection_must_keep_declared_platform(
         await mcp._resolve_agent_messenger(  # pyright: ignore[reportPrivateUsage]
             7,
             "en",
-            task_id,
+            work_id,
         )
 
     exact_resolver.assert_awaited_once_with(7, 19)
 
 
 @pytest.mark.asyncio
-async def test_addressed_task_without_connection_does_not_fall_back_cross_channel(
+async def test_addressed_work_without_connection_does_not_fall_back_cross_channel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    task_id = uuid4()
+    work_id = uuid4()
     monkeypatch.setattr(
         mcp,
-        "_task_data",
+        "_work_data",
         AsyncMock(return_value={"message_platform": "matrix"}),
     )
     from app.messenger import service
@@ -334,7 +334,7 @@ async def test_addressed_task_without_connection_does_not_fall_back_cross_channe
         await mcp._resolve_agent_messenger(  # pyright: ignore[reportPrivateUsage]
             7,
             "en",
-            task_id,
+            work_id,
         )
 
     fallback.assert_not_awaited()
@@ -536,7 +536,7 @@ async def test_list_rooms_returns_exact_connection_rooms(
         yield None
 
     monkeypatch.setattr(database, "get_db_session", session)
-    context = McpToolContext(agent_id=7, runtime="internal", task_id=uuid4())
+    context = McpToolContext(agent_id=7, runtime="internal", work_id=uuid4())
 
     result = await mcp.mcp_list_rooms(context)
 
@@ -584,14 +584,14 @@ async def test_room_send_failure_is_a_tool_error_not_a_success_message(
 
     with pytest.raises(RuntimeError, match="provider unavailable"):
         await mcp.mcp_room_send_message(
-            McpToolContext(agent_id=7, runtime="internal", task_id=uuid4()),
+            McpToolContext(agent_id=7, runtime="internal", work_id=uuid4()),
             "room-1",
             "hello",
         )
 
 
 @pytest.mark.asyncio
-async def test_task_room_send_message_allows_two_identical_explicit_calls(
+async def test_work_room_send_message_allows_two_identical_explicit_calls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from core.database import database
@@ -614,7 +614,7 @@ async def test_task_room_send_message_allows_two_identical_explicit_calls(
         yield None
 
     monkeypatch.setattr(database, "get_db_session", session)
-    context = McpToolContext(agent_id=7, runtime="internal", task_id=uuid4())
+    context = McpToolContext(agent_id=7, runtime="internal", work_id=uuid4())
 
     await mcp.mcp_room_send_message(context, "room-1", "same message")
     await mcp.mcp_room_send_message(context, "room-1", "same message")

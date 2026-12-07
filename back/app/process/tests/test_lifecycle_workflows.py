@@ -18,7 +18,7 @@ from app.process.schemas import (
     ProcessDefinitionCreate, ProcessDefinitionUpdate,
     ProcessFileInput,
 )
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 from app.services.models import Service
 
 
@@ -53,24 +53,24 @@ async def start(workflow, **options):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("remote_status", ["cancelled", "cancelling"])
 async def test_coordinated_replacement_asks_process_owner_and_waits_for_confirmation(db, workflow, monkeypatch, remote_status):
-    from app.process import replacement_blocked_task_ids, coordinate_replacement
-    from app.task import replacement, scheduler
+    from app.process import replacement_blocked_work_ids, coordinate_replacement
+    from app.work import replacement, scheduler
 
     monkeypatch.setattr(replacement, "_blockers", {})
     monkeypatch.setattr(replacement, "_coordinators", {})
     monkeypatch.setattr(scheduler, "wake", lambda *_: None)
-    replacement.register_replacement_blocker("process", replacement_blocked_task_ids)
+    replacement.register_replacement_blocker("process", replacement_blocked_work_ids)
     replacement.register_replacement_coordinator("process", coordinate_replacement)
-    original = Task(id=uuid4(), label="Synthetic root", agent_id=workflow.owner.id, status=TaskStatus.CREATE)
+    original = Work(id=uuid4(), label="Synthetic root", agent_id=workflow.owner.id, status=WorkStatus.CREATE)
     db.add(original)
     await db.commit()
-    started = await start(workflow, task_id=original.id)
+    started = await start(workflow, work_id=original.id)
     # Exercise a submitted remote run, rather than the local queued-job fast path.
     run = await service.get_run(started.run_id)
     run.status = "running"
     run.engine_run_id = "synthetic-remote-run"
     await db.commit()
-    successor = await replacement.prepare_replacement(Task(id=uuid4(), label="Synthetic successor", agent_id=workflow.owner.id),
+    successor = await replacement.prepare_replacement(Work(id=uuid4(), label="Synthetic successor", agent_id=workflow.owner.id),
         predecessor_id=original.id, expected_revision=original.revision, action_key="process-tree", coordinate_descendants=True)
     await db.commit()
     workflow.engine.cancel_run.return_value = EngineRunSnapshot(status=remote_status)
@@ -91,10 +91,10 @@ async def test_coordinated_replacement_asks_process_owner_and_waits_for_confirma
 async def test_process_owner_verifies_uncertain_logical_terminal_without_rewriting_it(db, workflow, physical_status):
     from app.process import coordinate_replacement
 
-    root = Task(id=uuid4(), label="Synthetic root", agent_id=workflow.owner.id, status=TaskStatus.ERROR)
+    root = Work(id=uuid4(), label="Synthetic root", agent_id=workflow.owner.id, status=WorkStatus.ERROR)
     db.add(root)
     await db.commit()
-    started = await start(workflow, task_id=root.id)
+    started = await start(workflow, work_id=root.id)
     run = await service.get_run(started.run_id)
     run.status = "cancelled"
     run.engine_run_id = "synthetic-frozen-remote-run"
@@ -117,52 +117,52 @@ async def test_process_owner_verifies_uncertain_logical_terminal_without_rewriti
     ("cancelled", False, False, False),
     ("success", False, False, False), ("error", False, False, False),
 ])
-async def test_replacement_uses_process_evidence_even_without_a_task_wait(
+async def test_replacement_uses_process_evidence_even_without_a_work_wait(
     db, workflow, monkeypatch, link, status, remote_may_continue, deleted, blocked,
 ):
-    from app.process import replacement_blocked_task_ids
-    from app.task import replacement, task_service
+    from app.process import replacement_blocked_work_ids
+    from app.work import replacement, work_service
 
     monkeypatch.setattr(replacement, "_blockers", {})
-    replacement.register_replacement_blocker("process", replacement_blocked_task_ids)
-    original = Task(id=uuid4(), label="Original", objective="<p>Prepare a report.</p>",
-                    agent_id=workflow.owner.id, status=TaskStatus.CREATE)
-    unrelated = Task(id=uuid4(), label="Independent", agent_id=workflow.owner.id, status=TaskStatus.CREATE)
+    replacement.register_replacement_blocker("process", replacement_blocked_work_ids)
+    original = Work(id=uuid4(), label="Original", objective="<p>Prepare a report.</p>",
+                    agent_id=workflow.owner.id, status=WorkStatus.CREATE)
+    unrelated = Work(id=uuid4(), label="Independent", agent_id=workflow.owner.id, status=WorkStatus.CREATE)
     db.add_all([original, unrelated])
     await db.commit()
     owner = original
     if link != "root":
-        owner = Task(id=uuid4(), label="Finished descendant", parent_id=original.id,
-                     agent_id=workflow.owner.id, status=TaskStatus.SUCCESS)
+        owner = Work(id=uuid4(), label="Finished descendant", parent_id=original.id,
+                     agent_id=workflow.owner.id, status=WorkStatus.SUCCESS)
         db.add(owner)
         await db.commit()
-    admitted = await start(workflow, task_id=owner.id if link != "wait" else unrelated.id)
+    admitted = await start(workflow, work_id=owner.id if link != "wait" else unrelated.id)
     run = await service.get_run(admitted.run_id)
     if link == "wait":
-        run.task_id = None
-        run.await_task_id = owner.id
+        run.work_id = None
+        run.await_work_id = owner.id
     run.status = status
     run.engine_metadata = {"remote_may_continue": remote_may_continue}
     if deleted:
         run.deleted_at = datetime.now(timezone.utc)
     await db.commit()
-    successor = Task(id=uuid4(), label="Successor", objective="<p>Prepare another report.</p>",
-                     agent_id=workflow.owner.id, status=TaskStatus.CREATE)
+    successor = Work(id=uuid4(), label="Successor", objective="<p>Prepare another report.</p>",
+                     agent_id=workflow.owner.id, status=WorkStatus.CREATE)
     before = original.revision
     if blocked:
-        with pytest.raises(task_service.TaskEditConflict):
+        with pytest.raises(work_service.WorkEditConflict):
             await replacement.prepare_replacement(successor, predecessor_id=original.id,
                 expected_revision=before, action_key="replace")
-        assert original.status == TaskStatus.CREATE and original.revision == before
+        assert original.status == WorkStatus.CREATE and original.revision == before
     else:
         await replacement.prepare_replacement(successor, predecessor_id=original.id,
             expected_revision=before, action_key="replace")
         await db.commit()
         await replacement.reconcile_replacements()
         assert replacement.replacement_state(successor)["state"] == "confirmed"
-    # A different Task remains replaceable even while this process is running.
-    independent_successor = Task(id=uuid4(), label="Independent successor",
-        agent_id=workflow.owner.id, status=TaskStatus.CREATE)
+    # A different Work remains replaceable even while this process is running.
+    independent_successor = Work(id=uuid4(), label="Independent successor",
+        agent_id=workflow.owner.id, status=WorkStatus.CREATE)
     await replacement.prepare_replacement(independent_successor, predecessor_id=unrelated.id,
         expected_revision=unrelated.revision, action_key="independent")
     await db.commit()
@@ -173,19 +173,19 @@ async def test_replacement_uses_process_evidence_even_without_a_task_wait(
 
 @pytest.mark.asyncio
 async def test_a_late_process_blocks_successor_release(db, workflow, monkeypatch):
-    from app.process import replacement_blocked_task_ids
-    from app.task import replacement
+    from app.process import replacement_blocked_work_ids
+    from app.work import replacement
 
     monkeypatch.setattr(replacement, "_blockers", {})
-    replacement.register_replacement_blocker("process", replacement_blocked_task_ids)
-    original = Task(id=uuid4(), label="Original", agent_id=workflow.owner.id, status=TaskStatus.CREATE)
+    replacement.register_replacement_blocker("process", replacement_blocked_work_ids)
+    original = Work(id=uuid4(), label="Original", agent_id=workflow.owner.id, status=WorkStatus.CREATE)
     db.add(original)
     await db.commit()
-    successor = Task(id=uuid4(), label="Successor", agent_id=workflow.owner.id, status=TaskStatus.CREATE)
+    successor = Work(id=uuid4(), label="Successor", agent_id=workflow.owner.id, status=WorkStatus.CREATE)
     await replacement.prepare_replacement(successor, predecessor_id=original.id,
         expected_revision=original.revision, action_key="replace")
     await db.commit()
-    await start(workflow, task_id=original.id)
+    await start(workflow, work_id=original.id)
     await db.commit()
     await replacement.reconcile_replacements()
     assert replacement.replacement_state(successor)["state"] == "conflict"
@@ -455,22 +455,22 @@ async def test_run_filters_count_only_matching_authorized_results(db, workflow, 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scope", ["run", "task", "both", "empty"])
 async def test_execution_summaries_preserve_scope_deduplication_and_pagination(db, workflow, scope):
-    task = Task(label="Caller", agent_id=workflow.owner.id, status=TaskStatus.DISPATCH)
-    db.add(task)
+    work = Work(label="Caller", agent_id=workflow.owner.id, status=WorkStatus.DISPATCH)
+    db.add(work)
     await db.commit()
-    response = await start(workflow, task_id=task.id)
+    response = await start(workflow, work_id=work.id)
     await start(workflow, idempotency_key="unrelated")
     run_ids = [response.run_id, response.run_id] if scope in {"run", "both"} else []
-    task_ids = [task.id, task.id] if scope in {"task", "both"} else []
+    work_ids = [work.id, work.id] if scope in {"task", "both"} else []
     expected = [] if scope == "empty" else [response.run_id]
-    rows = await service.list_run_summaries_for_scope(run_ids, task_ids)
+    rows = await service.list_run_summaries_for_scope(run_ids, work_ids)
     assert [row.id for row in rows] == expected
-    page, total = await service.list_run_summaries_page_for_scope(run_ids, task_ids, page_size=1)
+    page, total = await service.list_run_summaries_page_for_scope(run_ids, work_ids, page_size=1)
     assert [row.id for row in page] == expected and total == len(expected)
-    page, total = await service.list_run_summaries_page_for_scope(run_ids, task_ids, page=2, page_size=1)
+    page, total = await service.list_run_summaries_page_for_scope(run_ids, work_ids, page=2, page_size=1)
     assert page == [] and total == len(expected)
-    details = await service.list_for_task_ids(task_ids)
-    assert [row.id for row in details] == ([response.run_id] if task_ids else [])
+    details = await service.list_for_work_ids(work_ids)
+    assert [row.id for row in details] == ([response.run_id] if work_ids else [])
 
 
 @pytest.mark.asyncio
@@ -548,29 +548,29 @@ async def test_lost_start_response_cannot_overwrite_a_terminal_callback(db, work
 @pytest.mark.asyncio
 @pytest.mark.parametrize("before_wait", ["queued", "success", "error"])
 async def test_wait_link_added_on_replay_recovers_a_completion_that_arrived_first(db, workflow, monkeypatch, before_wait):
-    from app.task import runner
+    from app.work import runner
     monkeypatch.setattr(runner, "go_next", lambda *args, **kwargs: None)
-    parent = Task(label="Caller awaiting process", agent_id=workflow.owner.id, status=TaskStatus.DISPATCH,
+    parent = Work(label="Caller awaiting process", agent_id=workflow.owner.id, status=WorkStatus.DISPATCH,
                   paused=True, data={"pause_reasons": ["await"]})
     db.add(parent)
     await db.commit()
-    admitted = await start(workflow, task_id=parent.id, idempotency_key="wait")
+    admitted = await start(workflow, work_id=parent.id, idempotency_key="wait")
     run = await service.get_run(admitted.run_id)
     if before_wait != "queued":
         await service.receive_callback(run.id, run.callback_token, ProcessCallbackEvent(
             event_id="finished", status=before_wait, output={"report": "done"},
         ))
-    replay = await start(workflow, task_id=parent.id, idempotency_key="wait", wait_for_completion=True)
+    replay = await start(workflow, work_id=parent.id, idempotency_key="wait", wait_for_completion=True)
     assert replay.run_id == run.id and replay.deduplicated
-    child = await db.get(Task, run.await_task_id)
+    child = await db.get(Work, run.await_work_id)
     assert child is not None
     if before_wait != "queued":
-        assert child.status == (TaskStatus.SUCCESS if before_wait == "success" else TaskStatus.ERROR)
+        assert child.status == (WorkStatus.SUCCESS if before_wait == "success" else WorkStatus.ERROR)
         assert not parent.paused
     else:
         assert parent.paused
         await service.cancel_run(run.id)
-        assert child.status == TaskStatus.ERROR and not parent.paused
+        assert child.status == WorkStatus.ERROR and not parent.paused
 
 
 @pytest.mark.asyncio

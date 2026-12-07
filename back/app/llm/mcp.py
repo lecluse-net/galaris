@@ -38,7 +38,7 @@ async def document_analyze(ctx: McpToolContext, uri: str, question: str,
     key = idempotency_key or (str(operation.operation_id) if operation else None)
     return await start_analysis(ctx.agent_id, {"uri": uri, "question": question,
         "runtime": ctx.runtime, "model_slot": model_slot, "max_calls": max_calls, "revision": revision},
-        task_id=ctx.task_id, idempotency_key=key)
+        work_id=ctx.work_id, idempotency_key=key)
 
 
 @mcp_tool("document", approval="enabled", approval_reason="Governed bounded read or control without a new sensitive effect",
@@ -65,7 +65,7 @@ async def document_analysis_cancel(ctx: McpToolContext, run_id: str) -> dict[str
     description=(
         "Return a complete LLM-call inspection as JSON text, including request and response "
         "content, reasoning, tools, usage, costs, timings, errors, and safe summaries of its "
-        "related task, agent, configured LLM, and process run. Accept a full UUID or a unique "
+        "related work, agent, configured LLM, and process run. Accept a full UUID or a unique "
         "prefix."
     ),
 )
@@ -152,7 +152,7 @@ async def inspect_llm_call(llm_call_id: str | UUID, *, agent_ids: Collection[int
     from app.agent.models import Agent
     from app.llm.provider_models import LLM
     from app.process.models import ProcessRun
-    from app.task.models import Task, TaskStatus
+    from app.work.models import Work, WorkStatus
 
     call = await _resolve_llm_call(llm_call_id, agent_ids=agent_ids)
     if call is None:
@@ -173,25 +173,25 @@ async def inspect_llm_call(llm_call_id: str | UUID, *, agent_ids: Collection[int
         row = result.mappings().one_or_none()
         agent = dict(row) if row is not None else None
 
-    task = None
-    if call.task_id is not None:
+    work = None
+    if call.work_id is not None:
         result = await db.execute(
             select(
-                Task.id.label("id"),
-                Task.label.label("label"),
-                Task.objective.label("objective"),
-                Task.status.label("status"),
-            ).where(Task.id == call.task_id, Task.deleted_at.is_(None))
+                Work.id.label("id"),
+                Work.label.label("label"),
+                Work.objective.label("objective"),
+                Work.status.label("status"),
+            ).where(Work.id == call.work_id, Work.deleted_at.is_(None))
         )
         row = result.mappings().one_or_none()
         if row is not None:
             status = row["status"]
-            task = {
+            work = {
                 "id": str(row["id"]),
-                "resource_uri": f"galaris://task/{row['id']}",
+                "resource_uri": f"galaris://work/{row['id']}",
                 "label": row["label"],
                 "objective": row["objective"],
-                "status": status.value if isinstance(status, TaskStatus) else str(status),
+                "status": status.value if isinstance(status, WorkStatus) else str(status),
             }
 
     configured_llm = None
@@ -217,7 +217,7 @@ async def inspect_llm_call(llm_call_id: str | UUID, *, agent_ids: Collection[int
             select(
                 ProcessRun.id.label("id"),
                 ProcessRun.process_id.label("process_id"),
-                ProcessRun.task_id.label("task_id"),
+                ProcessRun.work_id.label("work_id"),
                 ProcessRun.engine_code.label("engine_code"),
                 ProcessRun.engine_run_id.label("engine_run_id"),
                 ProcessRun.status.label("status"),
@@ -233,7 +233,7 @@ async def inspect_llm_call(llm_call_id: str | UUID, *, agent_ids: Collection[int
             process_run = {
                 "id": str(row["id"]),
                 "process_id": row["process_id"],
-                "task_id": str(row["task_id"]) if row["task_id"] is not None else None,
+                "work_id": str(row["work_id"]) if row["work_id"] is not None else None,
                 "engine_code": row["engine_code"],
                 "engine_run_id": row["engine_run_id"],
                 "status": row["status"],
@@ -242,12 +242,12 @@ async def inspect_llm_call(llm_call_id: str | UUID, *, agent_ids: Collection[int
             }
 
     payload = LLMCallRead.model_validate(call).model_dump(mode="json")
-    if call.task_id is not None:
-        payload["task_uri"] = f"galaris://task/{call.task_id}"
+    if call.work_id is not None:
+        payload["work_uri"] = f"galaris://work/{call.work_id}"
     payload.update({
         "agent": agent,
         "owner": agent,
-        "task": task,
+        "work": work,
         "llm": configured_llm,
         "process_run": process_run,
     })

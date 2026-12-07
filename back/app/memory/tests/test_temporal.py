@@ -261,7 +261,7 @@ async def test_temporal_contact_context_preserves_attribution_and_budget(agents,
             await ensure_contact_memory_scope(owner_agent_id=owner.id, contact_item_id=contact_id,
                 memory_item_id=item.id, source_kind='manual', source_ref='manual:temporal-scope')
     contribution = await bootstrap.memory_context_provider(AgentContextRequest(
-        task_id=None,
+        work_id=None,
         agent=AgentSnapshot(id=owner.id, code='synthetic', first_name='Test', last_name='Agent', driver_code='internal'),
         objective='', label='', contact_memory_item_id=alice))
     assert not contribution.candidates
@@ -284,8 +284,8 @@ async def test_dream_create_persists_optional_calendar(agents, memory_storage):
         title='Birthday', content='<p>The synthetic contact celebrates on September 27.</p>',
         temporal=anchor, retention_reason='stable_personal_fact', future_utility='high',
     )]), candidate_memory_ids=[])
-    await apply_memory_extraction(prepared, agent_id=owner.id, source_kind='task',
-        source_ref='task:synthetic-birthday', source_excerpt='September 27',
+    await apply_memory_extraction(prepared, agent_id=owner.id, source_kind='work',
+        source_ref='work:synthetic-birthday', source_excerpt='September 27',
         memory_created_at=datetime(2026, 9, 1, tzinfo=timezone.utc), metadata={},
         contact_item_id=None, topic_item_id=None, idempotency_prefix='test-calendar-extraction')
     from sqlalchemy import select
@@ -530,7 +530,7 @@ async def test_previous_week_uses_the_stated_event_and_named_participant(agents,
     assert "source_date=203" not in brief.rendered
     from app.memory.file_facade import search_file_resources
     files = await search_file_resources(query="What did Nola Prisme present last week?", agent_id=owner.id,
-                                       task_id=None, expected_kind="memory", mode="semantic", limit=8, offset=0)
+                                       work_id=None, expected_kind="memory", mode="semantic", limit=8, offset=0)
     assert {str(hit["id"]) for hit in files["hits"]} == wanted
     assert all(hit["metadata"]["chronology"]["event_date"] for hit in files["hits"])
     written = await context.build_memory_brief(agent_id=owner.id, query="Journal rédigé en 2031")

@@ -24,8 +24,8 @@ class LLMCallRead(BaseModel):
     inference_attempt_id: UUID | None = None
     api_token_label: str | None = None
     requester_user_id: Optional[int] = None
-    task_id: Optional[UUID] = None
-    task_attempt_id: Optional[UUID] = None
+    work_id: Optional[UUID] = None
+    work_attempt_id: Optional[UUID] = None
     agent_run_id: Optional[UUID] = None
     conversation_round_id: Optional[UUID] = None
     deep_session_id: UUID | None = None
@@ -39,8 +39,8 @@ class LLMCallRead(BaseModel):
     fallback_profile_id: int | None = None
     fallback_from_llm_id: int | None = None
     fallback_reason: str | None = None
-    task_label: Optional[str] = None
-    task_status: Optional[str] = None
+    work_label: Optional[str] = None
+    work_status: Optional[str] = None
     agent_name: Optional[str] = None
     agent_code: Optional[str] = None
     process_label: Optional[str] = None

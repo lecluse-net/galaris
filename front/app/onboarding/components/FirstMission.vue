@@ -53,24 +53,24 @@ import { useI18n } from 'vue-i18n'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { AUTH_TOKEN_CHANGED_EVENT, sessionGeneration } from '@/core/api'
 import { useAuthStore } from '@/core/user'
-import { firstMissionService, type MissionAgent, type MissionJob, type MissionTask, type MissionDocument } from '../services/firstMissionService'
+import { firstMissionService, type MissionAgent, type MissionJob, type MissionWork, type MissionDocument } from '../services/firstMissionService'
 
 const { t, locale } = useI18n(), access = usePrivilegeStore(), auth = useAuthStore()
 const canChat = computed(() => access.hasPrivilege(privileges.CHAT_ACCESS))
 const canUseMission = computed(() => canChat.value && access.hasPrivilege(privileges.CHAT_MANAGE)
   && access.hasPrivilege(privileges.CHAT_SEND)
-  && (access.hasPrivilege(privileges.TASK_ACCESS) || access.hasPrivilege(privileges.TASK_EDIT))
+  && (access.hasPrivilege(privileges.WORK_ACCESS) || access.hasPrivilege(privileges.WORK_EDIT))
   && (access.hasPrivilege(privileges.DOCUMENT_ACCESS) || access.hasPrivilege(privileges.DOCUMENT_EDIT) || access.hasPrivilege(privileges.DOCUMENT_ADMIN)))
 const agents = ref<MissionAgent[]>([]), agentId = ref<number | null>(null), agentsLoading = ref(false), busy = ref(false), error = ref(false)
 const inactiveAgent = (agent: MissionAgent | null): boolean => agent?.active === false
 const selectedAgent = computed(() => agents.value.find(agent => agent.active && agent.agent_id === agentId.value))
-const kind = ref('summary'), text = ref(''), job = ref<MissionJob | null>(null), tasks = ref<MissionTask[]>([]), documents = ref<MissionDocument[]>([])
+const kind = ref('summary'), text = ref(''), job = ref<MissionJob | null>(null), work_items = ref<MissionWork[]>([]), documents = ref<MissionDocument[]>([])
 const choices = computed(() => ['summary', 'brief', 'plan'].map(value => ({ value, label: t(`onboarding.mission.kinds.${value}`) })))
 const state = computed(() => {
   if (!job.value?.message) return 'sending'
-  if (tasks.value.some(task => task.status === 'ERROR')) return 'failed'
-  if (tasks.value.some(task => task.paused)) return 'waiting'
-  if (tasks.value.length && tasks.value.every(task => task.status === 'SUCCESS')) return documents.value.length ? 'complete' : 'missing'
+  if (work_items.value.some(work => work.status === 'ERROR')) return 'failed'
+  if (work_items.value.some(work => work.paused)) return 'waiting'
+  if (work_items.value.length && work_items.value.every(work => work.status === 'SUCCESS')) return documents.value.length ? 'complete' : 'missing'
   return 'running'
 })
 let controller: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined, disposed = false
@@ -86,7 +86,7 @@ function restore(): void {
       && typeof saved.text === 'string' && (saved.message === null || typeof saved.message === 'string')) job.value = saved as MissionJob
   } catch { /* Ignore obsolete or unavailable session storage. */ }
 }
-function reset(): void { job.value = null; tasks.value = []; documents.value = []; save() }
+function reset(): void { job.value = null; work_items.value = []; documents.value = []; save() }
 async function load(): Promise<void> {
   controller?.abort(); const request = new AbortController(); controller = request
   agentsLoading.value = true; error.value = false
@@ -100,7 +100,7 @@ async function progress(): Promise<void> {
   controller?.abort(); const request = new AbortController(); controller = request
   const current = job.value
   try { const result = await firstMissionService.progress(current, request.signal)
-    if (!request.signal.aborted && job.value === current) { tasks.value = result.tasks; documents.value = result.documents; error.value = false } }
+    if (!request.signal.aborted && job.value === current) { work_items.value = result.work_items; documents.value = result.documents; error.value = false } }
   catch { if (!request.signal.aborted) error.value = true }
   finally { if (!request.signal.aborted && !disposed && !['complete', 'failed', 'missing'].includes(state.value)) timer = setTimeout(() => { void progress() }, 5000) }
 }
@@ -129,7 +129,7 @@ async function start(): Promise<void> {
   if (job.value && version === contextVersion && session === sessionGeneration() && !disposed) await send()
 }
 function retry(): void { if (job.value) { if (job.value.message) void progress(); else void send() } else void load() }
-function sessionChanged(): void { contextVersion++; controller?.abort(); clearTimeout(timer); job.value = null; tasks.value = []; documents.value = []; agents.value = []; busy.value = false }
+function sessionChanged(): void { contextVersion++; controller?.abort(); clearTimeout(timer); job.value = null; work_items.value = []; documents.value = []; agents.value = []; busy.value = false }
 watch([kind, locale], () => { if (!job.value && !busy.value) text.value = t(`onboarding.mission.prompts.${kind.value}`) }, { immediate: true })
 watch([canUseMission, () => access.loaded, () => access.privileges], ([allowed, loaded]) => {
   sessionChanged()

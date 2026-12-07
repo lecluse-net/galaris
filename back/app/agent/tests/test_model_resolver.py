@@ -74,7 +74,7 @@ async def test_high_model_is_resolved_from_the_effective_profile(
 
 
 @pytest.mark.asyncio
-async def test_task_reasoning_override_wins_over_profile(
+async def test_work_reasoning_override_wins_over_profile(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     standard = _llm(1, "standard")

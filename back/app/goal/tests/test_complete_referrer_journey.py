@@ -28,9 +28,9 @@ from app.llm.profile_models import LlmProfile
 from app.llm.models import LLMCall
 from app.messenger import create_internal_room, publish_internal_message
 from app.messenger.models import Interaction, Message
-from app.task import scheduler, task_service
-from app.task.models import Task, TaskStatus
-from app.task.workflow import TaskEvent, transition
+from app.work import scheduler, work_service
+from app.work.models import Work, WorkStatus
+from app.work.workflow import WorkEvent, transition
 from app.services import ServiceModel
 from app.services.authorization import answer_action
 from app.services.authorization_notifications import reconcile_authorizations
@@ -222,24 +222,24 @@ async def test_complete_human_decision_journey(inference_db, monkeypatch, langua
     monkeypatch.setattr("app.llm.proxy_service.httpx.AsyncClient", ExternalClient)
 
     assert await runner.start_due_cycle()
-    task_id = await db.scalar(select(GoalCycle.task_id).where(GoalCycle.goal_id == goal_id))
-    assert task_id is not None
+    work_id = await db.scalar(select(GoalCycle.work_id).where(GoalCycle.goal_id == goal_id))
+    assert work_id is not None
     await db.commit()
     for _ in range(4):
         await asyncio.wait_for(scheduler.run_once(), timeout=40)
         db.expire_all()
-        task = await db.get(Task, task_id)
-        if task.paused:
+        work = await db.get(Work, work_id)
+        if work.paused:
             break
-        if task.status in (TaskStatus.SUCCESS, TaskStatus.ERROR):
+        if work.status in (WorkStatus.SUCCESS, WorkStatus.ERROR):
             break
         await db.commit()
     if revoke_question:
-        assert task.status == TaskStatus.SUCCESS, task.last_error
-        assert "denied" in task.get_execution_result().result
+        assert work.status == WorkStatus.SUCCESS, work.last_error
+        assert "denied" in work.get_execution_result().result
         assert await db.scalar(select(func.count()).select_from(Interaction).where(Interaction.agent_id == agent_id)) == 0
         assert await db.scalar(select(func.count()).select_from(Message).where(Message.connection_id == connection_id)) == 0
-        assert await db.scalar(select(func.count()).select_from(Task).where(Task.goal_id == goal_id)) == 1
+        assert await db.scalar(select(func.count()).select_from(Work).where(Work.goal_id == goal_id)) == 1
         profile = await db.get(LlmProfile, profile_id)
         profile.decision_llm_id = decision_llm_id
         await db.commit()
@@ -256,8 +256,8 @@ async def test_complete_human_decision_journey(inference_db, monkeypatch, langua
         assert stages.count("ask") == stages.count("judge") == 1
         assert stages.count("read_tracking") == 1
         return
-    assert task.status == TaskStatus.DISPATCH, task.last_error
-    assert task_service.is_paused_for(task, task_service.PAUSE_AWAIT)
+    assert work.status == WorkStatus.DISPATCH, work.last_error
+    assert work_service.is_paused_for(work, work_service.PAUSE_AWAIT)
     interaction = await db.scalar(select(Interaction).where(Interaction.agent_id == agent_id))
     assert interaction is not None and interaction.status == "PENDING"
     reference, interaction_id = interaction.reference, interaction.id
@@ -267,11 +267,11 @@ async def test_complete_human_decision_journey(inference_db, monkeypatch, langua
     await db.commit()
 
     if failed_cycles:
-        failed_task_id = task_id
-        transition(task, TaskEvent.FAIL)
-        task_service.clear_pauses(task)
-        task.last_error = "Synthetic execution failed after the question was sent."
-        await task_service.save(task)
+        failed_work_id = work_id
+        transition(work, WorkEvent.FAIL)
+        work_service.clear_pauses(work)
+        work.last_error = "Synthetic execution failed after the question was sent."
+        await work_service.save(work)
         assert await runner.process_terminal_cycle()
         assert not await runner.start_due_cycle()
         # The last reminder from a dead cycle must never pause the Goal.
@@ -281,7 +281,7 @@ async def test_complete_human_decision_journey(inference_db, monkeypatch, langua
         assert (await db.get(Goal, goal_id)).status == GoalStatus.ACTIVE
 
     if late_answer:
-        wait = await db.scalar(select(Task).where(Task.parent_id == task_id))
+        wait = await db.scalar(select(Work).where(Work.parent_id == work_id))
         assert wait is not None
         due = datetime.now(timezone.utc) + timedelta(days=1, seconds=1)
         assert await referrer_wait.process_due_referrer_wait(due)
@@ -316,16 +316,16 @@ async def test_complete_human_decision_journey(inference_db, monkeypatch, langua
     assert f"#{reference}" in notices[-1]
     if failed_cycles:
         assert await runner.start_due_cycle()
-        task_id = await db.scalar(select(GoalCycle.task_id).where(
+        work_id = await db.scalar(select(GoalCycle.work_id).where(
             GoalCycle.goal_id == goal_id, GoalCycle.sequence == 2))
-        assert task_id is not None
-        assert (await db.get(Task, failed_task_id)).status == TaskStatus.ERROR
+        assert work_id is not None
+        assert (await db.get(Work, failed_work_id)).status == WorkStatus.ERROR
         assert not await runner.start_due_cycle()
     if failed_cycles == 2:
-        recovery_task = await db.get(Task, task_id)
-        assert "SYNTHETIC-ANSWER: express" in recovery_task.objective
-        transition(recovery_task, TaskEvent.FAIL)
-        await task_service.save(recovery_task)
+        recovery_work = await db.get(Work, work_id)
+        assert "SYNTHETIC-ANSWER: express" in recovery_work.objective
+        transition(recovery_work, WorkEvent.FAIL)
+        await work_service.save(recovery_work)
         assert await runner.process_terminal_cycle()
         assert await referrer_wait.process_recovered_cycle_feedback()
         assert not await referrer_wait.process_recovered_cycle_feedback()
@@ -336,18 +336,18 @@ async def test_complete_human_decision_journey(inference_db, monkeypatch, langua
         persisted_goal.next_cycle_at = datetime.now(timezone.utc)
         await db.commit()
         assert await runner.start_due_cycle()
-        task_id = await db.scalar(select(GoalCycle.task_id).where(
+        work_id = await db.scalar(select(GoalCycle.work_id).where(
             GoalCycle.goal_id == goal_id, GoalCycle.sequence == 3))
-        assert task_id is not None
+        assert work_id is not None
 
     approvals = 0
     for _ in range(6):
         await asyncio.wait_for(scheduler.run_once(), timeout=40)
         db.expire_all()
-        task = await db.get(Task, task_id)
-        if task.status in (TaskStatus.SUCCESS, TaskStatus.ERROR):
+        work = await db.get(Work, work_id)
+        if work.status in (WorkStatus.SUCCESS, WorkStatus.ERROR):
             break
-        if task_service.is_paused_for(task, task_service.PAUSE_APPROVAL):
+        if work_service.is_paused_for(work, work_service.PAUSE_APPROVAL):
             assert approval_tool
             authorization = await db.scalar(select(ActionAuthorization).where(
                 ActionAuthorization.agent_id == agent_id, ActionAuthorization.status == "pending"))
@@ -364,10 +364,10 @@ async def test_complete_human_decision_journey(inference_db, monkeypatch, langua
             await db.commit()
             await reconcile_authorizations()
         await db.commit()
-    assert task.status == TaskStatus.SUCCESS, task.last_error
+    assert work.status == WorkStatus.SUCCESS, work.last_error
     if approval_tool == "goal_update_suivi":
         assert "express" in (await goal_service.read_markdown(await db.get(Goal, goal_id))).tracking
-    assert "express" in task.get_execution_result().result
+    assert "express" in work.get_execution_result().result
     profile = await db.get(LlmProfile, profile_id)
     profile.decision_llm_id = decision_llm_id
     await db.commit()
@@ -377,7 +377,7 @@ async def test_complete_human_decision_journey(inference_db, monkeypatch, langua
     assert persisted_goal.status == GoalStatus.COMPLETED
     if approval_tool == "goal_update_suivi":
         assert "express" in (await goal_service.read_markdown(persisted_goal)).tracking
-    cycle = await db.scalar(select(GoalCycle).where(GoalCycle.task_id == task_id))
+    cycle = await db.scalar(select(GoalCycle).where(GoalCycle.work_id == work_id))
     assert cycle.verdict == GoalVerdict.STOP
     assert not await runner.process_terminal_cycle()
     assert not await runner.start_due_cycle()
@@ -385,7 +385,7 @@ async def test_complete_human_decision_journey(inference_db, monkeypatch, langua
         assert await referrer_wait.process_recovered_cycle_feedback()
         assert not await referrer_wait.process_recovered_cycle_feedback()
     assert await db.scalar(select(func.count()).select_from(Document)) == initial_documents + 1
-    assert await db.scalar(select(func.count()).select_from(Task).where(Task.goal_id == goal_id)) == 2 + failed_cycles
+    assert await db.scalar(select(func.count()).select_from(Work).where(Work.goal_id == goal_id)) == 2 + failed_cycles
     notices = list((await db.scalars(outbound)).all())
     assert len(notices) == 3 + int(late_answer) + failed_cycles + int(approval_tool == "messenger_send_message_to_user")
     completed_text = "est terminé" if language == "fr" else "is complete"

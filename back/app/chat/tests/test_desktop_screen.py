@@ -79,7 +79,7 @@ async def test_capture_from_the_originating_tab_becomes_an_attachable_private_fi
         owner = ResourceContext(ctx["agent_id"], "internal")
         initial = {entry.uri for entry in (await resource_list(owner, "file://")).entries}
         assert not await list_enabled_native_mcp_definitions(ctx["agent_id"], runtime="internal",
-            resources=resources, allowed_tool_names={"chat_screenshot"}, task_id=uuid4())
+            resources=resources, allowed_tool_names={"chat_screenshot"}, work_id=uuid4())
         assert not await list_enabled_native_mcp_definitions(ctx["agent_id"], runtime="internal",
             resources={"conversation_turn": replace(turn, desktop_screen_session=None)},
             allowed_tool_names={"chat_screenshot"}, conversation_only=True)

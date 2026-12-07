@@ -54,7 +54,7 @@ class ChatAgentProfile(NativeMessengerAgentProfile):
 
 ChatCommandCode = Literal[
     "deep",
-    "task",
+    "work",
     "exec",
     "plan",
     "standard",
@@ -116,7 +116,7 @@ class MessageCreate(BaseModel):
     topic_id: UUID | None = None
     reply_to_message_id: UUID | None = None
     reasoning_effort_override: ReasoningEffort | None = None
-    task_requested: bool = False
+    work_requested: bool = False
     displayed_document_id: UUID | None = None
     displayed_repository_id: UUID | None = None
     document_focus: DocumentFocus | None = None

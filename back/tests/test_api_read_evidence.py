@@ -18,7 +18,7 @@ from app.llm import llm_provider_service, model_usages, profile_service
 from app.llm.profile_models import LlmProfile, PROFILE_MODEL_FIELDS
 from app.llm.provider_models import LLM, LLMProvider
 from app.messenger import Message, Room
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from app.services import ServiceModel
 from app.topic import service as topics
 from app.topic.models import Topic
@@ -177,7 +177,7 @@ async def evidence_content(db, read_actors):
     db.add(session)
     await db.flush()
     now = datetime.now(timezone.utc)
-    rounds, messages, tasks = [], [], []
+    rounds, messages, work_items = [], [], []
     for index in range(21):
         timestamp = now - timedelta(seconds=index)
         round_ = ConversationRound(room_id=rooms[0 if index < 20 else 1].id, topic_id=topic.id, status="COMPLETED",
@@ -190,17 +190,17 @@ async def evidence_content(db, read_actors):
                           text=f"Synthetic message {index}", created_at=timestamp,
                           metadata_={"sender_id": "synthetic-sender", "sender_display_name": "Synthetic sender", "large": "m" * 50000},
                           attachments=[{"uri": "https://files.example.com/synthetic", "label": "a" * 50000}])
-        task = Task(agent_id=owner.id if index < 20 else peer.id, topic_id=topic.id, label=f"Synthetic task {index}",
-                    objective=f"Synthetic objective {index}", status=TaskStatus.SUCCESS, created_at=timestamp,
+        work = Work(agent_id=owner.id if index < 20 else peer.id, topic_id=topic.id, label=f"Synthetic work {index}",
+                    objective=f"Synthetic objective {index}", status=WorkStatus.SUCCESS, created_at=timestamp,
                     data={"large": "t" * 50000})
-        db.add_all([round_, message, task])
+        db.add_all([round_, message, work])
         await db.flush()
         db.add(ConversationRoundMessage(round_id=round_.id, message_id=message.id, role="input", sequence=1))
         rounds.append(round_.id)
         messages.append(message.id)
-        tasks.append(task.id)
+        work_items.append(work.id)
     await db.commit()
-    return {"topic": topic.id, "owner": owner.id, "peer": peer.id, "rounds": rounds, "messages": messages, "tasks": tasks}
+    return {"topic": topic.id, "owner": owner.id, "peer": peer.id, "rounds": rounds, "messages": messages, "work_items": work_items}
 
 
 @pytest.mark.asyncio
@@ -233,25 +233,25 @@ async def test_round_detail_keeps_execution_evidence_without_runtime_checkpoint(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("view", ["content", "task", "message", "conversation_round", "voice_turn"])
+@pytest.mark.parametrize("view", ["content", "work", "message", "conversation_round", "voice_turn"])
 async def test_topic_recaps_and_mcp_items_keep_counts_order_and_full_storage(db, evidence_content, view):
     topic_id = evidence_content["topic"]
-    async with measured(db, f"evidence-topic-{view}", {Task: ("data",), Message: ("attachments", "metadata_"),
+    async with measured(db, f"evidence-topic-{view}", {Work: ("data",), Message: ("attachments", "metadata_"),
                                                       ConversationRound: ("execution_result", "encrypted_checkpoint", "process_launch_admission")}) as report:
         if view == "content":
             result = await topics.get_content(topic_id, limit=10, agent_ids=[evidence_content["owner"]])
         else:
             result = await topics.list_items(topic_id, item_type=view, offset=1, limit=10)
     if view == "content":
-        assert result.summary.tasks == 20 and result.summary.conversation_rounds == result.summary.voice_turns == 10
-        assert [item.id for item in result.tasks] == evidence_content["tasks"][:10]
+        assert result.summary.work_items == 20 and result.summary.conversation_rounds == result.summary.voice_turns == 10
+        assert [item.id for item in result.work_items] == evidence_content["work_items"][:10]
         assert result.conversation_rounds[0].preview == "Synthetic request 0"
         assert result.voice_turns[0].preview == "Synthetic request 1"
         empty = await topics.get_content(topic_id, agent_ids=[])
-        assert empty.summary.tasks == empty.summary.rooms == empty.summary.conversation_rounds == empty.summary.voice_turns == 0
+        assert empty.summary.work_items == empty.summary.rooms == empty.summary.conversation_rounds == empty.summary.voice_turns == 0
     else:
         assert len(result.items) == (9 if view == "voice_turn" else 10)
         assert result.offset == 1
         assert (await topics.list_items(topic_id, item_type=view, offset=500, limit=500)).items == []
-    assert (await db.scalar(select(Task).where(Task.id == evidence_content["tasks"][0]))).data == {"large": "t" * 50000}
+    assert (await db.scalar(select(Work).where(Work.id == evidence_content["work_items"][0]))).data == {"large": "t" * 50000}
     assert report["bytes"] == 0, report

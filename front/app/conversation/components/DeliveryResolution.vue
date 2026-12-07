@@ -1,7 +1,7 @@
 <template>
   <q-banner v-if="state === 'UNKNOWN'" class="bg-solaire-orange-light text-dark q-ma-md" rounded>
     <div v-if="notification" class="text-weight-medium">
-      {{ t(`conversation.delivery.${notification.kind}Notification`, { id: notification.kind === 'task' ? `galaris://task/${notification.target_id}` : notification.target_id }) }}
+      {{ t(`conversation.delivery.${notification.kind}Notification`, { id: notification.kind === 'work' ? `galaris://work/${notification.target_id}` : notification.target_id }) }}
     </div>
     {{ t('conversation.delivery.unknown') }}
     <template #action>

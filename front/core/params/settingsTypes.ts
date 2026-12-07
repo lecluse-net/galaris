@@ -55,5 +55,5 @@ export interface BridgeSettingsContribution {
     refreshAvailability?: () => Promise<void>
     component?: Component
     headerComponent?: Component
-    taskExecutionComponent?: Component
+    workExecutionComponent?: Component
 }

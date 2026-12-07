@@ -43,7 +43,7 @@ async def read_voice_conversations(
     date_to: date | None = None,
     search: str | None = Query(default=None, max_length=200),
 ) -> VoiceConversationPage:
-    """List durable phone calls without manufacturing Task records."""
+    """List durable phone calls without manufacturing Work records."""
 
     scope = await current_management_scope()
     return await monitoring_service.list_conversations(

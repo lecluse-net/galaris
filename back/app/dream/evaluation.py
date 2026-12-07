@@ -12,7 +12,7 @@ from .contracts import (
     MemoryExtractionLabOutput as MemoryExtractionLabOutput,
     MAX_MEMORY_EXTRACTION_CANDIDATES,
     MemoryExtractionInput,
-    TaskOutcomeReflection,
+    WorkOutcomeReflection,
 )
 from .mechanisms.memory_extraction import (
     MEMORY_EXTRACTION_SYSTEM_PROMPT,
@@ -20,7 +20,7 @@ from .mechanisms.memory_extraction import (
     rank_existing_memories,
     run_memory_extraction,
 )
-from .mechanisms.task_outcome_reflection import outcome_reflection_system_prompt
+from .mechanisms.work_outcome_reflection import outcome_reflection_system_prompt
 
 
 class MemoryExtractionLabConfiguration(BaseModel):
@@ -103,7 +103,7 @@ async def evaluate_memory_extraction(
         llm=llm,
         input_data=isolated_input,
         system_prompt=resolved.system_prompt,
-        task_id=None,
+        work_id=None,
         agent_id=None,
         language_instruction=resolved.language_instruction,
         output_attempts=resolved.output_attempts,
@@ -121,7 +121,7 @@ __all__ = [
     "MemoryExtractionInput",
     "MemoryExtractionLabConfiguration",
     "MemoryExtractionLabOutput",
-    "TaskOutcomeReflection",
+    "WorkOutcomeReflection",
     "built_in_memory_extraction_lab_configuration",
     "default_memory_extraction_lab_configuration",
     "evaluate_memory_extraction",

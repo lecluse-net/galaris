@@ -61,9 +61,9 @@ from .profile_gateway import (
 from .reasoning import normalize_reasoning_effort, parse_force_reasoning_effort
 from .runtime_correlation import (
     runtime_deep_scope,
-    resolve_runtime_llm_task,
+    resolve_runtime_llm_work,
     resolve_runtime_process_run_id,
-    resolve_runtime_task_id,
+    resolve_runtime_work_id,
 )
 from .trace import (
     agent_run_id_from_messages,
@@ -285,7 +285,7 @@ async def anthropic_count_tokens(request: Request):
 )
 async def anthropic_messages(
     request: Request,
-    x_galaris_task_id: Optional[str] = Header(default=None),
+    x_galaris_work_id: Optional[str] = Header(default=None),
     x_galaris_agent_run_id: Optional[str] = Header(default=None),
     x_galaris_conversation_round_id: Optional[str] = Header(default=None),
     x_galaris_process_run_id: Optional[str] = Header(default=None),
@@ -295,7 +295,7 @@ async def anthropic_messages(
     try:
         return await _anthropic_messages_body(
             request,
-            x_galaris_task_id,
+            x_galaris_work_id,
             x_galaris_agent_run_id,
             x_galaris_conversation_round_id,
             x_galaris_process_run_id,
@@ -308,7 +308,7 @@ async def anthropic_messages(
 
 async def _anthropic_messages_body(
     request: Request,
-    x_galaris_task_id: Optional[str],
+    x_galaris_work_id: Optional[str],
     x_galaris_agent_run_id: Optional[str],
     x_galaris_conversation_round_id: Optional[str],
     x_galaris_process_run_id: Optional[str],
@@ -332,13 +332,13 @@ async def _anthropic_messages_body(
     else:
         origin = None
     scoped_deep = request.headers.get("X-Galaris-Deep-Context") is not None
-    runtime_task = None if scoped_deep or origin else await resolve_runtime_llm_task(
+    runtime_work = None if scoped_deep or origin else await resolve_runtime_llm_work(
         request,
-        task_ids=(x_galaris_task_id, body.get("galaris_task_id")),
+        work_ids=(x_galaris_work_id, body.get("galaris_work_id")),
         run_ids=(x_galaris_agent_run_id, body.get("galaris_agent_run_id")),
     )
     # External profile clients may discuss unrelated Galaris records in tools.
-    use_prompt_context = origin is None and not scoped_deep and runtime_task is None and (not is_profile_api(request) or agent_id is not None)
+    use_prompt_context = origin is None and not scoped_deep and runtime_work is None and (not is_profile_api(request) or agent_id is not None)
     if use_prompt_context:
         extract_process_context(body)
     try:
@@ -369,20 +369,20 @@ async def _anthropic_messages_body(
     )
     conversation_round_id = (
         UUID(str(raw_conversation_round_id))
-        if raw_conversation_round_id and runtime_task is None and not scoped_deep
+        if raw_conversation_round_id and runtime_work is None and not scoped_deep
         else None
     )
-    # Explicit Task metadata beats prompt correlation, then the runtime agent's
-    # local or durable unique Task (a known round skips the fallback).
-    raw_task_id = x_galaris_task_id or body.get("galaris_task_id")
-    task_id = None if scoped_deep or origin else runtime_task.task_id if runtime_task is not None else await resolve_runtime_task_id(
-        raw_task_id=raw_task_id,
+    # Explicit Work metadata beats prompt correlation, then the runtime agent's
+    # local or durable unique Work (a known round skips the fallback).
+    raw_work_id = x_galaris_work_id or body.get("galaris_work_id")
+    work_id = None if scoped_deep or origin else runtime_work.work_id if runtime_work is not None else await resolve_runtime_work_id(
+        raw_work_id=raw_work_id,
         messages=correlation_messages,
         agent_id=(None if conversation_round_id is not None else agent_id),
     )
 
     raw_agent_run_id = x_galaris_agent_run_id or body.get("galaris_agent_run_id")
-    agent_run_id = origin.run_id if origin else None if scoped_deep else runtime_task.run_id if runtime_task is not None else (
+    agent_run_id = origin.run_id if origin else None if scoped_deep else runtime_work.run_id if runtime_work is not None else (
         UUID(str(raw_agent_run_id))
         if raw_agent_run_id
         else agent_run_id_from_messages(correlation_messages)
@@ -403,9 +403,9 @@ async def _anthropic_messages_body(
                 ),
             )
 
-    raw_process_run_id = (x_galaris_process_run_id or body.get("galaris_process_run_id")) if runtime_task is None and not scoped_deep else None
-    workflow_id = body.get("galaris_workflow_id") if runtime_task is None and not scoped_deep else None
-    engine_run_id = body.get("galaris_engine_run_id") if runtime_task is None and not scoped_deep else None
+    raw_process_run_id = (x_galaris_process_run_id or body.get("galaris_process_run_id")) if runtime_work is None and not scoped_deep else None
+    workflow_id = body.get("galaris_workflow_id") if runtime_work is None and not scoped_deep else None
+    engine_run_id = body.get("galaris_engine_run_id") if runtime_work is None and not scoped_deep else None
     agent_ids = (
         await _anthropic_api_agent_ids(agent_id)
         if raw_process_run_id or (workflow_id and engine_run_id)
@@ -415,7 +415,7 @@ async def _anthropic_messages_body(
         raw_process_run_id=raw_process_run_id,
         workflow_id=workflow_id,
         engine_run_id=engine_run_id,
-        task_id=task_id,
+        work_id=work_id,
         agent_ids=agent_ids,
     )
     if process_run_id is not None:
@@ -436,8 +436,8 @@ async def _anthropic_messages_body(
             proxy_response = await call_proxy(
                 openai_body,
                 profile_model=is_profile_api(request),
-                task_id=task_id,
-                task_attempt_id=runtime_task.attempt_id if runtime_task is not None else None,
+                work_id=work_id,
+                work_attempt_id=runtime_work.attempt_id if runtime_work is not None else None,
                 agent_run_id=agent_run_id,
                 conversation_round_id=conversation_round_id,
                 process_run_id=process_run_id,

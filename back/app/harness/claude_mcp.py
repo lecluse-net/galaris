@@ -25,7 +25,7 @@ from .claude_checkpoint import ClaudeEffectJournal, EffectStatus
 from .claude_skills import SKILL_TOOLS, ClaudeSkills
 from .claude_tool_discovery import CALL_TOOL, DISCOVERY_TOOLS, SEARCH_TOOLS, ClaudeToolDiscovery
 from .mcp_toolset import ExecutionEvidenceClient
-from .task_tool_scope import CONSOLE_RECOVERY_TOOLS, console_replay_key
+from .work_tool_scope import CONSOLE_RECOVERY_TOOLS, console_replay_key
 from .tool_results import compact_tool_return, native_document_creation_path, reported_tool_failure
 
 
@@ -138,7 +138,7 @@ class ClaudeMcp:
                 call_id == tool_use_id and 0 < len(call_id) <= 500 and self._has_proposal_slot(call_id)):
                 boundary = self._turn_boundary
                 if name == CALL_TOOL and (discovery is None or discovery.revealed_call(event["tool_input"]) is None):
-                    reason = "Use an exact tool name from a search result in this task attempt and pass its arguments."
+                    reason = "Use an exact tool name from a search result in this work item attempt and pass its arguments."
                 elif boundary is not None and not await boundary.permits(call_id):
                     reason = "Use tools only for the current authenticated message. Answer without the invented turn."
                 elif self._has_proposal_slot(call_id):

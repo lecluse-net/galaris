@@ -30,7 +30,7 @@ async def start(ctx: McpToolContext, input_data: dict[str, Any], invocation_key:
             if existing.input.get("request_fingerprint") != digest:
                 raise ValueError("The invocation_key belongs to different arguments.")
             return await read(ctx, existing.id)
-    payload = await MediaGenerationExecutor().prepare_input(ctx.agent_id, input_data, task_id=ctx.task_id)
+    payload = await MediaGenerationExecutor().prepare_input(ctx.agent_id, input_data, work_id=ctx.work_id)
     payload["request_fingerprint"] = digest
     authority = current_execution_authority() or LLMExecutionAuthority(requester_user_id=get_current_user_id())
     dispatch: dict[str, Any] = {"input": payload}
@@ -40,7 +40,7 @@ async def start(ctx: McpToolContext, input_data: dict[str, Any], invocation_key:
         dispatch["authorization_permit"] = str(permit)
     identifier = uuid4()
     added = await db.scalar(insert(MediaGeneration).values(
-        id=identifier, agent_id=ctx.agent_id, task_id=ctx.task_id, input=payload,
+        id=identifier, agent_id=ctx.agent_id, work_id=ctx.work_id, input=payload,
         idempotency_key=key, authority=asdict(authority), dispatch=dispatch,
         callback_token=secrets.token_hex(32),
     ).on_conflict_do_nothing().returning(MediaGeneration.id))

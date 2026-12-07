@@ -144,16 +144,16 @@ async def test_reconcile_starts_and_stops_listener_with_connection(
         "_listener_configuration_signatures",
         _stable_signatures,
     )
-    service._listener_tasks.clear()
+    service._listener_work_items.clear()
     service._listener_retry_after.clear()
 
     await service._reconcile_listeners()
     await asyncio.sleep(0)
-    assert 12 in service._listener_tasks
+    assert 12 in service._listener_work_items
     started.assert_awaited_once_with(12)
 
     await service._reconcile_listeners()
-    assert service._listener_tasks == {}
+    assert service._listener_work_items == {}
 
 
 @pytest.mark.asyncio
@@ -172,13 +172,13 @@ async def test_reconcile_respects_listener_retry_delay(
         "_listener_configuration_signatures",
         _stable_signatures,
     )
-    service._listener_tasks.clear()
+    service._listener_work_items.clear()
     service._listener_retry_after.clear()
     service._listener_retry_after[12] = service.time.monotonic() + 30.0
 
     await service._reconcile_listeners()
 
-    assert service._listener_tasks == {}
+    assert service._listener_work_items == {}
     started.assert_not_awaited()
 
 
@@ -202,15 +202,15 @@ async def test_reconcile_preserves_retry_delay_from_failed_listener(
         "_listener_configuration_signatures",
         _stable_signatures,
     )
-    service._listener_tasks.clear()
+    service._listener_work_items.clear()
     service._listener_signatures.clear()
     service._listener_retry_after.clear()
 
     await service._reconcile_listeners()
-    await service._listener_tasks[12]
+    await service._listener_work_items[12]
     await service._reconcile_listeners()
 
-    assert service._listener_tasks == {}
+    assert service._listener_work_items == {}
     assert service._listener_retry_after[12] > service.time.monotonic()
     started.assert_awaited_once_with(12)
 
@@ -237,21 +237,21 @@ async def test_reconcile_restarts_listener_when_tool_configuration_changes(
     monkeypatch.setattr(service, "_run_listener", run_listener)
     monkeypatch.setattr(service, "_discover_active_listener_connections", discover)
     monkeypatch.setattr(service, "_listener_configuration_signatures", signatures)
-    service._listener_tasks.clear()
+    service._listener_work_items.clear()
     service._listener_signatures.clear()
     service._listener_retry_after.clear()
 
     await service._reconcile_listeners()
     await asyncio.sleep(0)
-    first = service._listener_tasks[12]
+    first = service._listener_work_items[12]
     await service._reconcile_listeners()
     await asyncio.sleep(0)
 
     assert first.cancelled()
     assert started.await_count == 2
-    service._listener_tasks[12].cancel()
-    await asyncio.gather(service._listener_tasks[12], return_exceptions=True)
-    service._listener_tasks.clear()
+    service._listener_work_items[12].cancel()
+    await asyncio.gather(service._listener_work_items[12], return_exceptions=True)
+    service._listener_work_items.clear()
 
 
 @pytest.mark.asyncio
@@ -274,17 +274,17 @@ async def test_shutdown_prevents_listener_from_starting_after_construction(
         return messenger
 
     monkeypatch.setattr(service.facade, "get_messenger", get_messenger)
-    service._listener_tasks.clear()
+    service._listener_work_items.clear()
     service._listener_retry_after.clear()
     service._listeners_stopping = False
 
-    task = asyncio.create_task(service._run_listener(12))
-    service._listener_tasks[12] = task
+    work = asyncio.create_task(service._run_listener(12))
+    service._listener_work_items[12] = work
     await construction_started.wait()
 
     await service.stop_listeners()
 
-    assert task.done()
+    assert work.done()
     listen.assert_not_awaited()
 
 

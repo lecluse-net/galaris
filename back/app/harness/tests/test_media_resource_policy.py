@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from app.agent.contracts import TaskMessage, TaskMessageAttachment
+from app.agent.contracts import WorkMessage, WorkMessageAttachment
 from app.file_share import MaterializedResource, ResourceContext, ResourceDescriptor
 from app.harness.media import AgentInputFile, prepare_native_inputs, message_native_parts
 from app.harness.runtime import Agent
@@ -66,7 +66,7 @@ async def test_current_media_has_priority_and_reopening_rechecks_access(monkeypa
     monkeypatch.setattr(runtime_settings, "PYDANTIC_AI_BINARY_INPUT_MAX_BYTES", 1024)
     current, earlier = attached_message(), attached_message()
     duplicate = current.model_copy(deep=True)
-    orphan = TaskMessage(attachments=[TaskMessageAttachment(id=current.attachments[0].id)])
+    orphan = WorkMessage(attachments=[WorkMessageAttachment(id=current.attachments[0].id)])
     reads = []
     denied = False
 

@@ -92,7 +92,7 @@ def event_gateway_exchange(*, catches=False, instantiate="true", parallel=False,
     return ET.tostring(root, encoding="unicode")
 
 
-@pytest.mark.parametrize("catches", [False, True], ids=["receive-tasks", "catch-events"])
+@pytest.mark.parametrize("catches", [False, True], ids=["receive-work_items", "catch-events"])
 def test_instantiating_gateway_is_the_entry_for_each_of_its_messages(catches):
     graph = compile_bpmn(event_gateway_exchange(catches=catches, instantiate="1"), process_ref="Receiver")
     assert graph.node("chooseArrival").instantiate
@@ -190,7 +190,7 @@ async def test_signal_starts_only_one_gateway_branch_and_can_replay_after_restar
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("catches", [False, True], ids=["receive-tasks", "catch-events"])
+@pytest.mark.parametrize("catches", [False, True], ids=["receive-work_items", "catch-events"])
 async def test_message_starts_only_its_branch_after_restart_and_revision_edit(db, native, catches):
     owner, _ = native
     xml = event_gateway_exchange(catches=catches)
@@ -243,8 +243,8 @@ def keyed_parallel_exchange(*, hold=False, conflicting_keys=False):
     primary = sender.find(f"{ns}startEvent[@id='startSend']")
     primary.find(f"{ns}extensionElements/{{{GALARIS}}}variables").text = '{"inputs":["outgoing"]}'
     for identity in ("dispatch", "sendBackOrder"):
-        task = sender.find(f"{ns}sendTask[@id='{identity}']")
-        task.remove(task.find(ns + "extensionElements"))
+        work = sender.find(f"{ns}sendTask[@id='{identity}']")
+        work.remove(work.find(ns + "extensionElements"))
     back_order = sender.find(f"{ns}sendTask[@id='sendBackOrder']")
     sender.insert(2, ET.Element(ns + "property", {"id": "backOrderNumber", "name": "order", "itemSubjectRef": "tns:NoticeText"}))
     io = ET.SubElement(back_order, ns + "ioSpecification")

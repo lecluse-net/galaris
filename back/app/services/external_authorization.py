@@ -22,7 +22,7 @@ from .contracts import (
 )
 from .mcp_loader import resolve_live_connection
 from .mcp_presentation import McpPresentation, McpPresentationSink, app_read_tool, app_resource_uri, presented_table
-from .task_mcp_receipts import forwarded_receipt_operation, record_forwarded_receipt
+from .work_mcp_receipts import forwarded_receipt_operation, record_forwarded_receipt
 
 
 @contextmanager
@@ -45,7 +45,7 @@ class ExternalAuthorizationMiddleware(Middleware):
                  presentation_sink: McpPresentationSink | None = None, source_label: str = "",
                  before_tool_effect: Callable[[], Awaitable[None]] | None = None,
                  claim_dispatch: McpDispatchClaim | None = None,
-                 task_id: UUID | None = None, namespace: str = "") -> None:
+                 work_id: UUID | None = None, namespace: str = "") -> None:
         self.agent_id, self.connection_id, self.service_id = agent_id, connection_id, service_id
         self.runtime, self.context_key, self.conversation_only = runtime, context_key, conversation_only
         self.runtime_grant_id = runtime_grant_id
@@ -53,7 +53,7 @@ class ExternalAuthorizationMiddleware(Middleware):
         self.source_label = source_label
         self.before_tool_effect = before_tool_effect
         self.claim_dispatch = claim_dispatch
-        self.task_id, self.namespace = task_id, namespace
+        self.work_id, self.namespace = work_id, namespace
 
     async def _claim(self, context: MiddlewareContext[Any], name: str, arguments: dict[str, Any],
                      kind: Literal["tool", "resource", "prompt"], schema: object, *, policy_name: str | None = None,
@@ -127,10 +127,10 @@ class ExternalAuthorizationMiddleware(Middleware):
             if result.meta:
                 result.meta.pop(AUTHORIZATION_META_KEY, None)
                 result.meta.pop(EXECUTION_META_KEY, None)
-            if self.task_id is not None and self.runtime_grant_id is None and not result.is_error:
+            if self.work_id is not None and self.runtime_grant_id is None and not result.is_error:
                 operation_id = forwarded_receipt_operation(meta)
                 if operation_id is not None:
-                    await record_forwarded_receipt(self.agent_id, self.task_id, qualified_name, operation_id)
+                    await record_forwarded_receipt(self.agent_id, self.work_id, qualified_name, operation_id)
             await finish_action(identifier, receipt=result, outcome="outcome_unknown" if result.is_error else "completed")
             if self.presentation_sink is not None and not result.is_error:
                 table = presented_table(result.structured_content)

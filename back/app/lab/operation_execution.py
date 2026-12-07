@@ -29,7 +29,7 @@ from .schemas import (
     EvaluationMechanism,
     MechanismExpectedGenerate,
     EvaluationRunAnalysisRequest,
-    TaskAnalysisRequest,
+    WorkAnalysisRequest,
 )
 from .synthetic_schemas import SyntheticDatasetRequest
 from .transactions import atomic_command
@@ -49,7 +49,7 @@ class LabOperationExecutor:
         )
         runtime = validate_agent_driver(input_data.get("runtime"), require_available=False)
         await authorize(
-            McpToolContext(agent_id, runtime), action, sources=action == "lab_task_analyze"
+            McpToolContext(agent_id, runtime), action, sources=action == "lab_work_analyze"
         )
         request = dict(input_data.get("request") or {})
         revision_state: dict[str, Any] = {}
@@ -92,11 +92,11 @@ class LabOperationExecutor:
                 request.get("request")
             ).model_dump(mode="json")
         else:
-            task = await evaluation_service.get_task(UUID(str(request["task_id"])))
-            if task is None or not await evaluation_service.is_registered(task.id):
-                raise LookupError("Register an existing Task in the Lab before diagnosis.")
-            revision_state = {"task_id": str(task.id), "task_revision": task.revision}
-            request["request"] = TaskAnalysisRequest.model_validate(
+            work = await evaluation_service.get_work(UUID(str(request["work_id"])))
+            if work is None or not await evaluation_service.is_registered(work.id):
+                raise LookupError("Register an existing work item in the Lab before diagnosis.")
+            revision_state = {"work_id": str(work.id), "work_revision": work.revision}
+            request["request"] = WorkAnalysisRequest.model_validate(
                 request.get("request")
             ).model_dump(mode="json")
         llm = (
@@ -133,10 +133,10 @@ class LabOperationExecutor:
             await service.dataset(
                 mechanism, UUID(revisions["dataset_id"]), revisions["dataset_revision"]
             )
-        if revisions.get("task_id"):
-            row = await evaluation_service.get_task(UUID(revisions["task_id"]))
-            if row is None or row.revision != revisions["task_revision"]:
-                raise ValueError("Task changed after admission; submit a new diagnosis.")
+        if revisions.get("work_id"):
+            row = await evaluation_service.get_work(UUID(revisions["work_id"]))
+            if row is None or row.revision != revisions["work_revision"]:
+                raise ValueError("Work changed after admission; submit a new diagnosis.")
         if revisions.get("run_id"):
             row = await service.run(mechanism, UUID(revisions["run_id"]))
             if (
@@ -173,12 +173,12 @@ class LabOperationExecutor:
                 expected_state=frozen["revisions"]["run_state"],
             )
             return result.model_dump(mode="json", exclude={"results", "campaigns"})
-        task_request = TaskAnalysisRequest.model_validate(request["request"])
+        work_request = WorkAnalysisRequest.model_validate(request["request"])
         return service.dump(
-            await analysis_service.analyze_task(
-                task_id=UUID(request["task_id"]),
-                language=task_request.language,
-                user_context=task_request.user_context,
+            await analysis_service.analyze_work(
+                work_id=UUID(request["work_id"]),
+                language=work_request.language,
+                user_context=work_request.user_context,
                 llm_id=llm_id,
                 reasoning_effort=cast(ReasoningEffort | None, frozen.get("reasoning_effort")),
             )
@@ -223,7 +223,7 @@ class LabOperationExecutor:
         ctx = McpToolContext(
             int(data["agent_id"]),
             validate_agent_driver(frozen["runtime"], require_available=False),
-            data.get("task_id"),
+            data.get("work_id"),
         )
         claimed = await operation_checkpoint(
             operation_id,
@@ -241,7 +241,7 @@ class LabOperationExecutor:
                 status="cancelled" if claimed["metadata"].get("cancel_requested") else "running"
             )
         try:
-            await authorize(ctx, frozen["action"], sources=frozen["action"] == "lab_task_analyze")
+            await authorize(ctx, frozen["action"], sources=frozen["action"] == "lab_work_analyze")
             llm = await llm_service.get_llm(int(frozen["llm_id"]))
             if llm is None:
                 raise ValueError("The admitted model was removed.")
@@ -275,7 +275,7 @@ class LabOperationExecutor:
                     )
                     return LabOperationSnapshot(status="cancelled")
                 await authorize(
-                    ctx, frozen["action"], sources=frozen["action"] == "lab_task_analyze"
+                    ctx, frozen["action"], sources=frozen["action"] == "lab_work_analyze"
                 )
                 if frozen["action"] != "lab_run_analyze":
                     await self._check_revisions(frozen)

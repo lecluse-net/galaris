@@ -29,7 +29,7 @@ async def test_monitoring_uses_one_native_choice_without_text_or_synthesis(monke
     monkeypatch.setattr(evaluation, "run_decision", native)
     monkeypatch.setattr("app.llm.structured_service.run_structured", text)
     result = await evaluation.evaluate_goal(llm=SimpleNamespace(id=42), prompt="Synthetic observed cycle.",
-        system_prompt="Decide against the original criteria.", task_id=None, agent_id=None)
+        system_prompt="Decide against the original criteria.", work_id=None, agent_id=None)
     assert result.output.model_dump() == {"action": action}
     assert result.cost == 0.0001
     native.assert_awaited_once()
@@ -52,6 +52,6 @@ async def test_specialist_failure_does_not_use_text_fallback(monkeypatch):
     monkeypatch.setattr("app.llm.structured_service.run_structured", text)
     with pytest.raises(DecisionUnavailable):
         await evaluation.evaluate_goal(llm=SimpleNamespace(id=42), prompt="Synthetic cycle.",
-            system_prompt="Decide.", task_id=None, agent_id=None)
+            system_prompt="Decide.", work_id=None, agent_id=None)
     native.assert_awaited_once()
     text.assert_not_awaited()

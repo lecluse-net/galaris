@@ -11,20 +11,30 @@
         />
 
         <ProviderConfigPanel
+          v-model:adding-chat-gpt="addingChatGpt"
           :item="selectedItem"
           :detail="selectedDetail"
-          :saving="saving"
+          :saving="saving || chatGptAssignmentSaving"
           :testing="testing"
           :oauth-loading="oauthLoading"
+          :chat-gpt-connections-refreshing="chatGptConnectionsRefreshing"
+          :chat-gpt-limit-saving="chatGptLimitSaving"
+          :chat-gpt-removing="chatGptRemoving"
           :test-result="testResult"
           :users="store.providerUsers"
-          :active-user-count="store.activeUserCount"
           @save="saveProvider"
           @auto-save="saveProvider($event, true)"
           @change="configurationChanged"
           @test="testProvider"
           @connect-oauth="connectOauth"
           @disconnect-oauth="disconnectOauth"
+          @refresh-chatgpt-connections="refreshChatGptConnections"
+          @save-chatgpt-limit="saveChatGptLimit"
+          @save-chatgpt-assignment="saveChatGptAssignment"
+          @stage-chatgpt-oauth="stageChatGptOauth"
+          @delegate-chatgpt-oauth="delegateChatGptOauth"
+          @set-chatgpt-active="setChatGptActive"
+          @remove-chatgpt-connection="removeChatGptConnection"
           @delete="deleteDialog = true"
         />
 
@@ -51,38 +61,7 @@
       @create="createCustomProvider"
     />
 
-    <q-dialog v-model="oauthDialog" @hide="stopOauthPolling">
-      <q-card class="galaris-dialog-card" style="width: 540px; max-width: 94vw">
-        <DialogHeader :title="t('llm.connectExternalAccount')" :close-label="$t('common.close')" :close-popup="false" @close="closeOauthDialog" />
-        <q-separator />
-        <div class="galaris-dialog-body">
-          <q-card-section v-if="!oauthChallenge" class="column flex-center q-pa-xl">
-            <q-spinner color="solaire-iris" size="42px" />
-            <div class="q-mt-md">{{ t('llm.providerLoginPreparing') }}</div>
-          </q-card-section>
-          <q-card-section v-else class="text-center q-pa-lg">
-            <q-icon name="open_in_browser" color="solaire-iris" size="44px" />
-            <div class="text-subtitle1 q-mt-md">{{ t('llm.providerDeviceInstructions') }}</div>
-            <q-btn
-              :href="oauthChallenge.verification_uri"
-              target="_blank"
-              rel="noopener noreferrer"
-              color="solaire-iris"
-              icon-right="open_in_new"
-              :label="t('llm.openOpenAi')"
-              class="q-my-lg"
-            />
-            <div class="text-caption text-grey-7">{{ t('llm.providerCodeLabel') }}</div>
-            <div class="oauth-code text-h4 text-weight-bold q-my-sm">{{ oauthChallenge.user_code }}</div>
-            <q-btn outline  color="primary" icon="content_copy" :label="t('llm.copyCode')" @click="copyOauthCode" />
-            <div class="row flex-center q-gutter-sm q-mt-lg text-grey-7">
-              <q-spinner-dots color="solaire-iris" size="28px" />
-              <span>{{ t('llm.providerLoginWaiting') }}</span>
-            </div>
-          </q-card-section>
-        </div>
-      </q-card>
-    </q-dialog>
+    <ProviderDeviceDialog ref="deviceDialog" @connected="oauthConnected" />
 
     <q-dialog data-confirmation v-model="deleteDialog">
       <q-card class="galaris-dialog-card" style="width: 480px; max-width: 92vw">
@@ -101,17 +80,18 @@
 
 <script setup lang="ts">
 import { DialogHeader } from '@/core/util'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { copyToClipboard, useInterval, useQuasar } from 'quasar'
+import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
+import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import ProviderListPanel from './ProviderListPanel.vue'
 import ProviderConfigPanel from './ProviderConfigPanel.vue'
+import ProviderDeviceDialog from './ProviderDeviceDialog.vue'
 import ProviderModelsPanel from './ProviderModelsPanel.vue'
 import CustomProviderDialog from './CustomProviderDialog.vue'
 import { useLLMProviderStore } from '../stores/llmProviderStore'
+import llmProviderService from '../services/llmProviderService'
 import type {
-  ProviderDeviceStartResponse,
   LLMModelInfo,
   LLMProvider,
   LLMProviderCreate,
@@ -130,7 +110,6 @@ const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.LLM_PROVID
 const canReadModels = computed(() => privilegeStore.hasAnyPrivilege([privileges.LLM_MODEL_ACCESS, privileges.LLM_MODEL_EDIT, privileges.LLM_PROFILE_ACCESS, privileges.LLM_PROFILE_EDIT]))
 const $q = useQuasar()
 const { t } = useI18n()
-const { registerInterval, removeInterval } = useInterval()
 
 const selectedKey = ref<string | null>(null)
 const selectedDetail = ref<LLMProvider | null>(null)
@@ -147,13 +126,15 @@ const savingCustom = ref(false)
 const deleteDialog = ref(false)
 const managingModel = ref(false)
 const oauthLoading = ref(false)
-const oauthDialog = ref(false)
-const oauthChallenge = ref<ProviderDeviceStartResponse | null>(null)
+const chatGptConnectionsRefreshing = ref(false)
+const chatGptLimitSaving = ref(false)
+const chatGptAssignmentSaving = ref(false)
+const chatGptRemoving = ref(false)
+const addingChatGpt = ref(false)
+const deviceDialog = useTemplateRef('deviceDialog')
 let selectionGeneration = 0
 let detailRequest: AbortController | undefined
 let modelGeneration = 0
-let oauthPollInFlight = false
-let oauthExpiresAt = 0
 let draftRevision = 0
 type PendingSave = { item: ProviderCatalogItem; draft: ProviderConfigurationDraft; automatic: boolean }
 const pendingSaves = new Map<string, PendingSave>()
@@ -287,7 +268,12 @@ async function persistProvider({ item, draft, automatic }: PendingSave): Promise
   const generation = selectionGeneration
   try {
     let provider: LLMProvider
-    if (item.is_custom && item.connection) {
+    if (item.code === 'openai-codex') {
+      if (!item.connection) return
+      provider = await store.updateProvider(item.connection.id, {
+        is_active: draft.is_active, subscription_acknowledged: draft.subscription_acknowledged,
+      })
+    } else if (item.is_custom && item.connection) {
       provider = await store.updateProvider(item.connection.id, {
         name: draft.name,
         provider_type: draft.provider_type,
@@ -396,6 +382,10 @@ async function deleteCustomProvider(): Promise<void> {
 async function ensureOauthConnection(draft: ProviderConfigurationDraft): Promise<LLMProvider | null> {
   const item = selectedItem.value
   if (!item?.code) return null
+  if (item.code === 'openai-codex') {
+    if (!item.connection) return null
+    return store.updateProvider(item.connection.id, { is_active: true, subscription_acknowledged: draft.subscription_acknowledged })
+  }
   return store.configureCatalogProvider(item.code, {
     is_active: true,
     max_concurrent_calls: draft.max_concurrent_calls,
@@ -408,46 +398,135 @@ async function ensureOauthConnection(draft: ProviderConfigurationDraft): Promise
 async function connectOauth(draft: ProviderConfigurationDraft): Promise<void> {
   if (!canEdit.value) return
   oauthLoading.value = true
-  oauthDialog.value = true
-  oauthChallenge.value = null
-  stopOauthPolling()
   try {
-    const provider = await ensureOauthConnection(draft)
-    if (!provider) throw new Error(t('llm.notify.providerLoginError'))
-    const challenge = await store.startProviderDeviceLogin(provider.id)
-    oauthChallenge.value = challenge
-    oauthExpiresAt = Date.now() + challenge.expires_in * 1000
-    registerInterval(() => { void pollOauth(provider.id) }, Math.max(1000, challenge.interval * 1000))
-  } catch (error) {
-    closeOauthDialog()
-    $q.notify({ type: 'negative', message: errorMessage(error) || t('llm.notify.providerLoginError') })
+    await deviceDialog.value?.open(async () => (await ensureOauthConnection(draft))?.id ?? null)
   } finally {
     oauthLoading.value = false
   }
 }
 
-async function pollOauth(providerId: number): Promise<void> {
-  if (!oauthChallenge.value || oauthPollInFlight) return
-  if (Date.now() >= oauthExpiresAt) {
-    $q.notify({ type: 'warning', message: t('llm.notify.providerLoginExpired') })
-    closeOauthDialog()
-    return
+async function oauthConnected(id: number): Promise<void> {
+  store.setProviderAuthenticated(id, true)
+  if (selectedItem.value?.code === 'openai-codex' && selectedItem.value.connection?.id !== id) {
+    await refreshChatGptConnections()
   }
-  oauthPollInFlight = true
+  if (selectedItem.value?.connection?.id === id) await loadSelection(selectedItem.value)
+}
+
+async function refreshChatGptConnections(): Promise<void> {
+  if (chatGptConnectionsRefreshing.value) return
+  chatGptConnectionsRefreshing.value = true
   try {
-    const result = await store.pollProviderDeviceLogin(providerId, oauthChallenge.value)
-    if (result.status !== 'connected') return
-    stopOauthPolling()
-    chooseSelection()
-    await loadSelection(selectedItem.value)
-    oauthDialog.value = false
-    $q.notify({ type: 'positive', message: t('llm.notify.providerConnected') })
+    await store.fetchCatalog(true)
   } catch (error) {
-    stopOauthPolling()
-    oauthDialog.value = false
-    $q.notify({ type: 'negative', message: errorMessage(error) || t('llm.notify.providerLoginError') })
+    $q.notify({ type: 'negative', message: errorMessage(error) || t('llm.notify.fetchProvidersError') })
   } finally {
-    oauthPollInFlight = false
+    chatGptConnectionsRefreshing.value = false
+  }
+}
+
+async function saveChatGptLimit(limit: number): Promise<void> {
+  const item = selectedItem.value
+  if (!canEdit.value || item?.code !== 'openai-codex' || chatGptLimitSaving.value) return
+  chatGptLimitSaving.value = true
+  try {
+    const { data } = await llmProviderService.configureChatGptConcurrency(limit)
+    if (selectedItem.value?.key === item.key) selectedItem.value.chatgpt_max_concurrent_calls = data.max_concurrent_calls
+    $q.notify({ type: 'positive', message: t('llm.notify.providerUpdated') })
+  } catch (error) {
+    $q.notify({ type: 'negative', message: errorMessage(error) || t('llm.notify.saveError') })
+  } finally {
+    chatGptLimitSaving.value = false
+  }
+}
+
+async function createChatGptProvider(item: ProviderCatalogItem, userId: number | null, connect = false): Promise<LLMProvider> {
+  const provider = await store.createProvider({
+    catalog_code: item.code, name: item.display_name, base_url: item.default_base_url,
+    provider_type: item.provider_type, user_id: userId, is_active: connect && userId !== null,
+    ...(connect ? { subscription_acknowledged: true } : {}),
+  })
+  addingChatGpt.value = false
+  return provider
+}
+
+async function stageChatGptOauth(id: number | null, userId: number | null): Promise<void> {
+  const item = selectedItem.value
+  if (!canEdit.value || item?.code !== 'openai-codex' || oauthLoading.value) return
+  oauthLoading.value = true
+  try {
+    await deviceDialog.value?.open(async () => {
+      const provider = id === null ? await createChatGptProvider(item, userId, true)
+        : await store.updateProvider(id, { subscription_acknowledged: true })
+      return provider.id
+    })
+  } finally {
+    oauthLoading.value = false
+  }
+}
+
+async function delegateChatGptOauth(id: number | null, owner: { id: number; label: string }): Promise<void> {
+  const item = selectedItem.value
+  if (!canEdit.value || item?.code !== 'openai-codex' || oauthLoading.value) return
+  oauthLoading.value = true
+  try {
+    await deviceDialog.value?.open(async () => id ?? (await createChatGptProvider(item, owner.id)).id, owner)
+  } finally {
+    oauthLoading.value = false
+  }
+}
+
+async function saveChatGptAssignment(id: number | null, userId: number | null): Promise<void> {
+  const item = selectedItem.value
+  if (!canEdit.value || item?.code !== 'openai-codex' || saving.value || chatGptAssignmentSaving.value || chatGptRemoving.value) return
+  chatGptAssignmentSaving.value = true
+  try {
+    if (id === null) {
+      await createChatGptProvider(item, userId)
+    } else {
+      await store.updateProvider(id, { user_id: userId })
+    }
+    if (selectedItem.value?.key === item.key) await loadSelection(selectedItem.value)
+    $q.notify({ type: 'positive', message: t('llm.notify.providerUpdated') })
+  } catch (error) {
+    $q.notify({ type: 'negative', message: errorMessage(error) || t('llm.notify.saveError') })
+  } finally {
+    chatGptAssignmentSaving.value = false
+  }
+}
+
+async function setChatGptActive(id: number, isActive: boolean): Promise<void> {
+  if (!canEdit.value || selectedItem.value?.code !== 'openai-codex'
+    || saving.value || chatGptAssignmentSaving.value || chatGptRemoving.value) return
+  chatGptAssignmentSaving.value = true
+  try {
+    await store.updateProvider(id, { is_active: isActive })
+    if (selectedItem.value?.connection?.id === id) await loadSelection(selectedItem.value)
+    $q.notify({ type: 'positive', message: t('llm.notify.providerUpdated') })
+  } catch (error) {
+    $q.notify({ type: 'negative', message: errorMessage(error) || t('llm.notify.saveError') })
+  } finally {
+    chatGptAssignmentSaving.value = false
+  }
+}
+
+async function removeChatGptConnection(id: number): Promise<void> {
+  const item = selectedItem.value
+  if (!canEdit.value || item?.code !== 'openai-codex' || saving.value || chatGptAssignmentSaving.value || chatGptRemoving.value) return
+  chatGptRemoving.value = true
+  try {
+    await store.deleteProvider(id)
+    const currentItem = selectedItem.value
+    if (currentItem?.key === item.key) {
+      if (currentItem.connection?.id === id) currentItem.connection = null
+      currentItem.chatgpt_connections = currentItem.chatgpt_connections?.filter(row => row.provider_id !== id)
+      await loadSelection(currentItem)
+    }
+    $q.notify({ type: 'positive', message: t('llm.notify.providerDeleted') })
+  } catch (error) {
+    $q.notify({ type: 'negative', message: errorMessage(error) || t('llm.notify.deleteError') })
+  } finally {
+    chatGptRemoving.value = false
   }
 }
 
@@ -464,27 +543,6 @@ async function disconnectOauth(): Promise<void> {
     $q.notify({ type: 'negative', message: errorMessage(error) || t('llm.notify.providerDisconnectError') })
   } finally {
     oauthLoading.value = false
-  }
-}
-
-function stopOauthPolling(): void {
-  removeInterval()
-  oauthPollInFlight = false
-}
-
-function closeOauthDialog(): void {
-  stopOauthPolling()
-  oauthDialog.value = false
-  oauthChallenge.value = null
-}
-
-async function copyOauthCode(): Promise<void> {
-  if (!oauthChallenge.value) return
-  try {
-    await copyToClipboard(oauthChallenge.value.user_code)
-    $q.notify({ type: 'positive', message: t('llm.notify.codeCopied') })
-  } catch (error) {
-    console.error('Unable to copy OAuth code:', error)
   }
 }
 
@@ -547,7 +605,10 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error || '')
 }
 
-watch(selectedKey, () => { void loadSelection(selectedItem.value) })
+watch(selectedKey, () => {
+  deviceDialog.value?.close()
+  void loadSelection(selectedItem.value)
+})
 
 onMounted(async () => {
   initialLoading.value = true
@@ -565,7 +626,6 @@ onUnmounted(() => {
   detailRequest?.abort()
   ++selectionGeneration
   ++modelGeneration
-  stopOauthPolling()
 })
 </script>
 
@@ -583,11 +643,6 @@ onUnmounted(() => {
 
 .provider-workspace-grid > :not(:last-child) {
   border-right: 1px solid rgba(0, 0, 0, 0.1);
-}
-
-.oauth-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  letter-spacing: 0.14em;
 }
 
 body.body--dark .provider-workspace-grid > :not(:last-child) {

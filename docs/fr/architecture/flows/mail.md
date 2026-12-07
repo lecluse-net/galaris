@@ -10,7 +10,7 @@ connexion active de ce fournisseur ; `service_code` sélectionne explicitement l
 lorsque plusieurs fournisseurs sont actifs. L'autorisation et l'exécution utilisent cette même
 connexion ; une sélection ambiguë ou étrangère est refusée. Le listener
 canonique interroge aussi l’INBOX, journalise les en-têtes et admet les courriels autorisés
-comme tâches dédiées après contrôle de `mail_process`.
+comme travaux dédiées après contrôle de `mail_process`.
 
 L'entrée unique **IMAP & SMTP** présente deux sections. `mail_config.settings` contient les
 serveurs et réglages fixes ; `mail_config.param_map` référence les paramètres standards de
@@ -36,7 +36,7 @@ restent utilisables lorsqu'une seule connexion est possible ; elles ne sélectio
 arbitrairement une boîte parmi plusieurs.
 
 ```text
-Agent / Tâche
+Agent / Travail
    → fonctions MCP mail_*
    → paramètres effectifs : surcharge de connexion, sinon valeur globale du Service
    → connexion Mail active de l'agent
@@ -52,7 +52,7 @@ Connexion Mail active
    → reçu Mail durable contenant les en-têtes, avant avance du curseur
    → mail_process : politique de fonction, Contacts exacts et consentement si nécessaire
    → journal Messenger et déduplication canoniques
-   → Tâche dédiée demandant mail_get sur la référence opaque
+   → Travail dédiée demandant mail_get sur la référence opaque
 ```
 
 ## Réception et polling
@@ -62,19 +62,19 @@ ses sous-dossiers. Les recherches dans les autres dossiers retournent uniquement
 sans les enregistrer comme réceptions. La création d'un reçu, l'autorisation, la lecture du corps
 et des pièces jointes vérifient cette limite avant tout accès au contenu. Elle s'applique aussi
 aux reçus historiques et à leur reprise après accord ; un ancien reçu hors INBOX ne peut pas
-déclencher de tâche, même s'il avait déjà été autorisé.
+déclencher de travail, même s'il avait déjà été autorisé.
 
 `poll_interval_minutes` référence un paramètre entier de connexion de 1 à 1 440 minutes.
 La relève utilise 10 minutes par défaut. Une configuration existante en secondes sert de
 repli pour les connexions sans valeur effective en minutes.
 Le paramètre suit l'héritage global et local habituel. La première activation établit une baseline sur `UIDNEXT` sans
-transformer l’historique déjà présent en tâches. Les UID ultérieurs sont traités dans l’ordre
+transformer l’historique déjà présent en travaux. Les UID ultérieurs sont traités dans l’ordre
 croissant, par lots bornés à 50.
 
 Le curseur persiste `UIDVALIDITY + UID` dans `messenger_listener_state`. Un changement de
 `UIDVALIDITY` établit une nouvelle baseline au lieu de rejouer une boîte reconstruite. Chaque
-courriel est d’abord journalisé par `app.messenger`, puis admis directement comme tâche ; il ne
-passe pas par le contrôleur conversationnel court. La tâche ne livre pas automatiquement son texte
+courriel est d’abord journalisé par `app.messenger`, puis admis directement comme travail ; il ne
+passe pas par le contrôleur conversationnel court. Le travail ne livre pas automatiquement son texte
 terminal à l’expéditeur : toute réponse ou mutation exige un appel explicite à `mail_reply`,
 `mail_send`, `mail_move`, `mail_set_flags` ou `mail_trash`.
 
@@ -85,7 +85,7 @@ expéditeurs déjà présents dans les Contacts de cet agent et demande un accor
 inconnus. Une règle explicite Sur demande exige l'accord pour tous ; Actif accepte tous et
 Bloqué refuse le traitement. Un nom d'affichage ou un contact d'un autre agent ne donne
 aucune confiance. Avant accord, corps et pièces jointes restent sur IMAP ; un refus n'ajoute
-pas de contact et n'admet pas de tâche. La reprise après accord utilise le même reçu et
+pas de contact et n'admet pas de travail. La reprise après accord utilise le même reçu et
 revérifie connexion, configuration et identité. L'accord de traitement ne vaut pas accord SMTP.
 La notification privée, Permissions et l'onglet Réception du Journal des mails partagent
 les décisions communes. Voir [0221](../../../../project/decisions/0221-mail-inbound-consent-and-journal.md).
@@ -201,7 +201,7 @@ Quand `mail_send`, `file_search` et `file_read` sont tous autorisés, le registr
 automatiquement à l’agent de chercher `memory://` si le destinataire est donné uniquement par son
 nom. Une adresse explicitement fournie dans la demande est utilisée telle quelle après validation.
 L’agent ne devine jamais une adresse : zéro ou plusieurs correspondances provoquent une demande
-de précision. Les deux fonctions de lecture restent dans le scope d’une tâche planifiée qui expose
+de précision. Les deux fonctions de lecture restent dans le scope d’un travail planifié qui expose
 `mail_send`.
 
 ## Configuration et sécurité

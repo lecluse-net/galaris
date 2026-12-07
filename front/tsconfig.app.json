@@ -45,7 +45,7 @@
         "plugins/sample/**/*.vue",
         "modules.ts",
         "serviceParameterChoices.ts",
-        "taskDiagnostics.ts",
+        "workDiagnostics.ts",
         "*.vue",
         "env.d.ts"
     ],

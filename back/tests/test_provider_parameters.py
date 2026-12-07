@@ -276,7 +276,7 @@ async def test_provider_request_preserves_work_and_sends_compatible_controls(
     async def session():
         yield None
     monkeypatch.setattr(proxy_service, "get_db_session", session)
-    monkeypatch.setattr(proxy_service, "enforce_subscription_access", AsyncMock(return_value=1))
+    monkeypatch.setattr(proxy_service, "route_subscription_provider", AsyncMock(return_value=(provider, 1)))
     monkeypatch.setattr(proxy_service.llm_provider_service, "get_provider_with_decrypted_key", AsyncMock(return_value=(provider, "test-key")))
     monkeypatch.setattr(proxy_service.llm_call_service, "create_running_call", AsyncMock(return_value=LLMCall(id=uuid4())))
     monkeypatch.setattr(proxy_service.llm_call_service, "finalize_call", AsyncMock())
@@ -301,7 +301,7 @@ async def test_provider_request_preserves_work_and_sends_compatible_controls(
     for active_probe, extra in [(None, {}), *PROBES]:
         candidate = {**body, **deepcopy(extra)}
         before = deepcopy(candidate)
-        response = await call(candidate, task_id=None, llm_override=llm,
+        response = await call(candidate, work_id=None, llm_override=llm,
             route_executor_model=False, reasoning_effort=effort)
         if stream:
             assert b"done" in b"".join([chunk async for chunk in response.body_iterator])
@@ -556,7 +556,7 @@ async def test_sdk_inference_composes_with_provider_contract(
     async def session():
         yield None
     monkeypatch.setattr(proxy_service, "get_db_session", session)
-    monkeypatch.setattr(proxy_service, "enforce_subscription_access", AsyncMock(return_value=1))
+    monkeypatch.setattr(proxy_service, "route_subscription_provider", AsyncMock(return_value=(provider, 1)))
     monkeypatch.setattr(proxy_service.llm_provider_service, "get_provider_with_decrypted_key", AsyncMock(return_value=(provider, "test-key")))
     create_trace = AsyncMock(return_value=LLMCall(id=uuid4()))
     monkeypatch.setattr(proxy_service.llm_call_service, "create_running_call", create_trace)
@@ -630,7 +630,7 @@ async def test_sdk_transport_preserves_errors_timeouts_cancellation_and_resolved
 
     monkeypatch.setattr(proxy_service.httpx, "AsyncClient", ProviderClient)
     monkeypatch.setattr(proxy_service, "get_db_session", session)
-    monkeypatch.setattr(proxy_service, "enforce_subscription_access", AsyncMock(return_value=1))
+    monkeypatch.setattr(proxy_service, "route_subscription_provider", AsyncMock(return_value=(provider, 1)))
     monkeypatch.setattr(proxy_service.llm_provider_service, "get_provider_with_decrypted_key",
         AsyncMock(return_value=(provider, "test-key")))
     create = AsyncMock(return_value=LLMCall(id=uuid4()))
@@ -658,7 +658,7 @@ async def test_sdk_transport_preserves_errors_timeouts_cancellation_and_resolved
         content_key = "messages" if protocol == "chat" else "input"
         with pytest.raises(RuntimeError, match="upstream timeout"):
             await proxy({"model": llm.code, content_key: [{"role": "user", "content": "Work"}]},
-                task_id=None, llm_override=llm, reasoning_effort="high", route_executor_model=False,
+                work_id=None, llm_override=llm, reasoning_effort="high", route_executor_model=False,
                 request_timeout=dict.fromkeys(("connect", "read", "write", "pool"), 0.25))
     else:
         with pytest.raises(ModelHTTPError) as caught:

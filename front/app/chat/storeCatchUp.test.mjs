@@ -5,7 +5,7 @@ import * as pinia from 'pinia'
 import * as vue from 'vue'
 import { deferred, loadTypescript } from '../../test-support/load-typescript.mjs'
 import { applyConversationRuntimeEvent } from './runtimeState.ts'
-import { emptyAIResult } from '../task/facade.ts'
+import { emptyAIResult } from '../work/facade.ts'
 import { reconcileRealtimeCall } from './voiceCall.ts'
 
 async function setup(t, service, canCall = false, listeners = new Map()) {
@@ -13,7 +13,7 @@ async function setup(t, service, canCall = false, listeners = new Map()) {
   const originalWindow = globalThis.window
   globalThis.window = new EventTarget()
   const liveState = loadTypescript(new URL('./liveState.ts', import.meta.url), {
-    '../task/facade.ts': { currentAIResponse: result => result.result },
+    '../work/facade.ts': { currentAIResponse: result => result.result },
   })
   const { useChatStore } = loadTypescript(new URL('./stores/chat.ts', import.meta.url), {
     pinia, vue,

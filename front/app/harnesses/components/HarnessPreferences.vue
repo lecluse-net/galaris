@@ -63,7 +63,7 @@ const tab = computed(() => {
 watch(() => route.query.tab, requested => {
   if (route.path === '/params/harnesses' && (requested === 'common' || requested === 'advanced')) {
     const { tab: _tab, ...query } = route.query
-    void router.replace({ path: '/params/tasks', query })
+    void router.replace({ path: '/params/work', query })
   }
 }, { immediate: true })
 const catalogTab = computed(() => tab.value === 'managed' || tab.value === 'external')

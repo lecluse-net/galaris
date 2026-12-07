@@ -128,7 +128,7 @@ revision. The engine resolves event definitions, messages, signals, errors,
 and `ItemDefinition` elements from these sources. A collaboration can connect
 processes from different files. Both revisions must be able to resolve the
 collaboration through their imports. The engine resumes or starts the
-recipient identified by the qualified reference. Send and Receive Tasks can
+recipient identified by the qualified reference. Send and Receive work items can
 infer a Message from an imported flow when its declaration is unique.
 When a process declares `definitionalCollaborationRef`, the engine uses
 that collaboration's flows.
@@ -239,8 +239,8 @@ and null defaults for notnull variables fail at save time. Values use the envelo
 `{"type":"int","value":7}`. The shared codec supports scalars, `array`, `object` and business
 references. `Agent`, `User`, `Team`, `Service`, `Connection`, `Model` and `Skill` carry positive
 integer identities; `Topic`, `Conversation` and `VoiceSession` use UUIDs.
-`Task`, `Goal`, `GoalCycle`, `Contact`, `ConversationRound`, `VoiceConversation` and `CodeWorkspace`
-use their existing `galaris://` URIs (`task`, `goal`, `goal_cycle`, `contact`, `text`, `voice`, `code`).
+`Work`, `Goal`, `GoalCycle`, `Contact`, `ConversationRound`, `VoiceConversation` and `CodeWorkspace`
+use their existing `galaris://` URIs (`work`, `goal`, `goal_cycle`, `contact`, `text`, `voice`, `code`).
 `Process` uses `galaris://process/<code>`, `ProcessRun` uses `galaris://processes/runs/<uuid>`
 and `Memory` uses `memory://<uuid>`. Containers recursively retain each element's type.
 The human selector hides the requested technical types without changing reference transport.
@@ -343,7 +343,7 @@ not authorize a new launch.
 
 The engine freezes local inputs, validates output before integration, and commits a
 functional delta in `process_runs.data`, file links in `process_run_files` and its receipt
-in `process_runs.execution_state` atomically. AI tasks submit ordinary JSON values with
+in `process_runs.execution_state` atomically. AI work items submit ordinary JSON values with
 `process_activity_complete(output={...}, message="...")`. The engine converts and validates
 them against the process variable registry, independently of the driver's final prose. An
 empty object makes no changes; historical typed JSON responses remain accepted.
@@ -355,14 +355,14 @@ for selected inputs only, explicitly identifying uninitialized values. Files and
 retain canonical URIs, including nested references; prepared parameters are included separately
 when mappings transform them. Expected outputs specify exact names, types, nullability and
 optional document/MIME constraints, without presenting defaults as results to generate. The
-contract is persisted in the attempt prompt and agentic Task objective. Simple LLM IFs reuse
+contract is persisted in the attempt prompt and agentic Work objective. Simple LLM IFs reuse
 that prepared prompt with only a Boolean control result and no business outputs. Without
 tools, a URI remains a reference and does not provide its contents.
 
 `process_activity_question(variables=["age"])` selects names from the process registry without
 creating declarations, then asks the authenticated human launcher in the originating
-conversation. The activity owns the wait; no auxiliary Task is created. The existing AI
-Task is suspended for reason `input`, then resumes with the answer.
+conversation. The activity owns the wait; no auxiliary Work is created. The existing AI
+Work is suspended for reason `input`, then resumes with the answer.
 Resume context explicitly associates the question with its typed answer. Rephrasing a
 question for the same variables returns the received answer without opening another wait;
 a new stable `question_key` deliberately requests a new answer and stays identical on retries.
@@ -372,7 +372,7 @@ Earlier answers remain activity receipts: retrying an old key or repeating an id
 reply never changes the next question. Local history is bounded to 2 MB and is not forwarded
 to successor activities. Discovery, delivery and withdrawal check the question identity
 as well as the attempt identity. The process launcher owns human exchanges in its originating
-conversation even when another agent executes the activity; the reply wakes that executor's Task.
+conversation even when another agent executes the activity; the reply wakes that executor's Work.
 `process_respond` accepts ordinary JSON values such as `{"age": 27}`;
 Conversation validates and converts them to typed values before checking file access.
 `typed_values: true` accepts historical envelopes, including objects; an ordinary JSON object
@@ -381,19 +381,19 @@ The answer and Messenger receipt commit atomically, including duplicates and ans
 before the AI turn finishes. User holds remain effective. Questions are
 correlated and idempotent; the activity completes after resumption and result submission.
 Read-only context includes run data. Unused roles do not block admission.
-Historical inert wait Tasks are retired when observing the run or recording a reply;
+Historical inert wait work items are retired when observing the run or recording a reply;
 the question and its reference are preserved without a new execution.
 
 After a successful turn, finalization preserves the identity and checkpoint cleanup performed
 by the Agent facade. Refreshing concurrent replies applies local changes to fresh data instead
-of restoring the old checkpoint. The human answer starts a new Harness turn on the same Task;
+of restoring the old checkpoint. The human answer starts a new Harness turn on the same Work;
 interrupted or authorization-waiting checkpoints retain their recovery policy and receipts.
 After transport loss, observing the old turn's result does not mean that turn read a reply
 received meanwhile. The input marker retains the identity of the turn that asked the question;
 reconciling it leaves a fresh turn ready to use the reply. An explicitly submitted result
 after consuming the answer may complete within the same turn. Asynchronously withdrawing an
 old request cannot close the next one, including after transport failure and rollback.
-At turn admission, the Task reads current data and revision under its lease before applying
+At turn admission, the work item reads current data and revision under its lease before applying
 local changes. A reply arriving during context preparation therefore does not cause a version
 conflict; a concurrent human hold prevents the turn from starting.
 
@@ -535,8 +535,8 @@ revision while that revision remains current. Combining this start with a
 Conversation start group remains open.
 [BPMN 2.0.2, § 10.5.2](https://www.omg.org/spec/BPMN/2.0.2/PDF/#page=270)
 
-A Message `intermediateThrowEvent` or `sendTask` can automatically resume an
-`intermediateCatchEvent` or `receiveTask` connected by a `messageFlow`. A task may
+A Message `intermediateThrowEvent` or `sendWork` can automatically resume an
+`intermediateCatchEvent` or `receiveWork` connected by a `messageFlow`. A work item may
 specify a `messageRef` or infer a single Message from its flows. Each participant runs
 the selected process from its copy of the shared BPMN collaboration. Both runs
 freeze the model references. Delivery requires the same definition owner,
@@ -544,7 +544,7 @@ launcher agent, and requesting user. If both events use `correlation_variable`,
 their values must match. A missing or ambiguous wait keeps the message pending.
 Delivery is recorded in the same transaction as wake-up. An exclusive
 event-based gateway can race a Receive Task against a timer. A multi-instance
-task sends or waits once per instance. A top-level Receive Task with
+work sends or waits once per instance. A top-level Receive Task with
 `instantiate="true"` and no incoming Sequence Flow creates its process run
 when a Message arrives. It consumes that Message on entry and publishes the
 bound value before following the Sequence Flow. External operations remain
@@ -836,14 +836,14 @@ or conversational starts remain to be qualified. Assignments outside the
 declared target and outer collection association transformations also remain open.
 [BPMN 2.0.2, § 10.3.6 and § 10.4](https://www.omg.org/spec/BPMN/2.0.2/PDF/)
 
-### BPMN global tasks
+### BPMN global work items
 
-A Call Activity can reference a `globalScriptTask`, `globalUserTask`,
-`globalBusinessRuleTask`, `globalManualTask`, or `globalTask` in the current
+A Call Activity can reference a `globalScriptWork`, `globalUserWork`,
+`globalBusinessRuleWork`, `globalManualWork`, or `globalWork` in the current
 file or its imports. The engine checks the ports and sets of the referenced
-definition. The Global Task runs in the Call
+definition. The Global Work runs in the Call
 Activity occurrence within the current run. The engine passes through manual
-and abstract tasks as non-operational elements.
+and abstract work items as non-operational elements.
 
 For scripts declared with `scriptLanguage="text/x-python"` or
 `application/x-python-code`, the engine uses its isolated Python executor.
@@ -854,10 +854,10 @@ validating the outputs.
 
 A Global User Task waits for the assigned person’s reply. A `humanPerformer`
 can use an XPath 1.0 assignment to select a human actor declared in the
-calling process. The expression can read the inputs prepared for the task.
-A role on the Call Activity takes precedence over the task’s default role.
+calling process. The expression can read the inputs prepared for the work item.
+A role on the Call Activity takes precedence over the work item’s default role.
 The engine also accepts the actor configured on the call. The work request
-shows the task’s BPMN ports, and the engine applies output associations after
+shows the work item’s BPMN ports, and the engine applies output associations after
 validating the assigned person’s reply. The same reply can be replayed after
 recovery.
 
@@ -868,7 +868,7 @@ The engine enforces connection permissions and Service approval requests.
 It stores the received result before applying it and retains it after restart.
 An unsupported implementation stops the call before an operation is admitted.
 
-BPMN Web Service bindings for rules, other user-task assignment and rendering
+BPMN Web Service bindings for rules, other user-work assignment and rendering
 forms, and other script languages remain to be qualified.
 [BPMN 2.0.2, § 10.3.7 and § 13.1](https://www.omg.org/spec/BPMN/2.0.2/PDF/)
 
@@ -949,7 +949,7 @@ until admitted branches finish or reach a shared part of the flow.
 
 ### BPMN standard loops
 
-`standardLoopCharacteristics` applies to supported tasks, call activities and
+`standardLoopCharacteristics` applies to supported work items, call activities and
 embedded subprocesses. `testBefore="true"` evaluates `loopCondition` before
 the first iteration. By default, the activity runs once before testing the
 condition. `loopMaximum` caps the number of iterations, and `0` takes the
@@ -967,13 +967,13 @@ boundary events.
 
 ### Multi-instance activities
 
-Import and export use `multiInstanceLoopCharacteristics` on supported tasks,
+Import and export use `multiInstanceLoopCharacteristics` on supported work items,
 call activities and embedded subprocesses. In XML, `isSequential="true"` selects sequential mode and the
 default is parallel mode. The executable
 profile accepts an integer literal, a typed integer process variable, an
 XPath 1.0 expression that computes the number of instances, or a local
 collection data object. For a subprocess, `loopDataInputRef` points directly to the visible
-collection. For a task or call activity, it points to the activity’s collection
+collection. For a work item or call activity, it points to the activity’s collection
 `dataInput`, linked to the data object by a `dataInputAssociation`. In the typed profile, the
 collection and `inputDataItem` names reference two distinct process variables.
 The engine snapshots the array at entry and exposes a read-only current item
@@ -1034,9 +1034,9 @@ The engine persists progress and resumes without readmitting an existing
 instance. Parallel instances converge within their own scope and can finish in
 any order. Explicit business data writes use the ordinary process integration
 and conflict rules.
-A multi-instance task retains its input and output selections. Each instance has
+A multi-instance work retains its input and output selections. Each instance has
 its own activity receipt. Inspection shows the overall activity state and its
-individual occurrences. For tasks and call activities, the typed profile also
+individual occurrences. For work items and call activities, the typed profile also
 supports `loopDataOutputRef` and `outputDataItem`. The first points to a
 collection-valued `dataOutput` linked to the result array by a
 `dataOutputAssociation`. The second names a selected scalar activity output.
@@ -1149,7 +1149,7 @@ Graphical data association authoring remains open.
 An Intermediate or End Compensation Event can request compensation for an
 activity named by `activityRef`, or for completed activities in its scope.
 A boundary catches that request after the attached activity completes. The
-BPMN Association connects the boundary to the Task or Sub-Process marked
+BPMN Association connects the boundary to the work item or Sub-Process marked
 `isForCompensation`. The associated activity sits outside the Sequence Flow.
 Import and export preserve inline definitions, shared references from the
 document, and both ends of the Association.
@@ -1289,7 +1289,7 @@ without integrating it into run variables. A Human IF uses a fixed `prompt` or a
 The question is frozen before the Yes/No buttons are sent in Messenger. Historical agentic and
 expression IFs retain their execution behavior.
 
-For an IF with `mode: ai`, `config.ai_mode` is `task` (the historical default) or `llm`.
+For an IF with `mode: ai`, `config.ai_mode` is `work` (the historical default) or `llm`.
 The `llm` submode uses `config.llm_profile` with `model_field: decision_llm_id`.
 Omitted or null `profile_id` and `fallback_profile_id` inherit the current and default fallback
 profiles. The fallback uses its own Decision column after a recoverable failure. Saved `llm_id`
@@ -1297,14 +1297,14 @@ values retain their direct selection. The inference identity stays linked to the
 recovery reuses acquired answers and cancellation waits for inference to stop. Calls retain
 run and attempt correlation for accounting. See [0231](../../../project/decisions/0231-native-if-ai-execution-modes.md).
 
-Typed tasks offer four processing types: agentic `task` (default), `task` with `ai_mode: llm`
-`code`, and `human_task`. LLM tasks select one text tier in `llm_profile` shared by both
+Typed work items offer four processing types: agentic `work` (default), `work` with `ai_mode: llm`
+`code`, and `human_work`. LLM work items select one text tier in `llm_profile` shared by both
 profiles. Each profile supplies the model and reasoning effort for that tier. Durable inference
 permits the profile fallback on eligible provider failures with one logical request and no
 output retry. Their structured contract is `{"output": {...}}` using
 ordinary JSON values; Process converts only selected outputs and applies its existing atomic
-integration. They require a text model and create no Task. Code, LLM tasks and LLM/code IFs
-may reference any actor or none. Agentic and human tasks retain their actor restrictions;
+integration. They require a text model and create no Work. Code, LLM work items and LLM/code IFs
+may reference any actor or none. Agentic and human work items retain their actor restrictions;
 moving a node never changes its type.
 See [0272](../../../project/decisions/0272-explicit-process-activity-types.md).
 
@@ -1316,9 +1316,9 @@ are durable; only pure computation may repeat after a lost result. Process integ
 idempotent. Absent scripts retain default behavior; explicitly empty scripts prepare or
 integrate empty values.
 
-With `dataset_code: true`, a code task receives a detached JSON snapshot of its run data.
+With `dataset_code: true`, a code work receives a detached JSON snapshot of its run data.
 Keys valid as Python identifiers become local parameters; every key remains accessible via
-`dataset["name"]`. An IF may use `return variable_2 != "pas mon projet"`; a task returns an ordinary
+`dataset["name"]`. An IF may use `return variable_2 != "pas mon projet"`; a work item returns an ordinary
 output dictionary, converted and validated before integration. Data never interpolates into source.
 Monty calculations use their local inputs.
 
@@ -1359,9 +1359,9 @@ is missing, runner shutdown preserves `effect_outcome_unknown` and blocks resump
 until reconciliation.
 For an approved local `file://` creation, Services can confirm creation in its journal.
 The engine uses that evidence for the original call to finish stopping and close the
-context Task without creating the file again. A call without evidence remains pending.
-The MCP reply is persisted before closing its context Task. After an interruption at
-that boundary, the worker finishes closing the Task using the receipt.
+context Work without creating the file again. A call without evidence remains pending.
+The MCP reply is persisted before closing its context Work. After an interruption at
+that boundary, the worker finishes closing the work item using the receipt.
 
 #### Reconcile an n8n row insertion
 
@@ -1416,7 +1416,7 @@ Set `PROCESS_PYTHON_RUNNER_URL=https://<runner>:8443` and
 `PROCESS_PYTHON_RUNNER_TOKEN` in the backend. Initial limits are four simultaneous
 sandboxes, 128 MiB of memory, half a CPU, 8 MiB of temporary storage, fifteen minutes
 and sixteen capability calls per execution. Linux limits the Docker cgroup to 128
-tasks, including gVisor and OCI hook threads. Inside the sandbox, Python and its
+Work items, including gVisor and OCI hook threads. Inside the sandbox, Python and its
 descendants share a hard limit of sixteen processes and threads. When the Docker
 daemon is unavailable, the supervisor keeps the sandbox slot occupied and retries
 cleanup with backoff capped at 30 seconds. It records the stop receipt after Docker
@@ -1456,7 +1456,7 @@ one end, no unreachable nodes and no raw cycles. Business loops use structured F
 
 | Node | Configuration |
 |---|---|
-| `task` / `human_task` | `prompt`, optional agent actor; automatic access to the run's shared pool. |
+| `work` / `human_work` | `prompt`, optional agent actor; automatic access to the run's shared pool. |
 | `if` | Flow conditions and exactly one unconditional default. |
 | `parallel` | BPMN parallel gateway. It waits for one token from each incoming flow and produces one token on each outgoing flow. |
 | `for` | Array expression `items`, sequential `body`. |
@@ -1476,28 +1476,28 @@ formats are discarded when reading a definition and have no hidden effect.
 
 Each run owns business JSON in `process_runs.data` and file links in `process_run_files`.
 No Dataset or Document is created. Data and attachments inherit the parent Process's
-existing read/edit policy. Historical v1 tasks can edit `galaris://processes/runs/<uuid>/data`
+existing read/edit policy. Historical v1 work items can edit `galaris://processes/runs/<uuid>/data`
 with `expected_revision` and use `galaris://processes/runs/<uuid>/attachments/` for files.
-Within a Task, `file_create` on this collection accepts the exact run's sourced grant
+Within a work item, `file_create` on this collection accepts the exact run's sourced grant
 without requiring the user to name its subcollection URI in advance. Process permissions
 remain checked and terminal runs cannot receive files. For typed v2 runs, activities return
 their `output_files` to the engine instead of publishing directly.
-The engine preserves v1 task edits. Scheduler state and receipts remain separate from
+The engine preserves v1 work edits. Scheduler state and receipts remain separate from
 business variables. Prompts contain canonical URIs without transport tokens or URLs.
 The first uncaught execution failure prevents new
-admissions and requests cancellation of active tasks and child runs. After confirmed
+admissions and requests cancellation of active work items and child runs. After confirmed
 stops, the run becomes `error`. Inspection returns `error_code`, also shown in the UI.
 A child's error code is preserved; an ordinary activity failure uses `node_failed`.
 Legacy `catch`, `retry` and `error_handler` settings are ignored; their exclusive recovery
 paths are removed when reading old definitions. Ambiguous Service effects are not replayed.
-A write against a stale revision fails; the task rereads and reapplies its
-change while preserving other tasks' data.
+A write against a stale revision fails; the work item rereads and reapplies its
+change while preserving other work items' data.
 An ambiguous effect also stops admissions and requests cancellation, returning
 `effect_outcome_unknown`. The debugger refuses resume/step until reconciliation; requested
 cancellation remains uncertain until external termination is confirmed.
-Service activities own a non-agent context Task under a lease and the Harness capacity
-limit. An authorization request suspends that Task; its decision continues the same
-attempt, while a known rejection closes both the Task and its attempt.
+Service activities own a non-agent context Work under a lease and the Harness capacity
+limit. An authorization request suspends that work item; its decision continues the same
+attempt, while a known rejection closes both the work item and its attempt.
 
 Routes under `/api/processes/internal` expose definitions, validation, history,
 restore, sharing, launch, runs, occurrences, children, metrics and debugger.
@@ -1518,7 +1518,7 @@ that receipt without a second step. The UI retains the key while the reply is un
 and detects concurrent debugger changes.
 
 Metrics distinguish billed cost from inference value, including subscription calls.
-They expose direct/inclusive totals, individual Tasks and exact activity occurrences
+They expose direct/inclusive totals, individual work items and exact activity occurrences
 (including loops and retries), USD currency and the calculation timestamp. Unauthorized
 descendants are excluded and the visible total is marked partial. Run elapsed time
 starts at admission; cumulative LLM call durations remain a separate measurement,
@@ -1530,7 +1530,7 @@ the engine publishes managed bytes to `core.storage` and links them through
 reuses receipts. Exposed URIs are `galaris://processes/runs/<uuid>/attachments/<file-uuid>`.
 References retain origin URI, MIME type and SHA-256. Typed v2 external references keep
 their original provider without a copy. Revocation or cancellation during preparation
-admits no task.
+admits no work.
 Engine metadata is server-owned. Leases and short scheduling passes are not business
 budgets; Process has no cost, token, duration, iteration or depth ceiling. Documentary
 programs remain conditional on their executor. Native/linked runs are excluded from
@@ -1547,7 +1547,7 @@ and the [user workflow](../user/internal-processes.md).
 
 ## Actors and human activities
 
-`execution_agent_id` is optional and defaults to null. Tasks use the launch agent unless
+`execution_agent_id` is optional and defaults to null. work items use the launch agent unless
 this field imposes one, or their actor has an explicit assignment, which takes precedence.
 Loop bodies inherit this default; called processes apply their own definition.
 XML and the run snapshot preserve this field. The agent launches the process from Chat;

@@ -250,7 +250,7 @@ async def inspect_occurrence(identity: UUID, node_identity: UUID, actor: int | A
         readable_run_clause(actor, administrative=await administrative_run_clause(actor)))))
     return {**_occurrence_payload(node), "attempts": [{"id": str(attempt.id), "number": attempt.number,
         "status": attempt.status, "input": attempt.input, "prompt": attempt.prompt, "receipt": _inspection_receipt(attempt.receipt),
-        "task_uri": f"galaris://task/{attempt.task_id}" if attempt.task_id else None,
+        "work_uri": f"galaris://work/{attempt.work_id}" if attempt.work_id else None,
         "child_run_id": str(attempt.child_run_id) if attempt.child_run_id in visible_children else None, "error": attempt.error} for attempt in attempts]}
 
 
@@ -285,7 +285,7 @@ async def run_metrics(identity: UUID, actor: int | AgentManagementScope) -> dict
         administrative=await administrative_run_clause(actor)))
     call_fields = LLMCall.__table__.c
     calls = list((await get_db().execute(select(
-        call_fields.process_run_id, call_fields.task_id, call_fields.correlation_ref, call_fields.cost,
+        call_fields.process_run_id, call_fields.work_id, call_fields.correlation_ref, call_fields.cost,
         call_fields.inference_cost, call_fields.duration, call_fields.total_tokens, call_fields.cost_estimated,
     ).where(call_fields.process_run_id.in_(visible)))).all())
     direct = [call for call in calls if call.process_run_id == identity]
@@ -297,26 +297,26 @@ async def run_metrics(identity: UUID, actor: int | AgentManagementScope) -> dict
             "tokens": sum(call.total_tokens for call in rows) if rows else None,
             "estimated_calls": sum(1 for call in rows if call.cost_estimated)}
 
-    per_task: dict[str, list[Row[Any]]] = {}
+    per_work: dict[str, list[Row[Any]]] = {}
     for call in direct:
-        if call.task_id:
-            per_task.setdefault(str(call.task_id), []).append(call)
+        if call.work_id:
+            per_work.setdefault(str(call.work_id), []).append(call)
     count = await get_db().scalar(select(func.count()).select_from(descendants))
     visible_count = await get_db().scalar(select(func.count()).select_from(visible.subquery()))
-    activity_tasks = list((await get_db().execute(select(ProcessNodeRun.node_key, ProcessNodeAttempt.task_id)
+    activity_work_items = list((await get_db().execute(select(ProcessNodeRun.node_key, ProcessNodeAttempt.work_id)
         .join(ProcessNodeAttempt, ProcessNodeAttempt.node_run_id == ProcessNodeRun.id)
-        .where(ProcessNodeRun.run_id == identity, ProcessNodeAttempt.task_id.is_not(None)))).all())
+        .where(ProcessNodeRun.run_id == identity, ProcessNodeAttempt.work_id.is_not(None)))).all())
     per_node: dict[str, list[Row[Any]]] = {}
-    for key, task_id in activity_tasks:
-        per_node.setdefault(key, []).extend(call for call in direct if call.task_id == task_id)
+    for key, work_id in activity_work_items:
+        per_node.setdefault(key, []).extend(call for call in direct if call.work_id == work_id)
     llm_bindings = (await get_db().execute(select(ProcessNodeAttempt.id, ProcessNodeRun.id, ProcessNodeRun.node_key)
-        .join(ProcessNodeRun).where(ProcessNodeRun.run_id == identity, ProcessNodeAttempt.task_id.is_(None)))).all()
+        .join(ProcessNodeRun).where(ProcessNodeRun.run_id == identity, ProcessNodeAttempt.work_id.is_(None)))).all()
     llm_nodes = {f"process-attempt:{attempt}": node for attempt, node, _ in llm_bindings}
     for attempt, _, key in llm_bindings:
         matched = [call for call in direct if call.correlation_ref == f"process-attempt:{attempt}"]
         if matched:
             per_node.setdefault(key, []).extend(matched)
-    missing = any(str(task_id) not in per_task for _, task_id in activity_tasks)
+    missing = any(str(work_id) not in per_work for _, work_id in activity_work_items)
     durations = (await get_db().execute(select(ProcessNodeRun.node_key,
         func.sum(func.extract("epoch", func.coalesce(ProcessNodeRun.finished_at, func.now()) - ProcessNodeRun.started_at)))
         .where(ProcessNodeRun.run_id == identity, ProcessNodeRun.started_at.is_not(None))
@@ -325,17 +325,17 @@ async def run_metrics(identity: UUID, actor: int | AgentManagementScope) -> dict
     for key, duration in durations:
         node_metrics.setdefault(key, summarize([]))["duration_seconds"] = float(duration) if duration is not None else None
     occurrences = list(await get_db().scalars(select(ProcessNodeRun).where(ProcessNodeRun.run_id == identity)))
-    bindings = (await get_db().execute(select(ProcessNodeAttempt.id, ProcessNodeAttempt.node_run_id, ProcessNodeAttempt.task_id)
+    bindings = (await get_db().execute(select(ProcessNodeAttempt.id, ProcessNodeAttempt.node_run_id, ProcessNodeAttempt.work_id)
         .join(ProcessNodeRun).where(ProcessNodeRun.run_id == identity))).all()
     attempt_nodes = {attempt: node for attempt, node, _ in bindings}
-    task_nodes = {task: node for _, node, task in bindings if task is not None}
+    work_nodes = {work: node for _, node, work in bindings if work is not None}
     links = {run_id: (parent, caller) for run_id, parent, caller in (await get_db().execute(
         select(ProcessRun.id, ProcessRun.parent_run_id, ProcessRun.caller_node_attempt_id)
         .where(ProcessRun.id.in_(visible)))).all()}
     own_calls: dict[UUID, list[Row[Any]]] = {}
     inclusive_calls: dict[UUID, list[Row[Any]]] = {}
     for call in calls:
-        node_id = task_nodes.get(call.task_id) if call.process_run_id == identity and call.task_id is not None else None
+        node_id = work_nodes.get(call.work_id) if call.process_run_id == identity and call.work_id is not None else None
         if call.process_run_id == identity and node_id is None:
             node_id = llm_nodes.get(call.correlation_ref or "")
         if call.process_run_id == identity and node_id is not None:
@@ -357,5 +357,5 @@ async def run_metrics(identity: UUID, actor: int | AgentManagementScope) -> dict
         for node in occurrences}
     return {"direct": summarize(direct), "inclusive": summarize(calls),
         "partial": count != visible_count or missing, "nodes": node_metrics,
-        "tasks": {key: summarize(rows) for key, rows in per_task.items()}, "occurrences": occurrence_metrics,
+        "work_items": {key: summarize(rows) for key, rows in per_work.items()}, "occurrences": occurrence_metrics,
         "currency": "USD", "calculated_at": calculated_at.isoformat()}

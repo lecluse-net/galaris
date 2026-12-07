@@ -270,7 +270,7 @@ class CodexHarnessProvider:
     label = "Codex"
     containerized = True
     enabled_param: str | None = Params.HARNESS_CODEX_ENABLED
-    max_parallel_tasks = None
+    max_parallel_work_items = None
 
     def capabilities(self) -> frozenset[HarnessCapability]:
         return frozenset(

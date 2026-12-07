@@ -65,8 +65,8 @@ class FailureIncidentRead(BaseModel):
     retry_limit: int | None
     will_retry: bool | None
     recovered_at: datetime | None
-    task_id: UUID | None
-    task_attempt_id: UUID | None
+    work_id: UUID | None
+    work_attempt_id: UUID | None
     llm_call_id: UUID | None
     conversation_round_id: UUID | None
     process_run_id: UUID | None

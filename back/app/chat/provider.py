@@ -216,7 +216,7 @@ register_bridge(
         capabilities=set(InternalMessenger.capabilities),
         availability="global",
         inbound_admission="conversation",
-        deliver_task_result=False,
+        deliver_work_result=False,
     ),
 )
 

@@ -16,7 +16,7 @@ from sqlalchemy.orm import defer, joinedload, load_only, selectinload
 from app.agent import Agent, evaluate_dispatcher_input, resolve_pipeline_policy
 from app.llm import LLM, LLMCall, LLMCallPurpose, llm_service
 from app.llm.structured_service import run_structured
-from app.task import Task
+from app.work import Work
 from core.database import get_db
 from .transactions import publish
 from .dataset_counts import load_case_counts
@@ -37,7 +37,7 @@ from .schemas import (
     BenchmarkAnalysisContent,
     DispatcherCaseImport,
     DispatcherExpectedDecision,
-    DispatcherTaskCandidate,
+    DispatcherWorkCandidate,
     EvaluationCaseCreate,
     EvaluationCaseRead,
     EvaluationCaseUpdate,
@@ -264,56 +264,56 @@ async def create_case(dataset_id: UUID, data: EvaluationCaseCreate) -> Evaluatio
     return _case_read(case)
 
 
-async def list_task_candidates(
+async def list_work_candidates(
     *,
     search: str | None = None,
     limit: int = 50,
     agent_ids: Collection[int] | None = None,
-) -> list[DispatcherTaskCandidate]:
-    query = select(Task).options(
-        load_only(Task.id, Task.revision, Task.label, Task.objective, Task.status,
-                  Task.agent_id, Task.created_at, raiseload=True),
-        joinedload(Task.agent).load_only(Agent.id, Agent.first_name, Agent.last_name,
+) -> list[DispatcherWorkCandidate]:
+    query = select(Work).options(
+        load_only(Work.id, Work.revision, Work.label, Work.objective, Work.status,
+                  Work.agent_id, Work.created_at, raiseload=True),
+        joinedload(Work.agent).load_only(Agent.id, Agent.first_name, Agent.last_name,
                                         Agent.agent_driver, raiseload=True),
-    ).where(Task.dispatch_result.is_not(None))
+    ).where(Work.dispatch_result.is_not(None))
     normalized = (search or "").strip()
     if agent_ids is not None:
-        query = query.where(Task.agent_id.in_(agent_ids))
+        query = query.where(Work.agent_id.in_(agent_ids))
     if normalized:
         pattern = f"%{normalized}%"
         query = query.where(
             or_(
-                Task.label.ilike(pattern),
-                Task.objective.ilike(pattern),
+                Work.label.ilike(pattern),
+                Work.objective.ilike(pattern),
             )
         )
-    tasks = list(
+    work_items = list(
         (
             await get_db().scalars(
-                Task.histo_filter(
+                Work.histo_filter(
                     query.order_by(
-                        Task.updated_at.desc().nullslast(), Task.created_at.desc()
+                        Work.updated_at.desc().nullslast(), Work.created_at.desc()
                     ).limit(limit)
                 )
             )
         ).all()
     )
     return [
-        DispatcherTaskCandidate(
-            task_id=task.id,
-            revision=int(task.revision or 1),
-            label=task.label,
-            objective=task.objective,
-            status=task.status.value,
+        DispatcherWorkCandidate(
+            work_id=work.id,
+            revision=int(work.revision or 1),
+            label=work.label,
+            objective=work.objective,
+            status=work.status.value,
             agent_name=(
-                f"{task.agent.first_name} {task.agent.last_name}".strip()
-                if task.agent is not None
+                f"{work.agent.first_name} {work.agent.last_name}".strip()
+                if work.agent is not None
                 else None
             ),
-            driver=task.agent.agent_driver if task.agent is not None else None,
-            created_at=cast(datetime | None, task.created_at),
+            driver=work.agent.agent_driver if work.agent is not None else None,
+            created_at=cast(datetime | None, work.created_at),
         )
-        for task in tasks
+        for work in work_items
     ]
 
 
@@ -344,12 +344,12 @@ def _message_snapshot(message: object) -> dict[str, Any]:
 
 
 async def _source_llm(
-    task: Task, prompt: str, system_prompt: str
+    work: Work, prompt: str, system_prompt: str
 ) -> tuple[LLM | None, dict[str, Any]]:
     call = await get_db().scalar(
         select(LLMCall)
         .where(
-            LLMCall.task_id == task.id,
+            LLMCall.work_id == work.id,
             LLMCall.prompt == prompt,
             LLMCall.system_prompt == system_prompt,
         )
@@ -368,7 +368,7 @@ async def _source_llm(
     return llm, trace
 
 
-async def import_task_case(dataset_id: UUID, data: DispatcherCaseImport) -> EvaluationCaseRead:
+async def import_work_case(dataset_id: UUID, data: DispatcherCaseImport) -> EvaluationCaseRead:
     dataset = await get_db().scalar(
         LabEvaluationDataset.histo_filter(
             select(LabEvaluationDataset).where(LabEvaluationDataset.id == dataset_id)
@@ -376,20 +376,20 @@ async def import_task_case(dataset_id: UUID, data: DispatcherCaseImport) -> Eval
     )
     if dataset is None:
         raise LookupError(await tr("evaluation_api.errors.dataset_not_found"))
-    task = await get_db().scalar(
-        Task.histo_filter(
-            select(Task).options(selectinload(Task.agent)).where(Task.id == data.task_id)
+    work = await get_db().scalar(
+        Work.histo_filter(
+            select(Work).options(selectinload(Work.agent)).where(Work.id == data.work_id)
         )
     )
-    if task is None:
-        raise LookupError(await tr("evaluation_api.errors.task_not_found"))
-    dispatch = task.get_dispatch_result()
+    if work is None:
+        raise LookupError(await tr("evaluation_api.errors.work_not_found"))
+    dispatch = work.get_dispatch_result()
     if dispatch is None:
         raise ValueError(await tr("evaluation_api.errors.dispatch_result_missing"))
 
-    raw_data: dict[str, Any] = cast(dict[str, Any], task.data) if task.data else {}
+    raw_data: dict[str, Any] = cast(dict[str, Any], work.data) if work.data else {}
     filtered_data = {key: raw_data[key] for key in _INPUT_DATA_KEYS if key in raw_data}
-    driver_code = dispatch.driver_code or (task.agent.agent_driver if task.agent else "internal")
+    driver_code = dispatch.driver_code or (work.agent.agent_driver if work.agent else "internal")
     policy = resolve_pipeline_policy(driver_code)
     input_data: dict[str, Any] = {
         "version": "dispatcher-input:v2",
@@ -398,19 +398,19 @@ async def import_task_case(dataset_id: UUID, data: DispatcherCaseImport) -> Eval
             "execution_efforts": dispatch.pipeline_policy.get("execution_efforts", ["standard", "high"]),
             "uses_llm_calls": dispatch.pipeline_policy.get("uses_llm_calls", policy.uses_llm_calls),
         },
-        "label": task.label,
-        "objective": task.objective,
-        "effort": task.effort,
-        "forced_route": task.forced_route,
-        "forced_effort": task.forced_effort,
-        "auto_approve": bool(task.auto_approve),
+        "label": work.label,
+        "objective": work.objective,
+        "effort": work.effort,
+        "forced_route": work.forced_route,
+        "forced_effort": work.forced_effort,
+        "auto_approve": bool(work.auto_approve),
         "driver_code": driver_code,
-        "agent_id": task.agent_id,
-        "message_platform": task.message_platform,
-        "message_group_id": task.message_group_id,
-        "parent_id": str(task.parent_id) if task.parent_id is not None else None,
+        "agent_id": work.agent_id,
+        "message_platform": work.message_platform,
+        "message_group_id": work.message_group_id,
+        "parent_id": str(work.parent_id) if work.parent_id is not None else None,
         "data": filtered_data,
-        "messages": [_message_snapshot(message) for message in list(task.messages or [])[-20:]],
+        "messages": [_message_snapshot(message) for message in list(work.messages or [])[-20:]],
     }
     prompts = {
         "mode": "captured",
@@ -418,7 +418,7 @@ async def import_task_case(dataset_id: UUID, data: DispatcherCaseImport) -> Eval
         "system_prompt": dispatch.system_prompt,
     }
     expected = dispatch.decision.model_dump(mode="json")
-    source_llm, trace = await _source_llm(task, dispatch.prompt, dispatch.system_prompt)
+    source_llm, trace = await _source_llm(work, dispatch.prompt, dispatch.system_prompt)
     reference = _llm_snapshot(source_llm)
     reference.update(trace)
     source_capture = {
@@ -431,9 +431,9 @@ async def import_task_case(dataset_id: UUID, data: DispatcherCaseImport) -> Eval
     }
     case = LabEvaluationCase(
         dataset_id=dataset.id,
-        source_task_id=task.id,
-        source_task_revision=int(task.revision or 1),
-        name=(data.name or task.label).strip(),
+        source_work_id=work.id,
+        source_work_revision=int(work.revision or 1),
+        name=(data.name or work.label).strip(),
         enabled=True,
         readiness="ready",
         input_data=capture_input("dispatcher", input_data),
@@ -485,8 +485,8 @@ async def duplicate_case(case_id: UUID) -> EvaluationCaseRead:
     duplicate = LabEvaluationCase(
         dataset_id=source.dataset_id,
         derived_from_case_id=source.id,
-        source_task_id=source.source_task_id,
-        source_task_revision=source.source_task_revision,
+        source_work_id=source.source_work_id,
+        source_work_revision=source.source_work_revision,
         name=f"{source.name[:393]} — copy",
         enabled=source.enabled,
         categories=list(source.categories),
@@ -663,7 +663,7 @@ async def start_run(dataset_id: UUID, data: EvaluationRunStart) -> EvaluationRun
     get_db().add(run)
     await publish()
     await get_db().refresh(run)
-    from app.task import scheduler
+    from app.work import scheduler
 
     scheduler.wake()
     return EvaluationRunRead.model_validate(run)
@@ -881,7 +881,7 @@ async def analyze_run(run_id: UUID, data: EvaluationRunAnalysisRequest) -> Evalu
             "from inference. If there is no weakness or improvement, return an empty list for "
             "that section. Do not reveal hidden reasoning."
         ),
-        task_id=None,
+        work_id=None,
         agent_id=None,
         temperature=0.1,
         request_limit=3,

@@ -6,7 +6,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.harnesses import router, supervision
-from app.agent import AgentTaskBlocker, AgentTaskBlockers
+from app.agent import AgentWorkBlocker, AgentWorkBlockers
 from app.harnesses.contracts import HarnessTarget
 
 
@@ -97,42 +97,42 @@ async def test_logs_return_persisted_diagnostic_while_runtime_is_not_ready(
 
 
 @pytest.mark.asyncio
-async def test_task_blockers_expose_paused_tasks_and_active_count(
+async def test_work_blockers_expose_paused_work_items_and_active_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    task_id = uuid4()
+    work_id = uuid4()
     monkeypatch.setattr(
         router,
-        "get_agent_task_blockers",
+        "get_agent_work_blockers",
         AsyncMock(
-            return_value=AgentTaskBlockers(
-                paused_tasks=(AgentTaskBlocker(id=task_id, label="Paused task"),),
+            return_value=AgentWorkBlockers(
+                paused_work_items=(AgentWorkBlocker(id=work_id, label="Paused work"),),
                 active_count=1,
-                active_tasks=(AgentTaskBlocker(id=task_id, label="Retry pending"),),
+                active_work_items=(AgentWorkBlocker(id=work_id, label="Retry pending"),),
             )
         ),
     )
 
-    result = await router.harness_task_blockers(7)
+    result = await router.harness_work_blockers(7)
 
     assert result.active_count == 1
-    assert [(task.id, task.label) for task in result.active_tasks] == [
-        (task_id, "Retry pending")
+    assert [(work.id, work.label) for work in result.active_work_items] == [
+        (work_id, "Retry pending")
     ]
-    assert [(task.id, task.label) for task in result.paused_tasks] == [
-        (task_id, "Paused task")
+    assert [(work.id, work.label) for work in result.paused_work_items] == [
+        (work_id, "Paused work")
     ]
 
 
 @pytest.mark.asyncio
-async def test_terminate_paused_task_blockers_returns_remaining_state(
+async def test_terminate_paused_work_blockers_returns_remaining_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    terminate = AsyncMock(return_value=AgentTaskBlockers(active_count=1))
-    monkeypatch.setattr(router, "terminate_paused_agent_tasks", terminate)
+    terminate = AsyncMock(return_value=AgentWorkBlockers(active_count=1))
+    monkeypatch.setattr(router, "terminate_paused_agent_work_items", terminate)
 
-    result = await router.terminate_harness_paused_tasks(8)
+    result = await router.terminate_harness_paused_work_items(8)
 
     terminate.assert_awaited_once_with(8)
-    assert result.paused_tasks == []
+    assert result.paused_work_items == []
     assert result.active_count == 1

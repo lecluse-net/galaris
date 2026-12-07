@@ -13,7 +13,7 @@ from app.conversation.resource_facade import (
     read_conversation_round_resource,
 )
 from app.messenger import Room
-from app.task.models import Task, TaskAmendment, TaskStatus
+from app.work.models import Work, WorkAmendment, WorkStatus
 from app.services.models import Service
 from app.voice.models import VoiceConversationSession
 
@@ -114,24 +114,24 @@ async def test_conversation_round_resources_are_scoped_by_connection_owner(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("applied", [False, True])
-async def test_conversation_round_resource_exposes_task_amendment_lineage(
+async def test_conversation_round_resource_exposes_work_amendment_lineage(
     db: AsyncSession,
     applied: bool,
 ) -> None:
     owner, round_ = await _round_scope(db, "Amendment room")
-    task = Task(
+    work = Work(
         label="Clean repository",
         objective="Reset Galaris.",
-        status=TaskStatus.CREATE,
+        status=WorkStatus.CREATE,
         paused=False,
         ai=True,
         cost=0.0,
         agent_id=owner.id,
     )
-    db.add(task)
+    db.add(work)
     await db.flush()
-    amendment = TaskAmendment(
-        task_id=task.id,
+    amendment = WorkAmendment(
+        work_id=work.id,
         source_kind="conversation_round",
         source_id=f"text:{round_.id}",
         idempotency_key=uuid4().hex,
@@ -149,12 +149,12 @@ async def test_conversation_round_resource_exposes_task_amendment_lineage(
     )
 
     assert payload is not None
-    assert payload["task_links"] == []
-    assert payload["task_amendments"] == [
+    assert payload["work_links"] == []
+    assert payload["work_amendments"] == [
         {
             "id": str(amendment.id),
-            "task_id": str(task.id),
-            "task_uri": f"galaris://task/{task.id}",
+            "work_id": str(work.id),
+            "work_uri": f"galaris://work/{work.id}",
             "source_kind": "conversation_round",
             "source_id": f"text:{round_.id}",
             "disposition": "AMEND_CURRENT",

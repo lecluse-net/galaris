@@ -138,6 +138,24 @@ class ProviderConfigurationFieldResponse(BaseModel):
     placeholder: Optional[str] = None
 
 
+class ChatGPTConnectionSummary(BaseModel):
+    """Public status of a personal connection, without account or credential data."""
+
+    provider_id: int
+    user_id: int | None
+    label: str | None
+    status: Literal["connected", "not_connected", "disabled"]
+    is_active: bool
+    oauth_connected: bool
+    updated_at: datetime | None
+    can_stage_oauth: bool = False
+    staging_acknowledged: bool = False
+
+
+class ChatGPTCapacitySettings(BaseModel):
+    max_concurrent_calls: int = Field(ge=0, le=2_147_483_647, strict=True)
+
+
 class ProviderCatalogItem(BaseModel):
     """Built-in profile or custom connection displayed in the provider picker."""
 
@@ -163,11 +181,13 @@ class ProviderCatalogItem(BaseModel):
     management_key_url: str | None = None
     is_custom: bool
     connection: Optional[LLMProviderResponse] = None
+    chatgpt_connections: list[ChatGPTConnectionSummary] | None = None
+    chatgpt_max_concurrent_calls: int | None = None
     default_max_concurrent_calls: int = 10
 
 
 class ProviderUserOption(BaseModel):
-    """Minimal active-user projection for assigning a subscription owner."""
+    """An active user available in the subscription editor."""
 
     id: int
     label: str
@@ -185,6 +205,10 @@ class ProviderCatalogResponse(BaseModel):
     active_user_count: int = 0
 
 
+class ProviderDeviceStartRequest(BaseModel):
+    on_behalf_of: int | None = Field(default=None, ge=1, strict=True)
+
+
 class ProviderDeviceStartResponse(BaseModel):
     """Device-login challenge returned by a provider bridge."""
     verification_uri: str
@@ -194,7 +218,7 @@ class ProviderDeviceStartResponse(BaseModel):
     expires_in: int
 
 
-class ProviderDevicePollRequest(BaseModel):
+class ProviderDevicePollRequest(ProviderDeviceStartRequest):
     """Device-login values required while waiting for browser authorization."""
     device_auth_id: str
     user_code: str

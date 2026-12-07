@@ -16,13 +16,13 @@ from app.process.models import ProcessMessageDispatch, ProcessNodeRun, ProcessRu
 from app.process.native_definitions import archive, create, update
 from core.database import get_db_session
 
-from .test_bpmn_message_dispatch import launch, task_exchange
+from .test_bpmn_message_dispatch import launch, work_exchange
 from .test_native_bpmn import committed_native as committed_native, finish_run, native as native
 from .test_wait_events import armed
 
 
 def message_start_exchange(*, manual=False):
-    xml = (task_exchange()
+    xml = (work_exchange()
         .replace('<bpmn:startEvent id="startReceive"/>', '')
         .replace('<bpmn:sequenceFlow id="toWait" sourceRef="startReceive" targetRef="awaitDispatch"/>', '')
         .replace('<bpmn:receiveTask id="awaitDispatch" messageRef="tns:Dispatched"/>', '''
@@ -38,7 +38,7 @@ def message_start_exchange(*, manual=False):
 
 
 def shared_receiving_process(*, starts: bool) -> str:
-    xml = message_start_exchange() if starts else task_exchange()
+    xml = message_start_exchange() if starts else work_exchange()
     return (xml.replace('<bpmn:participant id="DeliveryTeam" processRef="tns:Receiver"/>', '''
       <bpmn:participant id="DeliveryEast" processRef="tns:Receiver"/>
       <bpmn:participant id="DeliveryWest" processRef="tns:Receiver"/>''')

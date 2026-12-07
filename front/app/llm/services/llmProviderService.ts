@@ -132,6 +132,18 @@ export interface ProviderConfigurationField {
     placeholder: string | null
 }
 
+export interface ChatGptConnectionSummary {
+    provider_id: number
+    user_id: number | null
+    label: string | null
+    status: 'connected' | 'not_connected' | 'disabled'
+    is_active: boolean
+    oauth_connected: boolean
+    updated_at: string | null
+    can_stage_oauth?: boolean
+    staging_acknowledged?: boolean
+}
+
 export interface ProviderCatalogItem {
     key: string
     code: string | null
@@ -154,6 +166,8 @@ export interface ProviderCatalogItem {
     capability: AICapability
     is_custom: boolean
     connection: LLMProvider | null
+    chatgpt_connections?: ChatGptConnectionSummary[] | null
+    chatgpt_max_concurrent_calls?: number | null
     default_max_concurrent_calls: number
 }
 
@@ -308,6 +322,18 @@ export interface LLMModelMeta {
 // =============================================================================
 
 export default {
+    configureChatGptConcurrency(maxConcurrentCalls: number): Promise<AxiosResponse<{ max_concurrent_calls: number }>> {
+        return api.put('/llm-providers/catalog/openai-codex/concurrency', { max_concurrent_calls: maxConcurrentCalls })
+    },
+
+    getPersonalChatGpt(): Promise<AxiosResponse<LLMProvider | null>> {
+        return api.get('/llm/me/chatgpt')
+    },
+
+    configurePersonalChatGpt(): Promise<AxiosResponse<LLMProvider>> {
+        return api.put('/llm/me/chatgpt', { subscription_acknowledged: true })
+    },
+
     // -------------------------------------------------------------------------
     // CRUD Operations
     // -------------------------------------------------------------------------
@@ -349,13 +375,13 @@ export default {
         return api.delete(`/llm-providers/${id}`)
     },
 
-    startProviderDeviceLogin(id: number): Promise<AxiosResponse<ProviderDeviceStartResponse>> {
-        return api.post(`/llm-providers/${id}/oauth/device`)
+    startProviderDeviceLogin(id: number, onBehalfOf?: number): Promise<AxiosResponse<ProviderDeviceStartResponse>> {
+        return api.post(`/llm-providers/${id}/oauth/device`, onBehalfOf === undefined ? undefined : { on_behalf_of: onBehalfOf })
     },
 
     pollProviderDeviceLogin(
         id: number,
-        data: { device_auth_id: string; user_code: string }
+        data: { device_auth_id: string; user_code: string; on_behalf_of?: number }
     ): Promise<AxiosResponse<ProviderDevicePollResponse>> {
         return api.post(`/llm-providers/${id}/oauth/device/poll`, data)
     },

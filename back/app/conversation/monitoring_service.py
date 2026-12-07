@@ -11,12 +11,12 @@ from sqlalchemy import case, func, or_, select, true
 from sqlalchemy.orm import aliased, defer, load_only
 
 from app.agent import Agent
-from app.agent.contracts import TaskMessage
+from app.agent.contracts import WorkMessage
 from app.connection import Connection
 from app.messenger import Message, MessengerUser, Room, hydrate_messages
 from core.database import get_db
 
-from .models import ConversationRound, ConversationRoundMessage, ConversationTaskLink, ConversationProcessLink
+from .models import ConversationRound, ConversationRoundMessage, ConversationWorkLink, ConversationProcessLink
 from .schemas import (
     ConversationMessagePage,
     ConversationMessageRead,
@@ -398,7 +398,7 @@ async def get_round(round_id: UUID) -> ConversationRoundDetail | None:
         )
     )
     rendered = [
-        cast(dict[str, object], TaskMessage.from_messenger(message).model_dump(mode="json"))
+        cast(dict[str, object], WorkMessage.from_messenger(message).model_dump(mode="json"))
         for message in messages
     ]
     output = aliased(Message)
@@ -417,17 +417,17 @@ async def get_round(round_id: UUID) -> ConversationRoundDetail | None:
     )
     newest = messages[-1] if messages else None
     notifications: list[ConversationUnknownNotification] = []
-    task_links = list((await get_db().scalars(select(ConversationTaskLink).where(
-        ConversationTaskLink.round_id == round_id,
-    ).order_by(ConversationTaskLink.created_at, ConversationTaskLink.id))).all())
+    work_links = list((await get_db().scalars(select(ConversationWorkLink).where(
+        ConversationWorkLink.round_id == round_id,
+    ).order_by(ConversationWorkLink.created_at, ConversationWorkLink.id))).all())
     notifications.extend(ConversationUnknownNotification(
-        kind="task", link_id=link.id, target_id=link.task_id,
+        kind="work", link_id=link.id, target_id=link.work_id,
         attempt_number=link.notification_attempt_count, error=link.notification_error,
-    ) for link in task_links if link.notification_state == "UNKNOWN")
-    from app.task import task_startup_timings
+    ) for link in work_links if link.notification_state == "UNKNOWN")
+    from app.work import work_startup_timings
     from app.llm.facade import conversation_execution_timing
 
-    timings = await task_startup_timings([link.task_id for link in task_links], agent_id=connection.agent_id)
+    timings = await work_startup_timings([link.work_id for link in work_links], agent_id=connection.agent_id)
     process_links = await get_db().scalars(select(ConversationProcessLink).where(
         ConversationProcessLink.round_id == round_id, ConversationProcessLink.notification_state == "UNKNOWN",
     ).order_by(ConversationProcessLink.created_at, ConversationProcessLink.id))
@@ -437,7 +437,7 @@ async def get_round(round_id: UUID) -> ConversationRoundDetail | None:
     ) for link in process_links)
     return ConversationRoundDetail(
         id=round_.id,
-        task_startup_timings=timings,
+        work_startup_timings=timings,
         execution_timing=await conversation_execution_timing(round_id, agent_id=connection.agent_id),
         topic_id=round_.topic_id,
         agent_id=connection.agent_id,

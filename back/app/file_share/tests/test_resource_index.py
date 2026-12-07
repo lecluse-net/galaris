@@ -23,7 +23,7 @@ from app.memory.tests.document_fixtures import project_document
 
 async def _document(owner, title, content, *, kind="text"):
     return await document_service.create_document(owner_agent_id=owner.id, title=title, content=content,
-                                                   task_id=None, document_format=kind)
+                                                   work_id=None, document_format=kind)
 
 
 async def _index(document):
@@ -130,31 +130,31 @@ async def test_dataset_passages_keep_json_pointers(db, agents, memory_storage):
 
 
 @pytest.mark.asyncio
-async def test_stored_file_and_completed_task_use_the_same_search_with_separate_access(db, agents, isolated_managed_files, monkeypatch):
+async def test_stored_file_and_completed_work_use_the_same_search_with_separate_access(db, agents, isolated_managed_files, monkeypatch):
     from app.agent import ExecutionResult
-    from app.task import Task, TaskStatus
+    from app.work import Work, WorkStatus
 
     owner, peer = agents
     monkeypatch.setattr(resource_index, "_embedding_model", None)
     actor = ResourceContext(owner.id, "internal")
     uploaded = await resource_create(actor, "file://", b"Synthetic results for quasartrack.", name="Report.txt")
-    task = Task(agent_id=owner.id, label="Synthetic outcome", objective="<p>Check the synthetic report.</p>", status=TaskStatus.SUCCESS)
-    task.set_execution_result(ExecutionResult(prompt="Synthetic request", success=True, result="Synthetic completion quasartrack."))
-    conversation_task = Task(agent_id=owner.id, label="Synthetic conversation", objective="quasartrack transcript",
-                             status=TaskStatus.SUCCESS, message_platform="internal")
-    db.add(task)
-    db.add(conversation_task)
+    work = Work(agent_id=owner.id, label="Synthetic outcome", objective="<p>Check the synthetic report.</p>", status=WorkStatus.SUCCESS)
+    work.set_execution_result(ExecutionResult(prompt="Synthetic request", success=True, result="Synthetic completion quasartrack."))
+    conversation_work = Work(agent_id=owner.id, label="Synthetic conversation", objective="quasartrack transcript",
+                             status=WorkStatus.SUCCESS, message_platform="internal")
+    db.add(work)
+    db.add(conversation_work)
     await db.flush()
     handled = select(ResourceIndexSource.source_kind).where(ResourceIndexSource.id.is_(None))
     pending = {subject.kind: subject for subject in await resource_index.pending_subjects(handled)}
     assert pending["stored"].key == UUID(uploaded.uri.removeprefix("file://"))
-    assert pending["task"].key == task.id
-    assert not await resource_index.index_subject(resource_index.IndexSubject("task", conversation_task.id,
-        await db.scalar(select(resource_index.task_fingerprint()).where(Task.id == conversation_task.id))))
+    assert pending["work"].key == work.id
+    assert not await resource_index.index_subject(resource_index.IndexSubject("work", conversation_work.id,
+        await db.scalar(select(resource_index.work_fingerprint()).where(Work.id == conversation_work.id))))
     assert await resource_index.index_subject(pending["stored"])
-    assert await resource_index.index_subject(pending["task"])
+    assert await resource_index.index_subject(pending["work"])
     result = await search_resource_index(actor, "quasartrack", mode="text")
-    assert {hit.resource.uri for hit in result.hits} == {uploaded.uri, f"galaris://task/{task.id}"}
+    assert {hit.resource.uri for hit in result.hits} == {uploaded.uri, f"galaris://work/{work.id}"}
     assert await search_resource_index(ResourceContext(peer.id, "internal"), "quasartrack", mode="text") is None
 
 

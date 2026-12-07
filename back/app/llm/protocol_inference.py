@@ -32,7 +32,7 @@ from .call_capture import TextCallCapture, text_call_capture
 from .budget import BudgetUnavailable
 from .contracts import InferenceEvent, ProtocolInferenceRequest
 from .embedded_runtime import (
-    EmbeddedDeepInference, EmbeddedInferenceOrigin, EmbeddedRequestLimitExceeded, EmbeddedTaskInference, bind_embedded_call,
+    EmbeddedDeepInference, EmbeddedInferenceOrigin, EmbeddedRequestLimitExceeded, EmbeddedWorkInference, bind_embedded_call,
     current_media_inference_origin,
 )
 from .correlation import current_deep_session
@@ -74,7 +74,7 @@ class _WireStream(httpx2.AsyncByteStream):
 
     async def _iterate(self) -> AsyncGenerator[bytes, None]:
         # One producer owns the provider iterator for its whole lifetime. Moving
-        # successive anext calls between tasks would break transport deadlines.
+        # successive anext calls between work_items would break transport deadlines.
         # Keep read-ahead to one fragment: recovery guards must be able to stop
         # an upstream generation before it runs far ahead of the consumer.
         queue: asyncio.Queue[bytes | Exception | None] = asyncio.Queue(maxsize=1)
@@ -177,8 +177,8 @@ class _ProtocolTransport(httpx2.AsyncBaseTransport):
         self.used = True
         source = self.request
         options: dict[str, Any] = dict(
-            llm_override=self.llm, task_id=source.task_id, agent_id=source.agent_id,
-            task_attempt_id=source.task_attempt_id,
+            llm_override=self.llm, work_id=source.work_id, agent_id=source.agent_id,
+            work_attempt_id=source.work_attempt_id,
             agent_run_id=source.agent_run_id, conversation_round_id=source.conversation_round_id,
             process_run_id=source.process_run_id, purpose=source.purpose or None,
             reasoning_effort=source.reasoning_effort,
@@ -231,7 +231,7 @@ async def run_protocol(
     origin = request.embedded_origin
     if isinstance(origin, EmbeddedDeepInference):
         if (request.deep_session_id != origin.session_id or request.agent_run_id != origin.run_id
-                or request.task_id is not None or request.conversation_round_id is not None or request.process_run_id is not None):
+                or request.work_id is not None or request.conversation_round_id is not None or request.process_run_id is not None):
             raise ValueError("Deep inference lineage does not match the admitted submission.")
     capture.embedded_origin = origin
     token = text_call_capture.set(capture)
@@ -493,8 +493,8 @@ async def _fallback_response(
 
 async def _request(
     body: dict[str, Any], *, protocol: Literal["chat", "responses", "compact"],
-    task_id: UUID | None, agent_id: int | None = None, agent_run_id: UUID | None = None,
-    task_attempt_id: UUID | None = None,
+    work_id: UUID | None, agent_id: int | None = None, agent_run_id: UUID | None = None,
+    work_attempt_id: UUID | None = None,
     conversation_round_id: UUID | None = None, process_run_id: UUID | None = None,
     purpose: str | None = None, llm_override: LLM | None = None, model_code: str | None = None,
     route_executor_model: bool = True, managed_runtime_request: bool = False,
@@ -512,35 +512,35 @@ async def _request(
         if embedded_origin is not None and embedded_origin != media_origin:
             raise PermissionError("The specialist call belongs to a different embedded attempt.")
         lineage = bind_embedded_call(
-            media_origin, task_id=task_id, task_attempt_id=task_attempt_id, agent_id=agent_id, agent_run_id=agent_run_id,
+            media_origin, work_id=work_id, work_attempt_id=work_attempt_id, agent_id=agent_id, agent_run_id=agent_run_id,
             conversation_round_id=conversation_round_id, process_run_id=process_run_id, deep_session_id=deep_session_id,
         )
         embedded_origin = media_origin
         agent_id, agent_run_id = media_origin.agent_id, media_origin.run_id
-        task_id, task_attempt_id = lineage.task_id, lineage.task_attempt_id
+        work_id, work_attempt_id = lineage.work_id, lineage.work_attempt_id
         conversation_round_id, deep_session_id = lineage.round_id, lineage.deep_session_id
         correlation_ref = media_origin.correlation_ref
         route_executor_model = False
-    await proxy_service.require_managed_runtime_context(managed_runtime_request, task_id)
+    await proxy_service.require_managed_runtime_context(managed_runtime_request, work_id)
     async def resolve() -> tuple[LLM, ReasoningEffort | None]:
         if profile_model:
             selection = await resolve_profile_model(body.get("model"), "chat")
-            task_llm = await proxy_service.resolve_task_executor_llm(task_id) if task_id else None
+            work_llm = await proxy_service.resolve_work_executor_llm(work_id) if work_id else None
             if ((llm_override is not None and llm_override.id != selection.llm.id)
                     or (model_code is not None and model_code != selection.selector)
-                    or (task_llm is not None and task_llm.id != selection.llm.id)):
+                    or (work_llm is not None and work_llm.id != selection.llm.id)):
                 raise ValueError(await profile_error("profile_selector_conflict", model=selection.selector))
-            policy = await proxy_service.resolve_task_reasoning_effort(task_id, agent_run_id)
+            policy = await proxy_service.resolve_work_reasoning_effort(work_id, agent_run_id)
             effort = (reasoning_effort if force_reasoning_effort and reasoning_effort is not None
                       else policy.effort if policy.resolved else selection.reasoning_effort)
             return selection.llm, effort
-        task_llm = (await proxy_service.resolve_task_executor_llm(task_id)
+        work_llm = (await proxy_service.resolve_work_executor_llm(work_id)
                     if route_executor_model and llm_override is None and model_code is None else None)
-        llm = llm_override or task_llm or await proxy_service.resolve_proxy_llm(
+        llm = llm_override or work_llm or await proxy_service.resolve_proxy_llm(
             model_code or body.get("model"), agent_id=agent_id,
         )
-        policy = (await proxy_service.resolve_task_reasoning_effort(task_id, agent_run_id)
-                  if route_executor_model else proxy_service.TaskReasoningPolicy(resolved=False))
+        policy = (await proxy_service.resolve_work_reasoning_effort(work_id, agent_run_id)
+                  if route_executor_model else proxy_service.WorkReasoningPolicy(resolved=False))
         effort = (reasoning_effort if force_reasoning_effort and reasoning_effort is not None
                   else policy.effort if policy.resolved else reasoning_effort)
         return llm, effort
@@ -558,8 +558,8 @@ async def _request(
             messages = proxy_service.responses_request_messages(payload)
         prompt, system_prompt = extract_prompts(messages)
         request = ProtocolInferenceRequest(
-            llm_id=llm.id, task_id=task_id, agent_id=agent_id, agent_run_id=agent_run_id,
-            task_attempt_id=task_attempt_id,
+            llm_id=llm.id, work_id=work_id, agent_id=agent_id, agent_run_id=agent_run_id,
+            work_attempt_id=work_attempt_id,
             embedded_origin=embedded_origin,
             deep_session_id=deep_session_id,
             conversation_round_id=conversation_round_id, process_run_id=process_run_id,
@@ -580,7 +580,7 @@ async def _request(
         if protocol != "compact" and request.profile_fallback is None and not profile_model:
             origin = request.embedded_origin
             model_field = None
-            if isinstance(origin, EmbeddedTaskInference) and purpose == origin.purpose:
+            if isinstance(origin, EmbeddedWorkInference) and purpose == origin.purpose:
                 if origin.executor_profile_effort == "high":
                     model_field = model_usages.EXECUTOR_HIGH
                 elif origin.executor_profile_effort == "standard":

@@ -324,7 +324,7 @@ class BrowserCallTransport(CallTransport):
         self._remote_user_id = remote_user_id
         self._user_id = user_id
         self._permission_lock = asyncio.Lock()
-        self._permission_task: asyncio.Task[None] | None = None
+        self._permission_work: asyncio.Task[None] | None = None
         self._permission_error: Exception | None = None
         self._call_external_id = f"internal:call:{uuid4()}"
         self._incoming_track: Any | None = None
@@ -394,7 +394,7 @@ class BrowserCallTransport(CallTransport):
     async def leave(self, handle: Any) -> None:
         del handle
         self._ended.set()
-        monitor = self._permission_task
+        monitor = self._permission_work
         if monitor is not None and monitor is not asyncio.current_task():
             # A failed monitor already owns peer closure; do not cancel that
             # closure when the media consumer observes the ended event.
@@ -470,7 +470,7 @@ class BrowserCallTransport(CallTransport):
         if self._user_id is None:
             return
         async with self._permission_lock:
-            if self._permission_task is not None or self._ended.is_set():
+            if self._permission_work is not None or self._ended.is_set():
                 return
             try:
                 await self._check_call_privilege()
@@ -479,7 +479,7 @@ class BrowserCallTransport(CallTransport):
                 await self.leave(self)
                 raise
             if not self._ended.is_set():
-                self._permission_task = asyncio.create_task(
+                self._permission_work = asyncio.create_task(
                     self._monitor_call_privilege(), name="browser_call_authorization",
                 )
 

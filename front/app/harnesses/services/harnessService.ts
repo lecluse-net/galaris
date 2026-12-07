@@ -11,7 +11,7 @@ export type HarnessCapability = HarnessAction | 'status' | 'logs' | 'refresh' | 
 
 export interface HarnessExecutionPolicy {
     disabled_capabilities: HarnessCapability[]
-    max_parallel_tasks: number | null
+    max_parallel_work_items: number | null
     stream_close_timeout_seconds: number
     execution_timeout_seconds: number | null
     idle_timeout_seconds: number | null
@@ -113,14 +113,14 @@ export interface HarnessProbeResult {
     models: string[]
 }
 
-export interface HarnessTaskBlocker {
+export interface HarnessWorkBlocker {
     id: string
     label: string
 }
 
-export interface HarnessTaskBlockers {
-    active_tasks: HarnessTaskBlocker[]
-    paused_tasks: HarnessTaskBlocker[]
+export interface HarnessWorkBlockers {
+    active_work_items: HarnessWorkBlocker[]
+    paused_work_items: HarnessWorkBlocker[]
     active_count: number
 }
 
@@ -170,11 +170,11 @@ export const harnessService = {
     selectEmbedded(agentId: number, driverCode: string): Promise<AxiosResponse<HarnessSelection>> {
         return api.put(`/harnesses/agents/${agentId}`, { driver_code: driverCode })
     },
-    taskBlockers(agentId: number): Promise<AxiosResponse<HarnessTaskBlockers>> {
-        return api.get(`/harnesses/agents/${agentId}/task-blockers`)
+    workBlockers(agentId: number): Promise<AxiosResponse<HarnessWorkBlockers>> {
+        return api.get(`/harnesses/agents/${agentId}/work-blockers`)
     },
-    terminatePausedTasks(agentId: number): Promise<AxiosResponse<HarnessTaskBlockers>> {
-        return api.post(`/harnesses/agents/${agentId}/task-blockers/terminate-paused`)
+    terminatePausedWorkItems(agentId: number): Promise<AxiosResponse<HarnessWorkBlockers>> {
+        return api.post(`/harnesses/agents/${agentId}/work-blockers/terminate-paused`)
     },
     status(agentId: number): Promise<AxiosResponse<HarnessRuntimeState>> {
         return api.get(`/harnesses/agents/${agentId}/status`)

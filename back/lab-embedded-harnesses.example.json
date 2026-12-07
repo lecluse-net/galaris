@@ -25,8 +25,8 @@
       ]
     },
     {
-      "key": "task-apply-unit-rule",
-      "family": "task",
+      "key": "work-apply-unit-rule",
+      "family": "work",
       "turns": [
         {
           "prompt": "A synthetic warehouse has four bins of 23 washers each and one bin of 7. Count the washers. Return only the integer, with no markup or punctuation.",
@@ -35,8 +35,8 @@
       ]
     },
     {
-      "key": "task-create-dataset",
-      "family": "task",
+      "key": "work-create-dataset",
+      "family": "work",
       "expected_dataset": {
         "warehouse": "fern",
         "washers": 99,

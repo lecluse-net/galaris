@@ -14,7 +14,7 @@
             :can-operate-runs="canOperateRuns"
             :can-analyze="canAnalyze"
             :can-admin="canAdmin"
-            :can-read-tasks="canReadTasks"
+            :can-read-work-items="canReadWorkItems"
             @refresh="refreshCurrent"
             @analyze="analyzeCurrent"
             @retry="requestRetry"
@@ -51,9 +51,9 @@ const canAdmin = computed(() => privilegeStore.hasPrivilege(privileges.PROCESS_A
 const canLaunch = computed(() => privilegeStore.hasPrivilege(privileges.PROCESS_LAUNCH))
 const canOperateRuns = computed(() => canLaunch.value || canAdmin.value)
 const canAnalyze = computed(() => privilegeStore.hasPrivilege(privileges.PROCESS_READ) || canAdmin.value)
-const canReadTasks = computed(() => (
-  privilegeStore.hasPrivilege(privileges.TASK_ACCESS)
-  || privilegeStore.hasPrivilege(privileges.TASK_EDIT)
+const canReadWorkItems = computed(() => (
+  privilegeStore.hasPrivilege(privileges.WORK_ACCESS)
+  || privilegeStore.hasPrivilege(privileges.WORK_EDIT)
 ))
 const { runDetailDialog, runDetailLoading, openRun, removeRun, reloadCurrent, refreshCurrent, cancelCurrent, retryCurrent, analyzeCurrent } = useProcessRunActions({
   store,

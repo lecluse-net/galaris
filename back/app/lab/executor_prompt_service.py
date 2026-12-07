@@ -15,7 +15,7 @@ from .schemas import ExecutorPromptDefaultsRead, ExecutorPromptKind
 
 
 _PARAM_BY_EXECUTOR: dict[ExecutorPromptKind, str] = {
-    "task": Params.AI_EXECUTOR_SYSTEM_PROMPT,
+    "work": Params.AI_EXECUTOR_SYSTEM_PROMPT,
     "conversation": Params.AI_CONVERSATION_EXECUTOR_SYSTEM_PROMPT,
     "voice": Params.AI_VOICE_EXECUTOR_SYSTEM_PROMPT,
 }
@@ -30,7 +30,7 @@ async def default_suffix(executor: ExecutorPromptKind) -> str:
 async def default_conversation_action_policy(executor: ExecutorPromptKind) -> str:
     """Read the production foreground-action policy for conversational executors."""
 
-    if executor == "task":
+    if executor == "work":
         return ""
     return (
         await params_service.get_or_default(Params.AI_CONVERSATION_ACTION_POLICY)

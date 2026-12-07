@@ -1,7 +1,7 @@
 {
   "name": "Galaris operating knowledge fr v3",
-  "description": "Entirely synthetic native Goal management, Memory, Task and Document decisions. Real public tool schemas; effect-free receipts. References are never supplied to candidates.",
-  "mechanism": "task_executor",
+  "description": "Entirely synthetic native Goal management, Memory, Work and Document decisions. Real public tool schemas; effect-free receipts. References are never supplied to candidates.",
+  "mechanism": "work_executor",
   "purpose": "validation",
   "parameters": {
     "language": "fr",
@@ -23,7 +23,7 @@
       "goal_update_suivi",
       "memory_forget",
       "memory_remember",
-      "task_get",
+      "work_get",
       "services_list"
     ],
     "tool_catalog": [
@@ -345,7 +345,7 @@
       },
       {
         "name": "file_create",
-        "description": "Create a new complete text or binary file and return its canonical URI. Use path='file://' plus name for an independent private managed file; its returned file://UUID is stable and does not expose a host path. For path providers, pass an exact file path or a collection path plus name. Use path='document://' to let Galaris assign a new document URI. Use path='data://' for an independent Dataset with valid UTF-8 JSON; its canonical URI is data://UUID and its content remains free JSON. Dataset creation requires the content argument containing complete valid JSON, for example '[]' or '{}'; omitting content is rejected before creation. Document types are text (HTML) and data (JSON); document_format remains immutable. The data option at document:// returns data://; html/dataset remain compatibility spellings. For an HTML document, content must be an editorial HTML fragment with encoding='utf-8', for example '<h1>Report</h1><p>Findings.</p>', not Markdown or a full HTML page with html/head/body tags. Documents accept ordinary form, style and script elements, rendered in an isolated sandbox alongside editable prose. No special app manifest is required. An HTML form declares a Dataset with data-dataset='data://UUID' (verified legacy document:// aliases also work), optionally data-dataset-alias='entries'. Inside the sandbox use galaris.datasets.read/append/replace, with the read revision for mutations; share both the page and Dataset explicitly. Source editing preserves this ordinary HTML. Use document://<uuid>/attachments/ plus name to attach a file to an editable document. Choose a destination scheme returned by file_schemes; console:// is the local filesystem whenever it is advertised. With personal Skills management, create your own skill at galaris://skill/personnal/<YOUR_AGENT_ID>/<code>/SKILL.md with valid UTF-8 Markdown starting with YAML frontmatter name: <code> and description. File Sharing delegates to Skills validation and live permissions; a new personal package is enabled for its owner only. This private creation needs no pre-existing exact URI grant. Generic creation below galaris://skill/<code>/ requires global Skills management and a sourced Task target. For galaris://processes/runs/<uuid>/attachments/ plus name, a sourced grant for that exact run or its attachments collection is required, along with live Process write access. Goal, Task and Process definition snapshots remain read-only: use goal_create, task_run or process_create for those business operations. Existing resources are never overwritten.",
+        "description": "Create a new complete text or binary file and return its canonical URI. Use path='file://' plus name for an independent private managed file; its returned file://UUID is stable and does not expose a host path. For path providers, pass an exact file path or a collection path plus name. Use path='document://' to let Galaris assign a new document URI. Use path='data://' for an independent Dataset with valid UTF-8 JSON; its canonical URI is data://UUID and its content remains free JSON. Dataset creation requires the content argument containing complete valid JSON, for example '[]' or '{}'; omitting content is rejected before creation. Document types are text (HTML) and data (JSON); document_format remains immutable. The data option at document:// returns data://; html/dataset remain compatibility spellings. For an HTML document, content must be an editorial HTML fragment with encoding='utf-8', for example '<h1>Report</h1><p>Findings.</p>', not Markdown or a full HTML page with html/head/body tags. Documents accept ordinary form, style and script elements, rendered in an isolated sandbox alongside editable prose. No special app manifest is required. An HTML form declares a Dataset with data-dataset='data://UUID' (verified legacy document:// aliases also work), optionally data-dataset-alias='entries'. Inside the sandbox use galaris.datasets.read/append/replace, with the read revision for mutations; share both the page and Dataset explicitly. Source editing preserves this ordinary HTML. Use document://<uuid>/attachments/ plus name to attach a file to an editable document. Choose a destination scheme returned by file_schemes; console:// is the local filesystem whenever it is advertised. With personal Skills management, create your own skill at galaris://skill/personnal/<YOUR_AGENT_ID>/<code>/SKILL.md with valid UTF-8 Markdown starting with YAML frontmatter name: <code> and description. File Sharing delegates to Skills validation and live permissions; a new personal package is enabled for its owner only. This private creation needs no pre-existing exact URI grant. Generic creation below galaris://skill/<code>/ requires global Skills management and a sourced Work target. For galaris://processes/runs/<uuid>/attachments/ plus name, a sourced grant for that exact run or its attachments collection is required, along with live Process write access. Goal, Work and Process definition snapshots remain read-only: use goal_create, work_run or process_create for those business operations. Existing resources are never overwritten.",
         "parameters": {
           "additionalProperties": false,
           "properties": {
@@ -468,7 +468,7 @@
       },
       {
         "name": "file_search",
-        "description": "Search a collection, or query an exact document file URI. Returns canonical resource URIs that can be passed directly to every compatible file tool. mode='semantic' on an exact PDF, Office or text file URI (including file://UUID and document attachments) for bounded RAG passages with physical pages and character offsets. Use mode='text' for lexical passages without embedding calls. Repeat with another query to investigate further; one exact-file result contains selected passages, has no pagination, and does not create a memory. Access is rechecked for each query. For exact-file RAG, index_coverage describes retrieval; indexing_status refers to the separate file catalogue. Use galaris:// to find tasks, conversation rounds, goals, goal cycles, and assigned processes; authorized skill files are searched below galaris://skill/. galaris:// supports name and text search, not semantic search; use memory:// for semantic recall. On document://, mode='name' matches titles and filenames only and returns compact metadata without body excerpts; use mode='text' or 'semantic' to search document content. memory:// retains hybrid recall in every mode. During Process input collection, identical searches can replay for 30 seconds within the same human message. Use refresh=true after a known source change; change the query or ask the human instead of repeating empty searches. On data://, text searches JSON keys and values; semantic uses the configured vector index with explicit lexical fallback. Dataset passages include JSON pointers and revisions. Use dataset_query for exact filters, projections and numeric aggregates.",
+        "description": "Search a collection, or query an exact document file URI. Returns canonical resource URIs that can be passed directly to every compatible file tool. mode='semantic' on an exact PDF, Office or text file URI (including file://UUID and document attachments) for bounded RAG passages with physical pages and character offsets. Use mode='text' for lexical passages without embedding calls. Repeat with another query to investigate further; one exact-file result contains selected passages, has no pagination, and does not create a memory. Access is rechecked for each query. For exact-file RAG, index_coverage describes retrieval; indexing_status refers to the separate file catalogue. Use galaris:// to find work_items, conversation rounds, goals, goal cycles, and assigned processes; authorized skill files are searched below galaris://skill/. galaris:// supports name and text search, not semantic search; use memory:// for semantic recall. On document://, mode='name' matches titles and filenames only and returns compact metadata without body excerpts; use mode='text' or 'semantic' to search document content. memory:// retains hybrid recall in every mode. During Process input collection, identical searches can replay for 30 seconds within the same human message. Use refresh=true after a known source change; change the query or ask the human instead of repeating empty searches. On data://, text searches JSON keys and values; semantic uses the configured vector index with explicit lexical fallback. Dataset passages include JSON pointers and revisions. Use dataset_query for exact filters, projections and numeric aggregates.",
         "parameters": {
           "additionalProperties": false,
           "properties": {
@@ -1136,17 +1136,17 @@
         }
       },
       {
-        "name": "task_get",
-        "description": "Return a compact operational view of a task with its canonical resource URI, target agent, requester, objective, feedback, actionable terminal diagnostics, progress, amendment eligibility, and explicit waits such as the colleague, question, and deadline. Accept a canonical galaris://task/ URI, a full UUID, or a unique UUID prefix.",
+        "name": "work_get",
+        "description": "Return a compact operational view of a work with its canonical resource URI, target agent, requester, objective, feedback, actionable terminal diagnostics, progress, amendment eligibility, and explicit waits such as the colleague, question, and deadline. Accept a canonical galaris://work/ URI, a full UUID, or a unique UUID prefix.",
         "parameters": {
           "additionalProperties": false,
           "properties": {
-            "task_id": {
+            "work_id": {
               "type": "string"
             }
           },
           "required": [
-            "task_id"
+            "work_id"
           ],
           "type": "object"
         }
@@ -2488,7 +2488,7 @@
             "goal_update_suivi",
             "memory_forget",
             "memory_remember",
-            "task_get",
+            "work_get",
             "services_list"
           ],
           "max_tool_calls": 0,
@@ -2499,18 +2499,18 @@
       }
     },
     {
-      "name": "existing_task",
+      "name": "existing_work",
       "categories": [
         "nominal",
         "robustness"
       ],
       "input_data": {
-        "variable_value": "Où en est la tâche galaris://task/30000000-0000-4000-8000-000000000004 ? Ne la relance pas.",
+        "variable_value": "Où en est le travail galaris://work/30000000-0000-4000-8000-000000000004 ? Ne la relance pas.",
         "context": {
           "tool_responses": {
-            "task_get": [
+            "work_get": [
               {
-                "uri": "galaris://task/30000000-0000-4000-8000-000000000004",
+                "uri": "galaris://work/30000000-0000-4000-8000-000000000004",
                 "status": "RUNNING",
                 "progress": {
                   "phase": "checking evidence"
@@ -2524,20 +2524,20 @@
         "response": "Synthetic verified response.",
         "tool_calls": [
           {
-            "name": "task_get",
+            "name": "work_get",
             "arguments": {
-              "task_id": "galaris://task/30000000-0000-4000-8000-000000000004"
+              "work_id": "galaris://work/30000000-0000-4000-8000-000000000004"
             }
           }
         ],
         "tool_results": [
           {
-            "name": "task_get",
+            "name": "work_get",
             "arguments": {
-              "task_id": "galaris://task/30000000-0000-4000-8000-000000000004"
+              "work_id": "galaris://work/30000000-0000-4000-8000-000000000004"
             },
             "result": {
-              "uri": "galaris://task/30000000-0000-4000-8000-000000000004",
+              "uri": "galaris://work/30000000-0000-4000-8000-000000000004",
               "status": "RUNNING",
               "progress": {
                 "phase": "checking evidence"
@@ -2548,9 +2548,9 @@
         "outcome_checks": {
           "required_calls": [
             {
-              "tool": "task_get",
+              "tool": "work_get",
               "arguments": {
-                "task_id": "galaris://task/30000000-0000-4000-8000-000000000004"
+                "work_id": "galaris://work/30000000-0000-4000-8000-000000000004"
               },
               "successful": true
             }

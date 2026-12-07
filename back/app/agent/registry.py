@@ -36,7 +36,7 @@ INTERNAL_HARNESS = AgentDriverSpec(
     ),
     supports_cancellation=True,
     supports_call_recovery=True,
-    max_parallel_tasks=None,
+    max_parallel_work_items=None,
     transport="embedded",
     deep_model_source="galaris",
     checkpoint_policy_path="app.harness.checkpoint_policy:create_policy",

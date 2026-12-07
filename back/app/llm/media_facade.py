@@ -74,12 +74,12 @@ async def available_media_functions(agent_id: int, *, candidates: Collection[str
 
 async def start_media_call(
     selected: SelectedMediaResource, request: MediaRequest, *, agent_id: int,
-    task_id: UUID | None = None, media_generation_id: UUID | None = None,
+    work_id: UUID | None = None, media_generation_id: UUID | None = None,
 ) -> UUID:
     from . import llm_call_service
 
     call = await llm_call_service.create_running_call(
-        purpose=f"multimedia.{request.operation}", agent_id=agent_id, task_id=task_id,
+        purpose=f"multimedia.{request.operation}", agent_id=agent_id, work_id=work_id,
         agent_run_id=None, media_generation_id=media_generation_id, llm_id=selected.llm_id,
         provider_name=selected.connection.name, provider_code=selected.connection.catalog_code,
         requested_model=selected.model, effective_model=selected.model, stream=False,
@@ -101,7 +101,7 @@ async def finish_media_call(call_id: UUID, result: MediaResult) -> None:
 
 
 async def analyze_input_video(
-    path: Path, media_type: str, *, agent_id: int, task_id: UUID | None = None,
+    path: Path, media_type: str, *, agent_id: int, work_id: UUID | None = None,
 ) -> str:
     """Text fallback for a bounded video the executing model cannot consume."""
 
@@ -130,7 +130,7 @@ async def analyze_input_video(
         as_dict(stream).get("codec_type") == "video" for stream in as_list(probe.get("streams"))
     ):
         raise ValueError("Video must have a video track and last at most 20 minutes")
-    call_id = await start_media_call(selected, request, agent_id=agent_id, task_id=task_id)
+    call_id = await start_media_call(selected, request, agent_id=agent_id, work_id=work_id)
     try:
         result = await selected.provider.analyze(selected.connection, request, path, media_type)
     except BaseException:

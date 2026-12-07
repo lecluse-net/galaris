@@ -7,14 +7,14 @@ from uuid import UUID
 from typing import Literal
 
 from pydantic import BaseModel, Field, JsonValue
-from app.task import TaskStartupTiming
+from app.work import WorkStartupTiming
 from app.llm.facade import LLMExecutionTiming
 
 
 class ActiveWorkItem(BaseModel):
     """Monitoring projection shared with the conversation's live work context."""
 
-    kind: Literal["task", "process"]
+    kind: Literal["work", "process"]
     id: UUID
     label: str | None = None
     status: str
@@ -40,7 +40,7 @@ class ActiveWorkPage(BaseModel):
 
 
 class ConversationNotificationTarget(BaseModel):
-    kind: Literal["task", "process"]
+    kind: Literal["work", "process"]
     link_id: UUID
     attempt_number: int = Field(ge=0)
 
@@ -138,7 +138,7 @@ class ConversationRoundDetail(ConversationRoundRead):
 
     agent_id: int
     execution_timing: LLMExecutionTiming = Field(default_factory=LLMExecutionTiming)
-    task_startup_timings: list[TaskStartupTiming] = Field(default_factory=list[TaskStartupTiming])
+    work_startup_timings: list[WorkStartupTiming] = Field(default_factory=list[WorkStartupTiming])
     agent_name: str | None = None
     channel_kind: str
     connection_id: int

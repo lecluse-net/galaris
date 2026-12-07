@@ -38,10 +38,10 @@ def test_same_source_names_have_distinct_stable_navigation_names(collection: str
 
 def test_navigation_names_keep_provider_paths_and_collection_keys() -> None:
     file = ResourceDescriptor(uri="nextcloud://Shared/rapport%20%C3%A9t%C3%A9.pdf", name="Report")
-    collection = ResourceDescriptor(uri="galaris://task/", name="Tasks", is_collection=True)
+    collection = ResourceDescriptor(uri="galaris://work/", name="Work", is_collection=True)
 
     assert file.model_dump()["entry_name"] == "rapport été.pdf"
-    assert collection.model_dump()["entry_name"] == "task"
+    assert collection.model_dump()["entry_name"] == "work"
 
 
 def test_resource_uri_normalization_is_canonical_and_idempotent() -> None:
@@ -109,7 +109,7 @@ def test_memory_and_document_uris_accept_only_their_canonical_shapes() -> None:
 
 @pytest.mark.parametrize(
     "code",
-    ["http", "https", "ssh", "workspace", "messenger", "galaris", "image", "task"],
+    ["http", "https", "ssh", "workspace", "messenger", "galaris", "image", "work"],
 )
 def test_reserved_service_codes_are_rejected(code: str) -> None:
     with pytest.raises(ValueError, match="reserved"):

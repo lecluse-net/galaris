@@ -1,12 +1,12 @@
 from app.conversation.directives import (
     available_chat_directives,
-    parse_direct_task_directive,
+    parse_direct_work_directive,
 )
 
 
-def test_task_directives_combine_in_any_order() -> None:
-    directive = parse_direct_task_directive(
-        "  Construis @high la scène @task 3D @approve @plan  "
+def test_work_directives_combine_in_any_order() -> None:
+    directive = parse_direct_work_directive(
+        "  Construis @high la scène @work 3D @approve @plan  "
     )
 
     assert directive is not None
@@ -18,7 +18,7 @@ def test_task_directives_combine_in_any_order() -> None:
 
 
 def test_unknown_tag_is_plain_objective_text() -> None:
-    directive = parse_direct_task_directive("@task @unknown Vas-y, fais-le")
+    directive = parse_direct_work_directive("@work @unknown Vas-y, fais-le")
 
     assert directive is not None
     assert directive.objective == "@unknown Vas-y, fais-le"
@@ -26,8 +26,8 @@ def test_unknown_tag_is_plain_objective_text() -> None:
     assert directive.forced_effort is None
 
 
-def test_plan_directive_implies_a_direct_task() -> None:
-    directive = parse_direct_task_directive("@plan Construis la scène 3D.")
+def test_plan_directive_implies_a_direct_work() -> None:
+    directive = parse_direct_work_directive("@plan Construis la scène 3D.")
 
     assert directive is not None
     assert directive.objective == "Construis la scène 3D."
@@ -35,30 +35,30 @@ def test_plan_directive_implies_a_direct_task() -> None:
     assert directive.forced_effort == "high"
 
 
-def test_non_task_text_remains_in_the_conversation_dispatch_path() -> None:
-    assert parse_direct_task_directive("Explique les commandes disponibles.") is None
+def test_non_work_text_remains_in_the_conversation_dispatch_path() -> None:
+    assert parse_direct_work_directive("Explique les commandes disponibles.") is None
 
 
-def test_task_directive_is_recognized_at_the_end_of_the_objective() -> None:
-    directive = parse_direct_task_directive("Calcule 5 + 5 @high @task")
+def test_work_directive_is_recognized_at_the_end_of_the_objective() -> None:
+    directive = parse_direct_work_directive("Calcule 5 + 5 @high @work")
 
     assert directive is not None
     assert directive.objective == "Calcule 5 + 5"
     assert directive.forced_effort == "high"
 
 
-def test_reasoning_effort_directive_implies_a_direct_task() -> None:
-    directive = parse_direct_task_directive("@effort Analyse ce rapport")
+def test_reasoning_effort_directive_implies_a_direct_work() -> None:
+    directive = parse_direct_work_directive("@effort Analyse ce rapport")
 
     assert directive is not None
     assert directive.objective == "Analyse ce rapport"
     assert directive.error is None
 
 
-def test_hidden_task_control_is_recognized_from_message_metadata() -> None:
-    directive = parse_direct_task_directive(
+def test_hidden_work_control_is_recognized_from_message_metadata() -> None:
+    directive = parse_direct_work_directive(
         "Analyse ce rapport",
-        task_requested=True,
+        work_requested=True,
     )
 
     assert directive is not None
@@ -66,11 +66,11 @@ def test_hidden_task_control_is_recognized_from_message_metadata() -> None:
     assert directive.error is None
 
 
-def test_task_directive_reports_conflicts_without_model_interpretation() -> None:
-    route_conflict = parse_direct_task_directive("@task @exec @plan Fais ça")
-    effort_conflict = parse_direct_task_directive("@standard @task @high Fais ça")
-    missing = parse_direct_task_directive("@task @plan")
-    incompatible = parse_direct_task_directive("@task @plan @standard Fais ça")
+def test_work_directive_reports_conflicts_without_model_interpretation() -> None:
+    route_conflict = parse_direct_work_directive("@work @exec @plan Fais ça")
+    effort_conflict = parse_direct_work_directive("@standard @work @high Fais ça")
+    missing = parse_direct_work_directive("@work @plan")
+    incompatible = parse_direct_work_directive("@work @plan @standard Fais ça")
 
     assert route_conflict is not None and route_conflict.error == "conflicting_route"
     assert effort_conflict is not None and effort_conflict.error == "conflicting_effort"
@@ -80,7 +80,7 @@ def test_task_directive_reports_conflicts_without_model_interpretation() -> None
 
 def test_exec_and_plan_are_catalogued_only_for_internal_driver() -> None:
     assert available_chat_directives("internal") == (
-        "task",
+        "work",
         "exec",
         "plan",
         "standard",
@@ -89,7 +89,7 @@ def test_exec_and_plan_are_catalogued_only_for_internal_driver() -> None:
         "approve",
     )
     assert available_chat_directives("hermes") == (
-        "task",
+        "work",
         "standard",
         "high",
         "effort",

@@ -70,7 +70,7 @@ async def test_existing_executor_sends_current_preferences_and_timeout(monkeypat
         monkeypatch.setattr(runtime_settings, 'BROWSER_EXECUTOR_TIMEOUT_SECONDS', timeout)
         monkeypatch.setattr(runtime_settings, 'BROWSER_SESSION_TTL_SECONDS', int(timeout * 10))
         monkeypatch.setattr(runtime_settings, 'BROWSER_MAX_SESSIONS', int(timeout))
-        await executor.close(agent_id=7, task_id=None, session_id='session')
+        await executor.close(agent_id=7, work_id=None, session_id='session')
         assert calls[-1][0]['viewport_width'] == width
         assert calls[-1][0]['session_ttl_seconds'] == int(timeout * 10)
         assert calls[-1][0]['max_sessions'] == int(timeout)
@@ -82,7 +82,7 @@ async def test_executor_sends_owner_and_authentication() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers["x-galaris-browser-token"] == "0123456789abcdef"
         body = json.loads(request.content)
-        assert body["owner"] == {"agent_id": 7, "task_id": "task-9"}
+        assert body["owner"] == {"agent_id": 7, "work_id": "work-9"}
         assert body["viewport_width"] == 390
         assert body["viewport_height"] == 844
         return httpx.Response(
@@ -108,7 +108,7 @@ async def test_executor_sends_owner_and_authentication() -> None:
     )
     result = await executor.open(
         agent_id=7,
-        task_id="task-9",
+        work_id="work-9",
         url="https://example.com/",
         output="content",
         viewport_width=390,
@@ -149,7 +149,7 @@ async def test_executor_sends_viewport_when_resizing_for_screenshot() -> None:
 
     result = await executor.action(
         agent_id=7,
-        task_id="task-9",
+        work_id="work-9",
         session_id="session-mobile",
         action="screenshot",
         output="screenshot",
@@ -173,7 +173,7 @@ async def test_executor_rejects_viewport_outside_policy_before_request() -> None
     with pytest.raises(BrowserExecutorError) as error:
         await executor.open(
             agent_id=7,
-            task_id="task-9",
+            work_id="work-9",
             url="https://example.com/",
             output="content",
             viewport_width=319,
@@ -207,7 +207,7 @@ async def test_executor_exposes_only_stable_remote_error_code(payload, expected)
     with pytest.raises(BrowserExecutorError) as error:
         await executor.open(
             agent_id=1,
-            task_id=None,
+            work_id=None,
             url="https://example.com/",
             output="content",
         )
@@ -224,7 +224,7 @@ async def test_executor_can_close_every_session_owned_by_a_run() -> None:
         assert request.url.path == "/v1/close-owner"
         assert json.loads(request.content)["owner"] == {
             "agent_id": 7,
-            "task_id": "task-9",
+            "work_id": "work-9",
         }
         return httpx.Response(200, json={"closed": 2})
 
@@ -234,7 +234,7 @@ async def test_executor_can_close_every_session_owned_by_a_run() -> None:
         transport=httpx.MockTransport(handler),
     )
 
-    result = await executor.close_owner(agent_id=7, task_id="task-9")
+    result = await executor.close_owner(agent_id=7, work_id="work-9")
 
     assert result.closed == 2
 
@@ -244,7 +244,7 @@ async def test_executor_sends_private_html_as_bounded_base64() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/v1/render-html"
         body = json.loads(request.content)
-        assert body["owner"] == {"agent_id": 7, "task_id": None}
+        assert body["owner"] == {"agent_id": 7, "work_id": None}
         assert base64.b64decode(body["html_base64"]) == b"<h1>Private page</h1>"
         return httpx.Response(
             200,
@@ -269,7 +269,7 @@ async def test_executor_sends_private_html_as_bounded_base64() -> None:
 
     result = await executor.render_html(
         agent_id=7,
-        task_id=None,
+        work_id=None,
         content=b"<h1>Private page</h1>",
     )
 
@@ -330,7 +330,7 @@ async def test_page_thumbnail_is_cached_under_the_canonical_url(
     assert metadata.site_name == "Publisher"
     open_call.assert_awaited_once_with(
         agent_id=7,
-        task_id=None,
+        work_id=None,
         url=url,
         output="screenshot",
         image_format="jpeg",
@@ -339,7 +339,7 @@ async def test_page_thumbnail_is_cached_under_the_canonical_url(
     )
     close_call.assert_awaited_once_with(
         agent_id=7,
-        task_id=None,
+        work_id=None,
         session_id="session-thumbnail",
     )
 
@@ -394,7 +394,7 @@ async def test_private_html_thumbnail_is_cached_under_the_canonical_uri(
     assert cached.stat().st_mode & 0o777 == 0o644
     render_call.assert_awaited_once_with(
         agent_id=7,
-        task_id=None,
+        work_id=None,
         content=b"<h1>Private</h1>",
         max_width=1_440,
         max_height=900,
@@ -459,7 +459,7 @@ async def test_page_thumbnail_generation_is_backgrounded_and_deduplicated(
         await release.wait()
         return b"jpeg", "image/jpeg"
 
-    browser_service._thumbnail_tasks.clear()  # pyright: ignore[reportPrivateUsage]
+    browser_service._thumbnail_work_items.clear()  # pyright: ignore[reportPrivateUsage]
     monkeypatch.setattr(browser_service, "capture_public_page_thumbnail", capture)
 
     browser_service.schedule_public_page_thumbnail(
@@ -474,5 +474,5 @@ async def test_page_thumbnail_generation_is_backgrounded_and_deduplicated(
 
     assert captures == 1
     release.set()
-    tasks = tuple(browser_service._thumbnail_tasks.values())  # pyright: ignore[reportPrivateUsage]
-    await asyncio.gather(*tasks)
+    work_items = tuple(browser_service._thumbnail_work_items.values())  # pyright: ignore[reportPrivateUsage]
+    await asyncio.gather(*work_items)

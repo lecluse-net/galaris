@@ -35,7 +35,7 @@ export interface EventDetail {
 }
 export interface CalendarReminder {
   id: string; calendar_id: number; calendar_label: string; event_uid: string; event_summary: string
-  reminder_at: string; dispatch_status: string; task_uri: string | null; task_status: string | null
+  reminder_at: string; dispatch_status: string; work_uri: string | null; work_status: string | null
   process_run_id?: string | null; process_run_engine?: string | null
   state: ExecutionState; treated: boolean; event_id: string | null; recurrence_key: string; action_key: string; reason: string | null
 }
@@ -103,7 +103,7 @@ export const calendarService = {
   async reminders(connection: number, skip = 0, limit = 50, filter: { event_id?: string; recurrence_key?: string } = {}, signal?: AbortSignal): Promise<{ items: CalendarReminder[]; total: number }> {
     return (await api.get('/calendars/reminders', { params: { connection_id: connection, skip, limit, ...filter }, signal })).data
   },
-  async relaunch(calendar: number, execution: string, revision: number, key: string): Promise<{ id: string; state: string; task_uri: string | null }> {
+  async relaunch(calendar: number, execution: string, revision: number, key: string): Promise<{ id: string; state: string; work_uri: string | null }> {
     return (await api.post(`/calendars/${calendar}/executions/${execution}/relaunch`, { request_key: key, expected_event_revision: revision })).data
   },
   async updateFeed(id: number, data: Partial<Pick<CalendarFeed, 'label' | 'owner_label' | 'active' | 'actions_enabled'>>): Promise<CalendarFeed> { return (await api.put(`/calendars/${id}`, data)).data },

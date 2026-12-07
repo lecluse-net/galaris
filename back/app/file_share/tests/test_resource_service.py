@@ -17,10 +17,10 @@ from .local_file_transport import TemporaryFileTransport
 
 @pytest.mark.asyncio
 async def test_messenger_upload_failure_leaves_no_receipt_and_explicit_resend_remains_possible(db, monkeypatch):
-    from app.task import Task, parse_working_set
+    from app.work import Work, parse_working_set
 
-    task = Task(label="Generate file")
-    db.add(task)
+    work = Work(label="Generate file")
+    db.add(work)
     await db.flush()
     room = SimpleNamespace(id=uuid4(), external_id="provider-room", connection_id=7)
     uploads = []
@@ -35,18 +35,18 @@ async def test_messenger_upload_failure_leaves_no_receipt_and_explicit_resend_re
     async def resolve(*args, **kwargs):
         return MessengerFileTransport(Messenger()), "messenger"
     monkeypatch.setattr(resource_service, "resolve_resource_transport_with_service", resolve)
-    ctx = ResourceContext(agent_id=1, runtime="hermes", task_id=task.id)
+    ctx = ResourceContext(agent_id=1, runtime="hermes", work_id=work.id)
     with pytest.raises(OSError):
         await resource_service.resource_create(ctx, "chat://provider-room/image.png", b"image")
-    assert parse_working_set(task).resources == []
+    assert parse_working_set(work).resources == []
     fail = False
     first = await resource_service.resource_create(ctx, "chat://provider-room/image.png", b"image")
     second = await resource_service.resource_create(ctx, "chat://provider-room/image.png", b"image")
     await db.commit()
-    await db.refresh(task)
+    await db.refresh(work)
     assert len(uploads) == 2
     assert first.uri != second.uri
-    assert {item.reference for item in parse_working_set(task).active()} == {first.uri, second.uri}
+    assert {item.reference for item in parse_working_set(work).active()} == {first.uri, second.uri}
 
 
 @pytest.fixture()
@@ -510,19 +510,19 @@ async def test_galaris_json_resource_can_be_copied_to_console(
     monkeypatch: pytest.MonkeyPatch,
     overwrite: bool,
 ) -> None:
-    import app.task as task
+    import app.work as work
 
     identifier = uuid4()
     marker = "[content omitted after execution: 2010 characters, sha256=0123456789abcdef]"
 
-    async def read_task_resource(
-        task_id: object,
+    async def read_work_resource(
+        work_id: object,
         *,
         actor_agent_id: int,
         allow_delegation: bool = True,
     ) -> dict[str, object]:
         assert allow_delegation
-        assert task_id == identifier
+        assert work_id == identifier
         assert actor_agent_id == 1
         return {
             "id": str(identifier),
@@ -533,26 +533,26 @@ async def test_galaris_json_resource_can_be_copied_to_console(
             "history": {"tool_arguments": {"content": marker}},
         }
 
-    monkeypatch.setattr(task, "read_task_resource", read_task_resource)
-    destination = f"console://exports/task-{identifier}.json" if overwrite else "console://exports/"
+    monkeypatch.setattr(work, "read_work_resource", read_work_resource)
+    destination = f"console://exports/work-{identifier}.json" if overwrite else "console://exports/"
     if overwrite:
-        resource_console.resolve_path(f"exports/task-{identifier}.json").write_text("old snapshot")
+        resource_console.resolve_path(f"exports/work-{identifier}.json").write_text("old snapshot")
     result = await resource_service.resource_copy(
         ResourceContext(agent_id=1, runtime="internal", console_resource=object()),
-        f"galaris://task/{identifier}",
+        f"galaris://work/{identifier}",
         destination,
         overwrite=overwrite,
     )
 
-    assert result.uri == f"console://exports/task-{identifier}.json"
+    assert result.uri == f"console://exports/work-{identifier}.json"
     exported = resource_console.resolve_path(
-        f"exports/task-{identifier}.json",
+        f"exports/work-{identifier}.json",
         create_parent=False,
     )
     assert '"label": "Release / unsafe filename"' in exported.read_text()
     assert exported.stat().st_size > resource_service._TEXT_WRITE_LIMIT
     assert json.loads(exported.read_text())["history"]["tool_arguments"]["content"] == marker
-    assert json.loads(exported.read_text()) == await read_task_resource(identifier, actor_agent_id=1)
+    assert json.loads(exported.read_text()) == await read_work_resource(identifier, actor_agent_id=1)
 
 
 @pytest.mark.asyncio
@@ -903,7 +903,7 @@ async def test_resource_create_assigns_a_document_uri_without_a_name(
     assert created.operation == "create"
     assert captured == {
         "agent_id": 9,
-        "task_id": None,
+        "work_id": None,
         "title": "Document",
         "content": "draft",
         "document_format": "text",

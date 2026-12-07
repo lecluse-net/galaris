@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, JsonValue
 from .accounting_scope import llm_call_accounting, CallAccounting
 from .cost_accounting import CostSummary, CallCost, call_cost, summarize_costs
-from .cost_report import task_cost_evidence, costs_by_purpose, correlated_cost_evidence
+from .cost_report import work_cost_evidence, costs_by_purpose, correlated_cost_evidence
 from .timing import LLMExecutionTiming, LLMProcessingTiming, execution_timing, first_output_timestamp
 
 from . import llm_provider_service
@@ -59,7 +59,7 @@ from .document_contracts import AcquiredDocumentEvidence
 from .document_rag import retrieve_prepared_document, DocumentRagResult
 from .document_budget import document_input_budget, document_tokens, text_tokens
 from .embedded_runtime import EmbeddedRoundInference as EmbeddedRoundInference
-from .embedded_runtime import EmbeddedTaskInference as EmbeddedTaskInference
+from .embedded_runtime import EmbeddedWorkInference as EmbeddedWorkInference
 from .embedded_runtime import EmbeddedDeepInference as EmbeddedDeepInference
 from .embedded_runtime import EmbeddedInferenceOrigin as EmbeddedInferenceOrigin
 from .embedded_runtime import embedded_media_inference as embedded_media_inference
@@ -114,7 +114,7 @@ async def list_profile_options() -> ProfileOptions:
 
 
 async def import_document_analysis(
-    analysis_id: UUID, *, agent_id: int, task_id: UUID | None,
+    analysis_id: UUID, *, agent_id: int, work_id: UUID | None,
     input_data: dict[str, Any], checkpoint: dict[str, Any],
     status: str, output: dict[str, Any] | None, error: dict[str, Any] | None,
     dispatch: dict[str, Any], idempotency_key: str | None,
@@ -131,7 +131,7 @@ async def import_document_analysis(
     )))
     authority = dict(inferences[0].authority) if inferences else {}
     await db.execute(insert(LLMDocumentAnalysis).values(
-        id=analysis_id, agent_id=agent_id, task_id=task_id, input=input_data,
+        id=analysis_id, agent_id=agent_id, work_id=work_id, input=input_data,
         checkpoint=checkpoint, status=status, output=output, error=error,
         dispatch=dispatch, idempotency_key=idempotency_key, authority=authority,
     ).on_conflict_do_nothing(index_elements=[LLMDocumentAnalysis.id]))
@@ -249,41 +249,41 @@ class AgentRunUsage(TypedDict):
     cost_quality: Literal["exact", "estimated", "partial", "unknown"]
 
 
-async def task_processing_timings(task_ids: tuple[UUID, ...]) -> dict[UUID, list[LLMProcessingTiming]]:
+async def work_processing_timings(work_ids: tuple[UUID, ...]) -> dict[UUID, list[LLMProcessingTiming]]:
     """Recover actual provider intervals, never transaction timestamps or prompts.
 
-    Historical objective calls predate their Task. Attribute them only when the
-    round has exactly one linked Task, so multiple admissions cannot be confused.
+    Historical objective calls predate their Work. Attribute them only when the
+    round has exactly one linked Work, so multiple admissions cannot be confused.
     """
     from sqlalchemy import func, select
     from core.database import get_db
-    from app.conversation import ConversationTaskLink
+    from app.conversation import ConversationWorkLink
     from .models import LLMCall
     from .purposes import LLMCallPurpose
 
-    result: dict[UUID, list[LLMProcessingTiming]] = {task_id: [] for task_id in task_ids}
+    result: dict[UUID, list[LLMProcessingTiming]] = {work_id: [] for work_id in work_ids}
     columns = (LLMCall.id, LLMCall.purpose, LLMCall.started_at, LLMCall.completed_at, LLMCall.duration,
                first_output_timestamp(), LLMCall.fallback_reason.startswith(f"{MailSubscriptionAccessError.__name__}:"))
-    calls = (await get_db().execute(select(LLMCall.task_id, *columns)
-             .where(LLMCall.task_id.in_(task_ids)).order_by(LLMCall.started_at)
+    calls = (await get_db().execute(select(LLMCall.work_id, *columns)
+             .where(LLMCall.work_id.in_(work_ids)).order_by(LLMCall.started_at)
              .execution_options(include_historized=True))).all()
-    candidate_rounds = select(ConversationTaskLink.round_id).where(ConversationTaskLink.task_id.in_(task_ids))
-    unique_rounds = (select(ConversationTaskLink.round_id)
-                     .where(ConversationTaskLink.round_id.in_(candidate_rounds))
-                     .group_by(ConversationTaskLink.round_id)
-                     .having(func.count(func.distinct(ConversationTaskLink.task_id)) == 1))
+    candidate_rounds = select(ConversationWorkLink.round_id).where(ConversationWorkLink.work_id.in_(work_ids))
+    unique_rounds = (select(ConversationWorkLink.round_id)
+                     .where(ConversationWorkLink.round_id.in_(candidate_rounds))
+                     .group_by(ConversationWorkLink.round_id)
+                     .having(func.count(func.distinct(ConversationWorkLink.work_id)) == 1))
     preparations = (await get_db().execute(
-        select(ConversationTaskLink.task_id, *columns)
-        .join(LLMCall, LLMCall.conversation_round_id == ConversationTaskLink.round_id)
-        .where(ConversationTaskLink.task_id.in_(task_ids),
-               ConversationTaskLink.round_id.in_(unique_rounds),
-               LLMCall.task_id.is_(None),
-               LLMCall.purpose == LLMCallPurpose.CONVERSATION_TASK_OBJECTIVE.value)
+        select(ConversationWorkLink.work_id, *columns)
+        .join(LLMCall, LLMCall.conversation_round_id == ConversationWorkLink.round_id)
+        .where(ConversationWorkLink.work_id.in_(work_ids),
+               ConversationWorkLink.round_id.in_(unique_rounds),
+               LLMCall.work_id.is_(None),
+               LLMCall.purpose == LLMCallPurpose.CONVERSATION_WORK_OBJECTIVE.value)
         .distinct()
         .execution_options(include_historized=True)
     )).all()
-    for task_id, call_id, purpose, started, completed, duration, first_output, mail_fallback in (*calls, *preparations):
-        result[task_id].append(LLMProcessingTiming(call_id=call_id, purpose=purpose,
+    for work_id, call_id, purpose, started, completed, duration, first_output, mail_fallback in (*calls, *preparations):
+        result[work_id].append(LLMProcessingTiming(call_id=call_id, purpose=purpose,
             started_at=started, completed_at=completed, seconds=max(0.0, float(duration)),
             first_output_at=first_output, mail_subscription_fallback=bool(mail_fallback)))
     for intervals in result.values():
@@ -301,13 +301,13 @@ async def conversation_execution_timing(round_id: UUID, *, agent_id: int) -> LLM
         LLMCall.id, LLMCall.purpose, LLMCall.started_at, LLMCall.completed_at,
         LLMCall.duration, first_output_timestamp(),
     ).where(LLMCall.conversation_round_id == round_id, LLMCall.agent_id == agent_id,
-            LLMCall.task_id.is_(None)).execution_options(include_historized=True))).all()
+            LLMCall.work_id.is_(None)).execution_options(include_historized=True))).all()
     return execution_timing([LLMProcessingTiming(call_id=call_id, purpose=purpose,
         started_at=start, completed_at=end, seconds=duration, first_output_at=output)
         for call_id, purpose, start, end, duration, output in rows])
 
 
-async def aggregate_task_lineage_usage(task_ids: tuple[UUID, ...]) -> tuple[int, float]:
+async def aggregate_work_lineage_usage(work_ids: tuple[UUID, ...]) -> tuple[int, float]:
     """Read accounting once per call, without loading prompts or counting parent totals twice."""
     from sqlalchemy import func, select
     from core.database import get_db
@@ -316,7 +316,7 @@ async def aggregate_task_lineage_usage(task_ids: tuple[UUID, ...]) -> tuple[int,
     row = (await get_db().execute(select(
         func.coalesce(func.sum(LLMCall.total_tokens), 0),
         func.coalesce(func.sum(LLMCall.cost), 0.0),
-    ).where(LLMCall.task_id.in_(task_ids)).execution_options(include_historized=True))).one()
+    ).where(LLMCall.work_id.in_(work_ids)).execution_options(include_historized=True))).one()
     return max(0, int(row[0])), max(0.0, float(row[1]))
 
 
@@ -390,7 +390,10 @@ async def get_managed_runtime_credential(
     the short-lived credential required by their isolated runtime.
     """
 
-    provider = await llm_provider_service.get_provider_by_catalog_code(catalog_code)
+    from .subscription_policy import CHATGPT_CATALOG_CODE, resolve_subscription_requester
+
+    requester = await resolve_subscription_requester(work_id=None) if catalog_code == CHATGPT_CATALOG_CODE else None
+    provider = await llm_provider_service.get_provider_by_catalog_code(catalog_code, user_id=requester)
     if provider is None:
         raise LookupError(
             f"The {catalog_code!r} provider is not configured in Galaris."
@@ -428,10 +431,10 @@ __all__ = [
     "import_document_analysis",
     "start_inference_worker", "stop_inference_worker", "inference_worker_running",
     "record_text_inferences", "run_text_inference", "read_inference_events", "read_inference_result",
-    "LLMProcessingTiming", "task_processing_timings", "LLMExecutionTiming", "execution_timing", "conversation_execution_timing",
+    "LLMProcessingTiming", "work_processing_timings", "LLMExecutionTiming", "execution_timing", "conversation_execution_timing",
     "llm_call_accounting",
     "CallAccounting", "CostSummary", "CallCost", "call_cost", "summarize_costs",
-    "task_cost_evidence", "costs_by_purpose",
+    "work_cost_evidence", "costs_by_purpose",
     "correlated_cost_evidence",
     "ProviderResponsesPolicy", "register_image_generation_provider", "register_model_metadata",
     "register_openai_protocol_adapter", "register_responses_policy",

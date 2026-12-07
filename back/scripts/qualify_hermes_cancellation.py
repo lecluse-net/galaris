@@ -35,7 +35,7 @@ async def qualify() -> None:
     api_server = importlib.import_module("gateway.platforms.api_server")
     runs = importlib.import_module("gateway.platforms.api_server_runs")
 
-    for mode in ("cooperative", "task_cancelled", "natural"):
+    for mode in ("cooperative", "work_cancelled", "natural"):
         started, release, interrupted = Event(), Event(), Event()
 
         def profile_scope(_profile: object) -> AbstractContextManager[None]:
@@ -76,7 +76,7 @@ async def qualify() -> None:
             agent_kwargs={"room_dispatch": None}, request_profile=None,
         )
         worker: asyncio.Task[None] = asyncio.create_task(runs._execute_run(host, launch, _api_server=api_server))
-        host._active_run_tasks[run_id] = worker
+        host._active_run_work_items[run_id] = worker
         request = SimpleNamespace(match_info={"run_id": run_id})
         try:
             assert await asyncio.to_thread(started.wait, 5), "Hermes did not start the worker"
@@ -84,7 +84,7 @@ async def qualify() -> None:
                 response = await host._handle_stop_run(request)
                 assert json.loads(response.body)["status"] == "stopping"
                 assert interrupted.is_set()
-            if mode == "task_cancelled":
+            if mode == "work_cancelled":
                 worker.cancel()
                 with suppress(asyncio.CancelledError):
                     await worker
@@ -106,7 +106,7 @@ async def qualify() -> None:
             assert len(events) == 1
             assert stream.terminal
             # An early asyncio terminal must retain its uncertainty in the SSE history.
-            assert events[0]["execution_stopped"] is (mode != "task_cancelled")
+            assert events[0]["execution_stopped"] is (mode != "work_cancelled")
         finally:
             release.set()
             with suppress(asyncio.CancelledError):

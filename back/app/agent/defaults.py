@@ -69,7 +69,7 @@ async def _rows(session: AsyncSession) -> tuple[dict[str, object], ...]:
         "first_name": "Galaris", "last_name": "",
         "avatar": normalize_avatar((Path(__file__).with_name("assets") / "galaris.jpg").read_bytes()),
         "user_id": manager_id, "title_id": title_id,
-        "agent_driver": "internal", "task_harness_id": None, "profile_id": None,
+        "agent_driver": "internal", "work_harness_id": None, "profile_id": None,
         "job_title": "Galaris assistant",
         "job_description": (
             "<p>Help the user understand, configure and administer Galaris. "

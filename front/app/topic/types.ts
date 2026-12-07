@@ -17,7 +17,7 @@ export interface TopicRef {
 export type TopicAssignmentSubjectKind =
   | 'document'
   | 'dataset'
-  | 'task'
+  | 'work'
   | 'message'
   | 'conversation_round'
   | 'voice_session'
@@ -101,7 +101,7 @@ export interface TopicLinkedMemory {
 export interface TopicMutationResult {
   topic: Topic
   moved_memory_links: number
-  reassigned_tasks: number
+  reassigned_work_items: number
   reassigned_voice_sessions: number
   reassigned_voice_turns: number
   reassigned_messages: number
@@ -111,7 +111,7 @@ export interface TopicMutationResult {
 export interface TopicContentSummary {
   datasets: number
   rooms: number
-  tasks: number
+  work_items: number
   conversation_rounds: number
   voice_turns: number
   memories: number
@@ -127,7 +127,7 @@ export interface TopicRoom {
   conversation_type: string
 }
 
-export interface TopicTask {
+export interface TopicWork {
   id: string
   label: string
   objective: string | null
@@ -157,7 +157,7 @@ export interface TopicContent {
   topic: Topic
   summary: TopicContentSummary
   rooms: TopicRoom[]
-  tasks: TopicTask[]
+  work_items: TopicWork[]
   conversation_rounds: TopicRound[]
   voice_turns: TopicVoiceTurn[]
   memories: TopicLinkedMemory[]
@@ -165,7 +165,7 @@ export interface TopicContent {
 }
 
 export interface TopicTarget {
-  kind: 'task' | 'round' | 'voice' | 'room' | 'document' | 'dataset' | 'memory'
+  kind: 'work' | 'round' | 'voice' | 'room' | 'document' | 'dataset' | 'memory'
   id: string
   title: string
   agentId?: number | null

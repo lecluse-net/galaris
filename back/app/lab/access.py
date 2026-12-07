@@ -11,7 +11,7 @@ from .schemas import EvaluationMechanism
 LabAccessMode = Literal["read", "edit"]
 PrivilegePair = tuple[str, str]
 
-TASK_ANALYSIS_PRIVILEGES: Final[PrivilegePair] = (
+WORK_ANALYSIS_PRIVILEGES: Final[PrivilegePair] = (
     Privileges.EVALUATION_ACCESS,
     Privileges.EVALUATION_EDIT,
 )
@@ -22,7 +22,7 @@ DISPATCHER_PRIVILEGES: Final[PrivilegePair] = (
 
 MECHANISM_PRIVILEGES: Final[dict[EvaluationMechanism, PrivilegePair]] = {
     "dispatcher": DISPATCHER_PRIVILEGES,
-    "task_analysis": TASK_ANALYSIS_PRIVILEGES,
+    "work_analysis": WORK_ANALYSIS_PRIVILEGES,
     "planner": (
         Privileges.PLANNER_EVALUATION_ACCESS,
         Privileges.PLANNER_EVALUATION_EDIT,
@@ -43,9 +43,9 @@ MECHANISM_PRIVILEGES: Final[dict[EvaluationMechanism, PrivilegePair]] = {
         Privileges.GOAL_TRACKING_EVALUATION_ACCESS,
         Privileges.GOAL_TRACKING_EVALUATION_EDIT,
     ),
-    "task_executor": (
-        Privileges.TASK_EXECUTOR_EVALUATION_ACCESS,
-        Privileges.TASK_EXECUTOR_EVALUATION_EDIT,
+    "work_executor": (
+        Privileges.WORK_EXECUTOR_EVALUATION_ACCESS,
+        Privileges.WORK_EXECUTOR_EVALUATION_EDIT,
     ),
     "conversation_executor": (
         Privileges.CONVERSATION_EXECUTOR_EVALUATION_ACCESS,

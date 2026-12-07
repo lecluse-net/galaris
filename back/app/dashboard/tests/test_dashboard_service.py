@@ -5,7 +5,7 @@ import pytest
 from app.agent.models import Agent, Title
 from app.llm.models import LLMCall
 from app.llm.provider_models import LLM, LLMProvider
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 
 from ..dashboard_service import get_dashboard, month_bounds
 
@@ -63,24 +63,24 @@ async def test_dashboard_aggregates_month_by_model_and_agent(db, monkeypatch) ->
     db.add(subscribed_llm)
     await db.flush()
 
-    success_task = Task(
-        label="Successful task",
-        status=TaskStatus.SUCCESS,
+    success_work = Work(
+        label="Successful work",
+        status=WorkStatus.SUCCESS,
         agent_id=agent.id,
         created_at=datetime(2026, 7, 3, 8, 0, tzinfo=timezone.utc),
     )
-    failed_task = Task(
-        label="Failed task",
-        status=TaskStatus.ERROR,
+    failed_work = Work(
+        label="Failed work",
+        status=WorkStatus.ERROR,
         agent_id=agent.id,
         created_at=datetime(2026, 7, 4, 9, 0, tzinfo=timezone.utc),
     )
-    db.add_all([success_task, failed_task])
+    db.add_all([success_work, failed_work])
     await db.flush()
 
     current_calls = [
         LLMCall(
-            task_id=success_task.id,
+            work_id=success_work.id,
             agent_id=None,
             llm_id=subscribed_llm.id,
             provider_name="OpenAI",
@@ -98,7 +98,7 @@ async def test_dashboard_aggregates_month_by_model_and_agent(db, monkeypatch) ->
             completed_at=datetime(2026, 7, 3, 10, 0, 2, tzinfo=timezone.utc),
         ),
         LLMCall(
-            task_id=failed_task.id,
+            work_id=failed_work.id,
             agent_id=agent.id,
             llm_id=subscribed_llm.id,
             provider_name="OpenAI",
@@ -117,7 +117,7 @@ async def test_dashboard_aggregates_month_by_model_and_agent(db, monkeypatch) ->
         ),
         # 22:30 UTC still belongs to the next calendar day in Paris during summer.
         LLMCall(
-            task_id=success_task.id,
+            work_id=success_work.id,
             agent_id=agent.id,
             provider_name="OpenAI",
             requested_model="midnight-model",
@@ -150,9 +150,9 @@ async def test_dashboard_aggregates_month_by_model_and_agent(db, monkeypatch) ->
 
     dashboard = await get_dashboard("2026-07")
 
-    assert dashboard.totals.tasks == 2
-    assert dashboard.totals.successful_tasks == 1
-    assert dashboard.totals.task_errors == 1
+    assert dashboard.totals.work_items == 2
+    assert dashboard.totals.successful_work_items == 1
+    assert dashboard.totals.work_errors == 1
     assert dashboard.totals.llm_calls == 3
     assert dashboard.totals.llm_errors == 1
     assert dashboard.totals.incidents == 2
@@ -177,13 +177,13 @@ async def test_dashboard_aggregates_month_by_model_and_agent(db, monkeypatch) ->
 
     agent_usage = next(item for item in dashboard.agents if item.agent_id == agent.id)
     assert agent_usage.has_avatar is True
-    assert agent_usage.tasks == 2
-    assert agent_usage.successful_tasks == 1
+    assert agent_usage.work_items == 2
+    assert agent_usage.successful_work_items == 1
     assert agent_usage.llm_calls == 3
     assert agent_usage.llm_errors == 1
     assert agent_usage.tokens == 185
     assert agent_usage.cost == pytest.approx(0.18)
-    assert agent_usage.task_success_rate == 50.0
+    assert agent_usage.work_success_rate == 50.0
     assert "2026-07" in dashboard.available_months
     assert "2026-06" in dashboard.available_months
 
@@ -216,21 +216,21 @@ async def test_dashboard_preserves_scoped_calendar_totals_with_bounded_queries(d
     boundary = datetime(2025, 12, 31, 23, tzinfo=timezone.utc)
     before = datetime(2025, 12, 31, 22, 59, tzinfo=timezone.utc)
     excluded_end = datetime(2026, 1, 31, 23, tzinfo=timezone.utc)
-    previous_task = Task(label="Previous", agent_id=agents[0].id, created_at=before, status=TaskStatus.ERROR)
-    current_task = Task(label="Current", agent_id=agents[0].id, created_at=boundary, status=TaskStatus.SUCCESS)
-    blocked_task = Task(label="Blocked", agent_id=agents[0].id, created_at=boundary, status=TaskStatus.SUCCESS,
+    previous_work = Work(label="Previous", agent_id=agents[0].id, created_at=before, status=WorkStatus.ERROR)
+    current_work = Work(label="Current", agent_id=agents[0].id, created_at=boundary, status=WorkStatus.SUCCESS)
+    blocked_work = Work(label="Blocked", agent_id=agents[0].id, created_at=boundary, status=WorkStatus.SUCCESS,
                         data={"objective_blocker": "The input is missing."})
-    skipped_task = Task(label="Skipped", agent_id=agents[0].id, created_at=boundary, status=TaskStatus.ERROR,
+    skipped_work = Work(label="Skipped", agent_id=agents[0].id, created_at=boundary, status=WorkStatus.ERROR,
                         data={"plan_skipped": True})
-    deleted_task = Task(label="Deleted", agent_id=agents[0].id,
+    deleted_work = Work(label="Deleted", agent_id=agents[0].id,
                         created_at=datetime(2020, 1, 1, tzinfo=timezone.utc), deleted_at=boundary)
-    db.add_all([previous_task, current_task, blocked_task, skipped_task, deleted_task,
-                Task(label="Other agent", agent_id=agents[1].id, created_at=boundary, status=TaskStatus.SUCCESS)])
+    db.add_all([previous_work, current_work, blocked_work, skipped_work, deleted_work,
+                Work(label="Other agent", agent_id=agents[1].id, created_at=boundary, status=WorkStatus.SUCCESS)])
     await db.flush()
     db.add_all([
-        LLMCall(task_id=previous_task.id, started_at=before, status="error", cost=1,
+        LLMCall(work_id=previous_work.id, started_at=before, status="error", cost=1,
                 inference_cost=2, total_tokens=10, duration=4),
-        LLMCall(task_id=current_task.id, started_at=boundary, status="completed", cost=2,
+        LLMCall(work_id=current_work.id, started_at=boundary, status="completed", cost=2,
                 inference_cost=3, total_tokens=20, duration=6),
         LLMCall(agent_id=agents[0].id, started_at=boundary, status="running", cost=3,
                 inference_cost=4, total_tokens=30, duration=999),
@@ -256,14 +256,14 @@ async def test_dashboard_preserves_scoped_calendar_totals_with_bounded_queries(d
         event.remove(connection.sync_connection, "before_cursor_execute", capture)
     assert len(statements) <= 5, "one dashboard read must not repeat monthly aggregations"
     expected = {"all": (4, 4, 140, 14), "first": (3, 2, 50, 5), "empty": (0, 0, 0, 0)}[scope]
-    assert (dashboard.totals.tasks, dashboard.totals.llm_calls,
+    assert (dashboard.totals.work_items, dashboard.totals.llm_calls,
             dashboard.totals.tokens, dashboard.totals.cost) == expected
-    assert dashboard.totals.task_errors == 0
-    assert dashboard.totals.task_success_rate == pytest.approx(
+    assert dashboard.totals.work_errors == 0
+    assert dashboard.totals.work_success_rate == pytest.approx(
         {"all": 50.0, "first": 100.0 / 3, "empty": 0.0}[scope]
     )
     assert dashboard.totals.average_llm_duration == (8 if scope == "all" else 6 if scope == "first" else 0)
-    assert dashboard.previous_totals.tasks == (0 if scope == "empty" else 1)
+    assert dashboard.previous_totals.work_items == (0 if scope == "empty" else 1)
     assert dashboard.previous_totals.cost == (0 if scope == "empty" else 1)
     assert "2020-01" not in dashboard.available_months
     assert ("2021-06" in dashboard.available_months) == (scope == "all")
@@ -271,8 +271,8 @@ async def test_dashboard_preserves_scoped_calendar_totals_with_bounded_queries(d
     assert len(dashboard.agents) == {"all": 3, "first": 1, "empty": 0}[scope]
     if scope != "empty":
         first = next(item for item in dashboard.agents if item.agent_id == agents[0].id)
-        assert (first.tasks, first.llm_calls, first.cost, first.average_llm_duration) == (3, 2, 5, 6)
-        assert (first.successful_tasks, first.task_errors) == (1, 0)
+        assert (first.work_items, first.llm_calls, first.cost, first.average_llm_duration) == (3, 2, 5, 6)
+        assert (first.successful_work_items, first.work_errors) == (1, 0)
 
 
 @pytest.mark.asyncio
@@ -280,6 +280,6 @@ async def test_dashboard_empty_months_have_zero_totals(db, monkeypatch):
     monkeypatch.setenv("TZ", "Europe/Paris")
     dashboard = await get_dashboard("2000-01")
     assert dashboard.totals == dashboard.previous_totals
-    assert dashboard.totals.tasks == dashboard.totals.llm_calls == 0
+    assert dashboard.totals.work_items == dashboard.totals.llm_calls == 0
     assert dashboard.daily_usage == []
     assert "2000-01" in dashboard.available_months

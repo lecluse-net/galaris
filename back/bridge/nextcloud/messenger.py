@@ -107,7 +107,7 @@ class NextcloudTalkMessenger(Messenger):
         self.longpoll_timeout = runtime_settings.MESSENGER_NEXTCLOUD_TALK_LONGPOLL_TIMEOUT
         # Polling state maps a room token to the last processed message ID.
         self._last_seen: Dict[str, int] = {}
-        self._room_tasks: Dict[str, asyncio.Task[None]] = {}
+        self._room_work_items: Dict[str, asyncio.Task[None]] = {}
 
     @classmethod
     async def from_connection_id(cls, connection_id: int) -> "NextcloudTalkMessenger":
@@ -664,11 +664,11 @@ class NextcloudTalkMessenger(Messenger):
 
                 # A room worker may terminate independently from the discovery loop.
                 # Remove completed workers so the same reconciliation pass recreates them.
-                for token, task in list(self._room_tasks.items()):
-                    if token not in current or not task.done():
+                for token, work in list(self._room_work_items.items()):
+                    if token not in current or not work.done():
                         continue
-                    self._room_tasks.pop(token, None)
-                    outcome = (await asyncio.gather(task, return_exceptions=True))[0]
+                    self._room_work_items.pop(token, None)
+                    outcome = (await asyncio.gather(work, return_exceptions=True))[0]
                     if isinstance(outcome, BaseException):
                         logger.warning(
                             "Talk: room {} listener stopped unexpectedly: {}",
@@ -681,25 +681,25 @@ class NextcloudTalkMessenger(Messenger):
                 # Replay the bounded provider history on every worker start. The canonical
                 # journal deduplicates it and therefore also recovers messages received while
                 # Galaris or this room worker was unavailable.
-                for token in current - set(self._room_tasks):
-                    self._room_tasks[token] = asyncio.create_task(
+                for token in current - set(self._room_work_items):
+                    self._room_work_items[token] = asyncio.create_task(
                         self._poll_room(token, process_existing=True),
                         name=f"talk_poll_{token}",
                     )
                 # Stop long polls for rooms that disappeared.
-                for token in set(self._room_tasks) - current:
-                    task = self._room_tasks.pop(token, None)
-                    if task:
-                        task.cancel()
+                for token in set(self._room_work_items) - current:
+                    work = self._room_work_items.pop(token, None)
+                    if work:
+                        work.cancel()
                     self._last_seen.pop(token, None)
 
                 await asyncio.sleep(self.room_discovery_interval)
         except asyncio.CancelledError:
-            for task in self._room_tasks.values():
-                task.cancel()
-            if self._room_tasks:
-                await asyncio.gather(*self._room_tasks.values(), return_exceptions=True)
-            self._room_tasks.clear()
+            for work in self._room_work_items.values():
+                work.cancel()
+            if self._room_work_items:
+                await asyncio.gather(*self._room_work_items.values(), return_exceptions=True)
+            self._room_work_items.clear()
             raise
 
     async def _poll_room(self, token: str, process_existing: bool = False) -> None:
@@ -857,7 +857,7 @@ class NextcloudTalkMessenger(Messenger):
             hpb_url, self.self_id, self.service_id,
         )
         clients: Dict[str, TalkSignalingRoom] = {}
-        tasks: Dict[str, asyncio.Task[None]] = {}
+        work_items: Dict[str, asyncio.Task[None]] = {}
         try:
             while True:
                 try:
@@ -871,14 +871,14 @@ class NextcloudTalkMessenger(Messenger):
 
                 current = _listenable_room_tokens(rooms)
 
-                for token, task in list(tasks.items()):
-                    if token not in current or not task.done():
+                for token, work in list(work_items.items()):
+                    if token not in current or not work.done():
                         continue
                     sig = clients.pop(token, None)
-                    tasks.pop(token, None)
+                    work_items.pop(token, None)
                     if sig is not None:
                         await sig.stop()
-                    outcome = (await asyncio.gather(task, return_exceptions=True))[0]
+                    outcome = (await asyncio.gather(work, return_exceptions=True))[0]
                     if isinstance(outcome, BaseException):
                         logger.warning(
                             "Talk signaling: room {} listener stopped unexpectedly: {}",
@@ -901,21 +901,21 @@ class NextcloudTalkMessenger(Messenger):
                         on_refresh=self._sync_room,
                     )
                     clients[token] = sig
-                    tasks[token] = asyncio.create_task(sig.start(), name=f"talk_sig_{token}")
+                    work_items[token] = asyncio.create_task(sig.start(), name=f"talk_sig_{token}")
                 for token in set(clients) - current:
                     sig = clients.pop(token, None)
-                    task = tasks.pop(token, None)
+                    work = work_items.pop(token, None)
                     if sig is not None:
                         await sig.stop()
-                    if task is not None:
-                        task.cancel()
+                    if work is not None:
+                        work.cancel()
 
                 await asyncio.sleep(self.room_discovery_interval)
         except asyncio.CancelledError:
             for sig in clients.values():
                 await sig.stop()
-            for task in tasks.values():
-                task.cancel()
-            if tasks:
-                await asyncio.gather(*tasks.values(), return_exceptions=True)
+            for work in work_items.values():
+                work.cancel()
+            if work_items:
+                await asyncio.gather(*work_items.values(), return_exceptions=True)
             raise

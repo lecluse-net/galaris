@@ -27,23 +27,23 @@ authorization and freshness checks still apply.
 By default each worker runs up to four conversation rounds at once. It can
 deliver a mission result even while all four rounds are busy. The combined
 limit is five active rounds and deliveries. The worker takes turns serving
-round, task and process notifications.
+round, work and process notifications.
 The worker wakes after a commit makes a delivery eligible. It checks the
 database on startup and every thirty seconds to recover missed signals.
 
 Text rounds encrypt an initial snapshot followed by up to 31 incremental records.
 Each record authenticates its predecessor. A fresh process reconstructs the history
-and can also read older single snapshots. For Tasks, PostgreSQL reuses journal
+and can also read older single snapshots. For work items, PostgreSQL reuses journal
 prefixes when the revision matches and archives the complete checkpoint with the
 attempt. A concurrent change triggers a full write under the current lease.
 
-For a Task, both embedded harnesses write a checkpoint before the first inference
+For a work item, both embedded harnesses write a checkpoint before the first inference
 and persist a successful final result before handing it to the scheduler. If the
 worker disappears during streaming, a new attempt resumes the same run according
 to its recorded effects. If the final result is already available, the new
 attempt applies it without calling the model again. [Recovery contract](../../../../project/decisions/0100-harness-capability-and-recovery-contract.md)
 
-Conversations and Tasks have independent MCP preparation queues. The database
+Conversations and work items have independent MCP preparation queues. The database
 coordinates provider capacity. The scheduler reserves interactive capacity before
 claiming background work. [LLM admission](../../../../project/decisions/0181-provider-llm-admission.md)
 
@@ -99,28 +99,28 @@ findings use that same setting. LLM work remains outside the detection budget. S
 ## Work organization
 
 Only `messenger_send_message_to_user(..., wait_for_reply=True)` requests an immediate
-`waiting_for_children` yield after colleague admission. The default `False` and `task_run`
+`waiting_for_children` yield after colleague admission. The default `False` and `work_run`
 allow independent work and more contributions before the end-of-turn wait.
 Both embedded harnesses finish the tool batch before another model request. For Claude,
 the gateway checks the attempt's checkpoint before admitting the next model call. A
 replacement worker can apply the recorded wait without restarting the SDK. Managed network
 runtimes block new actions, retain engaged calls' receipts and close the inference. Uncertain
-effects retain their reconciliation path. Task then suspends
+effects retain their reconciliation path. Work then suspends
 and resumes once with durable results, including replies received before suspension.
 Managed images must be refreshed to consume this signal. See
 [0260](../../../../project/decisions/0260-peer-wait-at-tool-boundary.md).
 
-For a Task, the Dispatcher selects `direct`, `tracked` or `clarify` in its existing routing
+For a work item, the Dispatcher selects `direct`, `tracked` or `clarify` in its existing routing
 inference. Simple actions stay direct. Long or complex work prepares its method and retains
-milestones through `task_update`, including when one executor owns a coherent deliverable.
+milestones through `work_update`, including when one executor owns a coherent deliverable.
 Independent outputs remain coordinated by the Planner; steps pass their organization to leaves.
 
 Ambiguous intent triggers a durable question and suspension. The answer restarts routing with
 the clarification. If the Dispatcher still requires clarification, another question suspends
-the same Task while retaining earlier answers. Replies to an earlier round cannot resolve
+the same Work while retaining earlier answers. Replies to an earlier round cannot resolve
 the next one. A question that cannot be delivered, or expires unanswered, fails without work
-or automatic retry. Inspectable technical unknowns do not require human clarification. `task_get`
-exposes revision and tracking. Writes check ownership and phase, lock the Task and preserve
+or automatic retry. Inspectable technical unknowns do not require human clarification. `work_get`
+exposes revision and tracking. Writes check ownership and phase, lock the work item and preserve
 checkpoints. Routine updates apply by key to the saved plan. Version checks are available
 for deliberate corrections or full replacement. The receipt explains omitted changes.
 Milestone progress is declarative. Completion relies on verified resources and the terminal
@@ -135,7 +135,7 @@ label, its reason when supplied, the report and completed effects are retained. 
 closes dependent steps and propagates the blocker to the parent plan. The milestone check is
 deterministic.
 Completion instructions also ask `direct` executors to record such blockers with
-`task_update`, preserving the other milestones.
+`work_update`, preserving the other milestones.
 These instructions depend on model compliance; the guard applies to persisted milestones.
 A rejected conditional document note therefore does not block the main reply; the executor
 discloses the omission in its response. Tracking grants no write permission.
@@ -143,7 +143,7 @@ Changing required status or reopening a `done`/`skipped` milestone requires the 
 revision and an explicit reason.
 
 The internal harness applies `runtime.yaml` from effectively assigned skills: `loading: eager`
-loads them on the first request in Tasks, text conversations and turn-based voice; the default
+loads them on the first request in work items, text conversations and turn-based voice; the default
 remains on demand in all three contexts. The deferred catalogue makes assigned skills
 discoverable during a conversation. Services retain
 their own permissions and restrictions. `galaris-knowledge` supplies this configuration and retains its
@@ -152,7 +152,7 @@ marker. See the [product knowledge workflow](../../admin/product-knowledge.md).
 
 Before each fresh execution, the facade checks the selected
 provider's skill revision. Content and authorization changes are projected before
-the driver starts, without interrupting an active Task. The receipt is invalidated
+the driver starts, without interrupting an active Work. The receipt is invalidated
 before copying; a failed projection prevents stale execution. Refresh requests are
 persisted independently of the UI, and runtime status includes skill readiness.
 A checkpoint continuation retains the skills and credentials of the remote
@@ -175,7 +175,7 @@ receipts distinguish a request from a confirmed stop. See
 An explicit retry is negotiated through `DriverCheckpointRetryPolicy`. A returned checkpoint
 keeps its driver and runtime identity; `None` requests a new inference operation. Managed
 network harnesses always choose a new operation: the facade archives the previous checkpoint,
-clears the active identity and stale approvals, and preserves the Task and attempt history.
+clears the active identity and stale approvals, and preserves the work item and attempt history.
 The driver revokes the old authority and confirms the actor is stopped or absent before
 issuing fresh authority and submitting the same objective and parameters. Bounded previous
 tool observations inform the new inference about existing effects. The internal harness
@@ -201,7 +201,7 @@ See [0139](../../../../project/decisions/0139-provider-output-capacity.md).
 Internal Chat/Responses models use the durable inference facade in `app.llm`. Dispatcher
 also uses the structured adapter with a frozen schema and validation context.
 Admission is committed before the worker starts; its leases, events and results replace
-neither Task attempts nor tool checkpoints. `LLMCall` remains the cost authority for physical
+neither Work attempts nor tool checkpoints. `LLMCall` remains the cost authority for physical
 calls. The Lab Memory extraction pilot uses the same journal while preserving business retries.
 
 Call supervision is asynchronous and limited to four updates per second, with no snapshot
@@ -230,12 +230,12 @@ provider termination. Explicit replay creates another inference, preserves the o
 may duplicate billing. See [0170](../../../../project/decisions/0170-execution-scope-and-durable-controls.md).
 
 Each physical Chat/Responses call also has an absolute deadline, fixed at admission by
-`LLM_CALL_TIMEOUT_MINUTES` (30 minutes by default, configurable in Task preferences).
+`LLM_CALL_TIMEOUT_MINUTES` (30 minutes by default, configurable in Work preferences).
 Partial text, reasoning and tool arguments do not reset this deadline. Without a terminal
 result at expiry, the transport closes and the trace becomes an error; the durable inference
 fails while retaining its journal and costs. Native decision calls also respect this limit
 and their shorter deadlines. A terminal result already received remains terminal even if
-the transport trailer stalls. Each new call gets its own budget; total Task duration is unbounded.
+the transport trailer stalls. Each new call gets its own budget; total Work duration is unbounded.
 
 The Responses proxy completes only the missing function-argument suffix from
 `response.function_call_arguments.done` or `response.output_item.done` before passing that
@@ -243,7 +243,7 @@ event to the SDK. Complete arguments and call identities remain intact. A final 
 contradicting the streamed prefix fails the stream before tool execution. Trace and model
 consume the same completed arguments.
 
-## Task activity and provenance
+## Work activity and provenance
 
 Conversation claims the ready round directly without locking its Room, so a
 concurrent Chat update cannot make it miss the admission wakeup. Concurrent
@@ -255,7 +255,7 @@ state before the first runtime events.
 An authorization request suspends the call before its effect. Internal checkpoint v5 retains
 Pydantic AI deferred requests and their identities; agreement resumes the same call without
 a new model decision. Result v2 exposes `waiting_for_authorization` and exact request UUIDs.
-The Task attempt releases its lease while waiting; text and voice rounds retain the same
+The work item attempt releases its lease while waiting; text and voice rounds retain the same
 disposition. Managed runtimes retain callbacks in a runtime actor and verify authorization
 protocol support before starting an older SDK. Unknown outcomes prohibit automatic replay.
 The result uses JSON-mode serialization before JSONB persistence, including approval-request
@@ -273,7 +273,7 @@ Before delegation, explicit document references are checked for the recipient;
 Authorization decisions made through the API are reflected in the Chat interaction with
 their effective resolution.
 
-When admitting a Task from a conversation, successful Document creation receipts from the
+When admitting a work item from a conversation, successful Document creation receipts from the
 current turn supplement preparation context, including after approval. The harness reads
 them from its checkpoint; an agent's submission hint alone is insufficient. They identify
 documents to continue without authorizing extra work: the current human request, scope,
@@ -298,10 +298,10 @@ as recovered, preserving errors and the aggregate pattern's review status. Appro
 interruption, supersession, lease loss, cancellation, failure and uncertain delivery remain
 distinct from durable success.
 
-Inferences and the Task/Conversation queues wake after commit. Internal and Chat/Responses
+Inferences and the Work/Conversation queues wake after commit. Internal and Chat/Responses
 streams wait for new journal events using their cursor; pause and stop wake the executor
 without waiting for its lease heartbeat (5 seconds). Recovery scans remain at 30 seconds
-for LLM/Conversation and 15 seconds for Task, with earlier wakeups for persisted retries.
+for LLM/Conversation and 15 seconds for Work, with earlier wakeups for persisted retries.
 Maintenance jobs keep their own cadence. See
 [0145](../../../../project/decisions/0145-committed-runtime-wakeups.md) for producers,
 transaction guarantees and the limits of this local single-worker transport.
@@ -310,55 +310,55 @@ The internal harness returns structured tool errors to the model, including erro
 whose effects remain uncertain. The model decides whether to verify, correct, continue
 or stop. The v5 checkpoint distinguishes these acknowledged errors from calls interrupted
 without a response; the stream still reports a tool failure without automatically failing
-the Task. See [0103](../../../../project/decisions/0103-tool-errors-return-to-agent.md).
+the work item. See [0103](../../../../project/decisions/0103-tool-errors-return-to-agent.md).
 
 Scope rejections retain their `clarify` or `deny` decision in native MCP evidence and the
 checkpoint. The model-facing result carries an `execution_scope_*` code and
 `retryable=false`: changing arguments or tools cannot resolve this refusal. A missing target
-requires an explicit root Task amendment; a stale scope requires re-reading and replanning.
+requires an explicit root work item amendment; a stale scope requires re-reading and replanning.
 The model may continue independently authorized work or report `BLOCKED`. The plan never
 adds permissions, and this diagnostic does not automatically create a human wait.
 
-The chat and task detail hydrate `POST /tasks/activity` on opening and reconnecting, then share
+The chat and work detail hydrate `POST /work/activity` on opening and reconnecting, then share
 subscriptions to active runs. The common projection exposes operational state, requested or
-acknowledged pauses, waits, the latest attempt and the next retry. `task_get` also exposes this
-activity for active and terminal tasks. The terminal result remains authoritative, and the facade
+acknowledged pauses, waits, the latest attempt and the next retry. `work_get` also exposes this
+activity for active and terminal work_items. The terminal result remains authoritative, and the facade
 rejects late events before publishing them.
 
-Conversations display text fragments immediately. Task views wait for block completion
+Conversations display text fragments immediately. Work views wait for block completion
 (`AIMessage.stream_complete`) before displaying text or reasoning; states and tool results
 keep updating during execution. Legacy drivers without markers wait for the next operation
 or terminal result, and call-based views wait for `completed_at`. Internal fragments remain
 available to guards and checkpoints. See [0087](../../../../project/decisions/0087-task-activity-snapshots.md).
 
-The visual `TaskAttempt.data.live_activity` checkpoint is limited to 40 messages of 4,000 characters,
+The visual `WorkAttempt.data.live_activity` checkpoint is limited to 40 messages of 4,000 characters,
 without prompts. Service arguments and structured results each retain a preview of at most
-4,000 bytes, with secret keys redacted and explicit truncation markers. The authorized Task
+4,000 bytes, with secret keys redacted and explicit truncation markers. The authorized Work
 stream preserves the same details, including after reconnection. An independent JSONB write preserves effect receipts
 and checkpoints. Custom Harnesses can select correlated LLM calls with `streams_ai_messages=false`;
 built-in Harnesses retain their native messages. The frontend indicates the 500 loaded call limit
 and never combines the two sources.
 
-The detail shows the original demand preserved when new tasks are admitted, their provenance,
-and recorded resources/receipts. Historical tasks are not retroactively rewritten.
-Task and round details also show the initial startup of conversation-created Tasks: objective
+The detail shows the original demand preserved when new work items are admitted, their provenance,
+and recorded resources/receipts. Historical work items are not retroactively rewritten.
+Work and round details also show the initial startup of conversation-created work items: objective
 preparation, admission after preparation, and an upper bound on waiting before the first claim.
-`Task.data._startup_timing` stores the three observed UTC timestamps; `TaskAttempt.data.claimed_at`
+`Work.data._startup_timing` stores the three observed UTC timestamps; `WorkAttempt.data.claimed_at`
 stores the actual claim time independently of PostgreSQL transaction start time. Enqueue is
 observed before INSERT/commit, so the following interval includes persistence and any pauses;
 it does not prove scheduler saturation. Only attempt 1 counts. Retries and updates never reset
-these measurements. Every ORM insertion also records enqueue in `Task.lifecycle_timing`, a
+these measurements. Every ORM insertion also records enqueue in `Work.lifecycle_timing`, a
 nullable column separate from business data. Phase, lease, pause and backoff changes accumulate
 intervals by state and phase without changing scheduler decisions. The projection identifies
 when observation began; a pause during an active lease remains processing until lease release.
-Time after a backoff deadline counts as queue time again. For historical Tasks, the LLM facade
+Time after a backoff deadline counts as queue time again. For historical work items, the LLM facade
 recovers actual persisted call timestamps, including preparation when the originating round
-belongs unambiguously to one Task. It does not manufacture a claim time from `created_at` or
+belongs unambiguously to one work item. It does not manufacture a claim time from `created_at` or
 `updated_at`. Views present available intervals with their source instead of “not measured”
-cells. Queries are batched over authorized Tasks. Calls also measure first useful output:
+cells. Queries are batched over authorized work items. Calls also measure first useful output:
 nonempty text or a tool call observed in the journal, excluding reasoning and internal decisions.
-Task and Conversation separate time within LLM calls from unattributed time between calls;
-concurrent calls count only once. Tasks also show time from admission and their first claim.
+Work and Conversation separate time within LLM calls from unattributed time between calls;
+concurrent calls count only once. work items also show time from admission and their first claim.
 Missing journal or call-end evidence leaves the corresponding measurement unknown. These
 server timings measure neither client rendering nor delivery to the recipient.
 See [decision 0087](../../../../project/decisions/0087-task-activity-snapshots.md) for limits,
@@ -366,25 +366,25 @@ rehydration and the distinction from future generic effect authorization.
 
 ## Requester authority
 
-An `openai-codex` connection represents a personal subscription and identifies its holder in
-Galaris. Before any transport, the LLM facade cross-checks this holder against the durable
-requester of the Task and its lineage. A Goal freezes the requester of its referent during its
+An `openai-codex` connection represents a personal subscription. Without an assigned Galaris
+user it cannot be used for transport. Before any transport, the LLM facade cross-checks the holder against the durable
+requester of the work item and its lineage. A Goal freezes the requester of its referent during its
 configuration and passes it to each cycle. Children, delegations, Processes, and harnesses thus
 retain the same authority without accepting an identifier declared by the runtime. On a
 single-user instance, internal work without an explicit author may fall back to the sole holder;
-this fallback never applies to Messenger origins. An inbound Mail journal entry in the Task lineage
-blocks the ChatGPT subscription before transport, including for child Tasks. When access to the
+this fallback never applies to Messenger origins. An inbound Mail journal entry in the work item lineage
+blocks the ChatGPT subscription before transport, including for child work items. When access to the
 ChatGPT subscription is refused, agent LLM calls that support failover can use a non-subscription
 model from an active provider. The inference facade selects the same usage in the agent’s secondary
 profile, or the shared default if the agent has no secondary profile. For Mail, the routing trace
-drives the Task banner. With no compatible model, the subscription refusal is preserved.
+drives the work item banner. With no compatible model, the subscription refusal is preserved.
 
-This flow explains the common path of a task, independently of the concrete runtime. The text
+This flow explains the common path of a work item, independently of the concrete runtime. The text
 control plane of `app.conversation` has a separate internal controller; real-time voice
-conversations retain their specific path without a Task.
+conversations retain their specific path without a work item.
 
 ```text
-Task PostgreSQL ── app.task scheduler/agent_adapter ──► AgentTaskPort
+Work PostgreSQL ── app.work scheduler/agent_adapter ──► AgentWorkPort
        │                                                │
        └──────────────► app.agent facade ◄──────────────┘
                               │
@@ -416,7 +416,7 @@ Task PostgreSQL ── app.task scheduler/agent_adapter ──► AgentTaskPort
 
 ## Embedded Claude memory
 
-Tasks and Deep sessions use the agent's active SSH Console to retain Claude's
+Work items and Deep sessions use the agent's active SSH Console to retain Claude's
 native Markdown notes. File Sharing restores the encrypted snapshot from
 `console://.claude/memory/` into the SDK's temporary directory. The snapshot
 is scoped to the agent and the authenticated requester or resolved contact.
@@ -433,16 +433,16 @@ encrypted transcript. See [decision 0332](../../../../project/decisions/0332-emb
 
 | Decision | Owner |
 |---|---|
-| Phase, lease, attempt, pause, resumption | `app.task` |
+| Phase, lease, attempt, pause, resumption | `app.work` |
 | Available driver and descriptor | `app.agent` registry |
 | EXEC/PLAN route and effort | `app.agent` dispatcher bounded by the selected harness policy |
 | Planner activation | `DriverPipelinePolicy` |
-| All LLM usage | Text level or specialized column of the effective profile, except for the durable reasoning override carried by the Task |
+| All LLM usage | Text level or specialized column of the effective profile, except for the durable reasoning override carried by the work item |
 | Standard/high model | `app.agent` resolver, once per run |
 | Direct adapter or internal Kanban in Hermes | `bridge.hermes.driver` |
 | Conversational session | `app.messenger` journal projection |
 | Durable memory recall | `app.memory`, ACL, and budget before the driver |
-| Active work resources | Root Working Set owned by `app.task` |
+| Active work resources | Root Working Set owned by `app.work` |
 | Adaptation to the Pydantic AI runtime | `app.harness` |
 | Adaptation to network Harnesses | Shared `app.harnesses` client |
 | DeepSeek Harness provisioning | `bridge.deepseek_harness` via `bridge.harness` |
@@ -452,26 +452,26 @@ encrypted transcript. See [decision 0332](../../../../project/decisions/0332-emb
 | Stream validation and result application | `app.agent` facade |
 | Projection of a terminal result into a conversation | `app.conversation` |
 
-`app.task` chooses neither the driver, the model, nor the activation of assistance features. A
+`app.work` chooses neither the driver, the model, nor the activation of assistance features. A
 driver does not recalculate these decisions after receiving the `AgentRunRequest`.
-The Hermes driver rejects any `AgentRunRequest` without a `task_id`: conversational and voice
-rounds without a Task explicitly select the internal harness before calling a driver.
+The Hermes driver rejects any `AgentRunRequest` without a `work_id`: conversational and voice
+rounds without a work item explicitly select the internal harness before calling a driver.
 The LLM proxy applies the same invariant to authenticated requests from a managed runtime. The MCP
-handshake remains authorized before a Task, because the Hermes client initializes when the
-container starts; the active Task is injected into the tool request context. MCP tokens explicitly
+handshake remains authorized before a work item, because the Hermes client initializes when the
+container starts; the active Work is injected into the tool request context. MCP tokens explicitly
 created by a user retain their generic contract.
 Codex and DeepSeek Harness assignments provisioned with the `run_scoped_llm`
-capability can run concurrent Tasks for one agent, subject to scheduler capacity and the
+capability can run concurrent work items for one agent, subject to scheduler capacity and the
 optional operator limit for the harness. The runtime attaches its Galaris
 execution grant to each LLM request. The gateway validates the agent, assignment and active
-attempt, then freezes the Task, run and attempt before inference admission. Missing,
+attempt, then freezes the work item, run and attempt before inference admission. Missing,
 stale or conflicting execution identity causes rejection.
 Other external assignments have one slot. For those runtimes, fallback by `agent_id`
-requires a single active Task from the local registry or its durable lease.
+requires a single active Work from the local registry or its durable lease.
 The scheduler counts unexpired leases under the agent's transaction lock. The internal
-harness carries explicit `task_id` and `agent_run_id`. The LLM service derives the room's
-round and Process from the Task. See [0304](../../../../project/decisions/0304-runtime-llm-call-attribution.md).
-The embedded conversation controller retains the `conversation_round_id` on calls without a Task.
+harness carries explicit `work_id` and `agent_run_id`. The LLM service derives the room's
+round and Process from the work item. See [0304](../../../../project/decisions/0304-runtime-llm-call-attribution.md).
+The embedded conversation controller retains the `conversation_round_id` on calls without a work item.
 For a historical Claude round, an attempt credential binds the round, agent, model and run to the
 local gateway. The gateway checks the attempt before sending the request to the provider.
 The voice transcription and synthesis pipeline uses the same admission rule as Chat.
@@ -507,7 +507,7 @@ assignment. Activation makes a card selectable without hiding it when inactive. 
 configuration, its secret, and its model are entered only on its catalog page, never on the Agent
 record. Disabling a card or deleting an OpenAI Messages configuration destroys the assigned
 runtimes and then switches their agents back to the internal harness; the operation remains
-forbidden during a nonterminal Task.
+forbidden during a nonterminal Work.
 
 Editing an agent never provisions a container. A Harness change first persists the new preference,
 marks its runtime `absent`, and destroys the old runtime in the background after explicit
@@ -517,14 +517,14 @@ containerized providers use the single instance directory `<agent.code>` and the
 name `<agent.code>-agent`, regardless of the selected Harness. Non-containerized OpenAI Messages
 configurations become directly `ready` because they have no local runtime to build.
 
-The Agent record checks nonterminal root Tasks before this change. When they are paused, it names
+The Agent record checks nonterminal root work items before this change. When they are paused, it names
 them, explains that forced termination will mark them as failed, and requests explicit confirmation
-before executing that command and then resuming the save. Active Tasks are never terminated
+before executing that command and then resuming the save. Active work items are never terminated
 automatically; they remain flagged as blockers until completion.
 
 ## Nominal Sequence
 
-1. The scheduler claims an eligible task with a durable lease and creates a `TaskAttempt`.
+1. The scheduler claims an eligible work with a durable lease and creates a `WorkAttempt`.
 2. The adapter converts the ORM model into an agentic contract without exposing SQLAlchemy to the
    driver.
 3. The dispatcher builds the route/effort pairs declared by the selected harness, applies
@@ -551,8 +551,8 @@ automatically; they remain flagged as blockers until completion.
    The canonical scale is `none`, `low`, `medium`, `high`, `xhigh`, `max`; an absent value means
    “automatic.” The historical `minimal` value is normalized to `low` and is no longer emitted.
    Managed bridges and harnesses adapt this scale when their runtime uses different levels.
-   A Task may nevertheless carry an explicit `reasoning_effort_override`, selected at Chat
-   admission with `@effort`. This command directly implies `@task`, while `@task` alone retains
+   A work item may nevertheless carry an explicit `reasoning_effort_override`, selected at Chat
+   admission with `@effort`. This command directly implies `@work`, while `@work` alone retains
    the profile's reasoning effort. Both control tags are removed from visible text and their
    intent is carried in server metadata. The durable value takes precedence over every text level
    of the profile for constructing the objective, the dispatcher, the planner, the
@@ -560,8 +560,8 @@ automatically; they remain flagged as blockers until completion.
    neither the `standard`/`high` execution effort nor specialized image, audio, or vector usage.
    Once `PLAN` is selected—automatically for multiple genuinely decomposable units or explicitly
    by the creator—the planner produces the plan skeleton in a single pass. It prioritizes one
-   complete workflow repeated per independent item: each file to process receives a Task that
-   reads, transforms, writes, verifies and records its result. A unique coherent task stays one
+   complete workflow repeated per independent item: each file to process receives a work item that
+   reads, transforms, writes, verifies and records its result. A unique coherent work stays one
    leaf, even when complex or explicitly routed to PLAN; its phases, chapters, components and
    implementation files are not autonomous units. Forcing PLAN changes orchestration, never
    the requested outcome into merely writing a plan.
@@ -569,8 +569,8 @@ automatically; they remain flagged as blockers until completion.
    deterministic operations with a simple batch check, without discovery. Substantial per-item
    work (`substantial` by default), larger batches or unknown sizes require decomposition.
    This rule does not change PLAN activation.
-   For collections, a discovery Task prepares a complete bounded Dataset inventory. The server
-   verifies its receipt and access rights, freezes the items and expands one Task per item in
+   For collections, a discovery Work prepares a complete bounded Dataset inventory. The server
+   verifies its receipt and access rights, freezes the items and expands one work item per item in
    bounded waves. Workspaces and their documents remain sequential: ordering never requires
    merging an entire collection into one leaf. Retrying preserves successful items, the frozen
    inventory and effect journals, then resumes the failed item.
@@ -588,23 +588,23 @@ automatically; they remain flagged as blockers until completion.
 5. The registered providers compose the session, shared context, and their metadata. Messenger
    context is frozen at the position of the triggering message and inherited by every plan leaf;
    more recent messages therefore cannot retroactively modify an execution that has already been
-   admitted. The canonical journal remains the source of truth. A Task originating from the
+   admitted. The canonical journal remains the source of truth. A work item originating from the
    conversational control plane retains the triggering message and its server metadata in
-   `Task.data`, but no longer duplicates the complete history in `Task.messages`. If admission has
+   `Work.data`, but no longer duplicates the complete history in `Work.messages`. If admission has
    already produced a standalone objective, the dispatcher receives that label and objective
    directly; providers no longer reread the Messenger, Memory, or historical continuity session
-   consumed by that call. Room and interlocutor context remains deterministic in `Task.data` and
+   consumed by that call. Room and interlocutor context remains deterministic in `Work.data` and
    `messaging_context`, while the Working Set and contributions from the plan, and
-   harness may still enrich the current work. For other Tasks, the Memory provider receives
+   harness may still enrich the current work. For other work items, the Memory provider receives
    structured identifiers so that a name included in the request can never serve as an identity
-   boundary. For a human Task, recall combines nonconversational memories and those of the
-   current contact while excluding those of other contacts; the Topic assigned to the Task is
+   boundary. For a human Work, recall combines nonconversational memories and those of the
+   current contact while excluding those of other contacts; the Topic assigned to the work item is
    deliberately ignored as a hard boundary, but recall may infer an additive thematic prior from
    the request. Contact labels do not dilute the semantic request. The automatic brief
    directly injects the already merged bounded top-k from lexical, vector,
    and graph ranks, without a second absolute threshold.
-   A local failure is recorded but does not block the Task. The Working Set provider additionally
-   reads the root Task registry and injects exact references to active resources. For documents,
+   A local failure is recorded but does not block the work item. The Working Set provider additionally
+   reads the root work item registry and injects exact references to active resources. For documents,
    it checks the executing agent's current permissions before passing references and indicates
    read or edit access. The registry is shared across the tree, and the resources shown inform
    the assigned objective without adding a document deliverable.
@@ -612,15 +612,15 @@ automatically; they remain flagged as blockers until completion.
    Outside admission with a standalone objective, providers also publish structured
    nonconversational candidates for a human Messenger origin. The composer deduplicates, ranks,
    and bounds them, merges resources sharing the same canonical URI, then freezes one capsule per
-   exact contact on the root. It brings together recent Tasks, resources from their Working Sets,
+   exact contact on the root. It brings together recent work items, resources from their Working Sets,
    and memories sealed to the contact, never filtering by Topic. Messenger history remains the
    distinct native projection, and its messages do not enter this capsule. Children and retries
    reread the manifest; only the current Working Set continues to evolve. Without a proven
    contact, the collective room is not used as a fallback. A direct conversation, including a
-   real-time audio session, has no root Task in which to freeze a capsule: providers then search
-   recent documents from completed Tasks and rounds for that agent and contact, render their
+   real-time audio session, has no root work item in which to freeze a capsule: providers then search
+   recent documents from completed work items and rounds for that agent and contact, render their
    `document://` URIs in the session's continuity section, and exclude temporary files and
-   unverified free text. Related Tasks presented to the controller retain all active or upcoming
+   unverified free text. Related work items presented to the controller retain all active or upcoming
    entries, human pauses no older than 24 hours, and the two most recent terminal ones if they are
    less than an hour old. Each exposes its local creation date and `state_since`, based on the
    latest update with creation as fallback, with an objective limited to 250 characters. The
@@ -629,10 +629,10 @@ automatically; they remain flagged as blockers until completion.
    The catalog of assigned Processes follows a separate rule: all are injected up to ten; beyond
    that, exactly the ten most relevant to the current request are retained through multilingual
    semantic ranking with lexical fallback, without a threshold. A matching Process has absolute
-   priority during Task admission.
+   priority during Work admission.
 6. The resolver freezes the model, target, effective capabilities, limits, trace context, and
    `AgentRunContext` in the `AgentRunRequest`. The canonical agent snapshot—name, gender,
-   position, personality, and job description—is rendered in the Task system prompt foundation.
+   position, personality, and job description—is rendered in the work item system prompt foundation.
    It governs, in particular, style, writing choices, author, and any explicit signature
    preferences for produced content. The facade binds the logical `run_id` to the current
    attempt, then validates its serializable, secret-free `AgentRunEnvelopeV1` projection. This
@@ -641,17 +641,17 @@ automatically; they remain flagged as blockers until completion.
    Progress, checkpoint, and event-projection callbacks remain isolated in the local
    `AgentRunControl`.
    An `LLMCall` is a low-level inference trace, independent of the Harness concept. A direct
-   conversational call carries its `ConversationRound` without a Task; a Task call carries the
-   Task and its attempt; when that Task originates from the conversational control plane, the same
-   call cumulatively retains the Task, attempt, and originating round. The round expresses
-   conversational provenance, while the Task and its attempt remain the owners of execution and
-   its accounting. The Harness receives only the Task and run identities; the LLM service derives
-   the round again on the server, cross-checks the durable `ConversationTaskLink` against the
-   `conversation_round_id` frozen in the Task data, and rejects any divergence. The `purpose` field
+   conversational call carries its `ConversationRound` without a work item; a work item call carries the
+   Work and its attempt; when that work item originates from the conversational control plane, the same
+   call cumulatively retains the work item, attempt, and originating round. The round expresses
+   conversational provenance, while the work item and its attempt remain the owners of execution and
+   its accounting. The Harness receives only the work item and run identities; the LLM service derives
+   the round again on the server, cross-checks the durable `ConversationWorkLink` against the
+   `conversation_round_id` frozen in the work item data, and rejects any divergence. The `purpose` field
    distinguishes, in particular, `agent.dispatch`, `agent.planning`, and
    `agent.exec`, independently of the concrete Harness.
 7. The facade invokes the registered driver, normalizes its streamed or nonstreamed mode, enforces
-   a single terminal result, and projects semantic events into the `TaskAttempt` timeline. Token
+   a single terminal result, and projects semantic events into the `WorkAttempt` timeline. Token
    deltas are not persisted. A shared safeguard observes reasoning blocks and generated text:
    beyond 30 consecutive repetitions of the same pattern (up to 128 lexical elements,
    including patterns split across transport fragments) without tool activity, it closes the
@@ -660,7 +660,7 @@ automatically; they remain flagged as blockers until completion.
    At most two recoveries share the original budget and effect journal; completed writes are
    preserved. A persistent loop terminates with an unfinished-work diagnostic. Other drivers
    retain the shared guard's terminal failure. See [0176](../../../../project/decisions/0176-guided-reasoning-recovery.md).
-   The live Conversation and Task surfaces strictly share the same content contract: each
+   The live Conversation and Work surfaces strictly share the same content contract: each
    interaction is an `AIMessage`, their accumulation is an `AIResult`, and the authoritative
    terminal result is also an `AIResult`. WebSocket envelopes may add ordered control signals
    (`started`, `reset`, `finished`), but never define a second message DTO, never reconstruct a
@@ -675,7 +675,7 @@ automatically; they remain flagged as blockers until completion.
    the Galaris gateways and populate correlated `LLMCall` records.
    The Codex runtime embeds the official Python SDK and its local App Server in a dedicated
    container. It translates its final response into Chat Completions chunks and its public
-   reasoning comments or summaries into semantic `thinking` events, retained in the Task's
+   reasoning comments or summaries into semantic `thinking` events, retained in the Work's
    reasoning steps. Public deltas are streamed immediately with a stable `stream_id` per block;
    live projections concatenate them without persisting a step for each fragment. No
    `agentMessage` delta is considered terminal before the end of the turn: the last final item
@@ -702,15 +702,15 @@ automatically; they remain flagged as blockers until completion.
    another provider. Other models remain on the compatible Chat Completions adapter. Hermes
    retains `assistant.completed` as authoritative and now publishes the `thinking` blocks and
    tool completions restored from its session live.
-8. The structured result is applied to the task contract, then the SQLAlchemy port persists the
+8. The structured result is applied to the work item contract, then the SQLAlchemy port persists the
    transition and produced data.
 9. Terminal observers record only the necessary deterministic projections. No driver or Harness
    implicitly transforms terminal text into a Messenger send: it returns the `ExecutionResult`
    and retains only the room context required for explicitly called attachments, interactions,
-   and tools. For a Task originating from a text round, `app.conversation` guarantees projection
+   and tools. For a work item originating from a text round, `app.conversation` guarantees projection
    of the result into Messenger and skips it when the terminal result already contains proof of
-   successful delivery. A direct Messenger Task without a conversational link must perform any
-   requested send through an explicit tool. Searching for new memories in Tasks belongs to the
+   successful delivery. A direct Messenger Work without a conversational link must perform any
+   requested send through an explicit tool. Searching for new memories in work items belongs to the
    opportunistic `app.dream` scanner and does not run on this path.
 10. The scheduler closes the attempt, releases the lease, and optionally schedules the next step.
 
@@ -723,7 +723,7 @@ prevent duplicates; ancillary errors alone do not produce this state.
 
 ## Run Identity, Envelope, and Timeline
 
-`AgentRunIdentityV1` distinguishes four levels that must not be merged: the durable Task, its
+`AgentRunIdentityV1` distinguishes four levels that must not be merged: the durable Work, its
 lease-bound attempt, the logical run retained during a compatible resumption, and the opaque
 identifier possibly assigned by the runtime. Resuming the same objective with the same driver
 retains the logical run; changing the driver creates a new identity.
@@ -734,9 +734,9 @@ referenced by canonical URI, and variable fields are bounded. `AgentRunRequest` 
 contract so that current drivers retain their control plane without accidentally making it
 transportable.
 
-The durable timeline is a bounded projection in `TaskAttempt.data`. It retains identifiers,
+The durable timeline is a bounded projection in `WorkAttempt.data`. It retains identifiers,
 sequence, event type, tool summaries, and the compact terminal result, with normalized usage when
-available. The `ExecutionResult` carried by the Task remains the complete source of truth; a
+available. The `ExecutionResult` carried by the work item remains the complete source of truth; a
 timeline projection error never turns a successful external effect into a replayable failure.
 
 ## Checkpoints, Effects, and Concurrency
@@ -753,7 +753,7 @@ A claimed non-idempotent call without a receipt requires reconciliation.
 The console helper v2 can resolve this state using a remote receipt linked to the UUID recorded
 before execution. Reconciliation remains bounded and keeps the same SSH target. Manual retries
 preserve the journal; a replaced or expired attempt cannot write checkpoints. The latest state
-is also archived in `TaskAttempt.data.agent_checkpoint`.
+is also archived in `WorkAttempt.data.agent_checkpoint`.
 See [ADR 0093](../../../../project/decisions/0093-tool-outcome-evidence-and-console-recovery.md).
 A previous conservative classification may be repaired on resumption when the current native
 contract now explicitly declares the same tool `read` or `idempotent`; the interrupted call is
@@ -764,7 +764,7 @@ waiting writer and returns results to the model in invocation order. This policy
 deliberately pessimistic: declaring a function safe is a contract decision, not an inference from
 its name.
 
-A Claude Task retains the tool call limit set when its run was admitted. Each call admitted to
+A Claude Work retains the tool call limit set when its run was admitted. Each call admitted to
 dispatch reserves a slot in the checkpoint, including reads. A resumed run inherits the limit
 and its used slots. Direct recovery and continuation after human approval both reuse the
 original call's reservation.
@@ -813,31 +813,31 @@ event (`response.completed`, `response.failed`, `response.incomplete`, or `error
 without repeating deltas or intermediate envelopes; a Chat Completions stream, which does not
 always have an autonomous final object, retains all observed SSE lines in their original order.
 This audit trace is captured before normalization into text, reasoning, and tool calls; it is
-neither reconstructed from these projections nor used as the Task's business result.
+neither reconstructed from these projections nor used as the Work's business result.
 
 A planned leaf that finishes with a result beginning with `BLOCKED:` gives the planner one
 recovery opportunity. It receives the cause, acquired results, remaining steps, and effective
 catalog, then chooses either to insert a safe, materially different action or to stop the plan.
 A newly blocked leaf never triggers a second replanning. Unexecuted steps are marked as skipped in
 their metadata and excluded from the synthesis; terminal failure remains communicated through the
-durable conversation link, or directly for legacy Messenger Tasks that do not have that link.
+durable conversation link, or directly for legacy Messenger work items that do not have that link.
 
 ## Working Set and Deliverable Postconditions
 
 An explicitly requested independent closing action, such as updating a durable report even
 after failure, uses a trailing `run_after_failure=true` leaf. Other dependent steps are skipped;
-only closing actions execute, with failure diagnostics in their context. `plan.failure_task_id`
+only closing actions execute, with failure diagnostics in their context. `plan.failure_work_id`
 retains failure across closing actions and restarts. A successful report does not make the plan
 successful: synthesis communicates the partial result, cause and requested decision, and the
 parent ends in `ERROR`. Failed work is never retried automatically. A manual retry rearms closing
 actions to update their reports, preserves other successful work and resumes at the first
 unfinished step.
 
-The Working Set is a versioned registry stored in `Task.data["working_set"]` on the plan root. A
+The Working Set is a versioned registry stored in `Work.data["working_set"]` on the plan root. A
 typed entry carries at least a stable role, a resource type, an exact reference, a state
-(`active`, `superseded`, `stale`, or `failed`), and the producing Task. It copies neither a
+(`active`, `superseded`, `stale`, or `failed`), and the producing Work. It copies neither a
 document's content nor a file's bytes. A new active reference for the same role marks the old one
-as `superseded` without deleting it; subtasks read and update their root's registry under a lock.
+as `superseded` without deleting it; delegated work items read and update their root's registry under a lock.
 
 After the actual success of a native tool, `app.services.resource_effects` promotes its effect into
 this registry. The first document created receives the `primary_working_document` role; subsequent
@@ -866,17 +866,17 @@ destination provider without deleting its source.
 
 The planner cannot finish a plan announced as successful if its deliverables require a document
 without a primary document, if a produced file has no active final artifact, or if a Messenger-
-originated Task has no delivery receipt. Recovering a failed direct execution with an empty model
+originated Work has no delivery receipt. Recovering a failed direct execution with an empty model
 response requires a delivered artifact and its matching native receipt. A direct execution reported
 as successful retains its driver's terminal result, as specified in
 [ADR 0101](../../../../project/decisions/0101-dispatch-without-action-judgment.md).
 Plan leaves retain explicit messaging tools, but their terminal
-text is never sent automatically: only the root Task carries the automatic fallback delivery.
+text is never sent automatically: only the root work item carries the automatic fallback delivery.
 A separate progress message does not qualify as delivery of the result: the fallback is removed
 only if the exact terminal text has already been successfully sent through Messenger.
 
-The terminal check correlates the artifact and its receipt through the producing Task, source URI
-and recorded destination. A receipt for a different file, destination or Task cannot validate the
+The terminal check correlates the artifact and its receipt through the producing Work, source URI
+and recorded destination. A receipt for a different file, destination or Work cannot validate the
 deliverable. Stale or failed resources do not prove an available output. In-place updates require
 the whole URI named by the objective, rather than a prefix of another filename. Recovery from an
 empty model response after delivery uses the same correspondence and preserves the failure when
@@ -902,10 +902,10 @@ are dispatched normally. Permissions, revision conflicts and uncertain effects s
 their respective recovery paths.
 See [0103](../../../../project/decisions/0103-tool-errors-return-to-agent.md).
 
-During an internal harness Task, a second consecutive read of the same versioned HTML
+During an internal harness Work, a second consecutive read of the same versioned HTML
 page prompts the model with the exact continuation arguments or confirms the end of the
 document. From the fourth consecutive read onward, the harness stops the loop if another
-read followed that guidance. It waits for the current tool batch to finish. The Task retains
+read followed that guidance. It waits for the current tool batch to finish. The work item retains
 recorded results and exposes a failure without automatic retry. Duplicate receipts in
 the model context keep their page coordinates and cursor. One copy of the full blocks is
 retained within the context budget.
@@ -915,7 +915,7 @@ retained within the context budget.
 Service cards represent invocation updates rather than text fragments. `tool_call_external_id`
 (together with the retry number when present), or otherwise `stream_id`, matches live events
 with snapshots without concatenating or double-counting the result. Hermes preserves this
-identity through session history and checkpoints. The terminal Task projection includes
+identity through session history and checkpoints. The terminal Work projection includes
 AIMessages with bounded content and without arguments or structured results; its tool list is
 authoritative, including for harnesses without invocation IDs. Distinct invocations of the
 same tool remain separate cards even when their content is identical.
@@ -923,7 +923,7 @@ Hermes also publishes text and `thinking` blocks with a persisted identity and
 `stream_mode="snapshot"`: their cumulative content replaces the block already received
 over HTTP. The default `delta` mode appends only the incoming fragment. Terminal results
 remove extra live copies of legacy reasoning blocks; the HTTP snapshot of a completed
-Task applies the same reconciliation when the terminal event was missed.
+Work applies the same reconciliation when the terminal event was missed.
 
 Streaming preserves the structure `AIResult → AIMessage → fragments`. A `stream_id`
 identifies a text or reasoning part: deltas extend that message, even when other messages
@@ -944,7 +944,7 @@ See [ADR 0062](../../../../project/decisions/0062-identified-message-streams.md)
 
 A human Messenger message is linked directly to a round in its `Room` by `app.conversation`.
 Its scheduler claims only the round and uses the effective agent profile's `low` text level.
-New rounds use Pydantic AI. The selected harness executes Tasks. Earlier rounds without a
+New rounds use Pydantic AI. The selected harness executes work items. Earlier rounds without a
 checkpoint or effect also move to Pydantic AI. Rounds with a checkpoint or effect close with
 their records preserved. The MCP relay checks the call identity, active attempt and Service
 permissions before forwarding a read or action available in the conversation catalog.
@@ -991,7 +991,7 @@ The conversational dispatcher profile responds directly to humans and arbitrates
 for a message emitted by another AI. This `END` terminates only the conversational round without
 a response; `EXEC` always launches the direct controller with `standard` effort. This profile
 exposes neither `PLAN` nor `high` effort. `END` is no longer part of the active
-Task dispatcher contract, which is limited to `EXEC`/`PLAN`. Neither structured output asks the
+Work dispatcher contract, which is limited to `EXEC`/`PLAN`. Neither structured output asks the
 model for a justification: they contain only the routing fields that are needed and are capped at
 256 tokens. The historical field on the durable decision remains reserved for locally produced
 diagnostics and deterministic decisions.
@@ -999,15 +999,15 @@ diagnostics and deterministic decisions.
 The conversational system prompt is distinct from the executor's, but reuses its identity
 contract: name, gender, position, personality, and job description. It adds the current temporal
 and social context, the authorized native inventory, and the compact catalog of Processes
-assigned to the agent. It separately renders the Services from active connections reserved for Task
+assigned to the agent. It separately renders the Services from active connections reserved for Work
 mode, without repeating those authorized in conversation, and prohibits inferring a lack of access
-from this: if the request requires one of them, admission through `task_run` is
+from this: if the request requires one of them, admission through `work_run` is
 mandatory. Its rules require an immediate response for short work; long work first launches a
-matching Process with `process_start_conversation`, or otherwise creates a Task with
-`task_run`, without ever waiting for completion.
+matching Process with `process_start_conversation`, or otherwise creates a work item with
+`work_run`, without ever waiting for completion.
 
 Text rounds carry live data in a `galaris_turn_context` block in the user message.
-It contains the current agent's active Goals, active Tasks and Processes, pending
+It contains the current agent's active Goals, active work items and Processes, pending
 interactions, authorized agenda, Memory recall, and continuity. The admitted messages
 follow the block. History keeps its native roles and attachments. System instructions
 carry the operating rules and advertise skills mounted for the round. The snapshot is
@@ -1026,29 +1026,29 @@ references and `not_evaluated`, `uncertain`, `none` or `selected` states near th
 prompt. Without a model, after failure or without a sufficient conclusion, it must identify
 the pending request and select and launch a suitable Process itself when needed. A partial
 catalog cannot prove that no Process applies. Analysis performs no effects and does not change
-the Task dispatcher. Direct voice paths retain this responsibility in the executor.
+the work item dispatcher. Direct voice paths retain this responsibility in the executor.
 See [ADR 0194](../../../../project/decisions/0194-conversation-decision-routing.md).
 The executor chooses tools and durable work admission.
 The controller no longer judges a successful response: missing admission, missing tool activity,
 or repeated wording never trigger another execution. Execution errors reach the scheduler,
 whose retry budget and protections against duplicated effects remain applicable. `requires_action`
-also disappears from Task dispatcher and Lab contracts. Internal and Hermes drivers accept a
+also disappears from Work dispatcher and Lab contracts. Internal and Hermes drivers accept a
 successful result without subsequent action or artifact judgment; effect receipts and delivery
 recovery retain their own contracts.
-A directive containing `@task`, `@plan`, or `@effort`, regardless of its position in the message,
+A directive containing `@work`, `@plan`, or `@effort`, regardless of its position in the message,
 short-circuits the dispatcher and conversational runtime even earlier. In native Chat, these
 controls are removed from the visible message and projected into metadata before admission;
 tags still present on external transports are parsed deterministically, then the canonical
-operation creates a Task linked to the round before its confirmation is published in the room.
+operation creates a work item linked to the round before its confirmation is published in the room.
 The prompt proactively requires fresh wording in a single pass. For AI peers, the dispatcher
 retains its loop limits and `EXEC`/`END` gate. It performs no validation retry: malformed
 structured output immediately triggers its deterministic `END` fallback.
-Every new root, including one requested by `task_run`, nevertheless goes through a
+Every new root, including one requested by `work_run`, nevertheless goes through a
 dedicated structured call at the effective profile's `standard` level. This call directly
 reconstructs the standalone `label` and `objective` from the canonical chronology, frozen turn,
 Memory, continuity, related work, URLs, and attachments. Service arguments are only hints, and
 references absent from the context are rejected. Its system instruction is the administrable
-Markdown Param `ai.task-objective-system-prompt`. The server separately injects the room,
+Markdown Param `ai.work-objective-system-prompt`. The server separately injects the room,
 interlocutor, and dispatch controls. It verifies idempotency before the call and round freshness
 afterward; no intermediate object is persisted.
 When the source request already quotes the exact current messages, the prompt refers back to
@@ -1056,7 +1056,7 @@ that quotation. Distinct annotations remain in the chronology, and provenance ch
 use the full context.
 These directives never make the conversational controller plan: they use a deterministic `EXEC`
 path, then call the canonical admission operation before any
-conversational LLM runtime. On a durable Task, a message directive is a preference negotiated
+conversational LLM runtime. On a durable Work, a message directive is a preference negotiated
 after resolving the routes declared by `AgentDriverSpec.pipeline_policy`; it therefore cannot
 activate a step that the driver does not expose. Only an explicit creation `forced_route` remains a strict
 constraint.
@@ -1075,10 +1075,10 @@ an LLM. An unrecognized free-form response continues the conversational flow wit
 choices projected into its exact scope. The conversational model may then select only an option
 persisted by `chat_choice_resolve`; it must request clarification rather than infer
 ambiguous consent. When the message redirects the work, it may reject the now-obsolete approval
-and call `task_run` with `AMEND_CURRENT` or `AMEND_QUEUED`. `app.task` remains the
+and call `work_run` with `AMEND_CURRENT` or `AMEND_QUEUED`. `app.work` remains the
 sole owner of durable interruption and resumption.
 
-The three executor system prompts—Task, text conversation, and voice—are built as ordered JSON
+The three executor system prompts—Work, text conversation, and voice—are built as ordered JSON
 trees `galaris.system-prompt/v1`, then converted to Markdown by a single renderer at the model
 boundary. Each tree ends with a `raw_markdown` node fed by the Param corresponding to the
 executor. This suffix is never selected by an LLM: `ai.executor-system-prompt` covers Internal
@@ -1087,14 +1087,14 @@ pipeline and native realtime. The common rule separating immediate dialogue from
 action comes separately from `ai.conversation-action-policy`; it is injected into the
 conversation and voice prompts and frozen in the corresponding Lab runs.
 This policy classifies each requested result into four paths: direct response, small governed
-conversational effect, assigned Process, or background Task. Bounded Memory operations, state
+conversational effect, assigned Process, or background Work. Bounded Memory operations, state
 consultation, and explicitly exposed interaction resolution remain foreground operations; an
-external effect corresponding to a Process retains absolute priority over a Task. The Process
+external effect corresponding to a Process retains absolute priority over a work item. The Process
 catalog no longer repeats this arbitration in short prompts: it provides only the selected metadata,
 while the conversational policy is its sole owner.
 
 This policy also owns capability-limit handling: a function absent from the round, incomplete
-discovery or an earlier assistant refusal does not prove impossibility in a Task. The Task
+discovery or an earlier assistant refusal does not prove impossibility in a work item. The work item
 can investigate a method; verified limits, ACLs, human denials and pending approvals remain
 authoritative. Text, turn-based Voice and realtime receive the same local projection of
 Services excluded from conversation, without remote discovery or mounting additional tools.
@@ -1121,13 +1121,13 @@ retained in the `ExecutionResult`. Voice receives the same projection through it
 `AgentRunRequest`. Monitoring therefore always displays a memory tab for both surfaces,
 including when memory is disabled, empty, or not consulted. Technical labels such as
 `Conversation — <agent>` are generic: the recall query uses the bounded user objective so that
-it does not replace the current subject with the runtime name. The initial Task projection
+it does not replace the current subject with the runtime name. The initial Work projection
 filters older work by state and bounds each objective, without limiting the number of still-active
-work items. The model may call `task_list` to find an older Task. This call remains
-limited to root Tasks in the current conversational context, omits their large results, and
-retains active Working Set references; `task_get` provides bounded detail by UUID.
+Work items. The model may call `work_list` to find an older Work. This call remains
+limited to root work items in the current conversational context, omits their large results, and
+retains active Working Set references; `work_get` provides bounded detail by UUID.
 
-Galaris imposes no output cap or cumulative token budget on Task, conversation, and voice
+Galaris imposes no output cap or cumulative token budget on Work, conversation, and voice
 executors, or on specialized LLM mechanisms. An already assembled history or prompt must never
 prevent a response because of an application bound. The physical context window and provider-
 specific limits still apply. Dream mechanisms likewise do not add a Pydantic AI
@@ -1140,11 +1140,11 @@ indefinitely and blocking all subsequent room messages. Its scheduler renews the
 during execution and also cancels the stream if the ownership token disappears; a single round
 therefore cannot continue in two provider calls.
 Each native MCP tool additionally has a wall-clock timeout bounded by
-`TASK_TOOL_TIMEOUT_SECONDS` (300 seconds by default), shorter than the action inactivity timeout.
+`WORK_TOOL_TIMEOUT_SECONDS` (300 seconds by default), shorter than the action inactivity timeout.
 A suspended file provider or network call thus returns a recoverable tool error to the runtime
-instead of immobilizing the entire Task. `TASK_ACTION_TIMEOUT_SECONDS` is a durable progress
+instead of immobilizing the entire Work. `WORK_ACTION_TIMEOUT_SECONDS` is a durable progress
 watchdog: each checkpoint or semantic event resets it. Total duration is therefore not bounded,
-and a Task may remain active for several days; only continuous absence of progress for the
+and a work item may remain active for several days; only continuous absence of progress for the
 configured duration ends the attempt with an explicit diagnostic.
 The internal harness also resets this watchdog while generating tool arguments: a nonempty
 delta already journaled by the gateway publishes throttled durable progress. This does not
@@ -1157,27 +1157,27 @@ separate timeout; reconciliation of orphaned traces remains a safety net, not th
 The real-time runtime also interrupts significant prose repeated three times without action, so
 that a looping model cannot keep a stream open indefinitely. At startup, the scheduler also closes
 as `cancelled` any LLM trace still marked `running` while its round is already terminal. The
-periodic job immediately applies the same rule to an `agent.exec` call whose Task is already
+periodic job immediately applies the same rule to an `agent.exec` call whose Work is already
 `SUCCESS` or `ERROR`.
 
-A substantive request first compares recent Tasks in the same context. The controller explicitly
+A substantive request first compares recent work items in the same context. The controller explicitly
 chooses to complete the same active deliverable, modify a deliverable still in the queue, create
-an independent Task, or request clarification. The backend validates scope, revision, and
+an independent Work, or request clarification. The backend validates scope, revision, and
 amendability. Creation returns its identifier without waiting; an amendment retains the UUID and
-records an idempotent `TaskAmendment` row. This Task returns to the nominal flow above and
+records an idempotent `WorkAmendment` row. This work item returns to the nominal flow above and
 therefore uses its usual driver. It remains an execution mode of the same agentic identity and
 fully retains its Messenger address: the planner, driver, approval interactions, and tools may
-speak, ask a question, and publish the final result through the ordinary Task flow. The
-conversation link serves lineage and tracking; it does not make the Task silent or duplicate its
+speak, ask a question, and publish the final result through the ordinary Work flow. The
+conversation link serves lineage and tracking; it does not make the work item silent or duplicate its
 output.
 
 The controller admitting it always remains internal, including when the agent is configured with
-Hermes; only the newly persisted Task then goes through normal resolution of its driver. The
+Hermes; only the newly persisted Work then goes through normal resolution of its driver. The
 conversation guard therefore modifies neither the `AgentDriver` contract nor the Hermes path.
 
 An LLM call from the controller carries `agent_run_id` and `conversation_round_id`, with
-`task_id=NULL`. The proxy therefore cannot assign it the active external Task heuristically. The
-external Harness limit of one Task and the search for its single durable lease correlate its work
+`work_id=NULL`. The proxy therefore cannot assign it the active external Work heuristically. The
+external Harness limit of one work item and the search for its single durable lease correlate its work
 calls, including when the request reaches another backend worker.
 The round also retains the normalized `ExecutionResult` of the internal harness (prompts, tool
 trace, memory operations, cost, and terminal result). The visible projection available on request
@@ -1191,20 +1191,20 @@ separately.
 
 A voice call is persisted by `app.voice` in a `VoiceConversationSession`; each of its processing
 operations is a `ConversationRound`. For the STT → agent → TTS pipeline, the facade directly
-builds an `AgentRunRequest(task_id=None)` with `ConversationRound.id` as `run_id` and
+builds an `AgentRunRequest(work_id=None)` with `ConversationRound.id` as `run_id` and
 `conversation_round_id`, composes the same context providers, then freezes the `internal` driver
 and the effective profile's conversation model (with the same no-fallback behavior as text).
 The Pydantic AI executor uses the conversational prompt and exactly the `conversation_only`
-projection; the configured Task driver, especially Hermes, and its full catalog never participate
+projection; the configured Work driver, especially Hermes, and its full catalog never participate
 in the round. The terminal stream contract remains unchanged. The scheduler, leases, and
-`TaskAttempt` do not participate in this path.
+`WorkAttempt` do not participate in this path.
 The normalized terminal result is retained on the round and loaded on demand in monitoring,
 without inflating the call list. `LLMCall` records remain a separate correlated projection.
 
-`LLMCall` traces are audit and accounting records: deleting a Task never deletes them. It
+`LLMCall` traces are audit and accounting records: deleting a work item never deletes them. It
 immediately closes any calls still marked `running` as `cancelled`, without modifying usage,
 token counters, cost, or partial output.
-The presentation `prompt` field of an `agent.exec` call projects the Task's durable objective;
+The presentation `prompt` field of an `agent.exec` call projects the Work's durable objective;
 the exact messages sent to the provider remain separately in `request_messages`, including
 technical reminders added by a Harness. Provider-reported cost takes priority over estimation
 from configured pricing; a registered adapter in `app.llm.provider_facade` may normalize a
@@ -1215,7 +1215,7 @@ retains `inference_cost`, but its billed `cost` is zero. The dashboard sums the 
 Its aggregate API cost remains based on `inference_cost`. Periodic
 reconciliation applies the same treatment to traces without persisted activity beyond the
 configured action timeout plus a finalization margin, and also serves as a safety net if the
-process crashes between Task deletion and this closure.
+process crashes between Work deletion and this closure.
 
 In the STT pipeline, local detection during playback first pauses output without
 consuming retained audio or cancelling the run. An empty final transcript removes
@@ -1224,8 +1224,8 @@ confirms the interruption: it cancels the current run and ends the round as
 `INTERRUPTED`. If no effect has started, its effective objective remains pending in the session
 and is prefixed to the next transcript. The shared
 prompt authorizes speech and bounded consultations. Any other action must launch an assigned
-Process asynchronously through `process_start_conversation`, or a self-contained Task through
-`task_run`; the conversational runtime never performs this action directly.
+Process asynchronously through `process_start_conversation`, or a self-contained Work through
+`work_run`; the conversational runtime never performs this action directly.
 
 The voice pipeline uses Pydantic AI for each new round. Calls are logged as `conversation.audio`
 with their round and requester.
@@ -1243,13 +1243,13 @@ its result without triggering obsolete speech. A tool batch resumes the model on
 after all its results and authorizations have settled.
 
 The session receives only the necessary bounded conversational functions: memory search, listing,
-creation, amendment, and reading of a Task, discovery/reading of assigned Processes, and
-asynchronous launching of a Process. The control names (`task_list`,
-`task_run`, `task_get`, `process_start_conversation`) and the
-action policy are the same as for the pipeline. `task_run` uses
-`AgentTaskPort`, creates or amends the durable Task before returning its UUID, then wakes the
+creation, amendment, and reading of a work item, discovery/reading of assigned Processes, and
+asynchronous launching of a Process. The control names (`work_list`,
+`work_run`, `work_get`, `process_start_conversation`) and the
+action policy are the same as for the pipeline. `work_run` uses
+`AgentWorkPort`, creates or amends the durable Work before returning its UUID, then wakes the
 scheduler. Process functions go through the `app.process` facade. The provider model therefore
-has no direct access to `app.task`, ORM models, or PostgreSQL.
+has no direct access to `app.work`, ORM models, or PostgreSQL.
 
 The agent's single voice selector determines the architecture. A TTS resource uses the
 STT → conversational executor → TTS pipeline. A native voice associated with a real-time model
@@ -1315,7 +1315,7 @@ executions therefore both use the direct runtime. The Kanban code remains isolat
 active management backend, and recovery of its function calls from `LLMCall.tool_calls` is
 inactive; the direct path relies on the Hermes stream and persistent session.
 
-The PostgreSQL Task remains authoritative for the lease, attempts, and final state. A card
+The PostgreSQL Work remains authoritative for the lease, attempts, and final state. A card
 created before this deactivation remains a subordinate runtime handle. It is never converted
 into a direct run at the risk of replaying its effects, but its former shared transport has no
 longer been available since ADR 0058, and resumption fails explicitly.
@@ -1328,8 +1328,8 @@ longer been available since ADR 0058, and resumption fails explicitly.
 - Text conversation streaming checks for controls and new messages on a post-commit
   wakeup, with a PostgreSQL reconciliation every two seconds when no signal arrives.
   The durable guard before an effect still applies.
-- LLM supervision fragments and periodic Task text or reasoning snapshots are produced
-  for interested clients. Each live Task run keeps the latest pending snapshot while
+- LLM supervision fragments and periodic Work text or reasoning snapshots are produced
+  for interested clients. Each live Work run keeps the latest pending snapshot while
   a WebSocket send is in flight. Recovery checkpoints and terminal results are
   independent of live display.
 
@@ -1347,8 +1347,8 @@ longer been available since ADR 0058, and resumption fails explicitly.
 - A run whose objective was replaced during execution is published as `cancelled` and feeds
   neither incidents nor failure counters.
 - `cancel_requested` is durable; the driver's cancellation capability must be declared.
-- The internal harness records every active run under its `run_id` and `task_id`.
-  A cancellation requested from the driver uses the Pydantic AI `CancellationToken`; a Task pause
+- The internal harness records every active run under its `run_id` and `work_id`.
+  A cancellation requested from the driver uses the Pydantic AI `CancellationToken`; a work item pause
   or lease loss may retain its external asyncio cancellation. In both cases, the runtime
   retrieves the run's detached history, persists an `interrupted` checkpoint, interrupts the
   current provider request and MCP call, stops the active console command, then closes all
@@ -1359,9 +1359,9 @@ longer been available since ADR 0058, and resumption fails explicitly.
   The central MCP wrapper gives each native tool its own short SQLAlchemy session; the MCP
   function and its services retrieve it only with `get_db()`. Checkpoints and events are locked
   in journal order and then persisted in an independent transaction. A local failure therefore
-  rolls back without invalidating another tool's session or the Task's durable transaction.
+  rolls back without invalidating another tool's session or the Work's durable transaction.
   Services declared `exclusive` remain barriers, while only tools explicitly marked `safe` execute
-  simultaneously. The Task scheduler and conversation controller sequential sessions remain
+  simultaneously. The work item scheduler and conversation controller sequential sessions remain
   available during runtime initialization (catalog, model, context), then their transaction is
   released before the first model request; no parallel branch uses them.
 - Three identical consecutive failure results for the same tool and arguments interrupt the
@@ -1392,21 +1392,21 @@ longer been available since ADR 0058, and resumption fails explicitly.
   explicitly because its management transport is no longer available.
 - Cancellation of a direct Hermes run stops `/v1/runs/{id}`. Cancellation of a Kanban run reclaims
   the worker and then archives its card to prevent new distribution.
-- `Task.paused` and pause reasons suspend scheduling without replacing the phase.
+- `Work.paused` and pause reasons suspend scheduling without replacing the phase.
 - `PAUSE` remains a legacy PostgreSQL value and must not be reused.
 - Expected coordination suspends progress and then returns through the explicit
   `RESUME_COLLABORATION` event, without replaying tools that have already run.
 
 ## Entry Points to Read
 
-- Contracts: `back/app/agent/contracts.py`, `task_port.py`.
+- Contracts: `back/app/agent/contracts.py`, `work_port.py`.
 - Orchestration: `back/app/agent/facade.py`, `dispatcher.py`, `planner_service.py`,
   `model_resolver.py`.
 - Internal harness: `back/app/harness/driver.py`, `executor.py`, `run_control.py`,
   `checkpoint.py`.
 - Service discovery: `back/app/services/catalog.py`, `tool_search_service.py`, and
   `back/app/harness/mcp_toolset.py`.
-- Persistence: `back/app/task/agent_adapter.py`, `workflow.py`, `scheduler.py`, `models.py`.
+- Persistence: `back/app/work/agent_adapter.py`, `workflow.py`, `scheduler.py`, `models.py`.
 - Boundary tests: `back/app/agent/tests/test_architecture.py`.
 - Context and observers: `back/app/agent/context.py`, `observers.py`, and
   [memory flow](memory.md).
@@ -1417,7 +1417,7 @@ longer been available since ADR 0058, and resumption fails explicitly.
 ## Sourced scope and coordinated replacement
 
 Server admission stores `ExecutionScopeV1` (`galaris.execution-scope/v1`) in
-`Task.data["execution_scope"]`. The original demand becomes requirement `demand`; sourced
+`Work.data["execution_scope"]`. The original demand becomes requirement `demand`; sourced
 amendments and clarification answers add requirements and increment its revision. Grants
 use exact references. At conversation admission, preparation can resolve an existing resource
 implicitly named by the current request, such as the same tracking document. It retains
@@ -1425,12 +1425,12 @@ verbatim quotes of that request and the context identifying the URI; the server 
 their provenance before granting only `file.write`. A reference in the objective or memory
 alone is insufficient. This resolution grants neither deletion nor transport.
 See [0206](../../../../project/decisions/0206-contextual-task-write-targets.md). Children inherit
-the parent scope even when their prose or payload supplies other grants. Historical Tasks
+the parent scope even when their prose or payload supplies other grants. Historical work items
 without a scope preserve their existing execution path.
 
 The planner emits `requirement_ids` and `target_refs`. Deterministic validation rejects
 omitted requirements, unknown keys and unsourced targets. It checks declared coverage,
-without replacing semantic result evaluation. Necessary clarification uses the same Task.
+without replacing semantic result evaluation. Necessary clarification uses the same Work.
 Runtimes and `AgentRunEnvelopeV1` receive the scope.
 
 The filtered `app.services` catalog optionally exposes owner-defined `EffectDescriptorV1`:
@@ -1438,7 +1438,7 @@ capability, kind, targets, visibility, reversibility, idempotence and receipt. P
 persists before the effect and rechecks the revision after native authorization. Reads and
 descriptor-defined ordinary creation remain autonomous. Verified creation in the Working
 Set permits updating that artifact; reading a resource does not. Unknown versions, stale
-scopes, stopped Tasks and divergent targets prevent the effect. Services without descriptors
+scopes, stopped work items and divergent targets prevent the effect. Services without descriptors
 remain usable and record an unknown effect under existing controls. Domains retain their
 ACLs and final validation.
 Process declares autonomous selection from its assigned catalog when the request specifies
@@ -1449,14 +1449,14 @@ Judgement appends its mandatory rules to the system prompt after the editable Pa
 `ai.goal-tracking-system-prompt`. The judgement request carries the observations and
 tracking needed for the decision.
 
-Bounded decisions live in the active attempt, or the Task projection when no attempt exists,
-without changing the Task's business revision. `TaskActivitySnapshot` exposes a scope summary
+Bounded decisions live in the active attempt, or the work item projection when no attempt exists,
+without changing the Work's business revision. `WorkActivitySnapshot` exposes a scope summary
 (version, revision, source, owner and requirement/grant counts) and preflights through existing
-activity, with no second timeline. The complete scope remains in `Task.data` and the runtime
+activity, with no second timeline. The complete scope remains in `Work.data` and the runtime
 envelope; each activity refresh does not repeat it. Produced-resource checks batch provenance
 without reloading each producer's objectives, messages and execution history.
 
-Explicit replacement freezes the descendant tree and calls external owners outside Task
+Explicit replacement freezes the descendant tree and calls external owners outside Work
 locks. The successor remains suspended until each run has stop evidence, leases are released
 and the Process owner confirms termination. Tree expansion, a new run, deletion or an unknown
 owner produces a conflict. Human holds and independent work remain preserved. Goals and

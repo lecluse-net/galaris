@@ -18,7 +18,7 @@ from app.connection import Connection
 from app.conversation import (
     ConversationRound,
     ConversationRoundMessage,
-    ConversationTaskLink,
+    ConversationWorkLink,
 )
 from app.dream import scheduler
 from app.dream import monitoring_service
@@ -33,7 +33,7 @@ from app.dream.contracts import (
     MemoryExtractionPrepared,
     MemoryLinkOperation,
 )
-from app.dream.mechanisms import task_memory
+from app.dream.mechanisms import work_memory
 from app.dream.models import DreamReceipt
 from app.dream.registry import register_mechanism, reset_registry
 from app.dream.service import receipt_correlation_ref
@@ -45,7 +45,7 @@ from core.storage import (
     register_storage,
     reset_storage_registry,
 )
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 from app.messenger import Interaction, Message, Room
 from app.services.models import Service
 from app.topic.models import Topic
@@ -156,7 +156,7 @@ async def _owner(db: AsyncSession) -> Agent:
     return owner
 
 
-async def _terminal_task(
+async def _terminal_work(
     db: AsyncSession,
     owner: Agent,
     *,
@@ -166,32 +166,32 @@ async def _terminal_task(
     messenger_connection_id: int | None = None,
     message_platform: str | None = None,
     message_group_id: str | None = None,
-) -> Task:
-    task = Task(
+) -> Work:
+    work = Work(
         label=label,
         objective=objective,
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=owner.id,
         created_at=created_at,
         messenger_connection_id=messenger_connection_id,
         message_platform=message_platform,
         message_group_id=message_group_id,
     )
-    task.set_execution_result(
+    work.set_execution_result(
         ExecutionResult(
             prompt="Remember the preference.",
             result="The user prefers concise answers in French.",
             success=True,
         )
     )
-    db.add(task)
+    db.add(work)
     await db.flush()
-    return task
+    return work
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ai", [True, False])
-async def test_delegated_task_memory_does_not_adopt_another_agents_private_contact(db, dream_storage, ai):
+async def test_delegated_work_memory_does_not_adopt_another_agents_private_contact(db, dream_storage, ai):
     from app.memory import AtomicMemoryFact, MessengerContactObservation, observe_messenger_contact
     from app.memory.models import MemoryContactItem
     from app.dream.service import create_running_receipt
@@ -206,14 +206,14 @@ async def test_delegated_task_memory_does_not_adopt_another_agents_private_conta
     connection = Connection(agent_id=executor.id, service_id=chat.id, active=True)
     db.add(connection)
     await db.flush()
-    task = await _terminal_task(db, executor, label="Synthetic delegated workshop procedure",
+    work = await _terminal_work(db, executor, label="Synthetic delegated workshop procedure",
         objective="The workshop checks its backup every Friday.")
-    task.ai, task.requester_agent_id = ai, requester.id
-    task.messenger_connection_id = connection.id
-    task.topic_id, task.contact_memory_item_id = topic.id, contact
+    work.ai, work.requester_agent_id = ai, requester.id
+    work.messenger_connection_id = connection.id
+    work.topic_id, work.contact_memory_item_id = topic.id, contact
     await db.commit()
-    mechanism = task_memory.TaskMemoryMechanism()
-    claim = create_running_receipt(mechanism_key=mechanism.key, subject_kind="task", subject_id=str(task.id))
+    mechanism = work_memory.WorkMemoryMechanism()
+    claim = create_running_receipt(mechanism_key=mechanism.key, subject_kind="work", subject_id=str(work.id))
     await db.commit()
     prepared = MemoryExtractionPrepared(decision=MemoryExtractionDecision(operations=[MemoryCreateOperation(
         fact=AtomicMemoryFact(predicate="backup_check_day", value="Friday"),
@@ -224,11 +224,11 @@ async def test_delegated_task_memory_does_not_adopt_another_agents_private_conta
     assert stored is not None and stored.metadata_["atomic_fact"]["subject_ref"] == f"galaris://agent/{executor.id}"
     assert await db.scalar(select(MemoryContactItem.id).where(MemoryContactItem.item_id == stored.id,
         MemoryContactItem.contact_item_id == contact)) is None
-    assert task.contact_memory_item_id == contact  # Causal lineage remains intact.
+    assert work.contact_memory_item_id == contact  # Causal lineage remains intact.
 
 
 @pytest.mark.asyncio
-async def test_cycle_scans_exactly_one_task_and_checkpoints_memories(
+async def test_cycle_scans_exactly_one_work_and_checkpoints_memories(
     db: AsyncSession,
     dream_storage: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -239,18 +239,18 @@ async def test_cycle_scans_exactly_one_task_and_checkpoints_memories(
     db.add(topic)
     await db.flush()
     source_date = datetime(2026, 6, 1, 8, 30, tzinfo=timezone.utc)
-    first = await _terminal_task(
+    first = await _terminal_work(
         db,
         owner,
-        label="First terminal task",
+        label="First terminal work",
         created_at=source_date,
         message_platform="nextcloud_talk",
         message_group_id="room-42",
     )
-    second = await _terminal_task(
+    second = await _terminal_work(
         db,
         owner,
-        label="Second terminal task",
+        label="Second terminal work",
         objective="That worked; keep future answers just as concise.",
         created_at=source_date + timedelta(minutes=5),
         message_platform="nextcloud_talk",
@@ -350,17 +350,17 @@ async def test_cycle_scans_exactly_one_task_and_checkpoints_memories(
         profile_service, "has_any_profile_value", AsyncMock(return_value=True)
     )
     monkeypatch.setattr(
-        task_memory.llm_service,
+        work_memory.llm_service,
         "get_profile_llm_for_agent_id",
         fake_resolve,
     )
-    monkeypatch.setattr(task_memory, "search_memory_detailed", fake_recall)
-    monkeypatch.setattr(task_memory, "run_memory_extraction", fake_extract)
-    monkeypatch.setattr(task_memory, "existing_memories_from_hits", fake_existing_memories)
+    monkeypatch.setattr(work_memory, "search_memory_detailed", fake_recall)
+    monkeypatch.setattr(work_memory, "run_memory_extraction", fake_extract)
+    monkeypatch.setattr(work_memory, "existing_memories_from_hits", fake_existing_memories)
     monkeypatch.setattr(scheduler, "has_active_voice_calls", lambda: False)
     monkeypatch.setattr(scheduler.runtime_settings, "DREAM_ENABLED", True)
     reset_registry()
-    register_mechanism(task_memory.task_memory_mechanism)
+    register_mechanism(work_memory.work_memory_mechanism)
     try:
         assert await scheduler.run_cycle() == 1
         receipts = list(
@@ -431,48 +431,48 @@ async def test_cycle_scans_exactly_one_task_and_checkpoints_memories(
 
 
 @pytest.mark.asyncio
-async def test_task_memory_waits_until_topic_classification_receipt_finishes(
+async def test_work_memory_waits_until_topic_classification_receipt_finishes(
     db: AsyncSession,
 ) -> None:
     owner = await _owner(db)
     topic = Topic(title="Dream dependency")
     db.add(topic)
     await db.flush()
-    task = await _terminal_task(db, owner, label="Topic is being applied")
-    task.topic_id = topic.id
+    work = await _terminal_work(db, owner, label="Topic is being applied")
+    work.topic_id = topic.id
     classification = DreamReceipt(
-        mechanism_key="topic.classify_task",
-        subject_kind="task",
-        subject_id=str(task.id),
+        mechanism_key="topic.classify_work",
+        subject_kind="work",
+        subject_id=str(work.id),
         status="running",
         attempts=1,
     )
     db.add(classification)
     await db.commit()
 
-    assert await task_memory.task_memory_mechanism.count_pending() == 0
+    assert await work_memory.work_memory_mechanism.count_pending() == 0
 
     classification.status = "success"
     await db.commit()
 
-    assert await task_memory.task_memory_mechanism.count_pending() == 1
+    assert await work_memory.work_memory_mechanism.count_pending() == 1
 
 
 @pytest.mark.asyncio
-async def test_task_memory_retry_waits_for_topic_classification(
+async def test_work_memory_retry_waits_for_topic_classification(
     db: AsyncSession,
 ) -> None:
     owner = await _owner(db)
-    task = await _terminal_task(
+    work = await _terminal_work(
         db,
         owner,
-        label="Unclassified terminal task",
+        label="Unclassified terminal work",
         created_at=datetime(2026, 7, 31, tzinfo=timezone.utc),
     )
     receipt = DreamReceipt(
-        mechanism_key=task_memory.task_memory_mechanism.key,
-        subject_kind="task",
-        subject_id=str(task.id),
+        mechanism_key=work_memory.work_memory_mechanism.key,
+        subject_kind="work",
+        subject_id=str(work.id),
         status="retry",
         attempts=0,
         available_at=datetime.now(timezone.utc),
@@ -480,24 +480,24 @@ async def test_task_memory_retry_waits_for_topic_classification(
     db.add(receipt)
     await db.commit()
 
-    claim = await task_memory.task_memory_mechanism.claim_one()
+    claim = await work_memory.work_memory_mechanism.claim_one()
     assert claim is None
 
 
 @pytest.mark.asyncio
-async def test_task_memory_replays_legacy_success_without_application_proof(
+async def test_work_memory_replays_legacy_success_without_application_proof(
     db: AsyncSession,
 ) -> None:
     owner = await _owner(db)
     topic = Topic(title="Legacy Dream replay")
     db.add(topic)
     await db.flush()
-    task = await _terminal_task(db, owner, label="Prepared but never persisted")
-    task.topic_id = topic.id
+    work = await _terminal_work(db, owner, label="Prepared but never persisted")
+    work.topic_id = topic.id
     receipt = DreamReceipt(
-        mechanism_key=task_memory.task_memory_mechanism.key,
-        subject_kind="task",
-        subject_id=str(task.id),
+        mechanism_key=work_memory.work_memory_mechanism.key,
+        subject_kind="work",
+        subject_id=str(work.id),
         status="success",
         attempts=4,
         result_count=0,
@@ -519,8 +519,8 @@ async def test_task_memory_replays_legacy_success_without_application_proof(
     db.add(receipt)
     await db.commit()
 
-    assert await task_memory.task_memory_mechanism.count_pending() == 1
-    claim = await task_memory.task_memory_mechanism.claim_one()
+    assert await work_memory.work_memory_mechanism.count_pending() == 1
+    claim = await work_memory.work_memory_mechanism.claim_one()
 
     assert claim is not None
     assert claim.receipt_id == receipt.id
@@ -531,46 +531,46 @@ async def test_task_memory_replays_legacy_success_without_application_proof(
 
 
 @pytest.mark.asyncio
-async def test_task_memory_includes_descendants_but_preserves_opt_out_and_terminal_requirements(
+async def test_work_memory_includes_descendants_but_preserves_opt_out_and_terminal_requirements(
     db: AsyncSession,
 ) -> None:
     owner = await _owner(db)
-    topic = Topic(title="Unowned task topic")
+    topic = Topic(title="Unowned work topic")
     db.add(topic)
     await db.flush()
-    parent = await _terminal_task(db, owner, label="Parent task")
+    parent = await _terminal_work(db, owner, label="Parent work")
     parent.topic_id = topic.id
-    child = await _terminal_task(db, owner, label="Documentary child task")
+    child = await _terminal_work(db, owner, label="Documentary child work")
     child.topic_id = topic.id
     child.parent_id = parent.id
-    opted_out = await _terminal_task(db, owner, label="Opted-out task")
+    opted_out = await _terminal_work(db, owner, label="Opted-out work")
     opted_out.topic_id = topic.id
     opted_out.data = {"memory_capture": False}
-    opted_out_child = await _terminal_task(db, owner, label="Opted-out descendant")
+    opted_out_child = await _terminal_work(db, owner, label="Opted-out descendant")
     opted_out_child.parent_id = opted_out.id
     opted_out_child.topic_id = topic.id
-    failed = Task(
-        label="Failed task",
+    failed = Work(
+        label="Failed work",
         objective="A failure is not ordinary durable memory.",
-        status=TaskStatus.ERROR,
+        status=WorkStatus.ERROR,
         agent_id=owner.id,
         topic_id=topic.id,
     )
     db.add(failed)
     await db.commit()
 
-    assert await task_memory.task_memory_mechanism.count_pending() == 2
-    claim = await task_memory.task_memory_mechanism.claim_one()
+    assert await work_memory.work_memory_mechanism.count_pending() == 2
+    claim = await work_memory.work_memory_mechanism.claim_one()
     assert claim is not None
-    second = await task_memory.task_memory_mechanism.claim_one()
+    second = await work_memory.work_memory_mechanism.claim_one()
     assert second is not None
-    # Both Tasks are eligible; their fixture timestamps can be equal. Protect
+    # Both WorkItems are eligible; their fixture timestamps can be equal. Protect
     # coverage and uniqueness rather than a random UUID's tie-breaking order.
     assert {claim.subject_id, second.subject_id} == {str(parent.id), str(child.id)}
-    assert await task_memory.task_memory_mechanism.claim_one() is None
+    assert await work_memory.work_memory_mechanism.claim_one() is None
 
 
-def test_task_memory_requires_explicit_high_future_utility() -> None:
+def test_work_memory_requires_explicit_high_future_utility() -> None:
     from app.dream.mechanisms.memory_extraction import (
         validate_memory_extraction_decision,
     )
@@ -595,7 +595,7 @@ async def test_cycle_runs_one_operation_and_rotates_mechanisms(
 ) -> None:
     completed: list[str] = []
 
-    async def no_active_task_work() -> bool:
+    async def no_active_work_work() -> bool:
         return False
 
     async def fake_run_claim(
@@ -606,7 +606,7 @@ async def test_cycle_runs_one_operation_and_rotates_mechanisms(
         completed.append(mechanism.key)
 
     monkeypatch.setattr(scheduler, "has_active_voice_calls", lambda: False)
-    monkeypatch.setattr(scheduler, "has_active_task_work", no_active_task_work)
+    monkeypatch.setattr(scheduler, "has_active_work", no_active_work_work)
     monkeypatch.setattr(scheduler, "_run_claim", fake_run_claim)
     monkeypatch.setattr(scheduler.runtime_settings, "DREAM_ENABLED", True)
     monkeypatch.setattr(
@@ -629,13 +629,13 @@ async def test_cycle_runs_one_operation_and_rotates_mechanisms(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("message_has_work", [True, False])
-async def test_message_topic_classification_precedes_dependent_task_classification(
+async def test_message_topic_classification_precedes_dependent_work_classification(
     monkeypatch: pytest.MonkeyPatch,
     message_has_work: bool,
 ) -> None:
     completed: list[str] = []
 
-    async def no_active_task_work() -> bool:
+    async def no_active_work_work() -> bool:
         return False
 
     async def fake_run_claim(
@@ -651,21 +651,21 @@ async def test_message_topic_classification_precedes_dependent_task_classificati
         else _AvailableWithoutWorkMechanism("topic.classify_message")
     )
     monkeypatch.setattr(scheduler, "has_active_voice_calls", lambda: False)
-    monkeypatch.setattr(scheduler, "has_active_task_work", no_active_task_work)
+    monkeypatch.setattr(scheduler, "has_active_work", no_active_work_work)
     monkeypatch.setattr(scheduler, "_run_claim", fake_run_claim)
     monkeypatch.setattr(scheduler.runtime_settings, "DREAM_ENABLED", True)
     monkeypatch.setattr(scheduler, "_next_mechanism_index", 1)
     reset_registry()
     register_mechanism(message_mechanism)
-    register_mechanism(_AlwaysReadyMechanism("topic.classify_task"))
-    register_mechanism(_AlwaysReadyMechanism("memory.extract_task"))
+    register_mechanism(_AlwaysReadyMechanism("topic.classify_work"))
+    register_mechanism(_AlwaysReadyMechanism("memory.extract_work"))
     try:
         assert await scheduler.run_cycle() == 1
     finally:
         reset_registry()
 
     assert completed == [
-        "topic.classify_message" if message_has_work else "topic.classify_task"
+        "topic.classify_message" if message_has_work else "topic.classify_work"
     ]
 
 
@@ -806,11 +806,11 @@ async def test_monitoring_summarizes_and_searches_receipts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     owner = await _owner(db)
-    first = await _terminal_task(db, owner, label="Find this Dream task")
-    second = await _terminal_task(db, owner, label="Other Dream task")
+    first = await _terminal_work(db, owner, label="Find this Dream work")
+    second = await _terminal_work(db, owner, label="Other Dream work")
     first_receipt = DreamReceipt(
-        mechanism_key="memory.extract_task",
-        subject_kind="task",
+        mechanism_key="memory.extract_work",
+        subject_kind="work",
         subject_id=str(first.id),
         status="success",
         attempts=1,
@@ -829,8 +829,8 @@ async def test_monitoring_summarizes_and_searches_receipts(
         },
     )
     second_receipt = DreamReceipt(
-        mechanism_key="memory.extract_task",
-        subject_kind="task",
+        mechanism_key="memory.extract_work",
+        subject_kind="work",
         subject_id=str(second.id),
         status="error",
         attempts=5,
@@ -839,8 +839,8 @@ async def test_monitoring_summarizes_and_searches_receipts(
         last_error="Model output was invalid.",
     )
     applied_receipt = DreamReceipt(
-        mechanism_key="memory.extract_task",
-        subject_kind="task",
+        mechanism_key="memory.extract_work",
+        subject_kind="work",
         subject_id=str(uuid4()),
         status="success",
         attempts=1,
@@ -878,8 +878,8 @@ async def test_monitoring_summarizes_and_searches_receipts(
         result_count=1,
     )
     topic_receipt = DreamReceipt(
-        mechanism_key="topic.classify_task",
-        subject_kind="task",
+        mechanism_key="topic.classify_work",
+        subject_kind="work",
         subject_id=str(first.id),
         status="success",
         attempts=1,
@@ -896,7 +896,7 @@ async def test_monitoring_summarizes_and_searches_receipts(
     )
     await db.flush()
     dream_call = LLMCall(
-        task_id=first.id,
+        work_id=first.id,
         correlation_ref=receipt_correlation_ref(first_receipt.id),
         agent_id=owner.id,
         provider_name="Local",
@@ -934,8 +934,8 @@ async def test_monitoring_summarizes_and_searches_receipts(
 
     monkeypatch.setattr(monitoring_service, "runtime_snapshot", fake_snapshot)
     reset_registry()
-    register_mechanism(task_memory.task_memory_mechanism)
-    register_mechanism(_AlwaysReadyMechanism("topic.classify_task"))
+    register_mechanism(work_memory.work_memory_mechanism)
+    register_mechanism(_AlwaysReadyMechanism("topic.classify_work"))
     register_mechanism(_AlwaysReadyMechanism("test.second"))
     try:
         overview = await monitoring_service.get_overview()
@@ -945,20 +945,20 @@ async def test_monitoring_summarizes_and_searches_receipts(
     assert overview.total_operations == 6
     assert overview.completed_operations == 4
     assert overview.pending_operations == 2
-    assert overview.terminal_tasks == 2
-    assert overview.unscanned_tasks == 0
+    assert overview.terminal_work_items == 2
+    assert overview.unscanned_work_items == 0
     assert overview.successful_receipts == 3
     assert overview.error_receipts == 1
     assert overview.memories_created == 1
     assert overview.memories_linked == 0
     assert overview.total_cost == pytest.approx(0.03)
     assert [item.mechanism_key for item in overview.mechanisms] == [
-        "memory.extract_task",
-        "topic.classify_task",
+        "memory.extract_work",
+        "topic.classify_work",
         "test.second",
     ]
     mechanism = overview.mechanisms[0]
-    assert mechanism.mechanism_key == "memory.extract_task"
+    assert mechanism.mechanism_key == "memory.extract_work"
     assert set(mechanism.model_dump()) == {
         "mechanism_key",
         "pending",
@@ -986,9 +986,9 @@ async def test_monitoring_summarizes_and_searches_receipts(
     )
     assert page.total == 2
     memory_item = next(
-        item for item in page.items if item.mechanism_key == "memory.extract_task"
+        item for item in page.items if item.mechanism_key == "memory.extract_work"
     )
-    assert memory_item.task_label == "Find this Dream task"
+    assert memory_item.work_label == "Find this Dream work"
     assert first.objective is not None
     assert memory_item.subject_preview == first.objective[:240]
     assert memory_item.agent_id == owner.id
@@ -1006,8 +1006,8 @@ async def test_monitoring_summarizes_and_searches_receipts(
         "updated_at",
         "available_at",
         "subject_preview",
-        "task_label",
-        "task_status",
+        "work_label",
+        "work_status",
         "agent_id",
     }
 
@@ -1091,7 +1091,7 @@ async def test_monitoring_previews_and_searches_conversation_round_messages(
 
 
 @pytest.mark.asyncio
-async def test_topic_assignment_audit_follows_message_round_and_task_lineage(
+async def test_topic_assignment_audit_follows_message_round_and_work_lineage(
     db: AsyncSession,
 ) -> None:
     owner = await _owner(db)
@@ -1134,14 +1134,14 @@ async def test_topic_assignment_audit_follows_message_round_and_task_lineage(
         status="SUCCEEDED",
         topic_id=dream_topic.id,
     )
-    task = Task(
-        label="Inherited Topic task",
+    work = Work(
+        label="Inherited Topic work",
         objective="Continue the release plan.",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=owner.id,
         topic_id=dream_topic.id,
     )
-    db.add_all([message, round_, task])
+    db.add_all([message, round_, work])
     await db.flush()
     db.add_all(
         [
@@ -1152,9 +1152,9 @@ async def test_topic_assignment_audit_follows_message_round_and_task_lineage(
                 response_sequence=None,
                 sequence=1,
             ),
-            ConversationTaskLink(
+            ConversationWorkLink(
                 round_id=round_.id,
-                task_id=task.id,
+                work_id=work.id,
                 action_key=f"topic-audit:{suffix}",
             ),
             DreamReceipt(
@@ -1190,8 +1190,8 @@ async def test_topic_assignment_audit_follows_message_round_and_task_lineage(
 
     inherited = await monitoring_service.get_topic_assignment_audit(
         topic_id=dream_topic.id,
-        subject_kind="task",
-        subject_id=task.id,
+        subject_kind="work",
+        subject_id=work.id,
     )
     assert inherited.origin == "dream"
     assert inherited.action == "continuity"
@@ -1200,12 +1200,12 @@ async def test_topic_assignment_audit_follows_message_round_and_task_lineage(
     assert inherited.dream_subject_kind == "message"
     assert inherited.dream_subject_id == str(message.id)
 
-    task.topic_id = manual_topic.id
+    work.topic_id = manual_topic.id
     await db.commit()
     manual = await monitoring_service.get_topic_assignment_audit(
         topic_id=manual_topic.id,
-        subject_kind="task",
-        subject_id=task.id,
+        subject_kind="work",
+        subject_id=work.id,
     )
     assert manual.origin == "manual"
     assert manual.dream_receipt_id is None
@@ -1218,18 +1218,18 @@ async def test_topic_assignment_audit_marks_human_confirmed_dream_choice(
     topic = Topic(title=f"Approved Dream topic {uuid4().hex[:10]}")
     db.add(topic)
     await db.flush()
-    task = Task(
-        label="Approved Topic task",
+    work = Work(
+        label="Approved Topic work",
         objective="Use the approved thematic dossier.",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         topic_id=topic.id,
     )
-    db.add(task)
+    db.add(work)
     await db.flush()
     receipt = DreamReceipt(
-        mechanism_key="topic.classify_task",
-        subject_kind="task",
-        subject_id=str(task.id),
+        mechanism_key="topic.classify_work",
+        subject_kind="work",
+        subject_id=str(work.id),
         status="success",
         attempts=1,
         result_count=1,
@@ -1251,8 +1251,8 @@ async def test_topic_assignment_audit_marks_human_confirmed_dream_choice(
         status="RESOLVED",
         title="Approve Topic",
         metadata_={
-            "subject_kind": "task",
-            "subject_id": str(task.id),
+            "subject_kind": "work",
+            "subject_id": str(work.id),
             "idempotency_key": f"topic-approval:{receipt.id}",
             "topic_payload": receipt.prepared_payload,
         },
@@ -1269,8 +1269,8 @@ async def test_topic_assignment_audit_marks_human_confirmed_dream_choice(
 
     audit = await monitoring_service.get_topic_assignment_audit(
         topic_id=topic.id,
-        subject_kind="task",
-        subject_id=task.id,
+        subject_kind="work",
+        subject_id=work.id,
     )
     assert audit.origin == "dream"
     assert audit.action == "create"
@@ -1381,22 +1381,22 @@ async def test_monitoring_filters_active_history_and_dates(
     db: AsyncSession,
 ) -> None:
     older = DreamReceipt(
-        mechanism_key="memory.extract_task",
-        subject_kind="task",
+        mechanism_key="memory.extract_work",
+        subject_kind="work",
         subject_id=str(uuid4()),
         status="success",
         created_at=datetime(2026, 7, 1, 12, tzinfo=timezone.utc),
     )
     active = DreamReceipt(
-        mechanism_key="memory.extract_task",
-        subject_kind="task",
+        mechanism_key="memory.extract_work",
+        subject_kind="work",
         subject_id=str(uuid4()),
         status="running",
         created_at=datetime(2026, 8, 2, 10, tzinfo=timezone.utc),
     )
     recent = DreamReceipt(
-        mechanism_key="memory.extract_task",
-        subject_kind="task",
+        mechanism_key="memory.extract_work",
+        subject_kind="work",
         subject_id=str(uuid4()),
         status="error",
         created_at=datetime(2026, 8, 2, 18, tzinfo=timezone.utc),
@@ -1452,7 +1452,7 @@ async def test_runtime_state_change_emits_websocket_event(
     monkeypatch.setattr(scheduler, "_runtime_reason", "not_started")
     monkeypatch.setattr(scheduler, "_next_cycle_at", None)
     monkeypatch.setattr(scheduler, "_last_error_type", None)
-    monkeypatch.setattr(scheduler, "_runtime_update_task", None)
+    monkeypatch.setattr(scheduler, "_runtime_update_work", None)
     monkeypatch.setattr(scheduler, "_runtime_update_pending", False)
 
     scheduler._set_runtime_state(  # pyright: ignore[reportPrivateUsage]
@@ -1503,7 +1503,7 @@ async def test_unchanged_memory_scan_does_not_reconcile_the_graph(
         await scheduler.stop()
 
 
-def test_monitoring_routes_require_task_access() -> None:
+def test_monitoring_routes_require_work_access() -> None:
     from app.dream.router import (
         read_dream_overview,
         read_dream_receipt,
@@ -1556,5 +1556,5 @@ async def test_is_available_opens_its_own_db_session(db: AsyncSession) -> None:
     LookupError on the db_session ContextVar.
     """
     assert isinstance(
-        await task_memory.task_memory_mechanism.is_available(), bool
+        await work_memory.work_memory_mechanism.is_available(), bool
     )

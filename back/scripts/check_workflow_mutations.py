@@ -26,11 +26,11 @@ class Mutation:
 
 
 CALLBACK_TEST = "app/process/tests/test_recovery.py::test_callback_completion_resumes_wait_once_and_survives_redelivery"
-WORKFLOW_TESTS = ("app/task/tests/test_workflow.py", "-k", "generated_event_sequences or typed_workflow_covers")
+WORKFLOW_TESTS = ("app/work/tests/test_workflow.py", "-k", "generated_event_sequences or typed_workflow_covers")
 MUTATIONS = (
-    Mutation("harness-orphan-blind-replay", "app/task/scheduler.py",
-             'if (task.data or {}).get("_agent_run_identity") is not None:', 'if False:',
-             ("app/task/tests/test_scheduler.py::test_orphan_recovery_is_side_effect_and_history_safe[False]",)),
+    Mutation("harness-orphan-blind-replay", "app/work/scheduler.py",
+             'if (work.data or {}).get("_agent_run_identity") is not None:', 'if False:',
+             ("app/work/tests/test_scheduler.py::test_orphan_recovery_is_side_effect_and_history_safe[False]",)),
     Mutation("harness-accepts-post-terminal-event", "app/agent/driver_stream.py",
              'if terminal is not None:\n                raise HarnessProtocolError',
              'if False:\n                raise HarnessProtocolError',
@@ -69,11 +69,11 @@ MUTATIONS = (
              "ProcessRun.engine_code == engine_code,\n                    ProcessRun.engine_run_id == engine_run_id,",
              "ProcessRun.engine_code == tool.code,\n                    ProcessRun.engine_run_id == engine_run_id,",
              ("app/process/tests/test_worker_concurrency.py::test_parallel_external_execution_discovery_creates_one_canonical_run",)),
-    Mutation("invalid-transition-accepted", "app/task/workflow.py",
-             "if task.status not in rule.sources:", "if False:", WORKFLOW_TESTS),
-    Mutation("terminal-collaboration-reopened", "app/task/workflow.py",
-             "frozenset({TaskStatus.DISPATCH}),\n        TaskStatus.DISPATCH,",
-             "frozenset({TaskStatus.DISPATCH, TaskStatus.SUCCESS, TaskStatus.ERROR}),\n        TaskStatus.DISPATCH,", WORKFLOW_TESTS),
+    Mutation("invalid-transition-accepted", "app/work/workflow.py",
+             "if work.status not in rule.sources:", "if False:", WORKFLOW_TESTS),
+    Mutation("terminal-collaboration-reopened", "app/work/workflow.py",
+             "frozenset({WorkStatus.DISPATCH}),\n        WorkStatus.DISPATCH,",
+             "frozenset({WorkStatus.DISPATCH, WorkStatus.SUCCESS, WorkStatus.ERROR}),\n        WorkStatus.DISPATCH,", WORKFLOW_TESTS),
     Mutation("child-budget-overrun", "core/util/byte_budget.py",
              "parent.available >= total", "True", ("core/util/tests/test_byte_budget.py",)),
     Mutation("duplicate-runtime-start", "core/runtime.py",
@@ -92,10 +92,10 @@ MUTATIONS = (
              'run is None or run.lease_token != token or run.status != "running"',
              'run is None or run.status != "running"',
              ("app/lab/tests/test_run_publication.py::test_publication_observes_concurrent_control[replace_lease]",)),
-    Mutation("task-reservation-ignored", "app/task/budget.py",
-             "tokens + (active + 1) * token_reserve > limits.TASK_ROOT_MAX_TOKENS",
-             "tokens > limits.TASK_ROOT_MAX_TOKENS",
-             ("app/task/tests/test_budget.py::test_causal_descendants_share_accounting_and_lease_reservations",)),
+    Mutation("work-reservation-ignored", "app/work/budget.py",
+             "tokens + (active + 1) * token_reserve > limits.WORK_ROOT_MAX_TOKENS",
+             "tokens > limits.WORK_ROOT_MAX_TOKENS",
+             ("app/work/tests/test_budget.py::test_causal_descendants_share_accounting_and_lease_reservations",)),
 )
 
 

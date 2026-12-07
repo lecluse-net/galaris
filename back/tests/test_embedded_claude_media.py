@@ -154,7 +154,7 @@ async def test_current_and_historical_media_require_access(
         receipts, (first, second, third), (first_session, second_session, third_session), strict=True,
     ):
         call = by_receipt[receipt]
-        assert call.task_id is None and call.task_attempt_id is None
+        assert call.work_id is None and call.work_attempt_id is None
         assert call.agent_run_id == origin
         if entry == "deep":
             assert call.deep_session_id == session_id and call.conversation_round_id is None

@@ -112,12 +112,12 @@ def validate_http_url_shape(value: str) -> str:
     return raw
 
 
-def _owner(agent_id: int | HumanActor, task_id: object | None) -> BrowserOwner:
+def _owner(agent_id: int | HumanActor, work_id: object | None) -> BrowserOwner:
     if isinstance(agent_id, HumanActor):
         return BrowserOwner(user_id=agent_id.user_id)
     return BrowserOwner(
         agent_id=agent_id,
-        task_id=str(task_id) if task_id is not None else None,
+        work_id=str(work_id) if work_id is not None else None,
     )
 
 
@@ -216,7 +216,7 @@ class BrowserExecutor:
         self,
         *,
         agent_id: int | HumanActor,
-        task_id: object | None,
+        work_id: object | None,
         url: str,
         output: BrowserOutput,
         image_format: ImageFormat = "jpeg",
@@ -236,7 +236,7 @@ class BrowserExecutor:
         body = await self._post(
             "/v1/open",
             {
-                "owner": _owner(agent_id, task_id).model_dump(exclude={"user_id"} if isinstance(agent_id, int) else {"agent_id"}),
+                "owner": _owner(agent_id, work_id).model_dump(exclude={"user_id"} if isinstance(agent_id, int) else {"agent_id"}),
                 "url": validate_http_url_shape(url),
                 "output": output,
                 "image_format": image_format,
@@ -246,16 +246,16 @@ class BrowserExecutor:
         )
         return self._parse_result(body, output)
 
-    async def inspect_action(self, *, agent_id: int, task_id: object | None, session_id: str,
+    async def inspect_action(self, *, agent_id: int, work_id: object | None, session_id: str,
                              ref: object | None = None) -> dict[str, Any]:
-        return await self._post("/v1/action", {"owner": _owner(agent_id, task_id).model_dump(exclude={"user_id"}),
+        return await self._post("/v1/action", {"owner": _owner(agent_id, work_id).model_dump(exclude={"user_id"}),
             "session_id": session_id, "action": "inspect", "ref": ref})
 
     async def action(
         self,
         *,
         agent_id: int | HumanActor,
-        task_id: object | None,
+        work_id: object | None,
         session_id: str,
         action: BrowserAction,
         output: BrowserOutput,
@@ -269,7 +269,7 @@ class BrowserExecutor:
         body = await self._post(
             "/v1/action",
             {
-                "owner": _owner(agent_id, task_id).model_dump(exclude={"user_id"} if isinstance(agent_id, int) else {"agent_id"}),
+                "owner": _owner(agent_id, work_id).model_dump(exclude={"user_id"} if isinstance(agent_id, int) else {"agent_id"}),
                 "session_id": session_id,
                 "action": action,
                 "output": output,
@@ -285,7 +285,7 @@ class BrowserExecutor:
         self,
         *,
         agent_id: int | HumanActor,
-        task_id: object | None,
+        work_id: object | None,
         content: bytes,
         max_width: int | None = None,
         max_height: int | None = None,
@@ -295,7 +295,7 @@ class BrowserExecutor:
         body = await self._post(
             "/v1/render-html",
             {
-                "owner": _owner(agent_id, task_id).model_dump(exclude={"user_id"} if isinstance(agent_id, int) else {"agent_id"}),
+                "owner": _owner(agent_id, work_id).model_dump(exclude={"user_id"} if isinstance(agent_id, int) else {"agent_id"}),
                 "html_base64": base64.b64encode(content).decode("ascii"),
                 **(
                     {"max_width": max_width}
@@ -318,13 +318,13 @@ class BrowserExecutor:
         self,
         *,
         agent_id: int | HumanActor,
-        task_id: object | None,
+        work_id: object | None,
         session_id: str,
     ) -> BrowserClosed:
         body = await self._post(
             "/v1/close",
             {
-                "owner": _owner(agent_id, task_id).model_dump(exclude={"user_id"} if isinstance(agent_id, int) else {"agent_id"}),
+                "owner": _owner(agent_id, work_id).model_dump(exclude={"user_id"} if isinstance(agent_id, int) else {"agent_id"}),
                 "session_id": session_id,
             },
         )
@@ -334,13 +334,13 @@ class BrowserExecutor:
         self,
         *,
         agent_id: int | HumanActor,
-        task_id: object | None,
+        work_id: object | None,
     ) -> BrowserOwnerClosed:
         """Release every browser session owned by one agent run."""
 
         body = await self._post(
             "/v1/close-owner",
-            {"owner": _owner(agent_id, task_id).model_dump(exclude={"user_id"} if isinstance(agent_id, int) else {"agent_id"})},
+            {"owner": _owner(agent_id, work_id).model_dump(exclude={"user_id"} if isinstance(agent_id, int) else {"agent_id"})},
         )
         return BrowserOwnerClosed.model_validate(body)
 
@@ -397,7 +397,7 @@ async def _capture_thumbnail(
         if content is None:
             result = await browser_executor.open(
                 agent_id=agent_id,
-                task_id=None,
+                work_id=None,
                 url=reference,
                 output="screenshot",
                 image_format="jpeg",
@@ -407,7 +407,7 @@ async def _capture_thumbnail(
         else:
             result = await browser_executor.render_html(
                 agent_id=agent_id,
-                task_id=None,
+                work_id=None,
                 content=content,
                 max_width=runtime_settings.BROWSER_VIEWPORT_WIDTH,
                 max_height=runtime_settings.BROWSER_VIEWPORT_HEIGHT,
@@ -449,7 +449,7 @@ async def _store_thumbnail_result(
         try:
             await browser_executor.close(
                 agent_id=agent_id,
-                task_id=None,
+                work_id=None,
                 session_id=result.session_id,
             )
         except BrowserExecutorError as exc:
@@ -485,7 +485,7 @@ async def read_cached_page_metadata(*, reference: str) -> BrowserPageMetadata | 
         return None
 
 
-_thumbnail_tasks: dict[str, asyncio.Task[None]] = {}
+_thumbnail_work_items: dict[str, asyncio.Task[None]] = {}
 
 
 async def _generate_public_page_thumbnail(
@@ -514,9 +514,9 @@ def schedule_public_page_thumbnail(
 ) -> None:
     """Deduplicate one thumbnail capture without delaying the caller."""
 
-    if url in _thumbnail_tasks:
+    if url in _thumbnail_work_items:
         return
-    task = asyncio.create_task(
+    work = asyncio.create_task(
         _generate_public_page_thumbnail(
             agent_id=agent_id,
             url=url,
@@ -524,10 +524,10 @@ def schedule_public_page_thumbnail(
         name="browser-page-thumbnail",
         context=Context(),
     )
-    _thumbnail_tasks[url] = task
+    _thumbnail_work_items[url] = work
 
     def forget(completed: asyncio.Task[None]) -> None:
-        if _thumbnail_tasks.get(url) is completed:
-            _thumbnail_tasks.pop(url, None)
+        if _thumbnail_work_items.get(url) is completed:
+            _thumbnail_work_items.pop(url, None)
 
-    task.add_done_callback(forget)
+    work.add_done_callback(forget)

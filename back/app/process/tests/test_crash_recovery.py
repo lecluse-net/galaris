@@ -14,8 +14,8 @@ from sqlalchemy import func, select
 
 from app.agent.models import Agent, Title
 from app.process.models import ProcessDefinition, ProcessRun, ProcessRunEvent, ProcessStartJob
-from app.task import collab, runner
-from app.task.models import Task, TaskStatus
+from app.work import collab, runner
+from app.work.models import Work, WorkStatus
 from app.services.models import Service
 from core.database import get_db_session
 from core.user.models import User
@@ -52,13 +52,13 @@ async def test_worker_crash_preserves_committed_result_and_external_identity(com
         db.add(agent)
         await db.flush()
         definition = ProcessDefinition(agent_id=agent.id, service_id=tool.id, engine_process_id=code, label=code)
-        parent = Task(label="Waiting for receipt", agent_id=agent.id, status=TaskStatus.DISPATCH,
+        parent = Work(label="Waiting for receipt", agent_id=agent.id, status=WorkStatus.DISPATCH,
                       paused=True, data={"pause_reasons": ["await"]})
         db.add_all([definition, parent])
         await db.flush()
         run = ProcessRun(process_id=definition.id, launcher_agent_id=agent.id, engine_code="crash-test",
                          correlation_id=code, callback_token="token", status="running" if mode == "callback" else "queued",
-                         launch_snapshot={"workflow_id": code}, task_id=parent.id)
+                         launch_snapshot={"workflow_id": code}, work_id=parent.id)
         db.add(run)
         await db.flush()
         run_id, parent_id = run.id, parent.id
@@ -66,7 +66,7 @@ async def test_worker_crash_preserves_committed_result_and_external_identity(com
             db.add(ProcessStartJob(run_id=run_id))
         await db.commit()
         child = await collab.dispatch_process_wait(parent=parent, run_id=run_id, process_label=code, timeout_seconds=600)
-        run.await_task_id = child.id
+        run.await_work_id = child.id
         child_id = child.id
 
     receipt = tmp_path / "provider-ledger.json"
@@ -74,10 +74,10 @@ async def test_worker_crash_preserves_committed_result_and_external_identity(com
     async with get_db_session() as db:
         run = await db.get(ProcessRun, run_id)
         assert run.await_resolved_at is None
-        assert (await db.get(Task, parent_id)).paused
+        assert (await db.get(Work, parent_id)).paused
         if mode == "callback":
             assert run.status == "success" and run.output == {"receipt": "kept"}
-            assert (await db.get(Task, child_id)).status != TaskStatus.SUCCESS
+            assert (await db.get(Work, child_id)).status != WorkStatus.SUCCESS
         else:
             assert run.status == "queued" and run.engine_run_id is None
             ledger = json.loads(receipt.read_text())
@@ -92,8 +92,8 @@ async def test_worker_crash_preserves_committed_result_and_external_identity(com
         if mode == "callback":
             assert run.status == "success" and run.output == {"receipt": "kept"}
             assert run.await_resolved_at is not None
-            assert (await db.get(Task, child_id)).status == TaskStatus.SUCCESS
-            assert not (await db.get(Task, parent_id)).paused
+            assert (await db.get(Work, child_id)).status == WorkStatus.SUCCESS
+            assert not (await db.get(Work, parent_id)).paused
             assert await db.scalar(select(func.count()).select_from(ProcessRunEvent).where(
                 ProcessRunEvent.run_id == run_id, ProcessRunEvent.event_id == "durable-completion")) == 1
         else:

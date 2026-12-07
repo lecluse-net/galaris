@@ -2,7 +2,7 @@ import type { BridgeSettingsContribution } from '@/core/params'
 import { defineAsyncView } from '@/core/util/facade'
 
 const HarnessPreferences = defineAsyncView(() => import('./components/HarnessPreferences.vue'))
-const TaskExecutionSettings = defineAsyncView(() => import('./components/TaskExecutionSettings.vue'))
+const WorkExecutionSettings = defineAsyncView(() => import('./components/WorkExecutionSettings.vue'))
 
 export default {
   area: 'harness',
@@ -15,5 +15,5 @@ export default {
   docsUrl: '/params/harnesses',
   fields: [],
   component: HarnessPreferences,
-  taskExecutionComponent: TaskExecutionSettings,
+  workExecutionComponent: WorkExecutionSettings,
 } satisfies BridgeSettingsContribution

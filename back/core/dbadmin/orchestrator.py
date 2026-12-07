@@ -242,12 +242,21 @@ async def synchronize_database(
                 )
 
             async with engine.begin() as connection:
+                # A pre-expansion action can rename existing objects in place.
+                # Keep the original delta for action predicates, but stage DDL
+                # against the schema that actually remains after those actions.
+                ddl_transitions = transitions
+                if phase_results:
+                    ddl_transitions = compute_transitions(
+                        await inspect_public_schema(connection), canonical_target,
+                    )
+                    await validate_enum_preflight(connection, ddl_transitions.enums, target_registry)
                 await prepare_enum_transitions(
-                    connection, transitions.enums, target_registry
+                    connection, ddl_transitions.enums, target_registry
                 )
 
             expansion_target = staged_metadata(
-                canonical_target, transitions.required_columns
+                canonical_target, ddl_transitions.required_columns
             )
             await apply_target(
                 render_target_sql(expansion_target), scope=scope, preserve_data=True
@@ -275,7 +284,7 @@ async def synchronize_database(
             issues.extend(phase_issues)
 
             remaining = await _remaining_required_columns(
-                canonical_target, transitions.required_columns
+                canonical_target, ddl_transitions.required_columns
             )
             if not any(issue.fatal for issue in issues):
                 contraction_target = staged_metadata(canonical_target, remaining)
@@ -287,7 +296,7 @@ async def synchronize_database(
                 except DbAdminFatalError as exc:
                     issues.append(DbAdminIssue("contract", _safe_error(exc), fatal=True))
                     remaining = await _remaining_required_columns(
-                        canonical_target, transitions.required_columns
+                        canonical_target, ddl_transitions.required_columns
                     )
                 if not issues and not remaining:
                     phase_results, phase_issues = await run_actions(

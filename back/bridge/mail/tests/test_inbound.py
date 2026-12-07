@@ -1,5 +1,5 @@
 from tests.protocol_tools import protocol_tool
-"""Synthetic receive → common consent → read → canonical Task workflows."""
+"""Synthetic receive → common consent → read → canonical Work workflows."""
 
 import asyncio
 from io import BytesIO
@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from app.connection import facade as connections
 from app.contact.facade import is_known_mail_contact
 from app.memory import create_mail_contact, forget_messenger_contact
-from app.task import Task
+from app.work import Work
 from app.services.authorization import AuthorizationRequired, answer_action, can_remember_action
 from app.services.authorization_models import ActionAuthorization
 from app.services.models import Service
@@ -68,7 +68,7 @@ async def test_excluding_inbox_revokes_historical_processing_and_attachment_acce
         await db.refresh(row)
         assert row.status == "blocked"
         assert row.admitted_at is None
-        assert await db.scalar(select(func.count()).select_from(Task)) == 0
+        assert await db.scalar(select(func.count()).select_from(Work)) == 0
     read.assert_not_called()
 
 
@@ -88,7 +88,7 @@ async def test_only_inbox_search_results_enter_the_reception_journal(inbox, monk
         assert await db.scalar(select(func.count()).select_from(MailInboundReceipt)) == (
             1 if mailbox.upper() == "INBOX" else 0
         )
-        assert await db.scalar(select(func.count()).select_from(Task)) == 0
+        assert await db.scalar(select(func.count()).select_from(Work)) == 0
         assert await db.scalar(select(func.count()).select_from(ActionAuthorization)) == 0
     read.assert_not_called()
 
@@ -118,7 +118,7 @@ async def test_non_inbox_mail_cannot_be_processed_or_downloaded(inbox, monkeypat
                 await service.get_attachment(config.agent_id, summary.ref, "1")
         assert await db.scalar(select(func.count()).select_from(MailInboundReceipt)) == 0
         assert await db.scalar(select(func.count()).select_from(ActionAuthorization)) == 0
-        assert await db.scalar(select(func.count()).select_from(Task)) == 0
+        assert await db.scalar(select(func.count()).select_from(Work)) == 0
     headers.assert_not_called()
     read.assert_not_called()
     attachment.assert_not_called()
@@ -151,7 +151,7 @@ async def test_legacy_non_inbox_receipts_cannot_resume_processing(inbox, mailbox
         with pytest.raises(PermissionError, match="INBOX"):
             await service.get_message(config.agent_id, summary.ref)
         assert await db.scalar(select(func.count()).select_from(ActionAuthorization)) == 0
-        assert await db.scalar(select(func.count()).select_from(Task)) == 0
+        assert await db.scalar(select(func.count()).select_from(Work)) == 0
     read.assert_not_called()
 
 
@@ -167,7 +167,7 @@ async def test_unknown_sender_is_logged_but_not_read_until_common_consent(inbox,
         assert receipt.status == "pending_approval"
         assert receipt.content is None and receipt.read_at is None
         assert await db.scalar(select(func.count()).select_from(MailInboundReceipt)) == 1
-        assert await db.scalar(select(func.count()).select_from(Task)) == 0
+        assert await db.scalar(select(func.count()).select_from(Work)) == 0
         read.assert_not_called()
         authorization = await db.get(ActionAuthorization, receipt.authorization_id)
         assert authorization.capability_name == "mail_process"
@@ -186,15 +186,15 @@ async def test_unknown_sender_is_logged_but_not_read_until_common_consent(inbox,
             assert receipt.status == ("blocked" if decision == "never" else "rejected")
             assert receipt.content is None
             read.assert_not_called()
-            assert await db.scalar(select(func.count()).select_from(Task)) == 0
+            assert await db.scalar(select(func.count()).select_from(Work)) == 0
         else:
             assert receipt.status == "admitted", receipt.error
             assert receipt.content["body"] == "Synthetic private body"
             assert receipt.read_at is not None
-            assert await db.scalar(select(func.count()).select_from(Task)) == 1
+            assert await db.scalar(select(func.count()).select_from(Work)) == 1
         if decision == "always":
             await inbound.receive(config, _summary(42))
-            assert await db.scalar(select(func.count()).select_from(Task)) == 2
+            assert await db.scalar(select(func.count()).select_from(Work)) == 2
             assert await db.scalar(select(func.count()).select_from(ActionAuthorization).where(
                 ActionAuthorization.capability_name == "mail_process")) == 1
         if decision == "never":
@@ -202,7 +202,7 @@ async def test_unknown_sender_is_logged_but_not_read_until_common_consent(inbox,
             following = await db.scalar(select(MailInboundReceipt).where(MailInboundReceipt.id != receipt_id))
             assert following.status == "blocked" and following.authorization_id is None
             read.assert_not_called()
-            assert await db.scalar(select(func.count()).select_from(Task)) == 0
+            assert await db.scalar(select(func.count()).select_from(Work)) == 0
             assert await db.scalar(select(func.count()).select_from(ActionAuthorization).where(
                 ActionAuthorization.capability_name == "mail_process")) == 1
 
@@ -364,7 +364,7 @@ async def test_admitted_mail_can_be_read_after_fresh_consent_for_changed_configu
         await db.refresh(receipt)
         assert receipt.status == "admitted"
         original_admission = receipt.admitted_at
-        task = (await db.scalars(select(Task))).one()
+        work = (await db.scalars(select(Work))).one()
         read.reset_mock()
 
         original_params = connections.get_params_as_dict
@@ -381,7 +381,7 @@ async def test_admitted_mail_can_be_read_after_fresh_consent_for_changed_configu
         async def request_read_approval():
             async with get_db_session():
                 with pytest.raises(AuthorizationRequired) as required:
-                    await service.get_message(config.agent_id, summary.ref, parent_context=f"task:{task.id}")
+                    await service.get_message(config.agent_id, summary.ref, parent_context=f"work:{work.id}")
                 return required.value.request_id
 
         for use_changed_config in (True, False):
@@ -392,13 +392,13 @@ async def test_admitted_mail_can_be_read_after_fresh_consent_for_changed_configu
             assert not await answer_action(request_id, user_id=outsider, approved=True)
             assert await answer_action(request_id, user_id=manager, approved=True)
             read.assert_not_called()
-            detail = await service.get_message(config.agent_id, summary.ref, parent_context=f"task:{task.id}")
+            detail = await service.get_message(config.agent_id, summary.ref, parent_context=f"work:{work.id}")
             assert detail.body == "Synthetic private body"
             read.assert_called_once()
             read.reset_mock()
             await db.refresh(receipt)
             assert receipt.status == "admitted" and receipt.admitted_at == original_admission
-            assert await db.scalar(select(func.count()).select_from(Task)) == 1
+            assert await db.scalar(select(func.count()).select_from(Work)) == 1
 
         await connections.set_connection_function_state(config.connection_id, "mail_process", "disabled")
         with pytest.raises(PermissionError, match="blocked"):
@@ -454,12 +454,12 @@ async def test_alternate_read_paths_cannot_download_unknown_mail_before_consent(
             elif operation == "attachment":
                 await service.get_attachment(config.agent_id, _summary(61).ref, "1")
             elif operation == "reply":
-                await service.reply(config.agent_id, runtime="internal", task_id=None, message_ref=_summary(61).ref,
+                await service.reply(config.agent_id, runtime="internal", work_id=None, message_ref=_summary(61).ref,
                     body="Synthetic reply", html_body=None, reply_all=False, additional_to=[], attachment_uris=[], idempotency_key="synthetic-reply")
             elif operation == "mime-export":
                 await browser_service.read_raw_message(config.agent_id, _summary(61).ref, browser=False, max_bytes=1_000_000)
             else:
-                await service.forward(config.agent_id, runtime="internal", task_id=None, message_ref=_summary(61).ref,
+                await service.forward(config.agent_id, runtime="internal", work_id=None, message_ref=_summary(61).ref,
                     to=["other@example.org"], cc=[], bcc=[], body="Synthetic forward", html_body=None,
                     include_original=True, include_original_attachments=True, attachment_uris=[], idempotency_key="synthetic-forward")
     read.assert_not_called()
@@ -470,7 +470,7 @@ async def test_alternate_read_paths_cannot_download_unknown_mail_before_consent(
 async def test_repeated_admission_survives_concurrent_delivery_and_revocation(inbox, monkeypatch):
     from bridge.mail.messenger import MailMessenger
     from app.messenger import dispatch_incoming
-    from app.messenger.service import MissingInboundTaskError
+    from app.messenger.service import MissingInboundWorkError
     from app.connection.models import ConnectionParam
 
     config, _manager, _outsider, read = inbox
@@ -481,15 +481,15 @@ async def test_repeated_admission_survives_concurrent_delivery_and_revocation(in
             await inbound.receive(config, _summary(71))
     await asyncio.gather(deliver(), deliver())
     async with get_db_session() as db:
-        assert await db.scalar(select(func.count()).select_from(Task)) == 1
+        assert await db.scalar(select(func.count()).select_from(Work)) == 1
         row = await db.scalar(select(MailInboundReceipt))
         connection = await connections.get_connection(config.connection_id)
         message = MailMessenger(config, service_id=connection.service_id).message(_summary(71))
         # A different provider identifier cannot reuse the approved mail's room.
         message.id = 'forged-provider-message'
-        with pytest.raises(MissingInboundTaskError):
+        with pytest.raises(MissingInboundWorkError):
             await dispatch_incoming(message)
-        assert await db.scalar(select(func.count()).select_from(Task)) == 1
+        assert await db.scalar(select(func.count()).select_from(Work)) == 1
         await connections.set_connection_function_state(config.connection_id, "mail_process", "disabled")
         with pytest.raises(PermissionError):
             await service.get_message(config.agent_id, row.message_ref)
@@ -505,11 +505,11 @@ async def test_repeated_admission_survives_concurrent_delivery_and_revocation(in
         read.assert_not_called()
         detail = await service.get_message(config.agent_id, row.message_ref)
         assert detail.body == "Synthetic private body"
-        assert await db.scalar(select(func.count()).select_from(Task)) == 1
+        assert await db.scalar(select(func.count()).select_from(Work)) == 1
 
 
 @pytest.mark.asyncio
-async def test_authorized_mail_admits_one_task_even_if_prefetch_fails(inbox):
+async def test_authorized_mail_admits_one_work_even_if_prefetch_fails(inbox):
     config, _manager, _outsider, read = inbox
     read.side_effect = TimeoutError("Synthetic IMAP timeout")
     summary = _summary(73)
@@ -517,15 +517,15 @@ async def test_authorized_mail_admits_one_task_even_if_prefetch_fails(inbox):
         await connections.set_connection_function_state(config.connection_id, "mail_process", "enabled")
         await inbound.receive(config, summary)
         await inbound.receive(config, summary)
-        task = (await db.scalars(select(Task))).one()
+        work = (await db.scalars(select(Work))).one()
         receipt = await db.scalar(select(MailInboundReceipt))
         assert receipt.status == "admitted" and receipt.read_at is None
-        assert summary.ref in task.objective
+        assert summary.ref in work.objective
     read.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_receipt_recovers_an_admission_without_a_task(inbox, monkeypatch):
+async def test_receipt_recovers_an_admission_without_a_work(inbox, monkeypatch):
     from app.messenger import Message, facade
 
     config, manager, _outsider, read = inbox
@@ -538,7 +538,7 @@ async def test_receipt_recovers_an_admission_without_a_task(inbox, monkeypatch):
         receipt = await db.scalar(select(MailInboundReceipt))
         assert receipt.status == "error"
         assert receipt.admitted_at is None
-        assert await db.scalar(select(func.count()).select_from(Task)) == 0
+        assert await db.scalar(select(func.count()).select_from(Work)) == 0
         receipt_id = receipt.id
         # Simulate a receipt incorrectly marked admitted by an earlier version.
         receipt.status, receipt.admitted_at = "admitted", receipt.read_at
@@ -552,30 +552,30 @@ async def test_receipt_recovers_an_admission_without_a_task(inbox, monkeypatch):
     async with get_db_session() as db:
         await inbound.resume_receipts(config.connection_id, repair_admissions=True)
         await inbound.resume_receipts(config.connection_id)
-        task = (await db.scalars(select(Task))).one()
+        work = (await db.scalars(select(Work))).one()
         receipt = await inbound.get_receipt(receipt_id, current_user_id=manager,
-            agent_ids=frozenset({config.agent_id}), include_task=True)
+            agent_ids=frozenset({config.agent_id}), include_work=True)
         assert receipt is not None and receipt.status == "admitted"
-        assert receipt.task_uri == f"galaris://task/{task.id}"
-        assert task.contact_memory_item_id is not None
-        from app.messenger import inbound_task_connection
-        assert await inbound_task_connection(task.id, agent_id=config.agent_id, platform="mail") == config.connection_id
-        assert summary.ref in task.objective
+        assert receipt.work_uri == f"galaris://work/{work.id}"
+        assert work.contact_memory_item_id is not None
+        from app.messenger import inbound_work_connection
+        assert await inbound_work_connection(work.id, agent_id=config.agent_id, platform="mail") == config.connection_id
+        assert summary.ref in work.objective
         page = await inbound.list_receipts(current_user_id=manager, agent_ids=frozenset({config.agent_id}),
-            agent_id=None, search="", offset=0, limit=50, include_task=True)
-        assert [item.task_uri for item in page.items] == [receipt.task_uri]
-        task.soft_delete()
+            agent_id=None, search="", offset=0, limit=50, include_work=True)
+        assert [item.work_uri for item in page.items] == [receipt.work_uri]
+        work.soft_delete()
         await db.commit()
         await inbound.resume_receipts(config.connection_id, repair_admissions=True)
-        assert await db.scalar(select(func.count()).select_from(Task)) == 0
+        assert await db.scalar(select(func.count()).select_from(Work)) == 0
         page = await inbound.list_receipts(current_user_id=manager, agent_ids=frozenset({config.agent_id}),
-            agent_id=None, search="", offset=0, limit=50, include_task=True)
-        assert [item.task_uri for item in page.items] == [None]
+            agent_id=None, search="", offset=0, limit=50, include_work=True)
+        assert [item.work_uri for item in page.items] == [None]
     read.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_inbound_task_defaults_to_its_mail_account_with_multiple_connections(inbox, monkeypatch):
+async def test_inbound_work_defaults_to_its_mail_account_with_multiple_connections(inbox, monkeypatch):
     from app.connection import Connection
     from app.services import build_agent_galaris_fastmcp, current_protocol_connection
     from app.services import mcp_loader
@@ -598,8 +598,8 @@ async def test_inbound_task_defaults_to_its_mail_account_with_multiple_connectio
         await db.commit()
         await connections.set_connection_function_state(config.connection_id, "mail_process", "enabled")
         await inbound.receive(config, summary)
-        task = (await db.scalars(select(Task))).one()
-        server = await build_agent_galaris_fastmcp(config.agent_id, task_id=task.id, allowed_tool_names=allowed_names)
+        work = (await db.scalars(select(Work))).one()
+        server = await build_agent_galaris_fastmcp(config.agent_id, work_id=work.id, allowed_tool_names=allowed_names)
         generic_tools = await mcp_loader.list_enabled_native_mcp_definitions(config.agent_id,
             runtime="internal", allowed_tool_names=allowed_names)
         assert {tool.name for tool in generic_tools} == allowed_names
@@ -659,7 +659,7 @@ async def test_consent_claim_is_recovered_before_dispatch_after_a_crash(inbox, m
         await inbound.resume_receipts(config.connection_id)
         row = await db.get(MailInboundReceipt, receipt_id, populate_existing=True)
         assert row.status == 'admitted', row.error
-        assert await db.scalar(select(func.count()).select_from(Task)) == 1
+        assert await db.scalar(select(func.count()).select_from(Work)) == 1
         decision = await db.get(ActionAuthorization, identifier)
         assert decision.status == 'completed'
 
@@ -671,7 +671,7 @@ async def test_generic_file_read_keeps_its_waiting_context_for_consent(inbox):
     from app.services.authorization import AuthorizationRequired
 
     config, _manager, _outsider, read = inbox
-    context = f"task:{uuid4()}"
+    context = f"work:{uuid4()}"
     async with get_db_session() as db:
         with tool_execution(ToolExecutionContext(operation_id=uuid4(), tool_name="file_read", authorization_context=context)):
             with pytest.raises(AuthorizationRequired):
@@ -737,9 +737,9 @@ async def test_managed_mail_read_resumes_only_its_registered_waiter(inbox, monke
     from app.agent.tests.test_driver_testkit import _request
     from app.harnesses.models import AgentHarness
     from app.mcp.service import ensure_system_token
-    from app.task import task_service
-    from app.task.agent_adapter import SqlAlchemyAgentTaskAdapter
-    from app.task.models import TaskAttempt, TaskStatus
+    from app.work import work_service
+    from app.work.agent_adapter import SqlAlchemyAgentWorkAdapter
+    from app.work.models import WorkAttempt, WorkStatus
     from app.services import build_agent_galaris_fastmcp
     from app.services.authorization_models import RuntimeRunGrant
     from app.services.runtime_authorization import issue_runtime_run_grant, renew_runtime_run_grant, runtime_authorizations_ready
@@ -752,26 +752,26 @@ async def test_managed_mail_read_resumes_only_its_registered_waiter(inbox, monke
     async with get_db_session() as db:
         assignment = AgentHarness(agent_id=config.agent_id, provider_code="deepseek_harness",
             lifecycle_status="ready", runtime_base_url="http://synthetic.example.test/v1", runtime_model="synthetic")
-        task = Task(agent_id=config.agent_id, label="Synthetic mail read", objective="<p>Read one email.</p>",
-            status=TaskStatus.EXEC, lease_token=uuid4(),
+        work = Work(agent_id=config.agent_id, label="Synthetic mail read", objective="<p>Read one email.</p>",
+            status=WorkStatus.EXEC, lease_token=uuid4(),
             lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5))
-        db.add_all([assignment, task])
+        db.add_all([assignment, work])
         await db.flush()
-        attempt = TaskAttempt(task_id=task.id, attempt_number=1, phase="DISPATCH", status="CLAIMED",
-            worker_id="synthetic", lease_token=task.lease_token)
+        attempt = WorkAttempt(work_id=work.id, attempt_number=1, phase="DISPATCH", status="CLAIMED",
+            worker_id="synthetic", lease_token=work.lease_token)
         db.add(attempt)
         await db.flush()
-        task_id, attempt_id, assignment_id = task.id, attempt.id, assignment.id
+        work_id, attempt_id, assignment_id = work.id, attempt.id, assignment.id
         bearer = await ensure_system_token(config.agent_id)
-    request = replace(_request(), task_id=task_id, attempt_id=attempt_id, driver_code="openai_messages",
+    request = replace(_request(), work_id=work_id, attempt_id=attempt_id, driver_code="openai_messages",
         agent=AgentSnapshot(id=config.agent_id, code="synthetic", first_name="Synthetic", last_name="Reader", driver_code="openai_messages"),
         target=ResolvedExecutionTarget(provider_code="deepseek_harness", target_ref=f"harness:{assignment_id}", revision="1"))
     credential = await issue_runtime_run_grant(request)
     async with get_db_session() as db:
         grant = await db.scalar(select(RuntimeRunGrant).where(RuntimeRunGrant.run_key == request.run_id))
         grant_id = grant.id
-        server = await build_agent_galaris_fastmcp(config.agent_id, runtime="openai_messages", task_id=task_id,
-            resources={"runtime_grant_id": str(grant_id), "authorization_context": f"task:{task_id}"},
+        server = await build_agent_galaris_fastmcp(config.agent_id, runtime="openai_messages", work_id=work_id,
+            resources={"runtime_grant_id": str(grant_id), "authorization_context": f"work:{work_id}"},
             allowed_tool_names={"mail_get"})
     arguments = {"message_ref": _summary(111).ref, "body_limit": 1200}
     async with Client(server) as mcp:
@@ -796,27 +796,27 @@ async def test_managed_mail_read_resumes_only_its_registered_waiter(inbox, monke
             assert (await http.get(endpoint, headers=headers)).status_code == 404
             async with get_db_session() as db:
                 receipt = await db.get(MailInboundReceipt, receipt_id)
-                receipt.waiting_contexts = [f"task:{task_id}"]
+                receipt.waiting_contexts = [f"work:{work_id}"]
                 assert await answer_action(identifier, user_id=manager, approved=approved)
             assert (await http.get(endpoint, headers=headers)).json()["status"] == "pending"
             async with get_db_session() as db:
-                task = await db.get(Task, task_id)
-                SqlAlchemyAgentTaskAdapter().suspend(task, task_service.PAUSE_APPROVAL)
-                task.data = {**(task.data or {}), "authorization_requests": [str(identifier)]}
-                task.lease_token = task.lease_expires_at = None
-                (await db.get(TaskAttempt, attempt_id)).status = "WAITING_APPROVAL"
+                work = await db.get(Work, work_id)
+                SqlAlchemyAgentWorkAdapter().suspend(work, work_service.PAUSE_APPROVAL)
+                work.data = {**(work.data or {}), "authorization_requests": [str(identifier)]}
+                work.lease_token = work.lease_expires_at = None
+                (await db.get(WorkAttempt, attempt_id)).status = "WAITING_APPROVAL"
             async with get_db_session():
                 assert await inbound._wake(config.agent_id, f"mail-inbound:{receipt_id}")
-            # The domain can finish its approval before the Task acquires a new lease.
+            # The domain can finish its approval before the work item acquires a new lease.
             assert (await http.get(endpoint, headers=headers)).json()["status"] == "pending"
             assert not await runtime_authorizations_ready(credential, agent_id=config.agent_id, identifiers=[identifier])
             async with get_db_session() as db:
-                task = await db.get(Task, task_id)
-                task.status = TaskStatus.EXEC
-                task.lease_token = uuid4()
-                task.lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
-                resumed = TaskAttempt(task_id=task_id, attempt_number=2, phase="DISPATCH", status="CLAIMED",
-                    worker_id="synthetic-resumed", lease_token=task.lease_token)
+                work = await db.get(Work, work_id)
+                work.status = WorkStatus.EXEC
+                work.lease_token = uuid4()
+                work.lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+                resumed = WorkAttempt(work_id=work_id, attempt_number=2, phase="DISPATCH", status="CLAIMED",
+                    worker_id="synthetic-resumed", lease_token=work.lease_token)
                 db.add(resumed)
                 await db.flush()
                 resumed_id = resumed.id
@@ -887,16 +887,16 @@ async def test_reception_http_requires_privilege_and_hides_other_agents(inbox, c
         await inbound.receive(config, _summary(102))
         new_receipt = await db.scalar(select(MailInboundReceipt).where(
             MailInboundReceipt.message_ref == _summary(102).ref))
-        task = (await db.scalars(select(Task))).one()
-        task_uri = f"galaris://task/{task.id}"
+        work = (await db.scalars(select(Work))).one()
+        work_uri = f"galaris://work/{work.id}"
         new_detail_url = f"/api/mail/inbound/{new_receipt.id}"
     response = await client.get(new_detail_url, headers=headers[manager])
-    assert response.status_code == 200 and response.json()["task_uri"] is None
+    assert response.status_code == 200 and response.json()["work_uri"] is None
     async with get_db_session() as db:
-        privilege = await db.scalar(select(Privilege).where(Privilege.code == "TASK_ACCESS"))
+        privilege = await db.scalar(select(Privilege).where(Privilege.code == "WORK_ACCESS"))
         db.add(RolePrivilege(role_id=role_id, privilege_id=privilege.id))
     response = await client.get(new_detail_url, headers=headers[manager])
-    assert response.status_code == 200 and response.json()["task_uri"] == task_uri
+    assert response.status_code == 200 and response.json()["work_uri"] == work_uri
     response = await client.get("/api/mail/inbound", headers=headers[manager])
-    assert {item["task_uri"] for item in response.json()["items"]} == {task_uri, None}
+    assert {item["work_uri"] for item in response.json()["items"]} == {work_uri, None}
     assert (await client.get(new_detail_url, headers=headers[outsider])).status_code == 404

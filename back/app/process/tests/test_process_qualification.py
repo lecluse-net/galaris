@@ -17,7 +17,7 @@ from app.process.native_runs import variable_history
 from app.process.simulation import compare_draft
 from app.process.simulation_contracts import SimulationEvent
 from app.process.values import Variable
-from app.task import task_service
+from app.work import work_service
 from core.user import UserModel
 
 from .test_native_bpmn import finish_run, native as native
@@ -101,10 +101,10 @@ async def test_expense_triage_agrees_with_simulation_and_records_confirmed_value
     assert (run.status, run.output) == ("success", expected), run.error_message
     assert await path_of(db, run_id) == expected_path
     attempts = list(await db.scalars(select(ProcessNodeAttempt).join(ProcessNodeRun).where(
-        ProcessNodeRun.run_id == run_id, ProcessNodeAttempt.task_id.is_not(None))))
+        ProcessNodeRun.run_id == run_id, ProcessNodeAttempt.work_id.is_not(None))))
     if needs_escalation:
         [execution] = attempts
-        assert (await task_service.get_by_id(execution.task_id)).agent_id == owner_id
+        assert (await work_service.get_by_id(execution.work_id)).agent_id == owner_id
     else:
         assert not attempts
     history = await variable_history(run_id, owner_id, "comment", before=None, page_size=50)

@@ -9,7 +9,7 @@ export default {
       },
       delivery: {
         unknown: 'La livraison a un résultat inconnu. Vérifiez le canal destinataire avant toute nouvelle tentative.',
-        taskNotification: 'Notification de la tâche {id}',
+        workNotification: 'Notification du travail {id}',
         processNotification: 'Notification du processus {id}',
         resolve: 'Résoudre la livraison',
         explanation: 'Cette décision enregistre votre vérification sans renvoyer de message. Un renvoi manuel peut créer un doublon.',
@@ -102,7 +102,7 @@ export default {
           jsonCopied: 'JSON du tour copié dans le presse-papiers',
           copyJsonError: 'Impossible de copier le JSON de ce tour.',
           deleteTitle: 'Supprimer ce tour textuel',
-          deleteConfirm: 'Supprimer définitivement ce tour et ses données d’exécution ? Un traitement actif sera annulé. Les messages Messenger, tâches et processus déjà créés restent conservés.',
+          deleteConfirm: 'Supprimer définitivement ce tour et ses données d’exécution ? Un traitement actif sera annulé. Les messages Messenger, travaux et processus déjà créés restent conservés.',
           deleted: 'Tour de conversation supprimé',
           deleteError: 'Impossible de supprimer ce tour de conversation.',
           roundStatuses: {
@@ -133,7 +133,7 @@ export default {
       },
       delivery: {
         unknown: 'Delivery has an unknown outcome. Check the destination channel before trying again.',
-        taskNotification: 'Task notification {id}',
+        workNotification: 'Work notification {id}',
         processNotification: 'Process notification {id}',
         resolve: 'Resolve delivery',
         explanation: 'This records your verification without sending another message. A manual resend may create a duplicate.',
@@ -226,7 +226,7 @@ export default {
           jsonCopied: 'Round JSON copied to the clipboard',
           copyJsonError: 'Unable to copy this round JSON.',
           deleteTitle: 'Delete this text round',
-          deleteConfirm: 'Permanently delete this round and its execution data? An active execution will be cancelled. Messenger messages, tasks, and processes already created are retained.',
+          deleteConfirm: 'Permanently delete this round and its execution data? An active execution will be cancelled. Messenger messages, work items, and processes already created are retained.',
           deleted: 'Conversation round deleted',
           deleteError: 'Unable to delete this conversation round.',
           roundStatuses: {
@@ -256,7 +256,7 @@ export default {
       },
       delivery: {
         unknown: '发送结果未知。重试前请检查目标频道。', resolve: '处理发送结果',
-        taskNotification: '任务通知 {id}',
+        workNotification: '工作事项通知 {id}',
         processNotification: '流程通知 {id}',
         explanation: '此操作仅记录您的核实结果，不会再次发送消息。手动重发可能导致重复。',
         decision: '已核实的结果', evidence: '核实依据（至少 10 个字符）',
@@ -282,7 +282,7 @@ export default {
           delivery: '投递：{state}', effectStarted: '持久操作已开始', pendingMessages: '{count} 条消息等待处理', llmCalls: '相关 LLM 调用',
           noLlmCalls: '此轮次没有相关的 LLM 调用。', llmLoadError: '无法加载此轮次的 LLM 调用。', copyJson: '复制 JSON', jsonCopied: '轮次 JSON 已复制到剪贴板',
           copyJsonError: '无法复制此轮次的 JSON。', deleteTitle: '删除此文字轮次',
-          deleteConfirm: '永久删除此轮次及其执行数据？正在进行的执行将被取消。已创建的消息、任务和流程会保留。', deleted: '对话轮次已删除', deleteError: '无法删除此对话轮次。',
+          deleteConfirm: '永久删除此轮次及其执行数据？正在进行的执行将被取消。已创建的消息、工作事项和流程会保留。', deleted: '对话轮次已删除', deleteError: '无法删除此对话轮次。',
           roundStatuses: { FROZEN: '已冻结', CLAIMED: '已领取', RUNNING: '运行中', WAITING_APPROVAL: '等待授权', PAUSED: '已暂停', SUPERSEDED: '已取代', SUCCEEDED: '已回复', COMPLETED: '已完成', INTERRUPTED: '已中断', CANCELLED: '已取消', FAILED: '失败', ERROR_RESOLVED: '错误已解决' },
         },
       },

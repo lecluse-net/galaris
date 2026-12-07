@@ -1,9 +1,9 @@
 import api from '@/core/api'
 
 export interface DashboardTotals {
-  tasks: number
-  successful_tasks: number
-  task_errors: number
+  work_items: number
+  successful_work_items: number
+  work_errors: number
   llm_calls: number
   llm_errors: number
   incidents: number
@@ -11,7 +11,7 @@ export interface DashboardTotals {
   cost: number
   inference_cost: number
   average_llm_duration: number
-  task_success_rate: number
+  work_success_rate: number
   llm_success_rate: number
 }
 
@@ -34,16 +34,16 @@ export interface AgentUsage {
   agent_name: string
   job_title: string | null
   has_avatar: boolean
-  tasks: number
-  successful_tasks: number
-  task_errors: number
+  work_items: number
+  successful_work_items: number
+  work_errors: number
   llm_calls: number
   llm_errors: number
   incidents: number
   tokens: number
   cost: number
   average_llm_duration: number
-  task_success_rate: number
+  work_success_rate: number
 }
 
 export interface DashboardData {

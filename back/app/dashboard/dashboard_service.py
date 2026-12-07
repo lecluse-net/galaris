@@ -10,7 +10,7 @@ from sqlalchemy import Date, cast, func, select
 from app.agent.models import Agent
 from app.llm.models import LLMCall
 from app.llm.provider_models import LLM, LLMProvider
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 from core.database import get_db
 from core.util import local_timezone_name, month_bounds
 
@@ -45,25 +45,25 @@ async def _totals(
 ) -> tuple[DashboardTotals, DashboardTotals]:
     """Aggregate both adjacent months in one pass per source table."""
     db = get_db()
-    task_period = (Task.created_at >= start).label("current_month")
-    task_query = (
+    work_period = (Work.created_at >= start).label("current_month")
+    work_query = (
         select(
-            task_period,
-            func.count(Task.id).label("tasks"),
-            func.count(Task.id).filter(Task.status == TaskStatus.SUCCESS,
-                                       Task.data["objective_blocker"].as_string().is_(None)).label("successes"),
-            func.count(Task.id).filter(Task.status == TaskStatus.ERROR,
-                                       Task.data.contains({"plan_skipped": True}).is_not(True)).label("errors"),
+            work_period,
+            func.count(Work.id).label("work_items"),
+            func.count(Work.id).filter(Work.status == WorkStatus.SUCCESS,
+                                       Work.data["objective_blocker"].as_string().is_(None)).label("successes"),
+            func.count(Work.id).filter(Work.status == WorkStatus.ERROR,
+                                       Work.data.contains({"plan_skipped": True}).is_not(True)).label("errors"),
         )
-        .where(Task.created_at >= previous_start, Task.created_at < end)
-        .group_by(task_period)
+        .where(Work.created_at >= previous_start, Work.created_at < end)
+        .group_by(work_period)
     )
     if agent_ids is not None:
-        task_query = task_query.where(Task.agent_id.in_(agent_ids))
-    task_result = await db.execute(task_query)
-    task_rows = {row.current_month: row for row in task_result}
+        work_query = work_query.where(Work.agent_id.in_(agent_ids))
+    work_result = await db.execute(work_query)
+    work_rows = {row.current_month: row for row in work_result}
 
-    call_agent_id = func.coalesce(_call_table.c.agent_id, Task.agent_id)
+    call_agent_id = func.coalesce(_call_table.c.agent_id, Work.agent_id)
     call_period = (_call_table.c.started_at >= start).label("current_month")
     llm_query = (
         select(
@@ -88,33 +88,33 @@ async def _totals(
         .group_by(call_period)
     )
     if agent_ids is not None:
-        llm_query = llm_query.outerjoin(Task, Task.id == _call_table.c.task_id).where(
+        llm_query = llm_query.outerjoin(Work, Work.id == _call_table.c.work_id).where(
             call_agent_id.in_(agent_ids)
         )
     llm_result = await db.execute(llm_query)
     call_rows = {row.current_month: row for row in llm_result}
     totals: list[DashboardTotals] = []
     for current in (True, False):
-        tasks = task_rows.get(current)
+        work_items = work_rows.get(current)
         calls = call_rows.get(current)
-        task_count = int(tasks.tasks) if tasks else 0
-        successful_count = int(tasks.successes) if tasks else 0
-        task_error_count = int(tasks.errors) if tasks else 0
+        work_count = int(work_items.work_items) if work_items else 0
+        successful_count = int(work_items.successes) if work_items else 0
+        work_error_count = int(work_items.errors) if work_items else 0
         call_count = int(calls.calls) if calls else 0
         llm_error_count = int(calls.errors) if calls else 0
         totals.append(
             DashboardTotals(
-                tasks=task_count,
-                successful_tasks=successful_count,
-                task_errors=task_error_count,
+                work_items=work_count,
+                successful_work_items=successful_count,
+                work_errors=work_error_count,
                 llm_calls=call_count,
                 llm_errors=llm_error_count,
-                incidents=task_error_count + llm_error_count,
+                incidents=work_error_count + llm_error_count,
                 tokens=int(calls.tokens) if calls else 0,
                 cost=float(calls.cost) if calls else 0.0,
                 inference_cost=float(calls.inference_cost) if calls else 0.0,
                 average_llm_duration=float(calls.duration) if calls else 0.0,
-                task_success_rate=(successful_count / task_count * 100.0) if task_count else 0.0,
+                work_success_rate=(successful_count / work_count * 100.0) if work_count else 0.0,
                 llm_success_rate=((call_count - llm_error_count) / call_count * 100.0)
                 if call_count else 0.0,
             )
@@ -171,8 +171,8 @@ async def _daily_usage(
         .order_by(day, label)
     )
     if agent_ids is not None:
-        query = query.outerjoin(Task, Task.id == _call_table.c.task_id).where(
-            func.coalesce(_call_table.c.agent_id, Task.agent_id).in_(agent_ids)
+        query = query.outerjoin(Work, Work.id == _call_table.c.work_id).where(
+            func.coalesce(_call_table.c.agent_id, Work.agent_id).in_(agent_ids)
         )
     result = await db.execute(query)
 
@@ -210,28 +210,28 @@ async def _agent_usage(
     agent_ids: Collection[int] | None = None,
 ) -> list[AgentUsage]:
     db = get_db()
-    task_stats = (
+    work_stats = (
         select(
-            Task.agent_id.label("agent_id"),
-            func.count(Task.id).label("tasks"),
-            func.count(Task.id)
-            .filter(Task.status == TaskStatus.SUCCESS, Task.data["objective_blocker"].as_string().is_(None))
-            .label("successful_tasks"),
-            func.count(Task.id).filter(Task.status == TaskStatus.ERROR,
-                                       Task.data.contains({"plan_skipped": True}).is_not(True)).label("task_errors"),
+            Work.agent_id.label("agent_id"),
+            func.count(Work.id).label("work_items"),
+            func.count(Work.id)
+            .filter(Work.status == WorkStatus.SUCCESS, Work.data["objective_blocker"].as_string().is_(None))
+            .label("successful_work_items"),
+            func.count(Work.id).filter(Work.status == WorkStatus.ERROR,
+                                       Work.data.contains({"plan_skipped": True}).is_not(True)).label("work_errors"),
         )
         .where(
-            Task.agent_id.is_not(None),
-            Task.created_at >= start,
-            Task.created_at < end,
+            Work.agent_id.is_not(None),
+            Work.created_at >= start,
+            Work.created_at < end,
         )
-        .group_by(Task.agent_id)
+        .group_by(Work.agent_id)
     )
     if agent_ids is not None:
-        task_stats = task_stats.where(Task.agent_id.in_(agent_ids))
-    task_stats = task_stats.subquery()
+        work_stats = work_stats.where(Work.agent_id.in_(agent_ids))
+    work_stats = work_stats.subquery()
 
-    call_agent_id = func.coalesce(_call_table.c.agent_id, Task.agent_id).label("agent_id")
+    call_agent_id = func.coalesce(_call_table.c.agent_id, Work.agent_id).label("agent_id")
     call_stats = (
         select(
             call_agent_id,
@@ -250,7 +250,7 @@ async def _agent_usage(
             ).label("average_llm_duration"),
         )
         .select_from(_call_table)
-        .outerjoin(Task, Task.id == _call_table.c.task_id)
+        .outerjoin(Work, Work.id == _call_table.c.work_id)
         .where(
             call_agent_id.is_not(None),
             _call_table.c.started_at >= start,
@@ -269,9 +269,9 @@ async def _agent_usage(
             Agent.last_name,
             Agent.job_title,
             Agent.avatar.is_not(None).label("has_avatar"),
-            func.coalesce(task_stats.c.tasks, 0).label("tasks"),
-            func.coalesce(task_stats.c.successful_tasks, 0).label("successful_tasks"),
-            func.coalesce(task_stats.c.task_errors, 0).label("task_errors"),
+            func.coalesce(work_stats.c.work_items, 0).label("work_items"),
+            func.coalesce(work_stats.c.successful_work_items, 0).label("successful_work_items"),
+            func.coalesce(work_stats.c.work_errors, 0).label("work_errors"),
             func.coalesce(call_stats.c.llm_calls, 0).label("llm_calls"),
             func.coalesce(call_stats.c.llm_errors, 0).label("llm_errors"),
             func.coalesce(call_stats.c.tokens, 0).label("tokens"),
@@ -280,10 +280,10 @@ async def _agent_usage(
                 "average_llm_duration"
             ),
         )
-        .outerjoin(task_stats, task_stats.c.agent_id == Agent.id)
+        .outerjoin(work_stats, work_stats.c.agent_id == Agent.id)
         .outerjoin(call_stats, call_stats.c.agent_id == Agent.id)
         .order_by(
-            func.coalesce(task_stats.c.tasks, 0).desc(),
+            func.coalesce(work_stats.c.work_items, 0).desc(),
             func.coalesce(call_stats.c.llm_calls, 0).desc(),
             Agent.first_name,
             Agent.last_name,
@@ -295,9 +295,9 @@ async def _agent_usage(
 
     agents: list[AgentUsage] = []
     for row in result:
-        tasks = int(row.tasks or 0)
-        successful_tasks = int(row.successful_tasks or 0)
-        task_errors = int(row.task_errors or 0)
+        work_items = int(row.work_items or 0)
+        successful_work_items = int(row.successful_work_items or 0)
+        work_errors = int(row.work_errors or 0)
         llm_errors = int(row.llm_errors or 0)
         agents.append(
             AgentUsage(
@@ -305,16 +305,16 @@ async def _agent_usage(
                 agent_name=f"{row.first_name} {row.last_name}".strip(),
                 job_title=row.job_title,
                 has_avatar=bool(row.has_avatar),
-                tasks=tasks,
-                successful_tasks=successful_tasks,
-                task_errors=task_errors,
+                work_items=work_items,
+                successful_work_items=successful_work_items,
+                work_errors=work_errors,
                 llm_calls=int(row.llm_calls or 0),
                 llm_errors=llm_errors,
-                incidents=task_errors + llm_errors,
+                incidents=work_errors + llm_errors,
                 tokens=int(row.tokens or 0),
                 cost=float(row.cost or 0.0),
                 average_llm_duration=float(row.average_llm_duration or 0.0),
-                task_success_rate=(successful_tasks / tasks * 100.0) if tasks else 0.0,
+                work_success_rate=(successful_work_items / work_items * 100.0) if work_items else 0.0,
             )
         )
     return agents
@@ -327,13 +327,13 @@ async def _available_months(
     agent_ids: Collection[int] | None = None,
 ) -> list[str]:
     db = get_db()
-    task_month = cast(
-        func.date_trunc("month", func.timezone(timezone_name, Task.created_at)),
+    work_month = cast(
+        func.date_trunc("month", func.timezone(timezone_name, Work.created_at)),
         Date,
     ).label("month")
-    task_month_query = select(task_month)
+    work_month_query = select(work_month)
     if agent_ids is not None:
-        task_month_query = task_month_query.where(Task.agent_id.in_(agent_ids))
+        work_month_query = work_month_query.where(Work.agent_id.in_(agent_ids))
     call_month = cast(
         func.date_trunc("month", func.timezone(timezone_name, _call_table.c.started_at)),
         Date,
@@ -343,10 +343,10 @@ async def _available_months(
         .select_from(_call_table)
     )
     if agent_ids is not None:
-        call_month_query = call_month_query.outerjoin(Task, Task.id == _call_table.c.task_id).where(
-            func.coalesce(_call_table.c.agent_id, Task.agent_id).in_(agent_ids)
+        call_month_query = call_month_query.outerjoin(Work, Work.id == _call_table.c.work_id).where(
+            func.coalesce(_call_table.c.agent_id, Work.agent_id).in_(agent_ids)
         )
-    month_rows = await db.execute(task_month_query.union(call_month_query))
+    month_rows = await db.execute(work_month_query.union(call_month_query))
     months = {
         f"{value.year:04d}-{value.month:02d}"
         for value in month_rows.scalars()

@@ -321,7 +321,7 @@ async def test_dispatcher_preview_respects_deterministic_plan_and_pipeline():
     assert await preview_dispatcher_input(blocked) == ("", "")
 
 
-@pytest.mark.parametrize("mechanism", ["task_executor", "conversation_executor", "voice_executor"])
+@pytest.mark.parametrize("mechanism", ["work_executor", "conversation_executor", "voice_executor"])
 def test_executor_configuration_cannot_accept_unused_instructions(mechanism):
     assert service.validate_configuration(mechanism, {}) == {}
     with pytest.raises(ValueError, match="prompt suffix"):

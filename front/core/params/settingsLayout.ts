@@ -1,7 +1,7 @@
 import type { SettingField } from './settingsTypes'
 import {
-    dreamFields, memoryAutomationFields, taskBudgetFields, taskCollaborationFields,
-    taskCreationFields, taskRetryFields, taskSchedulerFields,
+    dreamFields, memoryAutomationFields, workBudgetFields, workCollaborationFields,
+    workCreationFields, workRetryFields, workSchedulerFields,
 } from './settingsCatalog'
 
 // Presentation only: retain the field definitions and their saving contracts.
@@ -29,16 +29,16 @@ export const memoryRuntimeFields = memoryAutomationFields.filter(field => (
 ))
 
 const essentialBudgetNames = new Set([
-    'TASK_ROOT_MAX_TOKENS', 'TASK_ROOT_MAX_COST', 'TASK_ROOT_MAX_SECONDS',
+    'WORK_ROOT_MAX_TOKENS', 'WORK_ROOT_MAX_COST', 'WORK_ROOT_MAX_SECONDS',
 ])
-export const taskGroups: { key: string; icon: string; fields: SettingField[]; advanced?: boolean }[] = [
-    { key: 'scheduler', icon: 'play_circle', fields: taskSchedulerFields.map(field => ({
-        ...field, advanced: field.advanced || field.name === 'TASK_SCHEDULER_LEASE_SECONDS',
+export const workGroups: { key: string; icon: string; fields: SettingField[]; advanced?: boolean }[] = [
+    { key: 'scheduler', icon: 'play_circle', fields: workSchedulerFields.map(field => ({
+        ...field, advanced: field.advanced || field.name === 'WORK_SCHEDULER_LEASE_SECONDS',
     })) },
-    { key: 'budgets', icon: 'speed', fields: taskBudgetFields.map(field => ({
+    { key: 'budgets', icon: 'speed', fields: workBudgetFields.map(field => ({
         ...field, advanced: !essentialBudgetNames.has(field.name),
     })) },
-    { key: 'creation', icon: 'edit_note', fields: taskCreationFields, advanced: true },
-    { key: 'retries', icon: 'replay', fields: taskRetryFields, advanced: true },
-    { key: 'collaboration', icon: 'groups', fields: taskCollaborationFields, advanced: true },
+    { key: 'creation', icon: 'edit_note', fields: workCreationFields, advanced: true },
+    { key: 'retries', icon: 'replay', fields: workRetryFields, advanced: true },
+    { key: 'collaboration', icon: 'groups', fields: workCollaborationFields, advanced: true },
 ]

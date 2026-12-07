@@ -12,7 +12,7 @@ from core.params import Param, Params
 
 from .authorization_models import ActionAuthorization
 from .contracts import CHAT_CHANNEL_PARAM, MANAGEMENT_SCOPE_PARAM, VOICE_AUTO_ANSWER_PARAM
-from .legacy_names import BUILTIN_TOOL_RENAMES, MERGED_TASK_TOOLS
+from .legacy_names import BUILTIN_TOOL_RENAMES, MERGED_WORK_TOOLS
 from .mandatory_services import ADMIN_TOOLS, CHAT_TOOLS, CONVERSATION_INSPECTION_TOOLS, VOICE_TOOLS, AUDIO_TOOLS, IMAGE_TOOLS, SEARCH_TOOLS
 from .models import Service
 
@@ -184,7 +184,7 @@ async def rename_domain_tools(session: AsyncSession) -> None:
         await _rename_builtin_tools(session, service_code, names)
     # Transfer saved policies, but do not expose the retired tool as an alias.
     await _rename_builtin_tools(session, "multimedia", {"audio_read": "audio_listen"})
-    await _merge_task_tool_policies(session)
+    await _merge_work_tool_policies(session)
 
 
 async def _rename_builtin_tools(session: AsyncSession, service_code: str, renames: dict[str, str]) -> None:
@@ -234,33 +234,33 @@ async def _invalidate_renamed_approvals(
 _STATE_RESTRICTION: dict[State, int] = {"enabled": 0, "ask": 1, "disabled": 2}
 
 
-async def _merge_task_tool_policies(session: AsyncSession) -> None:
+async def _merge_work_tool_policies(session: AsyncSession) -> None:
     """Keep the most restrictive former effective policy at each connection."""
-    service_id = await session.scalar(select(Service.id).where(Service.code == "task").with_for_update())
+    service_id = await session.scalar(select(Service.id).where(Service.code == "work").with_for_update())
     if service_id is None:
         return
     connection_ids = select(Connection.id).where(Connection.service_id == service_id)
-    marker = await session.get(Param, Params.TASK_RUN_POLICIES_MERGED, with_for_update=True)
+    marker = await session.get(Param, Params.WORK_RUN_POLICIES_MERGED, with_for_update=True)
     first_run_merge = marker is None or marker.value != "true"
-    await _merge_task_tool_policy(session, service_id, connection_ids, "task_run",
-                                  {"task_run": "enabled", "task_submit": "ask"},
+    await _merge_work_tool_policy(session, service_id, connection_ids, "work_run",
+                                  {"work_run": "enabled", "work_submit": "ask"},
                                   include_destination_only=first_run_merge)
-    await _merge_task_tool_policy(session, service_id, connection_ids, "task_get",
-                                  {"task_get": "enabled", "task_status": "enabled"})
-    await _merge_task_tool_policy(session, service_id, connection_ids, "task_resume",
-                                  {"task_resume": "enabled", "task_retry": "enabled"})
-    await _merge_task_tool_policy(session, service_id, connection_ids, "task_cancel",
-                                  {"task_stop": "ask", "task_stop_conversation": "ask"})
-    retired = tuple(MERGED_TASK_TOOLS)
-    await _invalidate_renamed_approvals(session, service_id, (*retired, "task_run") if first_run_merge else retired)
+    await _merge_work_tool_policy(session, service_id, connection_ids, "work_get",
+                                  {"work_get": "enabled", "work_status": "enabled"})
+    await _merge_work_tool_policy(session, service_id, connection_ids, "work_resume",
+                                  {"work_resume": "enabled", "work_retry": "enabled"})
+    await _merge_work_tool_policy(session, service_id, connection_ids, "work_cancel",
+                                  {"work_stop": "ask", "work_stop_conversation": "ask"})
+    retired = tuple(MERGED_WORK_TOOLS)
+    await _invalidate_renamed_approvals(session, service_id, (*retired, "work_run") if first_run_merge else retired)
     if marker is None:
-        session.add(Param(name=Params.TASK_RUN_POLICIES_MERGED, value="true"))
+        session.add(Param(name=Params.WORK_RUN_POLICIES_MERGED, value="true"))
     elif first_run_merge:
         marker.value = "true"
     await session.flush()
 
 
-async def _merge_task_tool_policy(
+async def _merge_work_tool_policy(
     session: AsyncSession, service_id: int, connection_ids: Select[tuple[int]], name: str,
     previous_defaults: dict[str, State], *, include_destination_only: bool = False,
 ) -> None:
@@ -477,7 +477,7 @@ def _preserve_function_state(
 def _require_plain_service(source: Service) -> None:
     if any((source.global_params, source.icon, source.catalog, source.mcp_config, source.rest_config,
             source.file_share_config, source.messenger_config, source.listener_config,
-            source.mail_config, source.calendar_config, source.task_config, any(source.conversation_tools.values()))):
+            source.mail_config, source.calendar_config, source.work_config, any(source.conversation_tools.values()))):
         raise ValueError(f"Cannot merge {source.code}: custom Service settings require an explicit destination")
 
 

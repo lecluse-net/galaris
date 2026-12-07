@@ -30,7 +30,7 @@ from core.database import Base, HistoryMixin
 if TYPE_CHECKING:
     from app.agent.models import Agent
     from app.llm.provider_models import LLM
-    from app.task.models import Task
+    from app.work.models import Work
 
 
 class GoalStatus(str, enum.Enum):
@@ -43,7 +43,7 @@ class GoalStatus(str, enum.Enum):
 
 
 class GoalCycleStatus(str, enum.Enum):
-    """Durable state of one task-and-judgement goal cycle."""
+    """Durable state of one work-and-judgement goal cycle."""
 
     RUNNING = "RUNNING"
     JUDGING = "JUDGING"
@@ -52,7 +52,7 @@ class GoalCycleStatus(str, enum.Enum):
 
 
 class GoalVerdict(str, enum.Enum):
-    """The only two semantic outcomes of a post-task goal judgement."""
+    """The only two semantic outcomes of a post-work goal judgement."""
 
     CONTINUE = "CONTINUE"
     STOP = "STOP"
@@ -241,13 +241,13 @@ class Goal(HistoryMixin, Base):
 
 
 class GoalCycle(Base):
-    """One task or Process run and its durable cycle outcome."""
+    """One work item or Process run and its durable cycle outcome."""
 
     __tablename__ = "goal_cycles"
     __table_args__ = (
         UniqueConstraint("goal_id", "sequence", name="uq_goal_cycle_sequence"),
         CheckConstraint(
-            "task_id IS NULL OR process_run_reference IS NULL",
+            "work_id IS NULL OR process_run_reference IS NULL",
             name="ck_goal_cycle_single_work",
         ),
         UniqueConstraint(
@@ -290,9 +290,9 @@ class GoalCycle(Base):
         nullable=True,
         index=True,
     )
-    task_id: Mapped[UUID | None] = mapped_column(
+    work_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("tasks.id", ondelete="SET NULL"),
+        ForeignKey("work.id", ondelete="SET NULL"),
         nullable=True,
         unique=True,
         index=True,
@@ -323,10 +323,10 @@ class GoalCycle(Base):
         server_default=sql_text("'[]'::jsonb"),
     )
     continuation_context: Mapped[str | None] = mapped_column(Text, nullable=True)
-    task_finished_at: Mapped[datetime | None] = mapped_column(
+    work_finished_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )
-    task_cost: Mapped[float] = mapped_column(
+    work_cost: Mapped[float] = mapped_column(
         Float, nullable=False, default=0.0, server_default="0"
     )
     judge_cost: Mapped[float] = mapped_column(
@@ -363,12 +363,12 @@ class GoalCycle(Base):
     )
 
     goal: Mapped[Goal] = relationship("Goal", back_populates="cycles")
-    task: Mapped["Task | None"] = relationship("Task", foreign_keys=[task_id])
+    work: Mapped["Work | None"] = relationship("Work", foreign_keys=[work_id])
     judge_llm: Mapped["LLM | None"] = relationship("LLM", foreign_keys=[judge_llm_id])
 
     @property
-    def work_finished_at(self) -> datetime | None:
-        return self.process_finished_at or self.task_finished_at
+    def cycle_finished_at(self) -> datetime | None:
+        return self.process_finished_at or self.work_finished_at
 
     def clear_lease(self) -> None:
         """Release the durable judge claim after a terminal outcome."""
@@ -396,7 +396,7 @@ class GoalCalendarPlan(Base):
 
 
 class GoalOccurrence(Base):
-    """A durable agenda passage, independently of actual Task admission time."""
+    """A durable agenda passage, independently of actual Work admission time."""
 
     __tablename__ = "goal_occurrences"
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)

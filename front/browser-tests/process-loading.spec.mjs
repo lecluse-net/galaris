@@ -33,7 +33,7 @@ async function fixtures(page) {
   await jsonRoute(page, '**/api/agents?*', [{ id: 7, first_name: 'Alice', last_name: 'Example', code: 'synthetic', has_avatar: false }])
   await jsonRoute(page, '**/api/processes/internal/runs/synthetic-run?*', { id: 'synthetic-run', status: 'success', graph: null,
     operational: null, nodes: [], total: 0, page: 1, page_size: 50, events: [], event_cursor: 0, breakpoints: [], duration_seconds: 1, can_control: false })
-  await jsonRoute(page, '**/api/processes/internal/runs/synthetic-run/metrics', { direct: {}, inclusive: {}, nodes: {}, tasks: {}, partial: false })
+  await jsonRoute(page, '**/api/processes/internal/runs/synthetic-run/metrics', { direct: {}, inclusive: {}, nodes: {}, work_items: {}, partial: false })
 }
 
 test('measure process catalogue startup without opening an execution', async ({ page }, testInfo) => {
@@ -49,7 +49,7 @@ test('measure process catalogue startup without opening an execution', async ({ 
     const resources = performance.getEntriesByType('resource')
     const modules = resources.filter(entry => new URL(entry.name).pathname.match(/^\/(app|core)\/.+\.(vue|ts)$/))
     return { module_requests: modules.length, module_bytes: modules.reduce((total, entry) => total + entry.decodedBodySize, 0),
-      detail_modules: modules.filter(entry => /NativeRunPanel|BpmnCanvas|ProcessRunDetailContent|TaskDetail/.test(entry.name)).length }
+      detail_modules: modules.filter(entry => /NativeRunPanel|BpmnCanvas|ProcessRunDetailContent|WorkDetail/.test(entry.name)).length }
   })
   measurement.catalogue_ms = Date.now() - started
   console.log('process_catalogue_startup', JSON.stringify(measurement))

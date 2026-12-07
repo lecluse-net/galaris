@@ -88,7 +88,7 @@ async def _require_visible_run(ctx: McpToolContext, identity: UUID) -> None:
 
 @mcp_tool("process", approval="enabled", approval_reason="Submit the current activity's validated output",
     conversation_policy="forbidden", effect_policy="idempotent", name="process_activity_complete",
-    description="For your current native Process activity Task only: submit changes to its process variables as ordinary JSON (for example output={\"age\": 42}). Optionally provide a concise user-facing message. The engine validates and stores typed data; your final prose is not parsed as JSON. Stop after acceptance.")
+    description="For your current native Process activity Work only: submit changes to its process variables as ordinary JSON (for example output={\"age\": 42}). Optionally provide a concise user-facing message. The engine validates and stores typed data; your final prose is not parsed as JSON. Stop after acceptance.")
 async def process_activity_complete(ctx: McpToolContext, output: dict[str, Any], message: str = "") -> dict[str, Any]:
     if len(message) > 12_000:
         raise ValueError("The activity message exceeds 12000 characters")
@@ -96,18 +96,18 @@ async def process_activity_complete(ctx: McpToolContext, output: dict[str, Any],
     from .values import ValueContractError
     from app.services import RecoverableToolError
     try:
-        return await submit_result(ctx.task_id, ctx.agent_id, output, message)
+        return await submit_result(ctx.work_id, ctx.agent_id, output, message)
     except ValueContractError as error:
         raise RecoverableToolError(str(error)) from error
 
 
 @mcp_tool("process", approval="enabled", approval_reason="Ask the authenticated requester for activity input",
     conversation_policy="forbidden", effect_policy="idempotent", name="process_activity_question",
-    description="For your current native Process activity Task only: ask its authenticated human requester a question and wait durably for the answer in messaging. Supply names from the process variable registry; omitted variables select the whole registry. Stop this turn after waiting_for_human. If answered=true, use the returned response and continue to process_activity_complete. Rephrasing a question for the same variables reuses its answer. Only to intentionally request a new answer, supply a new stable question_key (max 128 characters); reuse that key on retries and resumption. Never invent the answer or return the question as data.")
+    description="For your current native Process activity Work only: ask its authenticated human requester a question and wait durably for the answer in messaging. Supply names from the process variable registry; omitted variables select the whole registry. Stop this turn after waiting_for_human. If answered=true, use the returned response and continue to process_activity_complete. Rephrasing a question for the same variables reuses its answer. Only to intentionally request a new answer, supply a new stable question_key (max 128 characters); reuse that key on retries and resumption. Never invent the answer or return the question as data.")
 async def process_activity_question(ctx: McpToolContext, question: str,
                                     variables: list[str] | None = None, question_key: str | None = None) -> dict[str, Any]:
     from .activity_controls import ask_input
-    return await ask_input(ctx.task_id, ctx.agent_id, question, variables, question_key=question_key)
+    return await ask_input(ctx.work_id, ctx.agent_id, question, variables, question_key=question_key)
 
 
 @mcp_tool("process", approval="ask", approval_reason="Create a governed business process",
@@ -176,13 +176,13 @@ async def process_run_children(ctx: McpToolContext, run_id: str, page: int = 1, 
 
 
 @mcp_tool("process", approval="enabled", approval_reason="Resource-scoped occurrence read", effect_policy="read",
-    name="process_run_occurrence", description="Read one authorized activity occurrence, including actual prompts, attempt receipts, Tasks and child runs.")
+    name="process_run_occurrence", description="Read one authorized activity occurrence, including actual prompts, attempt receipts, WorkItems and child runs.")
 async def process_run_occurrence(ctx: McpToolContext, run_id: str, occurrence_id: str) -> dict[str, Any]:
     return await native_runs.inspect_occurrence(_run_id(run_id), _run_id(occurrence_id), ctx.agent_id)
 
 
 @mcp_tool("process", approval="enabled", approval_reason="Resource-scoped accounting read", effect_policy="read",
-    name="process_run_metrics", description="Read direct and inclusive recorded costs and tokens, with partial coverage and per-Task accounting.")
+    name="process_run_metrics", description="Read direct and inclusive recorded costs and tokens, with partial coverage and per-Work accounting.")
 async def process_run_metrics(ctx: McpToolContext, run_id: str) -> dict[str, Any]:
     return await native_runs.run_metrics(_run_id(run_id), ctx.agent_id)
 
@@ -218,7 +218,7 @@ async def process_run_signal(ctx: McpToolContext, run_id: str, event_id: UUID,
 async def process_run_retry(ctx: McpToolContext, run_id: str, idempotency_key: str) -> dict[str, Any]:
     run = await native_runs.require_run(_run_id(run_id), ctx.agent_id, control=True)
     response = await process_service.launch_retry(run, agent_id=ctx.agent_id,
-        workflow_id=str(run.launch_snapshot["workflow_id"]), idempotency_key=idempotency_key, task_id=ctx.task_id)
+        workflow_id=str(run.launch_snapshot["workflow_id"]), idempotency_key=idempotency_key, work_id=ctx.work_id)
     return response.model_dump(mode="json")
 
 
@@ -259,7 +259,7 @@ async def process_start(
             files=refs,
             wait_for_completion=wait_for_completion,
             idempotency_key=idempotency_key,
-            task_id=ctx.task_id,
+            work_id=ctx.work_id,
             runtime=ctx.runtime,
             external_input=True,
             typed_input=typed_values,
@@ -518,7 +518,7 @@ async def process_admin_start(
         files=refs,
         wait_for_completion=wait_for_completion,
         idempotency_key=idempotency_key,
-        task_id=ctx.task_id if agent_id == ctx.agent_id else None,
+        work_id=ctx.work_id if agent_id == ctx.agent_id else None,
         runtime=ctx.runtime,
         start_event_id=start_event_id,
         actor_assignments=actor_assignments,

@@ -17,7 +17,7 @@ from app.services.facade import authorization_context_key
 
 MailServiceCode = Annotated[str | None, Field(description=(
     "Service code from services_list. For several mailboxes at this Service also pass account_email. "
-    "An incoming Mail task already identifies its source mailbox."
+    "An incoming Mail work already identifies its source mailbox."
 ))]
 
 def _json(value: object) -> object:
@@ -32,7 +32,7 @@ def _json(value: object) -> object:
         "Enabled always allows processing. This does not authorize sending a reply."))
 async def mail_process(ctx: McpToolContext, message_ref: str, service_code: MailServiceCode = None, account_email: str | None = None) -> object:
     row = await ensure_readable(await resolve_mail_connection(ctx.agent_id), message_ref,
-        parent_context=authorization_context_key(ctx.task_id, ctx.resources))
+        parent_context=authorization_context_key(ctx.work_id, ctx.resources))
     return {"receipt_id": str(row.id), "message_ref": row.message_ref, "status": row.status}
 
 
@@ -126,7 +126,7 @@ async def mail_get(
             message_ref,
             body_offset=body_offset,
             body_limit=body_limit,
-            parent_context=authorization_context_key(ctx.task_id, ctx.resources),
+            parent_context=authorization_context_key(ctx.work_id, ctx.resources),
         )
     )
 
@@ -156,7 +156,7 @@ async def mail_send(
         await service.send(
             ctx.agent_id,
             runtime=ctx.runtime,
-            task_id=ctx.task_id,
+            work_id=ctx.work_id,
             to=to,
             cc=cc or (),
             bcc=bcc or (),
@@ -193,7 +193,7 @@ async def mail_reply(
         await service.reply(
             ctx.agent_id,
             runtime=ctx.runtime,
-            task_id=ctx.task_id,
+            work_id=ctx.work_id,
             message_ref=message_ref,
             body=body,
             html_body=html_body,
@@ -231,7 +231,7 @@ async def mail_forward(
         await service.forward(
             ctx.agent_id,
             runtime=ctx.runtime,
-            task_id=ctx.task_id,
+            work_id=ctx.work_id,
             message_ref=message_ref,
             to=to,
             cc=cc or (),

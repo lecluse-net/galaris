@@ -41,7 +41,7 @@ async def test_missing_resumed_run_closes_authorization_wait_without_replaying_e
     )
     request = replace(
         _request(effort="standard", execution_strategy="direct", checkpoint=checkpoint),
-        task_data={"language": "en"},
+        work_data={"language": "en"},
     )
     requests = []
 
@@ -53,8 +53,8 @@ async def test_missing_resumed_run_closes_authorization_wait_without_replaying_e
         executor.client.httpx, "AsyncClient",
         partial(httpx.AsyncClient, transport=httpx.MockTransport(respond)),
     )
-    monkeypatch.setattr("app.messenger.resolve_task_messaging", AsyncMock(return_value=(None, None)))
-    monkeypatch.setattr(executor_service, "build_task_prompt", AsyncMock(return_value=prior.prompt))
+    monkeypatch.setattr("app.messenger.resolve_work_messaging", AsyncMock(return_value=(None, None)))
+    monkeypatch.setattr(executor_service, "build_work_prompt", AsyncMock(return_value=prior.prompt))
     monkeypatch.setattr(executor, "build_context_instructions", AsyncMock(return_value="Synthetic context"))
     monkeypatch.setattr(executor, "current_content", AsyncMock(return_value=prior.prompt))
     monkeypatch.setattr(

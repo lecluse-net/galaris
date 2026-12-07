@@ -16,7 +16,7 @@ from app.file_share import (MaterializedResource, ResourceContext, ResourceDescr
     ResourceListing, ResourceMutation, ResourceRead, ResourceSchemeDescription, ResourceSearchHit, ResourceSearchResult)
 
 from ..contracts import DatasetCreationContentError
-from ..creation_keys import task_file_creation_key
+from ..creation_keys import work_file_creation_key
 from . import service
 from .access import accessible_clause
 from .models import Dataset, DatasetAlias, DatasetAttachment
@@ -183,14 +183,14 @@ class DatasetProvider:
         except UnicodeDecodeError as exc:
             raise DatasetCreationContentError("Dataset requires valid UTF-8 JSON") from exc
         operation_id = options.get("operation_id")
-        task_link = None
-        if ctx.task_id is not None and isinstance(operation_id, UUID):
-            from app.task.facade import TaskFileLink
+        work_link = None
+        if ctx.work_id is not None and isinstance(operation_id, UUID):
+            from app.work.facade import WorkFileLink
 
-            task_link = TaskFileLink(ctx.task_id, operation_id, ctx.agent_id, ctx.runtime)
-        creation_key = task_file_creation_key(task_link.agent_id, task_link.task_id, task_link.operation_id) if task_link else None
+            work_link = WorkFileLink(ctx.work_id, operation_id, ctx.agent_id, ctx.runtime)
+        creation_key = work_file_creation_key(work_link.agent_id, work_link.work_id, work_link.operation_id) if work_link else None
         dataset = await service.create(ctx.agent_id, title=str(options.get("name") or "Dataset"),
-                                       content=decoded, creation_key=creation_key, task_file_link=task_link)
+                                       content=decoded, creation_key=creation_key, work_file_link=work_link)
         await get_db().commit()
         return ResourceMutation(uri=f"data://{dataset.id}", operation="create", state="created", revision=1, size=len(content))
 

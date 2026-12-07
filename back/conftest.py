@@ -72,14 +72,6 @@ def isolate_parameter_cache(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def isolate_subscription_confirmation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each isolated database starts with an unloaded application confirmation flag."""
-    from app.llm import subscription_policy
-
-    monkeypatch.setattr(subscription_policy, "_chatgpt_acknowledged", None)
-
-
-@pytest.fixture(autouse=True)
 def isolate_http_quotas(monkeypatch):
     """Unrelated scenarios do not share quotas; rate-limit tests enable them."""
     from core.rate_limit import limiter

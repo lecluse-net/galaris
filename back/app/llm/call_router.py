@@ -31,9 +31,9 @@ from .reasoning import normalize_reasoning_effort, parse_force_reasoning_effort
 from .schemas import LLMCallPage, LLMCallRead, ProxyModel, ProxyModelList
 from .runtime_correlation import (
     runtime_deep_scope,
-    resolve_runtime_llm_task,
+    resolve_runtime_llm_work,
     resolve_runtime_process_run_id as _resolve_llm_process_run_id,
-    resolve_runtime_task_id as _resolve_llm_task_id,
+    resolve_runtime_work_id as _resolve_llm_work_id,
 )
 from .trace import (
     agent_run_id_from_messages,
@@ -125,7 +125,7 @@ async def create_inference(
     agent_id = await _llm_api_auth(request)
     scope = await _llm_api_agent_ids(agent_id)
     # Correlated runtime work enters through the existing authenticated gateway.
-    if agent_id is not None or any((body.task_id, body.agent_run_id,
+    if agent_id is not None or any((body.work_id, body.agent_run_id,
                                    body.conversation_round_id, body.process_run_id)):
         raise HTTPException(status_code=403, detail=await tr("llm_api.errors.inference_runtime_required"))
     if body.agent_id is not None and scope is not None and body.agent_id not in scope:
@@ -210,7 +210,7 @@ async def llm_models(request: Request) -> ProxyModelList:
 )
 async def llm_completion(
     request: Request,
-    x_galaris_task_id: Optional[str] = Header(default=None),
+    x_galaris_work_id: Optional[str] = Header(default=None),
     x_galaris_agent_run_id: Optional[str] = Header(default=None),
     x_galaris_conversation_round_id: Optional[str] = Header(default=None),
     x_galaris_process_run_id: Optional[str] = Header(default=None),
@@ -225,34 +225,34 @@ async def llm_completion(
         async with runtime_deep_scope(request, agent_id) as deep:
             if deep:
                 return await proxy_chat_completion(
-                    body, profile_model=is_profile_api(request), task_id=None, agent_id=agent_id,
+                    body, profile_model=is_profile_api(request), work_id=None, agent_id=agent_id,
                     managed_runtime_request=True, unwrap_deferred_tools=True,
                     reasoning_effort=normalize_reasoning_effort(x_galaris_reasoning_effort, strict=True),
                 )
-        runtime_task = await resolve_runtime_llm_task(
+        runtime_work = await resolve_runtime_llm_work(
             request,
-            task_ids=(x_galaris_task_id, body.get("galaris_task_id")),
+            work_ids=(x_galaris_work_id, body.get("galaris_work_id")),
             run_ids=(x_galaris_agent_run_id, body.get("galaris_agent_run_id")),
         )
         # External profile clients may discuss unrelated Galaris records in tools.
-        use_prompt_context = runtime_task is None and (not is_profile_api(request) or agent_id is not None)
+        use_prompt_context = runtime_work is None and (not is_profile_api(request) or agent_id is not None)
         if use_prompt_context:
             extract_process_context(body)
         correlation_messages = body.get("messages") if use_prompt_context else None
-        raw_task_id = x_galaris_task_id or body.get("galaris_task_id")
+        raw_work_id = x_galaris_work_id or body.get("galaris_work_id")
         raw_conversation_round_id = (
             x_galaris_conversation_round_id
             or body.get("galaris_conversation_round_id")
         )
         conversation_round_id = (
             UUID(str(raw_conversation_round_id))
-            if raw_conversation_round_id and runtime_task is None
+            if raw_conversation_round_id and runtime_work is None
             else None
         )
-        # Explicit task ID beats prompt correlation, then the active runtime Task.
+        # Explicit work ID beats prompt correlation, then the active runtime Work.
         # The final fallback captures subagent calls without Galaris message context.
-        task_id = runtime_task.task_id if runtime_task is not None else await _resolve_llm_task_id(
-            raw_task_id=raw_task_id,
+        work_id = runtime_work.work_id if runtime_work is not None else await _resolve_llm_work_id(
+            raw_work_id=raw_work_id,
             messages=correlation_messages,
             agent_id=(
                 None if conversation_round_id is not None else agent_id
@@ -261,7 +261,7 @@ async def llm_completion(
         raw_agent_run_id = (
             x_galaris_agent_run_id or body.get("galaris_agent_run_id")
         )
-        agent_run_id = runtime_task.run_id if runtime_task is not None else (
+        agent_run_id = runtime_work.run_id if runtime_work is not None else (
             UUID(str(raw_agent_run_id))
             if raw_agent_run_id
             else agent_run_id_from_messages(correlation_messages)
@@ -279,9 +279,9 @@ async def llm_completion(
                         llm_id=explicit_llm_id,
                     )
                 )
-        raw_process_run_id = (x_galaris_process_run_id or body.get("galaris_process_run_id")) if runtime_task is None else None
-        workflow_id = body.get("galaris_workflow_id") if runtime_task is None else None
-        engine_run_id = body.get("galaris_engine_run_id") if runtime_task is None else None
+        raw_process_run_id = (x_galaris_process_run_id or body.get("galaris_process_run_id")) if runtime_work is None else None
+        workflow_id = body.get("galaris_workflow_id") if runtime_work is None else None
+        engine_run_id = body.get("galaris_engine_run_id") if runtime_work is None else None
         agent_ids = (
             await _llm_api_agent_ids(agent_id)
             if raw_process_run_id or (workflow_id and engine_run_id)
@@ -291,7 +291,7 @@ async def llm_completion(
             raw_process_run_id=raw_process_run_id,
             workflow_id=workflow_id,
             engine_run_id=engine_run_id,
-            task_id=task_id,
+            work_id=work_id,
             agent_ids=agent_ids,
         )
         if process_run_id is not None:
@@ -310,8 +310,8 @@ async def llm_completion(
         return await proxy_chat_completion(
             body,
             profile_model=is_profile_api(request),
-            task_id=task_id,
-            task_attempt_id=runtime_task.attempt_id if runtime_task is not None else None,
+            work_id=work_id,
+            work_attempt_id=runtime_work.attempt_id if runtime_work is not None else None,
             agent_run_id=agent_run_id,
             conversation_round_id=conversation_round_id,
             process_run_id=process_run_id,
@@ -357,7 +357,7 @@ def _drop_sdk_output_budget(body: dict[str, Any]) -> None:
 )
 async def llm_responses(
     request: Request,
-    x_galaris_task_id: Optional[str] = Header(default=None),
+    x_galaris_work_id: Optional[str] = Header(default=None),
     x_galaris_agent_run_id: Optional[str] = Header(default=None),
     x_galaris_process_run_id: Optional[str] = Header(default=None),
     x_galaris_model_code: Optional[str] = Header(default=None),
@@ -372,29 +372,29 @@ async def llm_responses(
         async with runtime_deep_scope(request, agent_id) as deep:
             if deep:
                 return await proxy_responses(
-                    body, profile_model=is_profile_api(request), task_id=None, agent_id=agent_id,
+                    body, profile_model=is_profile_api(request), work_id=None, agent_id=agent_id,
                     model_code=x_galaris_model_code, managed_runtime_request=True,
                     operation="compact" if request.url.path.endswith("/responses/compact") else "create",
                     reasoning_effort=normalize_reasoning_effort(x_galaris_reasoning_effort, strict=True),
                 )
-        runtime_task = await resolve_runtime_llm_task(
+        runtime_work = await resolve_runtime_llm_work(
             request,
-            task_ids=(x_galaris_task_id, body.get("galaris_task_id")),
+            work_ids=(x_galaris_work_id, body.get("galaris_work_id")),
             run_ids=(x_galaris_agent_run_id, body.get("galaris_agent_run_id")),
         )
-        raw_task_id = x_galaris_task_id or body.get("galaris_task_id")
-        task_id = runtime_task.task_id if runtime_task is not None else await _resolve_llm_task_id(
-            raw_task_id=raw_task_id,
+        raw_work_id = x_galaris_work_id or body.get("galaris_work_id")
+        work_id = runtime_work.work_id if runtime_work is not None else await _resolve_llm_work_id(
+            raw_work_id=raw_work_id,
             messages=None,
             agent_id=agent_id,
         )
         raw_agent_run_id = x_galaris_agent_run_id or body.get("galaris_agent_run_id")
-        agent_run_id = runtime_task.run_id if runtime_task is not None else (
+        agent_run_id = runtime_work.run_id if runtime_work is not None else (
             UUID(str(raw_agent_run_id)) if raw_agent_run_id else None
         )
-        raw_process_run_id = (x_galaris_process_run_id or body.get("galaris_process_run_id")) if runtime_task is None else None
-        workflow_id = body.get("galaris_workflow_id") if runtime_task is None else None
-        engine_run_id = body.get("galaris_engine_run_id") if runtime_task is None else None
+        raw_process_run_id = (x_galaris_process_run_id or body.get("galaris_process_run_id")) if runtime_work is None else None
+        workflow_id = body.get("galaris_workflow_id") if runtime_work is None else None
+        engine_run_id = body.get("galaris_engine_run_id") if runtime_work is None else None
         has_explicit_process = bool(
             raw_process_run_id or (workflow_id and engine_run_id)
         )
@@ -405,7 +405,7 @@ async def llm_responses(
             raw_process_run_id=raw_process_run_id,
             workflow_id=workflow_id,
             engine_run_id=engine_run_id,
-            task_id=task_id,
+            work_id=work_id,
             agent_ids=agent_ids,
         )
         if process_run_id is not None:
@@ -429,8 +429,8 @@ async def llm_responses(
             operation=(
                 "compact" if request.url.path.endswith("/responses/compact") else "create"
             ),
-            task_id=task_id,
-            task_attempt_id=runtime_task.attempt_id if runtime_task is not None else None,
+            work_id=work_id,
+            work_attempt_id=runtime_work.attempt_id if runtime_work is not None else None,
             agent_run_id=agent_run_id,
             process_run_id=process_run_id,
             agent_id=agent_id,
@@ -482,10 +482,10 @@ async def llm_run_usage(
 @calls_router.get("", response_model=list[LLMCallRead])
 @authorize(privileges=[Privileges.LLM_CALL_ACCESS, Privileges.LLM_CALL_CONTROL])
 async def read_calls(
-    task_id: Optional[UUID] = None,
-    task_ids: list[UUID] | None = Query(default=None, max_length=50),
+    work_id: Optional[UUID] = None,
+    work_ids: list[UUID] | None = Query(default=None, max_length=50),
     agent_run_ids: list[UUID] | None = Query(default=None, max_length=50),
-    task_attempt_id: Optional[UUID] = None,
+    work_attempt_id: Optional[UUID] = None,
     conversation_round_id: Optional[UUID] = None,
     deep_room_id: UUID | None = None,
     process_run_id: Optional[UUID] = None,
@@ -493,10 +493,10 @@ async def read_calls(
 ) -> list[LLMCallRead]:
     scope = await current_management_scope()
     calls = await llm_call_service.list_calls(
-        task_id=task_id,
-        task_ids=task_ids,
+        work_id=work_id,
+        work_ids=work_ids,
         agent_run_ids=agent_run_ids,
-        task_attempt_id=task_attempt_id,
+        work_attempt_id=work_attempt_id,
         conversation_round_id=conversation_round_id,
         deep_room_id=deep_room_id,
         process_run_id=process_run_id,

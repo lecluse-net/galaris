@@ -28,8 +28,8 @@ ConversationStatus = Literal["IDLE", "READY", "RUNNING", "WAITING_APPROVAL", "PA
 
 
 @router.get("/agents/{agent_id}/active-work", response_model=ActiveWorkPage)
-@authorize(privileges=Privileges.TASK_ACCESS, assertion=RequireAllPrivilegesAssertion,
-    params={"required_privileges": ["TASK_ACCESS", "PROCESS_READ"]})
+@authorize(privileges=Privileges.WORK_ACCESS, assertion=RequireAllPrivilegesAssertion,
+    params={"required_privileges": ["WORK_ACCESS", "PROCESS_READ"]})
 async def read_agent_active_work(
     agent_id: int,
     page: int = Query(default=1, ge=1),

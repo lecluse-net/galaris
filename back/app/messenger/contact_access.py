@@ -75,7 +75,7 @@ async def _require_peer_exchange(
 async def require_internal_peer_contact(
     agent_id: int, peer_agent_id: int, *, connection_id: int | None = None,
 ) -> None:
-    """Apply the shared peer policy to native Chat's Task-backed delivery."""
+    """Apply the shared peer policy to native Chat's Work-backed delivery."""
     from app.services import ServiceModel
     from .configuration import messenger_connection_active
 

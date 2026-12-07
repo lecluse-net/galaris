@@ -140,9 +140,9 @@ const saving = ref(false)
 
 const targetTranslationKey = computed(() => ({
   dispatcher: 'dispatcher',
-  task_analysis: 'taskAnalysis',
+  work_analysis: 'workAnalysis',
   planner: 'planner',
-  task_executor: 'taskExecutor',
+  work_executor: 'workExecutor',
   conversation_executor: 'conversationExecutor',
   voice_executor: 'voiceExecutor',
 })[target])
@@ -171,14 +171,14 @@ async function loadDatasets(): Promise<void> {
 }
 
 async function importSource(datasetId: string, token?: string): Promise<'draft' | 'ready'> {
-  if (target === 'task_analysis') {
-    const item = await labWorkbenchService.captureTask(target, datasetId, sourceId, token)
+  if (target === 'work_analysis') {
+    const item = await labWorkbenchService.captureWork(target, datasetId, sourceId, token)
     return item.readiness as 'draft' | 'ready'
   }
   if (target === 'dispatcher') {
-    return (await dispatcherEvaluationService.importTask(datasetId, sourceId, token)).data.readiness
+    return (await dispatcherEvaluationService.importWork(datasetId, sourceId, token)).data.readiness
   } else if (target === 'planner') {
-    return (await mechanismEvaluationService.importTask(target, datasetId, sourceId, token)).data.readiness
+    return (await mechanismEvaluationService.importWork(target, datasetId, sourceId, token)).data.readiness
   }
   return (await mechanismEvaluationService.importExecution(target, datasetId, sourceId, token)).data.readiness
 }

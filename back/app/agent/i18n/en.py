@@ -2,17 +2,17 @@
 
 default = {
     "agent_dialogue": {
-        "galaris_peer_forbidden": "Forbidden: other agents cannot exchange messages or tasks with the Galaris assistant.",
+        "galaris_peer_forbidden": "Forbidden: other agents cannot exchange messages or work_items with the Galaris assistant.",
     },
     "executor": {
         # Prompt section tags (pseudo-HTML): slugs **without spaces or accents** (otherwise
         # the pseudo-HTML render breaks and swallows the content). Structural → same fr/en.
         "section_message_context": "galaris_message_context",
-        "section_objectives": "message-or-task",
+        "section_objectives": "message-or-work",
         "section_shared_context": "plan-shared-context",
     },
     "prompts": {
-        "planner_notice": "🛠️ I'll handle your request in the background, in {steps} step(s). Before launching the subtasks, here is how I understood the need and why I am approaching it this way:\n\n{details}",
+        "planner_notice": "🛠️ I'll handle your request in the background, in {steps} step(s). Before launching the child_work_items, here is how I understood the need and why I am approaching it this way:\n\n{details}",
         "planner_notice_understanding": "🎯 What I understood",
         "planner_notice_strategy": "🧭 My approach",
         "planner_notice_rationale": "🔎 Why this plan",
@@ -29,21 +29,21 @@ default = {
         "completed": "Completed",
         "failed": "Failed",
         "failed_step": "Failed: {label}",
-        "failed_notice": "The task stopped before completion. Open its execution details to review the failed step and retry it safely.",
+        "failed_notice": "The work item stopped before completion. Open its execution details to review the failed step and retry it safely.",
         "recovered_blocker": "recovered blocker",
-        "delivery_pending": "The final file `{filename}` was produced, but its delivery failed. You can retry only the delivery from the Task details.",
+        "delivery_pending": "The final file `{filename}` was produced, but its delivery failed. You can retry only the delivery from the work item details.",
         "step": "Step {number}",
         "skipped_after_failure": "SKIPPED: this step was not executed because the previous step \"{label}\" failed or reported a blocker.",
         "no_result": "(no result)",
         "step_result_truncated": "[step report truncated: first {kept} of {total} characters]",
         "planning_error": "Planning error: {error}",
         "decomposition_error": "Failed to decompose objective: {error}",
-        "scope_target_question": "Which destination should this task use? Please provide its exact reference.",
+        "scope_target_question": "Which destination should this work item use? Please provide its exact reference.",
     },
     "agent_runtime": {
-        "manual_call_recovery_prompt": "USER REQUEST — the current model call was interrupted. Continue the same task within its original budget. Change approach: identify the remaining uncertainty and resolve it with the smallest useful authorized action, or explain a precise blocker. Reuse recorded observations and completed tool results; do not repeat completed writes or deliveries. Discard interrupted reasoning and unexecuted tool arguments. Do not claim completion without recorded evidence.",
+        "manual_call_recovery_prompt": "USER REQUEST — the current model call was interrupted. Continue the same work within its original budget. Change approach: identify the remaining uncertainty and resolve it with the smallest useful authorized action, or explain a precise blocker. Reuse recorded observations and completed tool results; do not repeat completed writes or deliveries. Discard interrupted reasoning and unexecuted tool arguments. Do not claim completion without recorded evidence.",
         "reasoning_recovery_prompt": "SYSTEM NOTICE — repetitive reasoning without progress was interrupted. Change approach now: identify the unresolved assumption and resolve it with the smallest useful authorized tool action. Read the relevant skill or schema if needed. Use existing observations and completed tool results; do not repeat completed writes or deliveries. If instructions conflict, follow the current step and report the specific blocker instead of reconsidering indefinitely. Discard the repeated reasoning. Tools remain available within the original budget. Never claim completion without recorded evidence.",
-        "reasoning_recovery_exhausted": "The model remained stuck after two guided changes of approach. Completed work and tool results were preserved. The task remains unfinished; review the unresolved constraint or model configuration before retrying.",
+        "reasoning_recovery_exhausted": "The model remained stuck after two guided changes of approach. Completed work and tool results were preserved. The work item remains unfinished; review the unresolved constraint or model configuration before retrying.",
         "not_initialized": "Agent not initialized. Call init() before run().",
         "provider_file": "File produced by provider: ${file_id}",
         "file_destination_unavailable": "The model produced a file without a writable resource destination; use a file tool with an exact provider URI.",
@@ -58,8 +58,8 @@ default = {
         "repeated_success_guidance": "SYSTEM NOTICE — ${tool_name} repeated the same operation three times without new progress. Use the recorded results instead of repeating it. Change approach: reread the relevant skills, check the tool schema and arguments, or use another authorized method. Tools remain available within the current run and budget. If you cannot proceed, explain the repeated operation and what remains blocked. These successful calls are not three errors; do not claim completion without recorded evidence.",
         "repeated_document_read_guidance": "SYSTEM NOTICE — file_read already returned the same page from offset ${start} to ${end}. Use the existing blocks. ${continuation}",
         "document_read_continue": "To continue reading, call file_read for ${uri}, revision=${revision}, with offset=${offset}.",
-        "document_read_complete": "The returned page reached the end of the document. Continue the task using the recorded result.",
-        "document_read_stopped": "The task stopped after repeatedly reading the same document page at offset=${offset}. ${continuation}",
+        "document_read_complete": "The returned page reached the end of the document. Continue the work item using the recorded result.",
+        "document_read_stopped": "The work item stopped after repeatedly reading the same document page at offset=${offset}. ${continuation}",
     },
     "janus": {
         "agent_list_heading": "Here are the available agents:",
@@ -77,7 +77,7 @@ default = {
         "agent_missing": "Agent @{code} no longer exists.",
     },
     "agent_api": {
-        "openai_task": {
+        "openai_work": {
             "label": "OpenAI chat request for ${agent_code}",
             "objective": "Respond to this message: ${message}",
         },
@@ -118,7 +118,7 @@ default = {
                 "No executor LLM is configured for agent ${agent_code} "
                 "(effort=${effort})."
             ),
-            "task_not_found": "Task ${task_id} not found",
+            "work_not_found": "Work ${work_id} not found",
         },
     },
     "agent_directory": {

@@ -17,7 +17,7 @@ from sqlalchemy import and_, delete, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import aliased
 
-from app.agent.contracts import AIResult, AgentRunCheckpoint, ExecutionResult, ReasoningEffort, ResolvedModel, ScopedInferenceAdmission, TaskMessage, ToolAuthorizationPending
+from app.agent.contracts import AIResult, AgentRunCheckpoint, ExecutionResult, ReasoningEffort, ResolvedModel, ScopedInferenceAdmission, WorkMessage, ToolAuthorizationPending
 from app.agent import assess_checkpoint, conversation_driver_for_agent, message_prompt
 from app.messenger.contracts import CHAT_SCREEN_SOURCE_KEY, EDITOR_TOOL_SURFACE_KEY, DocumentFocus
 from app.services.contracts import EditorToolSurface, MCP_PRESENTATIONS_KEY
@@ -26,8 +26,8 @@ from app.messenger import (
     CONVERSATION_OUTPUT_PENDING_METADATA_KEY,
     CONVERSATION_ROUND_METADATA_KEY,
     DISPLAYED_DOCUMENT_METADATA_KEY,
-    TASK_REQUESTED_METADATA_KEY,
-    TASK_REASONING_EFFORT_METADATA_KEY,
+    WORK_REQUESTED_METADATA_KEY,
+    WORK_REASONING_EFFORT_METADATA_KEY,
     Message,
     Room,
     hydrate_messages,
@@ -51,7 +51,7 @@ from .models import (
     ConversationRound,
     ConversationRoundAttempt,
     ConversationRoundMessage,
-    ConversationTaskLink,
+    ConversationWorkLink,
 )
 
 
@@ -63,7 +63,7 @@ CONTEXT_SOFT_OVERFLOW_CHARS = 2_000
 LEASE_SECONDS = 45
 VOICE_LEASE_PREFIX = "voice:"
 # Leave time in the notification lease for the required text dispatch.
-TASK_NOTIFICATION_ARTIFACT_TIMEOUT_SECONDS = 15
+WORK_NOTIFICATION_ARTIFACT_TIMEOUT_SECONDS = 15
 MAX_FAILURES = 2
 LINKED_WORK_OBJECTIVE_MAX_CHARS = 250
 LINKED_WORK_PAUSED_MAX_AGE = timedelta(hours=24)
@@ -82,12 +82,12 @@ _REASONING_EFFORTS = frozenset(
 )
 
 
-def _direct_task_requested(message: Message) -> bool:
+def _direct_work_requested(message: Message) -> bool:
     metadata = message.metadata_ or {}
-    if metadata.get(TASK_REQUESTED_METADATA_KEY) is True:
+    if metadata.get(WORK_REQUESTED_METADATA_KEY) is True:
         return True
     return re.search(
-        r"(?<!\w)@(?:task|plan|effort)\b",
+        r"(?<!\w)@(?:work|plan|effort)\b",
         message.text or "",
         re.IGNORECASE,
     ) is not None
@@ -106,8 +106,8 @@ def _conversation_response_text(outcome: ConversationOutcome) -> str:
     return rendered or outcome.text.strip()
 
 
-def _task_reasoning_effort(message: Message) -> ReasoningEffort | None:
-    raw = str((message.metadata_ or {}).get(TASK_REASONING_EFFORT_METADATA_KEY) or "")
+def _work_reasoning_effort(message: Message) -> ReasoningEffort | None:
+    raw = str((message.metadata_ or {}).get(WORK_REASONING_EFFORT_METADATA_KEY) or "")
     raw = raw.strip().lower()
     if raw == "minimal":
         raw = "low"
@@ -303,14 +303,14 @@ async def _input_messages(round_id: UUID) -> list[Message]:
     return await hydrate_messages(rows)
 
 
-def _message_chars(message: TaskMessage) -> int:
+def _message_chars(message: WorkMessage) -> int:
     return len(message.text) + 80
 
 
 def _project_recent_messages(
-    messages: Sequence[TaskMessage],
-) -> tuple[list[TaskMessage], int]:
-    selected: list[TaskMessage] = []
+    messages: Sequence[WorkMessage],
+) -> tuple[list[WorkMessage], int]:
+    selected: list[WorkMessage] = []
     total = 0
     maximum = CONTEXT_SOFT_MAX_CHARS + CONTEXT_SOFT_OVERFLOW_CHARS
     for message in reversed(messages):
@@ -546,7 +546,7 @@ async def _interrupt_round(round_: ConversationRound) -> bool:
             if checkpoint is not None:
                 assessment = assess_checkpoint(checkpoint)
                 # Approval recovery uses the driver's sealed binding. Other
-                # reconciliation paths may need a Task-specific service.
+                # reconciliation paths may need a Work-specific service.
                 waiting = checkpoint.status == "waiting_for_authorization"
                 if assessment.state != "safe" and not (waiting and assessment.state == "reconcile"):
                     error = f"Conversation checkpoint cannot safely resume: {assessment.reason}"
@@ -838,8 +838,8 @@ async def admit_round_inference(
             ).order_by(ConversationRoundAttempt.attempt_number.desc()).limit(1))
             tool_call_limit = inference_limit(latest, "tool_call_limit")
             used = max(used, inference_tool_calls_used(latest))
-    request_limit = request_limit or runtime_settings.TASK_AGENT_MAX_REQUESTS
-    tool_call_limit = tool_call_limit or runtime_settings.TASK_AGENT_MAX_TOOL_CALLS
+    request_limit = request_limit or runtime_settings.WORK_AGENT_MAX_REQUESTS
+    tool_call_limit = tool_call_limit or runtime_settings.WORK_AGENT_MAX_TOOL_CALLS
     attempt_id = attempt.id
     attempt.inference_admission = {**snapshot, "request_limit": request_limit,
                                    "tool_call_limit": tool_call_limit, "tool_calls_used": used}
@@ -893,19 +893,19 @@ async def build_turn(
     room, connection = await _room_scope(round_.room_id)
     hydrated = await _input_messages(round_.id)
     source_messages = [
-        TaskMessage.from_messenger(message).model_copy(
+        WorkMessage.from_messenger(message).model_copy(
             update={"text": message.conversation_text}
         )
         for message in hydrated
     ]
     from app.messenger import project_agent_messages
 
-    source_messages = [TaskMessage.model_validate(message) for message in await project_agent_messages(
+    source_messages = [WorkMessage.model_validate(message) for message in await project_agent_messages(
         [message.model_dump(mode="json") for message in source_messages], owner_agent_id=connection.agent_id,
     )]
     source_request = "\n\n".join(message_prompt(message) for message in source_messages)
-    task_messages, omitted = _project_recent_messages(source_messages)
-    if not task_messages:
+    work_messages, omitted = _project_recent_messages(source_messages)
+    if not work_messages:
         raise RuntimeError(f"Conversation round {round_id} has no canonical input message.")
     display_context: list[str] = []
     # This is a snapshot of the sending tab, never a room-wide or historical default.
@@ -979,16 +979,16 @@ async def build_turn(
             editor_tool_surface = "document"
     display_text = "\n\n".join(display_context)
     if display_text:
-        newest_input = task_messages[-1]
-        task_messages[-1] = newest_input.model_copy(update={"text": f"{newest_input.text}\n\n{display_text}"})
+        newest_input = work_messages[-1]
+        work_messages[-1] = newest_input.model_copy(update={"text": f"{newest_input.text}\n\n{display_text}"})
     messages = tuple(
         cast(Mapping[str, object], message.model_dump(mode="json"))
-        for message in task_messages
+        for message in work_messages
     )
     objective = "\n".join(
         f"[{message.sender_display_name or message.sender_external_id or 'User'}] "
         f"{message.text.strip()}"
-        for message in task_messages
+        for message in work_messages
         if message.text.strip()
     ).strip()
     if not objective:
@@ -996,7 +996,7 @@ async def build_turn(
 
     round_.status = "RUNNING"
     await get_db().commit()
-    newest = task_messages[-1]
+    newest = work_messages[-1]
     from app.messenger import explicit_reply_reference, list_pending_choices
 
     pending_choices = await list_pending_choices(
@@ -1067,7 +1067,7 @@ async def build_turn(
                     {"id": option.id[:100], "label": option.label[:300]}
                     for option in choice.options[:20]
                 ),
-                "task_id": str(choice.metadata.get("task_id") or ""),
+                "work_id": str(choice.metadata.get("work_id") or ""),
                 **({"run_id": str(choice.metadata["run_id"])} if choice.metadata.get("run_id") else {}),
                 **({"expires_at": choice.expires_at.isoformat()} if choice.expires_at is not None else {}),
             }
@@ -1076,8 +1076,8 @@ async def build_turn(
         omitted_input_count=omitted,
         desktop_screen_session=desktop_screen_session,
         topic_id=round_.topic_id,
-        direct_task_requested=_direct_task_requested(hydrated[-1]),
-        reasoning_effort_override=_task_reasoning_effort(hydrated[-1]),
+        direct_work_requested=_direct_work_requested(hydrated[-1]),
+        reasoning_effort_override=_work_reasoning_effort(hydrated[-1]),
         contact_memory_item_id=round_.contact_memory_item_id,
         assert_fresh_before_effect=lambda: mark_effect_if_fresh(round_id, lease_token=lease_token),
         should_interrupt=lambda: newer_input_pending(round_id, lease_token=lease_token),
@@ -1092,16 +1092,16 @@ async def build_turn(
     from .process_inputs import pending_process_preparations
     turn = replace(turn, pending_interactions=(*turn.pending_interactions, *await pending_process_preparations(turn)))
 
-    async def admit_explicit_task(
+    async def admit_explicit_work(
         objective: str,
         *,
         forced_route: Literal["EXEC", "PLAN"] | None = None,
         forced_effort: Literal["standard", "high"] | None = None,
         auto_approve: bool = False,
     ) -> Mapping[str, object]:
-        from .mcp import admit_background_task
+        from .mcp import admit_background_work
 
-        return await admit_background_task(
+        return await admit_background_work(
             turn,
             objective,
             forced_route=forced_route,
@@ -1109,7 +1109,7 @@ async def build_turn(
             auto_approve=auto_approve,
         )
 
-    return replace(turn, admit_background_task=admit_explicit_task)
+    return replace(turn, admit_background_work=admit_explicit_work)
 
 
 async def newer_input_pending(round_id: UUID, *, lease_token: UUID) -> bool:
@@ -1169,15 +1169,15 @@ async def _mark_effect_if_fresh(round_id: UUID, *, lease_token: UUID) -> bool:
 
 
 async def linked_work_snapshot(room_id: UUID) -> tuple[Mapping[str, object], ...]:
-    """Return temporally relevant Tasks launched from one canonical room."""
+    """Return temporally relevant WorkItems launched from one canonical room."""
 
-    from app.task.facade import TaskWorkSnapshot, list_work_snapshots
+    from app.work.facade import WorkWorkSnapshot, list_work_snapshots
 
-    linked_task_ids = (
-        select(ConversationTaskLink.task_id)
+    linked_work_ids = (
+        select(ConversationWorkLink.work_id)
         .join(
             ConversationRound,
-            ConversationRound.id == ConversationTaskLink.round_id,
+            ConversationRound.id == ConversationWorkLink.round_id,
         )
         .where(
             ConversationRound.room_id == room_id,
@@ -1185,34 +1185,34 @@ async def linked_work_snapshot(room_id: UUID) -> tuple[Mapping[str, object], ...
     )
     processing_at = _aware_utc(_now())
     rows = await list_work_snapshots(
-        task_ids=linked_task_ids, message_group_id=str(room_id),
+        work_ids=linked_work_ids, message_group_id=str(room_id),
         paused_since=processing_at - LINKED_WORK_PAUSED_MAX_AGE,
         terminal_since=processing_at - LINKED_WORK_TERMINAL_MAX_AGE,
         terminal_limit=LINKED_WORK_TERMINAL_LIMIT,
     )
     candidates: list[
-        tuple[int, datetime, str, TaskWorkSnapshot]
+        tuple[int, datetime, str, WorkWorkSnapshot]
     ] = []
-    for task in rows:
-        state = task.state
-        activity_at = _aware_utc(task.activity_at)
+    for work in rows:
+        state = work.state
+        activity_at = _aware_utc(work.activity_at)
         candidates.append(
             (
                 _LINKED_WORK_STATE_PRIORITY.get(state, len(_LINKED_WORK_STATE_PRIORITY)),
                 activity_at,
-                str(task.task_id),
-                task,
+                str(work.work_id),
+                work,
             )
         )
 
     candidates.sort(key=lambda item: (item[0], -item[1].timestamp(), item[2]))
     snapshots: list[Mapping[str, object]] = []
-    for _priority, activity_at, _task_id, task in candidates:
-        created_at = _aware_utc(task.created_at)
+    for _priority, activity_at, _work_id, work in candidates:
+        created_at = _aware_utc(work.created_at)
         snapshots.append(
             {
-                **task.fields,
-                "objective": str(task.fields["objective"])[:LINKED_WORK_OBJECTIVE_MAX_CHARS],
+                **work.fields,
+                "objective": str(work.fields["objective"])[:LINKED_WORK_OBJECTIVE_MAX_CHARS],
                 "created_at": _prompt_timestamp(created_at),
                 "state_since": _prompt_timestamp(activity_at),
                 "updated_at": activity_at.isoformat(),
@@ -1490,7 +1490,7 @@ def _degraded_reason_key(error: str | None) -> str:
             "admission",
             (
                 "background work was required",
-                "task or process admission",
+                "work or process admission",
                 "admission tool",
             ),
         ),
@@ -1765,25 +1765,25 @@ async def claim_next_process_notification() -> UUID | None:
     return link.id
 
 
-async def claim_next_task_notification() -> UUID | None:
-    """Lease one terminal Task notification from its conversation link.
+async def claim_next_work_notification() -> UUID | None:
+    """Lease one terminal Work notification from its conversation link.
 
-    The latest Task attempt must already be durably terminal and its scheduler lease
-    released. Recording the Task attempt number at claim time prevents an ambiguous
-    delivery from being replayed, while still allowing a later explicit Task retry to
+    The latest Work attempt must already be durably terminal and its scheduler lease
+    released. Recording the work item attempt number at claim time prevents an ambiguous
+    delivery from being replayed, while still allowing a later explicit Work retry to
     produce a new notification. A successful run whose terminal result is already
     proven delivered is durably skipped instead of being sent twice.
     """
 
-    from app.task import Task, TaskAttemptStatus, TaskStatus
-    from app.task.models import TaskAttempt
+    from app.work import Work, WorkAttemptStatus, WorkStatus
+    from app.work.models import WorkAttempt
 
     now = _now()
     expired = await get_db().scalar(
-        select(ConversationTaskLink)
+        select(ConversationWorkLink)
         .where(
-            ConversationTaskLink.notification_state == "SENDING",
-            ConversationTaskLink.notification_lease_expires_at < now,
+            ConversationWorkLink.notification_state == "SENDING",
+            ConversationWorkLink.notification_lease_expires_at < now,
         )
         .limit(1)
         .with_for_update(skip_locked=True)
@@ -1797,43 +1797,43 @@ async def claim_next_task_notification() -> UUID | None:
         expired.notification_lease_expires_at = None
 
     while True:
-        latest_attempt = aliased(TaskAttempt)
+        latest_attempt = aliased(WorkAttempt)
         row = (
             await get_db().execute(
-                select(ConversationTaskLink, Task, ConversationRound, Room)
-                .join(Task, Task.id == ConversationTaskLink.task_id)
+                select(ConversationWorkLink, Work, ConversationRound, Room)
+                .join(Work, Work.id == ConversationWorkLink.work_id)
                 .join(
                     latest_attempt,
-                    (latest_attempt.task_id == Task.id)
-                    & (latest_attempt.attempt_number == Task.attempt_count),
+                    (latest_attempt.work_id == Work.id)
+                    & (latest_attempt.attempt_number == Work.attempt_count),
                 )
                 .join(
                     ConversationRound,
-                    ConversationRound.id == ConversationTaskLink.round_id,
+                    ConversationRound.id == ConversationWorkLink.round_id,
                 )
                 .join(Room, Room.id == ConversationRound.room_id)
                 .where(
-                    ConversationTaskLink.notification_state.in_(
+                    ConversationWorkLink.notification_state.in_(
                         ("IDLE", "DELIVERED", "UNKNOWN", "SKIPPED")
                     ),
-                    Task.lease_token.is_(None),
+                    Work.lease_token.is_(None),
                     or_(
                         and_(
-                            Task.status == TaskStatus.SUCCESS,
-                            latest_attempt.status == TaskAttemptStatus.SUCCESS.value,
+                            Work.status == WorkStatus.SUCCESS,
+                            latest_attempt.status == WorkAttemptStatus.SUCCESS.value,
                         ),
                         and_(
-                            Task.status == TaskStatus.ERROR,
-                            latest_attempt.status == TaskAttemptStatus.ERROR.value,
+                            Work.status == WorkStatus.ERROR,
+                            latest_attempt.status == WorkAttemptStatus.ERROR.value,
                         ),
                     ),
-                    Task.attempt_count
-                    > ConversationTaskLink.notification_task_attempt_count,
+                    Work.attempt_count
+                    > ConversationWorkLink.notification_work_attempt_count,
                     ConversationRound.room_id.is_not(None),
                 )
-                .order_by(ConversationTaskLink.created_at.asc())
+                .order_by(ConversationWorkLink.created_at.asc())
                 .limit(1)
-                .with_for_update(of=ConversationTaskLink, skip_locked=True)
+                .with_for_update(of=ConversationWorkLink, skip_locked=True)
             )
         ).one_or_none()
         if row is None:
@@ -1841,17 +1841,17 @@ async def claim_next_task_notification() -> UUID | None:
                 await get_db().commit()
             return None
 
-        link, task, _round, room = row
-        task_attempt_count = task.attempt_count
-        execution_result = task.get_execution_result()
-        if task.status == TaskStatus.SUCCESS and execution_result is not None:
+        link, work, _round, room = row
+        work_attempt_count = work.attempt_count
+        execution_result = work.get_execution_result()
+        if work.status == WorkStatus.SUCCESS and execution_result is not None:
             room_ids = (str(room.id), str(room.external_id))
             if _terminal_text_was_delivered_to_room(execution_result, room_ids):
-                from app.task import parse_working_set
+                from app.work import parse_working_set
                 from .artifact_delivery import presented_artifacts, was_delivered_to_room
 
                 try:
-                    working_set = parse_working_set(task)
+                    working_set = parse_working_set(work)
                     artifacts = presented_artifacts(working_set, str(execution_result.result or "").strip())
                     pending_artifacts = any(
                         not was_delivered_to_room(working_set, artifact, room.connection_id, room_ids)
@@ -1859,13 +1859,13 @@ async def claim_next_task_notification() -> UUID | None:
                     )
                 except Exception as exc:
                     logger.warning(
-                        "Conversation Task {} has unavailable optional attachments: {}",
-                        task.id, type(exc).__name__,
+                        "Conversation Work {} has unavailable optional attachments: {}",
+                        work.id, type(exc).__name__,
                     )
                     pending_artifacts = False
                 if not pending_artifacts:
                     link.notification_state = "SKIPPED"
-                    link.notification_task_attempt_count = task_attempt_count
+                    link.notification_work_attempt_count = work_attempt_count
                     link.notification_message_id = None
                     link.notification_error = None
                     link.notification_lease_token = None
@@ -1876,7 +1876,7 @@ async def claim_next_task_notification() -> UUID | None:
 
         link.notification_state = "SENDING"
         link.notification_attempt_count += 1
-        link.notification_task_attempt_count = task_attempt_count
+        link.notification_work_attempt_count = work_attempt_count
         link.notification_message_id = None
         link.notification_error = None
         link.notification_lease_token = uuid4()
@@ -1933,60 +1933,60 @@ def _terminal_text_was_delivered_to_room(
     return False
 
 
-def _task_failure_notification_text(
+def _work_failure_notification_text(
     *, language: str, label: str, error: str
 ) -> str:
     detail = _sanitized_llm_error(error, language)[:2_000]
     return render_prompt(
-        t("conversation.task_failure_notification.message", language),
+        t("conversation.work_failure_notification.message", language),
         label=label,
         detail=detail,
     )
 
 
-async def deliver_task_notification(link_id: UUID) -> None:
-    """Create the canonical room message for one claimed terminal Task."""
+async def deliver_work_notification(link_id: UUID) -> None:
+    """Create the canonical room message for one claimed terminal Work."""
 
-    from app.task import Task, TaskStatus, parse_working_set
+    from app.work import Work, WorkStatus, parse_working_set
     from .artifact_delivery import PresentedArtifact
 
     row = (
         await get_db().execute(
-            select(ConversationTaskLink, Task, ConversationRound, Room)
-            .join(Task, Task.id == ConversationTaskLink.task_id)
-            .join(ConversationRound, ConversationRound.id == ConversationTaskLink.round_id)
+            select(ConversationWorkLink, Work, ConversationRound, Room)
+            .join(Work, Work.id == ConversationWorkLink.work_id)
+            .join(ConversationRound, ConversationRound.id == ConversationWorkLink.round_id)
             .join(Room, Room.id == ConversationRound.room_id)
-            .where(ConversationTaskLink.id == link_id)
-            .with_for_update(of=ConversationTaskLink)
+            .where(ConversationWorkLink.id == link_id)
+            .with_for_update(of=ConversationWorkLink)
         )
     ).one_or_none()
     if row is None:
         return
-    link, task, round_, room = row
+    link, work, round_, room = row
     if link.notification_state != "SENDING" or link.notification_lease_token is None:
         return
-    if task.attempt_count != link.notification_task_attempt_count:
+    if work.attempt_count != link.notification_work_attempt_count:
         return
     lease_token = link.notification_lease_token
     room_id = room.id
     room_ids = (str(room.id), str(room.external_id))
     connection_id = room.connection_id
-    task_id = task.id
-    execution_result = task.get_execution_result()
+    work_id = work.id
+    execution_result = work.get_execution_result()
     text_already_delivered = (
-        task.status == TaskStatus.SUCCESS
+        work.status == WorkStatus.SUCCESS
         and execution_result is not None
         and _terminal_text_was_delivered_to_room(execution_result, room_ids)
     )
-    if task.status == TaskStatus.SUCCESS:
+    if work.status == WorkStatus.SUCCESS:
         text = (
             str(execution_result.result or "").strip()
             if execution_result is not None and execution_result.success
             else ""
-        ) or str(task.feedback or "").strip()
+        ) or str(work.feedback or "").strip()
         if not text:
             text = t(
-                "conversation.task_success_notification.missing_detail",
+                "conversation.work_success_notification.missing_detail",
                 round_.language,
             )
     else:
@@ -1994,10 +1994,10 @@ async def deliver_task_notification(link_id: UUID) -> None:
         if execution_result is not None and not execution_result.success:
             failure = execution_result.failure
             error = (failure.message if failure is not None else execution_result.result).strip()
-        text = _task_failure_notification_text(
+        text = _work_failure_notification_text(
             language=round_.language,
-            label=str(task.label or task.id),
-            error=error or str(task.last_error or task.feedback or "").strip(),
+            label=str(work.label or work.id),
+            error=error or str(work.last_error or work.feedback or "").strip(),
         )
     # The canonical journal uses its own transaction and may need to update this
     # room. Keeping the lineage lock while dispatching self-deadlocks Chat.
@@ -2006,7 +2006,7 @@ async def deliver_task_notification(link_id: UUID) -> None:
         from app.agent.contracts import WorkingResource
         from app.file_share import ResourceContext, deliver_resource_to_messenger
         from app.messenger import get_messenger
-        from app.task import upsert_working_resource
+        from app.work import upsert_working_resource
         from .artifact_delivery import (
             AUTO_DELIVERY_TOOL,
             clean_artifact_references,
@@ -2018,14 +2018,14 @@ async def deliver_task_notification(link_id: UUID) -> None:
         messenger = await get_messenger(connection_id)
         delivered_artifacts: list[PresentedArtifact] = []
         try:
-            async with asyncio.timeout(TASK_NOTIFICATION_ARTIFACT_TIMEOUT_SECONDS):
-                working_set = parse_working_set(task)
-                dispatch = task.get_dispatch_result()
+            async with asyncio.timeout(WORK_NOTIFICATION_ARTIFACT_TIMEOUT_SECONDS):
+                working_set = parse_working_set(work)
+                dispatch = work.get_dispatch_result()
                 runtime = dispatch.driver_code if dispatch is not None else "internal"
                 resource_ctx = ResourceContext(
-                    agent_id=task.agent_id,
+                    agent_id=work.agent_id,
                     runtime=runtime or "internal",
-                    task_id=task_id,
+                    work_id=work_id,
                     language=round_.language,
                 )
                 artifacts = await resolve_presented_artifacts(resource_ctx, working_set, text)
@@ -2038,13 +2038,13 @@ async def deliver_task_notification(link_id: UUID) -> None:
                             resource_ctx, messenger, room_id, artifact.source_uri,
                         )
                         await upsert_working_resource(
-                            task_id,
+                            work_id,
                             WorkingResource(
                                 resource_type="delivery_receipt",
                                 role=delivery_receipt_role(artifact.source_uri, connection_id, room_id),
                                 reference=delivered.uri,
                                 label=delivered.name,
-                                producer_task_id=task_id,
+                                producer_work_id=work_id,
                                 metadata={
                                     "tool": AUTO_DELIVERY_TOOL,
                                     "source": artifact.source_uri,
@@ -2063,8 +2063,8 @@ async def deliver_task_notification(link_id: UUID) -> None:
                     except Exception as exc:
                         await get_db().rollback()
                         logger.warning(
-                            "Conversation Task {} could not attach an optional file: {}",
-                            task_id, type(exc).__name__,
+                            "Conversation Work {} could not attach an optional file: {}",
+                            work_id, type(exc).__name__,
                         )
                 text = clean_artifact_references(text, tuple(delivered_artifacts))
                 # Discovery can open a read transaction or leave it failed.
@@ -2073,8 +2073,8 @@ async def deliver_task_notification(link_id: UUID) -> None:
         except Exception as exc:
             await get_db().rollback()
             logger.warning(
-                "Conversation Task {} is publishing its text despite optional attachment failure: {}",
-                task_id, type(exc).__name__,
+                "Conversation Work {} is publishing its text despite optional attachment failure: {}",
+                work_id, type(exc).__name__,
             )
         sent_message_id = None
         if not text_already_delivered:
@@ -2082,13 +2082,13 @@ async def deliver_task_notification(link_id: UUID) -> None:
     except Exception as exc:
         await get_db().rollback()
         current = await get_db().scalar(
-            select(ConversationTaskLink)
+            select(ConversationWorkLink)
             .where(
-                ConversationTaskLink.id == link_id,
-                ConversationTaskLink.notification_state == "SENDING",
-                ConversationTaskLink.notification_lease_token == lease_token,
+                ConversationWorkLink.id == link_id,
+                ConversationWorkLink.notification_state == "SENDING",
+                ConversationWorkLink.notification_lease_token == lease_token,
             )
-            .with_for_update(of=ConversationTaskLink)
+            .with_for_update(of=ConversationWorkLink)
         )
         if current is not None:
             current.notification_state = "UNKNOWN"
@@ -2099,18 +2099,18 @@ async def deliver_task_notification(link_id: UUID) -> None:
         raise
     await get_db().commit()
     current = await get_db().scalar(
-        select(ConversationTaskLink)
+        select(ConversationWorkLink)
         .where(
-            ConversationTaskLink.id == link_id,
-            ConversationTaskLink.notification_state == "SENDING",
-            ConversationTaskLink.notification_lease_token == lease_token,
+            ConversationWorkLink.id == link_id,
+            ConversationWorkLink.notification_state == "SENDING",
+            ConversationWorkLink.notification_lease_token == lease_token,
         )
-        .with_for_update(of=ConversationTaskLink)
+        .with_for_update(of=ConversationWorkLink)
     )
     if current is None:
         await get_db().commit()
         raise RuntimeError(
-            f"Conversation Task notification lease was lost after dispatch for {link_id}."
+            f"Conversation Work notification lease was lost after dispatch for {link_id}."
         )
     current.notification_state = "SKIPPED" if text_already_delivered else "DELIVERED"
     current.notification_message_id = sent_message_id
@@ -2273,13 +2273,13 @@ __all__ = [
     "admit_message",
     "build_turn",
     "claim_next_process_notification",
-    "claim_next_task_notification",
+    "claim_next_work_notification",
     "claim_next_round",
     "claim_next_round_notification",
     "complete_round",
     "deliver_process_notification",
     "deliver_round_notification",
-    "deliver_task_notification",
+    "deliver_work_notification",
     "fail_round",
     "linked_work_snapshot",
     "mark_effect_if_fresh",

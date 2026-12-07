@@ -17,24 +17,24 @@ from app.agent.registry import (
     require_available_driver,
 )
 from app.agent.workflow import route_to_driver_pipeline
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 
 
 @pytest.mark.parametrize("current_decision, expected", [
-    (False, TaskStatus.DISPATCH), (True, TaskStatus.DISPATCH),
+    (False, WorkStatus.DISPATCH), (True, WorkStatus.DISPATCH),
 ])
 def test_execution_choice_works_with_current_and_legacy_snapshots(current_decision, expected):
     from app.agent.contracts import DispatchDecision, DispatchResult
 
-    task = Task(id=uuid4(), label="Resume", status=TaskStatus.CREATE, effort="high")
-    task.set_dispatch_result(DispatchResult(
+    work = Work(id=uuid4(), label="Resume", status=WorkStatus.CREATE, effort="high")
+    work.set_dispatch_result(DispatchResult(
         prompt="", decision=DispatchDecision(route="EXEC", effort="high"),
         pipeline_policy={"dispatch_choices": [{"route": "EXEC", "effort": "high"}]} if current_decision else {},
     ))
 
-    route_to_driver_pipeline(task)
+    route_to_driver_pipeline(work)
 
-    assert task.status == expected
+    assert work.status == expected
 
 
 def test_driver_policies_are_explicit_and_immutable() -> None:
@@ -153,26 +153,26 @@ def test_hermes_driver_has_no_ui_managed_transport_requirements() -> None:
 @pytest.mark.parametrize(
     ("driver_code", "effort", "expected"),
     [
-        ("internal", "standard", TaskStatus.DISPATCH),
-        ("internal", "high", TaskStatus.DISPATCH),
-        ("hermes", "standard", TaskStatus.DISPATCH),
-        ("hermes", "high", TaskStatus.DISPATCH),
+        ("internal", "standard", WorkStatus.DISPATCH),
+        ("internal", "high", WorkStatus.DISPATCH),
+        ("hermes", "standard", WorkStatus.DISPATCH),
+        ("hermes", "high", WorkStatus.DISPATCH),
     ],
 )
 def test_driver_pipeline_matrix_is_applied_before_execution(
     driver_code: str,
     effort: ExecutionEffort,
-    expected: TaskStatus,
+    expected: WorkStatus,
 ) -> None:
-    task = Task(
+    work = Work(
         id=uuid4(),
         label="pipeline-policy",
-        status=TaskStatus.CREATE,
+        status=WorkStatus.CREATE,
         effort=effort,
         cost=0.0,
     )
-    task.agent = SimpleNamespace(agent_driver=driver_code)
+    work.agent = SimpleNamespace(agent_driver=driver_code)
 
-    route_to_driver_pipeline(task)
+    route_to_driver_pipeline(work)
 
-    assert task.status == expected
+    assert work.status == expected

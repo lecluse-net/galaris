@@ -340,7 +340,7 @@ async def test_device_concurrent_poll_and_disconnect_ignore_a_late_token(committ
                 await oauth_service.poll_device(connection, data, user_id)
             except OAuthError as exc:
                 return str(exc)
-    task = asyncio.create_task(poll())
+    work = asyncio.create_task(poll())
     try:
         await asyncio.wait_for(entered.wait(), 5)
         async with get_db_session():
@@ -350,7 +350,7 @@ async def test_device_concurrent_poll_and_disconnect_ignore_a_late_token(committ
             await oauth_service.disconnect(connection)
     finally:
         release.set()
-        result = await asyncio.wait_for(task, 5)
+        result = await asyncio.wait_for(work, 5)
     assert result == "invalid_state"
     async with get_db_session() as db:
         assert await db.get(ConnectionOAuth, connection.id) is None

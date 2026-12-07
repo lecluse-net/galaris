@@ -258,13 +258,13 @@ class ServiceSkillGenerationRequest(BaseModel):
 
 
 class ServiceSkillGenerationReceipt(BaseModel):
-    task_id: UUID
+    work_id: UUID
 
 
 @router.post("/{service_id}/generate-skill", dependencies=[Depends(require_web_session)],
     response_model=ServiceSkillGenerationReceipt, status_code=202)
 @authorize(privileges=Privileges.SERVICE_EDIT, assertion=RequireAllPrivilegesAssertion, params={
-    "required_privileges": [Privileges.TASK_EDIT, Privileges.SKILL_EDIT, Privileges.AGENT_MANAGE_ALL],
+    "required_privileges": [Privileges.WORK_EDIT, Privileges.SKILL_EDIT, Privileges.AGENT_MANAGE_ALL],
 })
 async def request_service_skill(service_id: int, data: ServiceSkillGenerationRequest) -> ServiceSkillGenerationReceipt:
     record = await service.get_service_record_by_id(service_id)
@@ -273,10 +273,10 @@ async def request_service_skill(service_id: int, data: ServiceSkillGenerationReq
     if not record.rest_config:
         raise HTTPException(status_code=409, detail=await _detail("skill_generation_rest_required"))
     try:
-        task_id = await generate_service_skill(record, data.operation_id)
+        work_id = await generate_service_skill(record, data.operation_id)
     except GalarisAssistantUnavailable as exc:
         raise HTTPException(status_code=409, detail=await _detail("skill_generation_agent_missing")) from exc
-    return ServiceSkillGenerationReceipt(task_id=task_id)
+    return ServiceSkillGenerationReceipt(work_id=work_id)
 
 
 class ConversationToolUpdate(BaseModel):

@@ -6,8 +6,8 @@ from pydantic import ValidationError
 
 from app.agent import register_agent_creation_initializer, register_agent_profile_observer
 from app.document import redact_secrets
-from app.dream import build_task_outcome_evidence, significance_reason
-from app.dream.contracts import SignificanceReason, TaskOutcomeEvidenceItem
+from app.dream import build_work_outcome_evidence, significance_reason
+from app.dream.contracts import SignificanceReason, WorkOutcomeEvidenceItem
 from app.goal import (
     RetrospectiveLearning, ensure_weekly_retrospective, register_retrospective_learning,
     weekly_retrospective_created,
@@ -19,7 +19,7 @@ from app.skill import (
 )
 
 
-def _positive(item: TaskOutcomeEvidenceItem, reason: SignificanceReason) -> bool:
+def _positive(item: WorkOutcomeEvidenceItem, reason: SignificanceReason) -> bool:
     return bool(
         (item.kind == "tool_result" and item.status == "success" and item.detail)
         or (item.kind == "human_followup" and reason == "explicit_human_validation")
@@ -27,7 +27,7 @@ def _positive(item: TaskOutcomeEvidenceItem, reason: SignificanceReason) -> bool
     )
 
 
-def _negative(item: TaskOutcomeEvidenceItem, reason: SignificanceReason) -> bool:
+def _negative(item: WorkOutcomeEvidenceItem, reason: SignificanceReason) -> bool:
     return (
         (item.kind == "human_followup" and reason == "explicit_human_correction")
         or (item.kind == "goal_judgement" and reason == "goal_refutation")
@@ -38,17 +38,17 @@ def _negative(item: TaskOutcomeEvidenceItem, reason: SignificanceReason) -> bool
 
 
 async def read_evidence(agent_id: int, source_id: UUID) -> dict[str, object] | None:
-    evidence = await build_task_outcome_evidence(source_id)
+    evidence = await build_work_outcome_evidence(source_id)
     if evidence is None or evidence.owner_agent_id != agent_id:
         return None
     eligible, reason = significance_reason(evidence)
     positive = [item.reference for item in evidence.observations if eligible and _positive(item, reason)]
     return {
-        **evidence.model_dump(mode="json", exclude={"task_id", "owner_agent_id", "fingerprint",
+        **evidence.model_dump(mode="json", exclude={"work_id", "owner_agent_id", "fingerprint",
                                                    "injected_memory_ids", "observations"}),
         "observations": [dict(item.model_dump(mode="json"), detail=item.detail[:500])
                          for item in evidence.observations],
-        "task_uri": f"galaris://task/{source_id}",
+        "work_uri": f"galaris://work/{source_id}",
         "learning_eligible": eligible,
         "learning_evidence_refs": {
             "CREATE": positive, "REINFORCE": positive,
@@ -75,15 +75,15 @@ async def apply_evidence(
         if redact_secrets(value) != value:
             raise ToolArgumentsRejectedError("Redact sensitive information from the proposed skill change.")
 
-    evidence = await build_task_outcome_evidence(source_id)
+    evidence = await build_work_outcome_evidence(source_id)
     if evidence is None or evidence.owner_agent_id != agent_id:
-        raise ToolPermissionRejectedError("The source Task evidence is unavailable.")
+        raise ToolPermissionRejectedError("The source Work evidence is unavailable.")
     eligible, reason = significance_reason(evidence)
     if not eligible:
-        raise ToolArgumentsRejectedError("The source Task has no verified learning signal. Choose eligible evidence or skip learning.")
+        raise ToolArgumentsRejectedError("The source Work has no verified learning signal. Choose eligible evidence or skip learning.")
     observations = {item.reference: item for item in evidence.observations}
     if any(reference not in observations for reference in operation.evidence_refs):
-        raise ToolArgumentsRejectedError("Cite only references from learning_evidence_refs for the same source Task and action.")
+        raise ToolArgumentsRejectedError("Cite only references from learning_evidence_refs for the same source Work and action.")
     cited = [observations[reference] for reference in operation.evidence_refs]
     if operation.action in {"CREATE", "REINFORCE"} and not any(_positive(item, reason) for item in cited):
         raise ToolArgumentsRejectedError("Creation or reinforcement requires a cited observed success or validation.")
@@ -99,13 +99,13 @@ async def apply_evidence(
         "goal_validation": 1.0, "goal_refutation": 1.0,
     }.get(reason, 0.5)
     result = await apply_learning_decision(
-        agent_id=agent_id, source_ref=f"galaris://task/{source_id}",
+        agent_id=agent_id, source_ref=f"galaris://work/{source_id}",
         source_fingerprint=evidence.fingerprint, allowed_evidence_refs=set(observations),
         evidence_weight=weight, decision=LearnedSkillDecision(operations=[operation]),
     )
     if result.refresh_required:
         await refresh_learned_skill_runtime(agent_id)
-    return {"changed": result.changed, "source_task_uri": f"galaris://task/{source_id}"}
+    return {"changed": result.changed, "source_work_uri": f"galaris://work/{source_id}"}
 
 
 def register_weekly_retrospective() -> None:

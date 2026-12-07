@@ -388,7 +388,7 @@ async def trial(source: Path, suite_path: Path, profile_code: str, mode: str,
                                             accounting.costs[call.id] = float(call.cost or 0)
                         else:
                             response = await proxy_chat_completion(body,
-                                task_id=None, llm_override=llm, route_executor_model=False,
+                                work_id=None, llm_override=llm, route_executor_model=False,
                                 purpose="document_qualification_trial",
                                 request_timeout={"connect": 15.0, "read": 120.0, "write": 30.0, "pool": 15.0})
                     if not isinstance(response, JSONResponse):

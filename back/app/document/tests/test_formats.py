@@ -188,7 +188,7 @@ async def test_binary_format_retains_immutable_files_and_restores_exact_bytes(db
         (FormatExample("synthetic-binary", b"B\x00one\xff", "Synthetic binary"),), invalid_contents=(b"invalid",)))
     owner, _ = agents
     item = await create_document(owner_agent_id=owner.id, title="Synthetic binary", document_format=binary.code,
-        content="", task_id=None)
+        content="", work_id=None)
     identity, first_file = item.id, item.file_id
     assert item.storage_kind == "file" and item.content is None
     assert (await document_source(identity, owner.id))[0] == b"B\x00one\xff"
@@ -224,7 +224,7 @@ async def test_failed_binary_publication_discards_unpublished_bytes_and_preserve
     owner, _ = agents
     owner_id = owner.id
     item = await create_document(owner_agent_id=owner.id, title="Synthetic failed binary", document_format=binary.code,
-        content="", task_id=None)
+        content="", work_id=None)
     identity = item.id
     created = []
     prepare = content_storage.prepare_binary_content

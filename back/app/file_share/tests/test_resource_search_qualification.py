@@ -79,7 +79,7 @@ async def test_federated_ranking_promotes_all_exact_sources_over_mentions(db, ag
     for reference in ("CMB-192", "PLV-623", "DRK-867"):
         relevant: dict[str, int] = {}
         for kind in ("Facture", "Devis", "Bon de livraison", "Commande"):
-            item = await document_service.create_document(owner_agent_id=owner.id, task_id=None,
+            item = await document_service.create_document(owner_agent_id=owner.id, work_id=None,
                 title=f"{kind} {reference}", content=f"<p>{kind} {reference}</p><p>Pièce de référence du dossier.</p>")
             await documents.set_item_grant(item.id, reader.id, DocumentGrantUpdate(can_write=False), actor_agent_id=owner.id)
             assert await index_subject(IndexSubject("document", item.id, item.content_hash))
@@ -133,7 +133,7 @@ async def test_sales_corpus_relevance_and_complete_accessible_recall(db, agents,
     }
     refs = {}
     for key, (title, heading, order, issuer, body) in definitions.items():
-        item = await document_service.create_document(owner_agent_id=owner.id, task_id=None, title=title,
+        item = await document_service.create_document(owner_agent_id=owner.id, work_id=None, title=title,
             content=f"<p>{heading}</p><p>Référence commande : {order}</p><p>SIRET émetteur : {issuer}</p><p>{body}</p>")
         refs[key] = f"document://{item.id}"
         if key != "private":
@@ -188,7 +188,7 @@ async def test_context_recovers_a_supported_passage_from_a_verbose_request(agent
     for agent, body in ((reader, "Analyse spectrale du basalte poreux."),
                         (reader, "Analyse annuelle du mobilier du laboratoire."),
                         (other, "Analyse spectrale du basalte poreux.")):
-        item = await document_service.create_document(owner_agent_id=agent.id, task_id=None,
+        item = await document_service.create_document(owner_agent_id=agent.id, work_id=None,
             title="Bulletin expérimental", content=f"<p>{body}</p>")
         assert await index_subject(IndexSubject("document", item.id, item.content_hash))
         uris.append(f"document://{item.id}")
@@ -226,7 +226,7 @@ async def test_dense_result_pages_return_every_authorized_source_once(db, agents
     owner, reader = agents
     visible = set()
     for ordinal in range(36):
-        item = await document_service.create_document(owner_agent_id=owner.id, task_id=None,
+        item = await document_service.create_document(owner_agent_id=owner.id, work_id=None,
             title=f"Qualification Andésite {ordinal:03d}", content=f"<p>Marqueur andésitebellule dans la pièce {ordinal}.</p>")
         assert await index_subject(IndexSubject("document", item.id, item.content_hash))
         if ordinal % 4:
@@ -255,7 +255,7 @@ async def test_hybrid_finds_paraphrases_but_preserves_exact_reference_priority(d
                ("Private NFV-960", "Private NFV-960 hiddenverdict for icy roads.")]
     identities = []
     for ordinal, (title, body) in enumerate(sources):
-        item = await document_service.create_document(owner_agent_id=owner.id, task_id=None, title=title, content=f"<p>{body}</p>")
+        item = await document_service.create_document(owner_agent_id=owner.id, work_id=None, title=title, content=f"<p>{body}</p>")
         assert await index_subject(IndexSubject("document", item.id, item.content_hash))
         identities.append(f"document://{item.id}")
         if ordinal < 2:
@@ -287,7 +287,7 @@ async def test_round_spends_one_eight_item_budget_across_memory_and_shared_docum
     for topic, document_count, memory_count in (("thermolunaire", 10, 0), ("nebulotide", 6, 2)):
         uris = set()
         for ordinal in range(document_count):
-            item = await document_service.create_document(owner_agent_id=owner.id, task_id=None,
+            item = await document_service.create_document(owner_agent_id=owner.id, work_id=None,
                 title=f"Rapport {topic} {ordinal}", content=f"<p>Rapport {topic} {ordinal}.</p><p>{'Mesures et observations. ' * 28}</p>")
             await documents.set_item_grant(item.id, reader.id, DocumentGrantUpdate(can_write=False), actor_agent_id=owner.id)
             assert await index_subject(IndexSubject("document", item.id, item.content_hash))
@@ -303,7 +303,7 @@ async def test_round_spends_one_eight_item_budget_across_memory_and_shared_docum
         selected = {item.resource_uri or f"memory://{item.memory_id}" for item in brief.items}
         assert len(selected) == 8 and selected <= expected[topic]
         assert sum(uri.startswith("document://") for uri in selected) == documents_expected
-        prompt = await build_agent_run_context(AgentContextRequest(task_id=None,
+        prompt = await build_agent_run_context(AgentContextRequest(work_id=None,
             agent=AgentSnapshot(id=reader.id, code="synthetic", first_name="Agent", last_name="Test", driver_code="internal"),
             objective=topic, label="Conversation — synthetic", contact_memory_item_id=contact.memory_item_id))
         assert prompt.metadata["memory_context_count"] == 8
@@ -337,7 +337,7 @@ async def test_conversation_prefers_relevant_shared_sources_and_checks_the_subje
     }
     uris = {}
     for key, (title, html, shared) in definitions.items():
-        item = await document_service.create_document(owner_agent_id=owner.id, task_id=None, title=title, content=html)
+        item = await document_service.create_document(owner_agent_id=owner.id, work_id=None, title=title, content=html)
         if shared:
             await documents.set_item_grant(item.id, reader.id, DocumentGrantUpdate(can_write=False), actor_agent_id=owner.id)
         assert await index_subject(IndexSubject("document", item.id, item.content_hash))
@@ -360,7 +360,7 @@ async def test_conversation_prefers_relevant_shared_sources_and_checks_the_subje
         AgentContextCandidate(key="synthetic-previous-document", kind="resource", title="Prise de sang",
             reference=uris["other"], excerpt="Recently consulted in the same room.", base_score=1.0),
     )))
-    prompt = await build_agent_run_context(AgentContextRequest(task_id=None,
+    prompt = await build_agent_run_context(AgentContextRequest(work_id=None,
         agent=AgentSnapshot(id=reader.id, code="synthetic", first_name="Agent", last_name="Test", driver_code="internal"),
         objective=query, label="Conversation — synthetic", contact_memory_item_id=alice.memory_item_id))
     assert uris["own"] in prompt.memory_context and "source_date=2021-05-15" in prompt.memory_context
@@ -388,7 +388,7 @@ async def test_conversation_prefers_relevant_shared_sources_and_checks_the_subje
 @pytest.mark.asyncio
 async def test_subject_evidence_upgrade_reuses_analyzed_content(db, agents, memory_storage, monkeypatch):
     owner, _reader = agents
-    item = await document_service.create_document(owner_agent_id=owner.id, task_id=None, title="Synthetic report",
+    item = await document_service.create_document(owner_agent_id=owner.id, work_id=None, title="Synthetic report",
         content="<p>Patient : profile@example.org</p><p>Synthetic value.</p>")
     subject = IndexSubject("document", item.id, item.content_hash)
     assert await index_subject(subject)
@@ -424,7 +424,7 @@ async def test_last_week_uses_source_dates_and_keeps_historical_writings_searcha
     }
     uris = {}
     for key, (title, shared) in definitions.items():
-        item = await document_service.create_document(owner_agent_id=owner.id, task_id=None,
+        item = await document_service.create_document(owner_agent_id=owner.id, work_id=None,
             title=title, content=f"<p>Rapport capteurs. Observations de contrôle {key}.</p>")
         uris[key] = f"document://{item.id}"
         if shared:
@@ -483,7 +483,7 @@ async def test_business_questions_find_the_field_in_the_exact_authorized_source(
     }
     uris = {}
     for key, (title, body) in definitions.items():
-        item = await document_service.create_document(owner_agent_id=owner.id, task_id=None,
+        item = await document_service.create_document(owner_agent_id=owner.id, work_id=None,
             title=title, content=f"<p>{body}</p>")
         uris[key] = f"document://{item.id}"
         if key != "private":
@@ -550,7 +550,7 @@ async def test_business_question_accepts_reference_in_file_name(db, agents, isol
 @pytest.mark.asyncio
 async def test_revocation_during_hit_hydration_disallows_earlier_evidence(db, agents, memory_storage, monkeypatch):
     owner, reader = agents
-    item = await document_service.create_document(owner_agent_id=owner.id, task_id=None,
+    item = await document_service.create_document(owner_agent_id=owner.id, work_id=None,
         title="Qualification Péridot", content="<p>Le dossier contient peridotsourcier.</p>")
     await documents.set_item_grant(item.id, reader.id, DocumentGrantUpdate(can_write=False), actor_agent_id=owner.id)
     assert await index_subject(IndexSubject("document", item.id, item.content_hash))
@@ -569,7 +569,7 @@ async def test_revocation_during_hit_hydration_disallows_earlier_evidence(db, ag
 @pytest.mark.asyncio
 async def test_outdated_analysis_returns_to_dream_without_duplicate_source(db, agents, memory_storage):
     owner, _reader = agents
-    item = await document_service.create_document(owner_agent_id=owner.id, task_id=None,
+    item = await document_service.create_document(owner_agent_id=owner.id, work_id=None,
         title="Synthetic upgrade", content="<p>Rebuild the reusable analysis for this source.</p>")
     subject = IndexSubject("document", item.id, item.content_hash)
     assert await index_subject(subject)
@@ -625,7 +625,7 @@ async def test_conversational_quantity_finds_shared_document_without_the_questio
         ("Confidentiel", "Pour le glacis opalin, prévoir 97 fioles."),
         ("Pointage", "Pour le glacis opalin, la visite aura lieu le 2031-05-18."),
     ):
-        doc = await document_service.create_document(owner_agent_id=owner.id, task_id=None,
+        doc = await document_service.create_document(owner_agent_id=owner.id, work_id=None,
             title=title, content=f"<p>{body}</p>")
         assert await index_subject(IndexSubject("document", doc.id, doc.content_hash))
         if title != "Confidentiel":
@@ -660,7 +660,7 @@ async def test_contact_question_uses_the_shared_index_and_stops_at_revocation(db
         "Le chantier Verrière commence lundi. Mira Selin est la référente du projet Quartz.",
         "Lise Doran is the contact for project Verrière.",
     ):
-        doc = await document_service.create_document(owner_agent_id=owner.id, task_id=None,
+        doc = await document_service.create_document(owner_agent_id=owner.id, work_id=None,
             title="Compte rendu de l'atelier", content=f"<p>{body}</p>")
         assert await index_subject(IndexSubject("document", doc.id, doc.content_hash))
         ids.append(doc.id)
@@ -689,7 +689,7 @@ async def test_language_qualified_index_search_cites_only_the_requested_passage(
         "The nacre specimens are in the green cabinet.",
         "Les spécimens de nacre sont dans un tiroir confidentiel.",
     ):
-        doc = await document_service.create_document(owner_agent_id=owner.id, task_id=None,
+        doc = await document_service.create_document(owner_agent_id=owner.id, work_id=None,
             title="Inventaire de l'atelier", content=f"<p>{body}</p>")
         assert await index_subject(IndexSubject("document", doc.id, doc.content_hash))
         ids.append(doc.id)
@@ -708,7 +708,7 @@ async def test_language_qualified_index_search_cites_only_the_requested_passage(
     # Identical indexed bytes under different titles must keep their own scope.
     documents_by_title = {}
     for title in ("Nacre", "Nacre de synthèse"):
-        doc = await document_service.create_document(owner_agent_id=owner.id, task_id=None, title=title,
+        doc = await document_service.create_document(owner_agent_id=owner.id, work_id=None, title=title,
             content="<p>Les échantillons se trouvent dans la vitrine ronde.</p>")
         assert await index_subject(IndexSubject("document", doc.id, doc.content_hash))
         await documents.set_item_grant(doc.id, reader.id, DocumentGrantUpdate(can_write=False), actor_agent_id=owner.id)
@@ -726,7 +726,7 @@ async def test_indexed_storage_answer_keeps_only_the_requested_objects_location(
     documents_created = []
     for body in (statement + " Les pigments sont dans le tiroir bleu.",
                  "Les cristaux demandent un contrôle. Les pigments sont dans le casier vert."):
-        doc = await document_service.create_document(owner_agent_id=owner.id, task_id=None,
+        doc = await document_service.create_document(owner_agent_id=owner.id, work_id=None,
             title="Registre d'atelier", content=f"<p>{body}</p>")
         assert await index_subject(IndexSubject("document", doc.id, doc.content_hash))
         await documents.set_item_grant(doc.id, reader.id, DocumentGrantUpdate(can_write=False), actor_agent_id=owner.id)

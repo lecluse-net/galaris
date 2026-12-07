@@ -64,7 +64,7 @@ def _objective(summary: MailMessageSummary) -> str:
 
 
 class MailMessenger(Messenger):
-    """Poll one active Mail connection and admit every new INBOX UID as a Task."""
+    """Poll one active Mail connection and admit every new INBOX UID as a work item."""
 
     kind = _KIND
     capabilities = set()
@@ -103,7 +103,7 @@ class MailMessenger(Messenger):
         reply_to: Optional[str] = None,
     ) -> ObservedMessengerMessage:
         del room_id, text, reply_to
-        raise NotSupported("Mail task results are sent only through explicit mail_* tools")
+        raise NotSupported("Mail work results are sent only through explicit mail_* tools")
 
     async def send_to_user(
         self,
@@ -111,7 +111,7 @@ class MailMessenger(Messenger):
         text: str,
     ) -> ObservedMessengerMessage:
         del user_id, text
-        raise NotSupported("Mail task results are sent only through explicit mail_* tools")
+        raise NotSupported("Mail work results are sent only through explicit mail_* tools")
 
     async def history(self, room_id: str, limit: int = 20) -> list[ObservedMessengerMessage]:
         del room_id, limit

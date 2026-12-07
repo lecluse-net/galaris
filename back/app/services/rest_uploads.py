@@ -20,7 +20,7 @@ async def load_uploads(ctx: McpToolContext, request: RestToolRequest) -> tuple[R
     from app.file_share import ResourceContext, materialize_resource
 
     actor = ResourceContext(
-        agent_id=ctx.agent_id, runtime=ctx.runtime, task_id=ctx.task_id,
+        agent_id=ctx.agent_id, runtime=ctx.runtime, work_id=ctx.work_id,
         console_resource=ctx.resource("console"), conversation_turn=ctx.resource("conversation_turn"),
     )
     parts = [(part.field, part.uri, part.filename, part.content_type) for part in request.files]

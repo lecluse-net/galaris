@@ -14,12 +14,12 @@ from sqlalchemy.exc import IntegrityError
 
 from app.agent import (
     OBJECTIVE_IS_STANDALONE_DATA_KEY,
-    TaskMessage,
+    WorkMessage,
     current_message_data,
     get_plan_progress,
 )
-from app.task import STARTUP_TIMING_DATA_KEY, TaskAdmissionTiming, Task, TaskCreate, TaskStatus, amendment_basis
-from app.task.facade import agent_task_filter, delegate_agent_task, inspect_agent_task, stop_agent_task
+from app.work import STARTUP_TIMING_DATA_KEY, WorkAdmissionTiming, Work, WorkCreate, WorkStatus, amendment_basis
+from app.work.facade import agent_work_filter, delegate_agent_work, inspect_agent_work, stop_agent_work
 from app.services import (
     McpToolContext,
     RecoverableToolError,
@@ -32,27 +32,27 @@ from .contracts import ConversationTurn
 from .document_display import can_display_conversation_document, display_conversation_document
 from .repository_display import can_show_repository, show_repository
 from .inspection_service import inspect_round
-from .models import ConversationProcessLink, ConversationRound, ConversationTaskLink
-from .task_objective import compose_task_objective, generate_task_fields, source_request_html
+from .models import ConversationProcessLink, ConversationRound, ConversationWorkLink
+from .work_objective import compose_work_objective, generate_work_fields, source_request_html
 from .preparation import ConversationSuperseded, run_preparation
 from .process_admission import ProcessLaunchRejected, admit_process_launch
 from .process_inputs import conversation_participant_user, prepare_process_inputs, mark_preparation_launched, preparation_key, process_requester_user
 
 
-_TASK_RESOURCE_PREFIX = "galaris://task/"
+_WORK_RESOURCE_PREFIX = "galaris://work/"
 
 
-def _task_resource_uri(task_id: object) -> str:
-    raw = str(task_id).strip()
-    return raw if raw.startswith(_TASK_RESOURCE_PREFIX) else f"{_TASK_RESOURCE_PREFIX}{raw}"
+def _work_resource_uri(work_id: object) -> str:
+    raw = str(work_id).strip()
+    return raw if raw.startswith(_WORK_RESOURCE_PREFIX) else f"{_WORK_RESOURCE_PREFIX}{raw}"
 
 
-def _task_uuid(value: str) -> UUID:
-    raw = value.strip().removeprefix(_TASK_RESOURCE_PREFIX)
+def _work_uuid(value: str) -> UUID:
+    raw = value.strip().removeprefix(_WORK_RESOURCE_PREFIX)
     try:
         return UUID(raw)
     except ValueError as exc:
-        raise ValueError("task_id must be a canonical Task URI or UUID") from exc
+        raise ValueError("work_id must be a canonical Work URI or UUID") from exc
 
 
 def _turn(ctx: McpToolContext) -> ConversationTurn:
@@ -102,7 +102,7 @@ def _display_document_id(value: str) -> UUID:
 @mcp_tool("document", approval="enabled", approval_reason="Governed bounded read or control without a new sensitive effect",
 
     conversation_policy="short",
-    task_enabled=False,
+    work_enabled=False,
     available_when=_can_show_document,
     description=(
         "Present a relevant existing document in the current internal Chat's document pane. "
@@ -124,8 +124,8 @@ async def document_show(ctx: McpToolContext, document: str) -> dict[str, str]:
 
 
 @mcp_tool("chat", approval="enabled", approval_reason="Present an authorized existing Git repository without modifying its files",
-    conversation_policy="short", task_enabled=True, available_when=can_show_repository,
-    description="Present the actual Console Git checkout in the current Chat code pane, before editing it through SSH. Pass a console:// directory or returned galaris://code/<uuid>. Human access still requires an explicit repository grant. Does not clone, save, commit or push. Available to live Tasks explicitly linked to internal Chat.")
+    conversation_policy="short", work_enabled=True, available_when=can_show_repository,
+    description="Present the actual Console Git checkout in the current Chat code pane, before editing it through SSH. Pass a console:// directory or returned galaris://code/<uuid>. Human access still requires an explicit repository grant. Does not clone, save, commit or push. Available to live WorkItems explicitly linked to internal Chat.")
 async def chat_repository_show(ctx: McpToolContext, repository: str, file: str | None = None,
                                view: Literal["changes", "files"] = "changes") -> dict[str, str]:
     return await show_repository(ctx, repository, file, view)
@@ -153,13 +153,13 @@ def _connection_id(turn: ConversationTurn) -> int | None:
     return value if value > 0 else None
 
 
-def _conversation_task_data(turn: ConversationTurn) -> dict[str, Any]:
+def _conversation_work_data(turn: ConversationTurn) -> dict[str, Any]:
     """Build server-owned sender, room and triggering-message metadata."""
 
     latest: dict[str, Any] = {}
     if turn.messages:
         latest.update(
-            TaskMessage.model_validate(turn.messages[-1]).model_dump(mode="json")
+            WorkMessage.model_validate(turn.messages[-1]).model_dump(mode="json")
         )
         latest.update(current_message_data(turn.messages[-1], language=turn.language))
     room_id = str(turn.messaging_context.get("room_id") or "")
@@ -214,7 +214,7 @@ def _round_id(value: str) -> UUID:
 def _dispatch_forces(
     mode: Literal["auto", "exec", "plan"],
 ) -> tuple[Literal["EXEC", "PLAN"] | None, Literal["standard", "high"] | None]:
-    """Normalize explicit route controls without choosing ordinary Task effort."""
+    """Normalize explicit route controls without choosing ordinary Work effort."""
 
     route: Literal["EXEC", "PLAN"] | None = None
     if mode == "exec":
@@ -238,7 +238,7 @@ async def _validate_dispatch_mode(
         raise LookupError(f"Agent {turn.agent_id} not found.")
     policy = resolve_pipeline_policy(getattr(agent, "agent_driver", None))
     if mode == "plan" and not policy.use_planner:
-        raise ValueError("plan is unavailable for the selected Task harness")
+        raise ValueError("plan is unavailable for the selected work item harness")
 
 
 @mcp_tool("chat", approval='ask', approval_reason='Sensitive trace, content disclosure or remote diagnostic',
@@ -246,7 +246,7 @@ async def _validate_dispatch_mode(
     name="chat_round_get", execution_inspection=True,
     description=(
         "Return the complete persisted dataset for one text conversation round by exact UUID: "
-        "round and room state, agent identity, canonical messages, attempts, Tasks created or "
+        "round and room state, agent identity, canonical messages, attempts, WorkItems created or "
         "amended by the round, linked Processes, complete execution result, and every "
         "correlated LLM call."
     ),
@@ -269,37 +269,37 @@ async def chat_round_get(
     return payload
 
 
-def _observe_task_definition(ctx: McpToolContext, task: Task) -> None:
+def _observe_work_definition(ctx: McpToolContext, work: Work) -> None:
     """Remember only definitions actually returned to this run, never model input."""
 
-    observations = cast(dict[str, tuple[int, str]], ctx.resources.setdefault("conversation_task_definitions", {}))
-    observations.pop(str(task.id), None)
-    observations[str(task.id)] = (task.revision, amendment_basis(task))
+    observations = cast(dict[str, tuple[int, str]], ctx.resources.setdefault("conversation_work_definitions", {}))
+    observations.pop(str(work.id), None)
+    observations[str(work.id)] = (work.revision, amendment_basis(work))
     while len(observations) > 40:
         del observations[next(iter(observations))]
 
 
-async def _task_dict(
-    task: Task, *, progress: dict[str, Any] | None = None
+async def _work_dict(
+    work: Work, *, progress: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    from app.task.operational_state import inspect_operational_state
-    from app.task.working_set import parse_working_set
+    from app.work.operational_state import inspect_operational_state
+    from app.work.working_set import parse_working_set
 
-    result = task.get_execution_result()
-    working_set = parse_working_set(task)
+    result = work.get_execution_result()
+    working_set = parse_working_set(work)
     return {
-        "id": str(task.id),
-        "resource_uri": _task_resource_uri(task.id),
-        "label": task.label,
-        "status": task.status.value,
-        "paused": task.paused,
-        "revision": task.revision,
+        "id": str(work.id),
+        "resource_uri": _work_resource_uri(work.id),
+        "label": work.label,
+        "status": work.status.value,
+        "paused": work.paused,
+        "revision": work.revision,
         "progress": progress,
-        "last_error": str(task.last_error or "")[:1_000],
+        "last_error": str(work.last_error or "")[:1_000],
         "result": str(result.result or "")[:6_000] if result is not None else "",
-        "updated_at": str(task.updated_at or ""),
-        "objective": str(task.objective or "")[:2_000],
-        "objective_truncated": len(str(task.objective or "")) > 2_000,
+        "updated_at": str(work.updated_at or ""),
+        "objective": str(work.objective or "")[:2_000],
+        "objective_truncated": len(str(work.objective or "")) > 2_000,
         "working_set": [
             {
                 "resource_type": resource.resource_type,
@@ -311,76 +311,76 @@ async def _task_dict(
             }
             for resource in working_set.active()[:25]
         ],
-        **(await inspect_operational_state(task)),
+        **(await inspect_operational_state(work)),
     }
 
 
-async def _task_summary_dict(task: Task) -> dict[str, Any]:
-    """Return the bounded task-list projection; full results require status by UUID."""
+async def _work_summary_dict(work: Work) -> dict[str, Any]:
+    """Return the bounded work-list projection; full results require status by UUID."""
 
-    item = await _task_dict(task)
+    item = await _work_dict(work)
     item.pop("result", None)
     objective = str(item.get("objective") or "")
     item["objective"] = objective[:500]
-    item["objective_truncated"] = len(str(task.objective or "")) > 500
+    item["objective_truncated"] = len(str(work.objective or "")) > 500
     item["last_error"] = str(item.get("last_error") or "")[:500]
     item["working_set"] = list(item.get("working_set") or [])[:10]
     return item
 
 
-async def _visible_task(ctx: McpToolContext, raw_id: str, *, manage: bool = True, lock: bool = False) -> Task:
+async def _visible_work(ctx: McpToolContext, raw_id: str, *, manage: bool = True, lock: bool = False) -> Work:
     if _turn(ctx).agent_id != ctx.agent_id:
-        raise PermissionError("Task access requires the current conversation agent.")
-    task_id = _task_uuid(raw_id)
-    query = select(Task).where(Task.id == task_id, Task.deleted_at.is_(None),
-        await agent_task_filter(ctx.agent_id, manage=manage)).execution_options(populate_existing=True)
+        raise PermissionError("Work access requires the current conversation agent.")
+    work_id = _work_uuid(raw_id)
+    query = select(Work).where(Work.id == work_id, Work.deleted_at.is_(None),
+        await agent_work_filter(ctx.agent_id, manage=manage)).execution_options(populate_existing=True)
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
-    task = await get_db().scalar(Task.histo_filter(query))
-    if task is None:
-        raise ValueError("Task not found for this agent.")
-    return task
+    work = await get_db().scalar(Work.histo_filter(query))
+    if work is None:
+        raise ValueError("Work not found for this agent.")
+    return work
 
 
-async def _existing_admitted_task(
+async def _existing_admitted_work(
     turn: ConversationTurn, action_key: str
-) -> Task | None:
-    """Return the Task already created for one idempotent conversation action."""
+) -> Work | None:
+    """Return the work item already created for one idempotent conversation action."""
 
     if turn.origin == "text":
         existing = await get_db().scalar(
-            select(ConversationTaskLink).where(
-                ConversationTaskLink.round_id == turn.round_id,
-                ConversationTaskLink.action_key == action_key,
+            select(ConversationWorkLink).where(
+                ConversationWorkLink.round_id == turn.round_id,
+                ConversationWorkLink.action_key == action_key,
             )
         )
         if existing is None:
             return None
-        task = await get_db().get(Task, existing.task_id)
-        if task is None:
-            raise RuntimeError("The Task linked to this conversation no longer exists.")
-        return task
+        work = await get_db().get(Work, existing.work_id)
+        if work is None:
+            raise RuntimeError("The work item linked to this conversation no longer exists.")
+        return work
 
     return await get_db().scalar(
-        Task.histo_filter(
-            select(Task).where(
-                Task.agent_id == turn.agent_id,
-                Task.data["conversation_effect_scope"].as_string()
+        Work.histo_filter(
+            select(Work).where(
+                Work.agent_id == turn.agent_id,
+                Work.data["conversation_effect_scope"].as_string()
                 == _effect_scope(turn),
-                Task.data["conversation_action_key"].as_string() == action_key,
+                Work.data["conversation_action_key"].as_string() == action_key,
             )
         )
     )
 
 
 async def _creation_result(
-    task: Task,
+    work: Work,
     *,
     created: bool,
     requested_disposition: str,
     fallback_reason: str | None,
 ) -> dict[str, Any]:
-    payload = await _task_dict(task)
+    payload = await _work_dict(work)
     return {
         "created": created,
         "amended": False,
@@ -399,7 +399,7 @@ async def _creation_result(
     }
 
 
-async def _create_conversation_task(
+async def _create_conversation_work(
     turn: ConversationTurn,
     *,
     clean_label: str,
@@ -413,9 +413,9 @@ async def _create_conversation_task(
     auto_approve: bool = False,
     replace_target: tuple[UUID, int] | None = None,
 ) -> dict[str, Any]:
-    """Create an idempotent root Task that the scheduler may safely keep queued."""
+    """Create an idempotent root work item that the scheduler may safely keep queued."""
 
-    existing = await _existing_admitted_task(turn, action_key)
+    existing = await _existing_admitted_work(turn, action_key)
     if existing is not None:
         return await _creation_result(
             existing,
@@ -426,7 +426,7 @@ async def _create_conversation_task(
 
     preparation_started_at = datetime.now(timezone.utc)
     fields = await run_preparation(
-        turn, lambda: generate_task_fields(
+        turn, lambda: generate_work_fields(
             turn, label_hint=clean_label, objective_hint=clean_objective,
         ),
     )
@@ -434,25 +434,25 @@ async def _create_conversation_task(
     guard = turn.assert_fresh_before_effect
     if guard is not None and not await guard():
         raise ConversationSuperseded(
-            "A newer user message arrived while the Task objective was being built. "
-            "Do not create this Task; let the next round decide."
+            "A newer user message arrived while the work item objective was being built. "
+            "Do not create this work item; let the next round decide."
         )
 
     topic_id, contact_memory_item_id = await _turn_lineage(turn)
-    latest_message = _conversation_task_data(turn)
+    latest_message = _conversation_work_data(turn)
     current_message_id = str(
         latest_message.get("external_message_id")
         or latest_message.get("id")
         or latest_message.get("messenger_message_id")
         or ""
     )
-    from app.task import task_service
+    from app.work import work_service
 
-    task = task_service.build(
-        TaskCreate(
+    work = work_service.build(
+        WorkCreate(
             label=fields.label,
-            objective=compose_task_objective(turn, fields.objective),
-            status=TaskStatus.CREATE,
+            objective=compose_work_objective(turn, fields.objective),
+            status=WorkStatus.CREATE,
             cost=fields.cost,
             effort=normalized_effort,
             forced_route=forced_route,
@@ -485,78 +485,78 @@ async def _create_conversation_task(
             messages=None,
         )
     )
-    task.topic_id = topic_id
-    task.contact_memory_item_id = contact_memory_item_id
+    work.topic_id = topic_id
+    work.contact_memory_item_id = contact_memory_item_id
     round_ = await get_db().get(ConversationRound, turn.round_id)
-    task.requester_user_id = round_.requester_user_id if round_ is not None else None
+    work.requester_user_id = round_.requester_user_id if round_ is not None else None
     # Observe enqueue immediately before persistence; do not use transaction-time
     # created_at or add a post-commit write that could race the scheduler.
-    task.data = {
-        **(task.data or {}),
+    work.data = {
+        **(work.data or {}),
         "_original_demand": source_request_html(turn),
         "_resolved_write_targets": [binding.model_dump(mode="json") for binding in fields.write_targets],
-        STARTUP_TIMING_DATA_KEY: TaskAdmissionTiming(
+        STARTUP_TIMING_DATA_KEY: WorkAdmissionTiming(
             preparation_started_at=preparation_started_at,
             preparation_finished_at=preparation_finished_at,
             enqueued_at=datetime.now(timezone.utc),
         ).model_dump(mode="json"),
     }
     created = True
-    from app.task import initialize_scope
+    from app.work import initialize_scope
     source_collection = "voice" if turn.origin == "voice" else "text"
-    await initialize_scope(task, source_reference=f"galaris://{source_collection}/{turn.round_id}",
+    await initialize_scope(work, source_reference=f"galaris://{source_collection}/{turn.round_id}",
                            resolved_write_targets=tuple(binding.target for binding in fields.write_targets))
     if replace_target is not None:
-        from app.task import prepare_replacement
-        prepared = await prepare_replacement(task, predecessor_id=replace_target[0],
+        from app.work import prepare_replacement
+        prepared = await prepare_replacement(work, predecessor_id=replace_target[0],
             expected_revision=replace_target[1], action_key=action_key, coordinate_descendants=True)
-        created = prepared is task
-        task = prepared
-    get_db().add(task)
+        created = prepared is work
+        work = prepared
+    get_db().add(work)
     await get_db().flush()
     if turn.origin == "text":
         get_db().add(
-            ConversationTaskLink(
+            ConversationWorkLink(
                 round_id=turn.round_id,
-                task_id=task.id,
+                work_id=work.id,
                 action_key=action_key,
-                notification_task_attempt_count=0,
+                notification_work_attempt_count=0,
             )
         )
     await get_db().commit()
-    await get_db().refresh(task)
+    await get_db().refresh(work)
     if replace_target is not None and created:
-        predecessor = await get_db().get(Task, replace_target[0])
+        predecessor = await get_db().get(Work, replace_target[0])
         if predecessor is not None:
-            await task_service.publish_updated(predecessor)
-    await task_service.publish_created(task)
-    from app.task.runner import go_next
+            await work_service.publish_updated(predecessor)
+    await work_service.publish_created(work)
+    from app.work.runner import go_next
 
     # A wake-up only asks the scheduler to reconsider the durable queue. Its per-agent lease
-    # rules leave this Task in CREATE while another Task for the same agent is running.
-    go_next(task.id)
+    # rules leave this work item in CREATE while another work item for the same agent is running.
+    go_next(work.id)
     return await _creation_result(
-        task,
+        work,
         created=created,
         requested_disposition=requested_disposition,
         fallback_reason=fallback_reason,
     )
 
 
-def _ignored_task_run_arguments(ctx: McpToolContext, arguments: dict[str, Any]) -> tuple[str, ...]:
+def _ignored_work_run_arguments(ctx: McpToolContext, arguments: dict[str, Any]) -> tuple[str, ...]:
     if not ctx.conversation_only:
         return ()
     if arguments.get("disposition", "CREATE_NEW") == "CREATE_NEW":
-        return ("effort", "document_access", "target_task_id", "expected_revision", "reason")
+        return ("effort", "document_access", "target_work_id", "expected_revision", "reason")
     return ("effort", "document_access")
 
 
-def _validate_task_run_arguments(ctx: McpToolContext, arguments: dict[str, Any]) -> None:
+def _validate_work_run_arguments(ctx: McpToolContext, arguments: dict[str, Any]) -> None:
     agent_id = arguments["agent_id"]
     if agent_id is None and not ctx.conversation_only:
         raise ToolArgumentsRejectedError("Omit agent_id only when submitting work from a conversation.")
     if agent_id is not None and ctx.conversation_only:
-        raise ToolArgumentsRejectedError("Omit agent_id in conversation. A running Task can delegate to another agent.")
+        raise ToolArgumentsRejectedError("Omit agent_id in conversation. A running Work can delegate to another agent.")
     if agent_id is None:
         if arguments["mode"] not in (None, "auto", "exec", "plan"):
             raise ToolArgumentsRejectedError("Conversation mode must be auto, exec or plan.")
@@ -564,34 +564,34 @@ def _validate_task_run_arguments(ctx: McpToolContext, arguments: dict[str, Any])
             raise ToolArgumentsRejectedError("objective is required")
     else:
         if arguments["disposition"] != "CREATE_NEW" or any(
-            arguments[key] is not None for key in ("target_task_id", "expected_revision", "reason")
+            arguments[key] is not None for key in ("target_work_id", "expected_revision", "reason")
         ):
             raise ToolArgumentsRejectedError("Amendment and replacement controls are only available in conversation.")
         if not arguments["label"].strip():
-            raise ToolArgumentsRejectedError("A delegated Task requires a label.")
+            raise ToolArgumentsRejectedError("A delegated Work requires a label.")
 
 
-@mcp_tool("task", approval="ask", approval_reason="Admits background work or delegates a Task within the caller's scope",
-    name="task_run",
+@mcp_tool("work", approval="ask", approval_reason="Admits background work or delegates a work item within the caller's scope",
+    name="work_run",
     conversation_policy="deferred",
-    ignored_arguments=_ignored_task_run_arguments,
-    validate_arguments=_validate_task_run_arguments,
+    ignored_arguments=_ignored_work_run_arguments,
+    validate_arguments=_validate_work_run_arguments,
     description=(
         "In conversation, omit agent_id, effort and document_access to submit background work to the current agent. Compare recent "
-        "Tasks before choosing a disposition. Use CREATE_NEW for an independently verifiable outcome or "
+        "WorkItems before choosing a disposition. Use CREATE_NEW for an independently verifiable outcome or "
         "a new approach after failure. AMEND_CURRENT or AMEND_QUEUED require the same primary target "
-        "and success criteria, target_task_id and expected_revision. If children are active, an amendment "
-        "may be recorded for the next synthesis. An amendment conflict creates no Task. Use REPLACE "
-        "only when explicitly requested, with target_task_id and expected_revision. The successor waits "
+        "and success criteria, target_work_id and expected_revision. If children are active, an amendment "
+        "may be recorded for the next synthesis. An amendment conflict creates no Work. Use REPLACE "
+        "only when explicitly requested, with target_work_id and expected_revision. The successor waits "
         "for confirmed stop. Ask if the relationship is ambiguous. Label and objective are framing hints. "
         "The dispatcher selects effort. Use mode=plan only on explicit request. Return immediately and "
-        "share the Task URI only when asked. "
-        "During Task execution, specify another agent_id and a label to delegate a child Task. Write "
+        "share the work item URI only when asked. "
+        "During Work execution, specify another agent_id and a label to delegate a child work item. Write "
         "objective as a rich-text HTML instruction. The parent resumes with the child result. Effort "
         "and document_access apply to delegation. Share referenced documents with the required access first."
     ),
 )
-async def task_run(
+async def work_run(
     ctx: McpToolContext,
     *,
     objective: str,
@@ -601,38 +601,38 @@ async def task_run(
     mode: str | None = None,
     document_access: Literal["read", "write"] = "read",
     disposition: Literal["CREATE_NEW", "AMEND_CURRENT", "AMEND_QUEUED", "REPLACE"] = "CREATE_NEW",
-    target_task_id: str | None = None,
+    target_work_id: str | None = None,
     expected_revision: int | None = None,
     reason: str | None = None,
 ) -> dict[str, Any] | str:
-    _validate_task_run_arguments(ctx, {
+    _validate_work_run_arguments(ctx, {
         "agent_id": agent_id, "effort": effort, "document_access": document_access, "mode": mode,
-        "objective": objective, "disposition": disposition, "target_task_id": target_task_id,
+        "objective": objective, "disposition": disposition, "target_work_id": target_work_id,
         "expected_revision": expected_revision, "reason": reason, "label": label,
     })
     if agent_id is None:
-        return await task_submit(
+        return await work_submit(
             ctx, objective=objective, label=label, mode=cast(Literal["auto", "exec", "plan"], mode or "auto"),
             disposition=disposition,
-            target_task_id=target_task_id, expected_revision=expected_revision, reason=reason,
+            target_work_id=target_work_id, expected_revision=expected_revision, reason=reason,
         )
-    return await delegate_agent_task(ctx, agent_id, label, objective, effort, mode, document_access)
+    return await delegate_agent_work(ctx, agent_id, label, objective, effort, mode, document_access)
 
 
-async def task_submit(
+async def work_submit(
     ctx: McpToolContext,
     *,
     objective: str,
     label: str = "",
     mode: Literal["auto", "exec", "plan"] = "auto",
     disposition: Literal["CREATE_NEW", "AMEND_CURRENT", "AMEND_QUEUED", "REPLACE"] = "CREATE_NEW",
-    target_task_id: str | None = None,
+    target_work_id: str | None = None,
     expected_revision: int | None = None,
     reason: str | None = None,
 ) -> dict[str, Any]:
     turn = await _fresh(ctx, before_effect=False)
     if turn.agent_id != ctx.agent_id:
-        raise PermissionError("Task admission requires the current conversation agent.")
+        raise PermissionError("Work admission requires the current conversation agent.")
     clean_objective = objective.strip()
     if not clean_objective:
         raise ValueError("objective is required")
@@ -641,29 +641,29 @@ async def task_submit(
     normalized_effort: Literal["standard", "high"] = forced_effort or "standard"
     await _validate_dispatch_mode(turn, mode)
 
-    clean_target = str(target_task_id or "").strip()
+    clean_target = str(target_work_id or "").strip()
     if disposition == "REPLACE":
-        from app.task.task_service import TaskEditConflict, TaskRevisionConflict
+        from app.work.work_service import WorkEditConflict, WorkRevisionConflict
         if not clean_target or expected_revision is None:
             return {"created": False, "action": "CONFLICT", "conflict": "incomplete_replacement_target"}
         unavailable = {"created": False, "action": "CONFLICT", "conflict": "replacement_unavailable",
                        "next_action": "Re-read the target and its dependencies before choosing an action."}
         try:
-            target = await _visible_task(ctx, clean_target)
+            target = await _visible_work(ctx, clean_target)
         except ValueError:
             return unavailable
         if (target.messenger_connection_id != _connection_id(turn)
             or str(target.message_group_id or "") != str(turn.messaging_context.get("room_id") or "")):
             return unavailable
         try:
-            return await _create_conversation_task(
+            return await _create_conversation_work(
                 turn, clean_label=clean_label, clean_objective=clean_objective,
                 normalized_effort=normalized_effort,
                 action_key=_action_key("replace", str(target.id), clean_objective),
                 requested_disposition=disposition, forced_route=forced_route,
                 forced_effort=forced_effort, replace_target=(target.id, expected_revision),
             )
-        except (TaskEditConflict, TaskRevisionConflict):
+        except (WorkEditConflict, WorkRevisionConflict):
             await get_db().rollback()
             return unavailable
     if disposition != "CREATE_NEW":
@@ -672,43 +672,43 @@ async def task_submit(
             "amend", disposition, clean_target, clean_objective, str(reason or "")
         )
         conflict_reason: str | None = None
-        task: Task | None = None
+        work: Work | None = None
         if not clean_target or requested_revision is None:
             conflict_reason = "incomplete_amendment_target"
         else:
             try:
-                task = await _visible_task(ctx, clean_target)
+                work = await _visible_work(ctx, clean_target)
             except ValueError:
                 conflict_reason = "amendment_target_unavailable"
 
-        if task is not None and requested_revision is not None:
+        if work is not None and requested_revision is not None:
             turn_connection_id = _connection_id(turn)
             turn_room_id = str(turn.messaging_context.get("room_id") or "")
-            if task.parent_id is not None:
+            if work.parent_id is not None:
                 conflict_reason = "amendment_target_is_not_root"
             elif (
-                task.messenger_connection_id != turn_connection_id
-                or str(task.message_group_id or "") != turn_room_id
+                work.messenger_connection_id != turn_connection_id
+                or str(work.message_group_id or "") != turn_room_id
             ):
                 conflict_reason = "amendment_target_outside_conversation"
             else:
-                from app.task.operational_state import inspect_operational_state
+                from app.work.operational_state import inspect_operational_state
 
-                operational = await inspect_operational_state(task)
+                operational = await inspect_operational_state(work)
                 # A known definition may tolerate progress writes; unknown or changed
                 # definitions remain strict. Only use the server's frozen projection.
                 expected_basis = next((
                     str(item["amendment_basis"])
                     for item in turn.linked_work
-                    if item.get("task_id") == str(task.id)
+                    if item.get("work_id") == str(work.id)
                     and item.get("revision") == requested_revision
                     and item.get("amendment_basis")
                 ), None)
-                observations = cast(dict[str, tuple[int, str]], ctx.resources.get("conversation_task_definitions", {}))
-                observed = observations.get(str(task.id))
+                observations = cast(dict[str, tuple[int, str]], ctx.resources.get("conversation_work_definitions", {}))
+                observed = observations.get(str(work.id))
                 if observed is not None and observed[0] == requested_revision:
                     expected_basis = observed[1]
-                if not operational["amendable"] and task.revision == requested_revision:
+                if not operational["amendable"] and work.revision == requested_revision:
                     conflict_reason = "amendment_no_longer_safe"
                 else:
                     effective_disposition: Literal["AMEND_CURRENT", "AMEND_QUEUED"] = (
@@ -716,13 +716,13 @@ async def task_submit(
                         if operational["operational_state"] == "QUEUED"
                         else "AMEND_CURRENT"
                     )
-                    from app.task.amendment_service import amend_task
-                    from app.task.task_service import TaskEditConflict, TaskRevisionConflict
+                    from app.work.amendment_service import amend_work
+                    from app.work.work_service import WorkEditConflict, WorkRevisionConflict
 
                     try:
                         await _fresh(ctx)
-                        amended = await amend_task(
-                            task_id=task.id,
+                        amended = await amend_work(
+                            work_id=work.id,
                             expected_revision=requested_revision,
                             instruction=clean_objective,
                             disposition=effective_disposition,
@@ -737,11 +737,11 @@ async def task_submit(
                             expected_basis=expected_basis,
                             normalize_disposition=True,
                         )
-                    except TaskRevisionConflict:
+                    except WorkRevisionConflict:
                         if (
-                            task.agent_id != ctx.agent_id
-                            or task.messenger_connection_id != turn_connection_id
-                            or str(task.message_group_id or "") != turn_room_id
+                            work.agent_id != ctx.agent_id
+                            or work.messenger_connection_id != turn_connection_id
+                            or str(work.message_group_id or "") != turn_room_id
                         ):
                             # The locked refresh may have discovered a scope transfer.
                             # Do not expose its new definition in the conflict response.
@@ -749,19 +749,19 @@ async def task_submit(
                                 "created": False, "amended": False, "action": "CONFLICT",
                                 "requested_action": disposition,
                                 "conflict": "amendment_target_unavailable",
-                                "next_action": "Re-read the Tasks in this conversation before choosing an action.",
+                                "next_action": "Re-read the work items in this conversation before choosing an action.",
                             }
-                        _observe_task_definition(ctx, task)
+                        _observe_work_definition(ctx, work)
                         return {
                             "created": False,
                             "amended": False,
                             "action": "CONFLICT",
                             "requested_action": disposition,
                             "conflict": "amendment_revision_changed",
-                            "next_action": "Re-read this Task and reassess the amendment. Use CREATE_NEW only for an independently requested outcome.",
-                            **(await _task_dict(task)),
+                            "next_action": "Re-read this work item and reassess the amendment. Use CREATE_NEW only for an independently requested outcome.",
+                            **(await _work_dict(work)),
                         }
-                    except TaskEditConflict:
+                    except WorkEditConflict:
                         conflict_reason = "amendment_no_longer_safe"
                         # Release the rejected target's lock before the next decision.
                         await get_db().commit()
@@ -775,7 +775,7 @@ async def task_submit(
                             "interrupted": amended.interrupted,
                             "deferred": amended.deferred,
                             "applied_at": amended.amendment.applied_at.isoformat() if amended.amendment.applied_at else None,
-                            **(await _task_dict(amended.task)),
+                            **(await _work_dict(amended.work)),
                         }
 
         return {
@@ -784,7 +784,7 @@ async def task_submit(
             "action": "CONFLICT",
             "requested_action": disposition,
             "conflict": conflict_reason or "amendment_unavailable",
-            "next_action": "Re-read the Tasks in this conversation and reassess the requested action.",
+            "next_action": "Re-read the work items in this conversation and reassess the requested action.",
         }
 
     # Preserve the historical creation identity so an in-flight retry remains idempotent
@@ -794,7 +794,7 @@ async def task_submit(
         if mode == "auto"
         else _action_key("submit", clean_label, clean_objective, mode, "auto")
     )
-    return await _create_conversation_task(
+    return await _create_conversation_work(
         turn,
         clean_label=clean_label,
         clean_objective=clean_objective,
@@ -806,7 +806,7 @@ async def task_submit(
     )
 
 
-async def admit_background_task(
+async def admit_background_work(
     turn: ConversationTurn,
     objective: str,
     *,
@@ -814,7 +814,7 @@ async def admit_background_task(
     forced_effort: Literal["standard", "high"] | None = None,
     auto_approve: bool = False,
 ) -> dict[str, Any]:
-    """Admit a direct Task while bypassing the conversation controller LLM."""
+    """Admit a direct Work while bypassing the conversation controller LLM."""
 
 
     ctx = McpToolContext(
@@ -843,7 +843,7 @@ async def admit_background_task(
         fresh_turn.reasoning_effort_override or "",
         str(auto_approve),
     )
-    return await _create_conversation_task(
+    return await _create_conversation_work(
         fresh_turn,
         clean_label=clean_label,
         clean_objective=clean_objective,
@@ -856,69 +856,69 @@ async def admit_background_task(
     )
 
 
-@mcp_tool("task", approval='enabled', approval_reason='Governed bounded read or polling',
+@mcp_tool("work", approval='enabled', approval_reason='Governed bounded read or polling',
 
-    name="task_list",
+    name="work_list",
     conversation_policy="short",
-    task_enabled=False,
+    work_enabled=False,
     effect_policy="read",
     description=(
-        "List compact summaries of recent root Tasks in the current conversation scope, "
+        "List compact summaries of recent root WorkItems in the current conversation scope, "
         "including their canonical resource_uri, operational state and active resource "
-        "references. Use task_get with an exact Task URI for a bounded result."
+        "references. Use work_get with an exact Work URI for a bounded result."
     ),
 )
-async def task_list(
+async def work_list(
     ctx: McpToolContext, *, active_only: bool = False, limit: int = 10
 ) -> list[dict[str, Any]]:
     turn = _turn(ctx)
     if turn.agent_id != ctx.agent_id:
-        raise PermissionError("Task listing requires the current conversation agent.")
+        raise PermissionError("Work listing requires the current conversation agent.")
     connection_id = _connection_id(turn)
     room_id = str(turn.messaging_context.get("room_id") or "")
     safe_limit = min(max(limit, 1), 20)
-    query = Task.histo_filter(
-        select(Task)
+    query = Work.histo_filter(
+        select(Work)
         .where(
-            await agent_task_filter(ctx.agent_id, manage=True),
-            Task.deleted_at.is_(None),
-            Task.parent_id.is_(None),
-            Task.messenger_connection_id == connection_id,
-            Task.message_group_id == room_id,
+            await agent_work_filter(ctx.agent_id, manage=True),
+            Work.deleted_at.is_(None),
+            Work.parent_id.is_(None),
+            Work.messenger_connection_id == connection_id,
+            Work.message_group_id == room_id,
         )
-        .order_by(Task.updated_at.desc())
+        .order_by(Work.updated_at.desc())
         .limit(safe_limit)
     )
     if active_only:
-        query = query.where(Task.status.not_in((TaskStatus.SUCCESS, TaskStatus.ERROR)))
+        query = query.where(Work.status.not_in((WorkStatus.SUCCESS, WorkStatus.ERROR)))
     items: list[dict[str, Any]] = []
-    for task in (await get_db().scalars(query)).all():
-        item = await _task_summary_dict(task)
-        _observe_task_definition(ctx, task)
+    for work in (await get_db().scalars(query)).all():
+        item = await _work_summary_dict(work)
+        _observe_work_definition(ctx, work)
         item["conversation_scope_match"] = True
         items.append(item)
     return items
 
 
-@mcp_tool("task", approval="enabled", approval_reason="Governed bounded read or polling",
-    name="task_get",
+@mcp_tool("work", approval="enabled", approval_reason="Governed bounded read or polling",
+    name="work_get",
     conversation_policy="short",
     effect_policy="read",
     concurrency_policy="safe",
     description=(
-        "Read one visible Task's operational state, waits, progress and bounded result or error. "
-        "Pass its exact galaris://task/<uuid> URI. In a conversation, use task_list to find recent "
-        "work and task_get to check its state and revision before describing or amending it. "
-        "During Task execution, the view also includes work_plan, work_plan_revision and terminal "
+        "Read one visible Work's operational state, waits, progress and bounded result or error. "
+        "Pass its exact galaris://work/<uuid> URI. In a conversation, use work_list to find recent "
+        "work and work_get to check its state and revision before describing or amending it. "
+        "During Work execution, the view also includes work_plan, work_plan_revision and terminal "
         "diagnostics. Use file_read for a complete snapshot."
     ),
 )
-async def task_get(ctx: McpToolContext, task_id: str) -> dict[str, Any]:
+async def work_get(ctx: McpToolContext, work_id: str) -> dict[str, Any]:
     if not ctx.conversation_only:
-        return await inspect_agent_task(ctx, task_id)
-    task = await _visible_task(ctx, task_id, manage=False)
-    result = await _task_dict(task, progress=await get_plan_progress(task.id))
-    _observe_task_definition(ctx, task)
+        return await inspect_agent_work(ctx, work_id)
+    work = await _visible_work(ctx, work_id, manage=False)
+    result = await _work_dict(work, progress=await get_plan_progress(work.id))
+    _observe_work_definition(ctx, work)
     return result
 
 
@@ -926,13 +926,13 @@ async def task_get(ctx: McpToolContext, task_id: str) -> dict[str, Any]:
 
     name="chat_choice_resolve",
     conversation_policy="deferred",
-    task_enabled=False,
+    work_enabled=False,
     description=(
         "Resolve one pending interaction after interpreting the user's free-form reply. "
         "Use only a reference and option_id shown in Pending interactions. Never infer consent "
         "when the user's intent is ambiguous; ask a concise clarification instead. If the user "
-        "redirects the Task that requested an approval, deny the obsolete approval before "
-        "amending that same Task with task_run without agent_id."
+        "redirects the work item that requested an approval, deny the obsolete approval before "
+        "amending that same Work with work_run without agent_id."
     ),
 )
 async def chat_choice_resolve(
@@ -983,8 +983,8 @@ async def chat_choice_resolve(
 
 
 @mcp_tool("process", approval="enabled", approval_reason="Record the assigned human's response to an existing process request",
-    conversation_policy="short", task_enabled=False,
-    description='Complete a pending process_human_activity from this human\'s chat reply, including attached files. Use the exact pending reference and ordinary JSON values matching the declared output types, for example output={"age": 27}. The server validates and stores typed values; do not stringify numbers or booleans. When outputs is null for a historical activity, submit a completion summary as {text: summary}. Never guess missing values or select between ambiguous requests; ask for clarification. File values are canonical URIs supplied in the conversation, never bytes or paths. Does not launch another Task or Process.')
+    conversation_policy="short", work_enabled=False,
+    description='Complete a pending process_human_activity from this human\'s chat reply, including attached files. Use the exact pending reference and ordinary JSON values matching the declared output types, for example output={"age": 27}. The server validates and stores typed values; do not stringify numbers or booleans. When outputs is null for a historical activity, submit a completion summary as {text: summary}. Never guess missing values or select between ambiguous requests; ask for clarification. File values are canonical URIs supplied in the conversation, never bytes or paths. Does not launch another work item or Process.')
 async def process_respond(ctx: McpToolContext, *, reference: str,
                                        output: dict[str, Any], typed_values: bool = False) -> dict[str, Any]:
     from .process_interactions import respond_to_process_activity
@@ -992,89 +992,89 @@ async def process_respond(ctx: McpToolContext, *, reference: str,
 
 
 @mcp_tool("process", approval="enabled", approval_reason="Read this participant's pending process requests",
-    conversation_policy="short", task_enabled=False,
+    conversation_policy="short", work_enabled=False,
     description="Read complete pending process requests and expected output variables for the current conversation participant. Use before interpreting a reply or a file attachment, and page through multiple requests when necessary. Returns no other participant's work.")
 async def process_pending(ctx: McpToolContext, *, page: int = 1) -> dict[str, Any]:
     from .process_interactions import pending_process_activities
     return await pending_process_activities(await _fresh(ctx, before_effect=False), page)
 
 
-async def _mutate_task(ctx: McpToolContext, task_id: str, command: Literal["pause", "stop"]) -> dict[str, Any]:
+async def _mutate_work(ctx: McpToolContext, work_id: str, command: Literal["pause", "stop"]) -> dict[str, Any]:
     await _fresh(ctx)
-    task = await _visible_task(ctx, task_id, lock=command == "stop")
+    work = await _visible_work(ctx, work_id, lock=command == "stop")
     # A stop racing with completion or a manual stop acknowledges the durable
     # terminal state without overwriting its result, cause or revision. Keep the
-    # scope/freshness checks and serialize this decision with other Task commands.
-    if command == "stop" and task.status in {TaskStatus.SUCCESS, TaskStatus.ERROR}:
-        return await _task_dict(task)
-    from app.task import task_service
+    # scope/freshness checks and serialize this decision with other Work commands.
+    if command == "stop" and work.status in {WorkStatus.SUCCESS, WorkStatus.ERROR}:
+        return await _work_dict(work)
+    from app.work import work_service
 
     if command == "pause":
-        changed = await task_service.pause_tree(task.id)
+        changed = await work_service.pause_tree(work.id)
     else:
-        changed = await task_service.cancel(task.id, task.revision)
+        changed = await work_service.cancel(work.id, work.revision)
     if changed is None:
-        raise ValueError("Task not found.")
-    return await _task_dict(changed)
+        raise ValueError("Work not found.")
+    return await _work_dict(changed)
 
 
-@mcp_tool("task", approval="enabled", approval_reason="Pauses a Chat-linked Task within the caller's scope",
+@mcp_tool("work", approval="enabled", approval_reason="Pauses a Chat-linked Work within the caller's scope",
 
-    name="task_pause",
+    name="work_pause",
     conversation_policy="deferred",
-    task_enabled=False,
+    work_enabled=False,
 )
-async def task_pause(ctx: McpToolContext, *, task_id: str) -> dict[str, Any]:
-    """Pause a Task and its unfinished descendants."""
-    return await _mutate_task(ctx, task_id, "pause")
+async def work_pause(ctx: McpToolContext, *, work_id: str) -> dict[str, Any]:
+    """Pause a work item and its unfinished descendants."""
+    return await _mutate_work(ctx, work_id, "pause")
 
 
-@mcp_tool("task", approval="enabled", approval_reason="Resumes or retries a Chat-linked Task within the caller's scope",
-    name="task_resume",
+@mcp_tool("work", approval="enabled", approval_reason="Resumes or retries a Chat-linked Work within the caller's scope",
+    name="work_resume",
     conversation_policy="deferred",
-    task_enabled=False,
+    work_enabled=False,
     description=(
-        "Continue the Task identified by its exact galaris://task/<uuid> URI. The server "
-        "releases a user pause or retries a failed or retryable blocked Task from its recovery "
+        "Continue the work item identified by its exact galaris://work/<uuid> URI. The server "
+        "releases a user pause or retries a failed or retryable blocked Work from its recovery "
         "context. Other states are left alone. The action in the receipt is resumed, retried, "
-        "or unchanged. Use this when the user requests continuing the same Task. Before retrying "
+        "or unchanged. Use this when the user requests continuing the same Work. Before retrying "
         "after a failure, assess its cause, partial results, and prior effects. For a different "
-        "approach or objective, use task_run with CREATE_NEW."
+        "approach or objective, use work_run with CREATE_NEW."
     ),
 )
-async def task_resume(ctx: McpToolContext, *, task_id: str) -> dict[str, Any]:
-    from app.task import task_service
-    from app.task.runner import go_next
+async def work_resume(ctx: McpToolContext, *, work_id: str) -> dict[str, Any]:
+    from app.work import work_service
+    from app.work.runner import go_next
 
     await _fresh(ctx)
-    task = await _visible_task(ctx, task_id, lock=True)
-    changed, action = await task_service.resume_or_retry(task)
+    work = await _visible_work(ctx, work_id, lock=True)
+    changed, action = await work_service.resume_or_retry(work)
     if changed is None:
-        raise ValueError("Task not found.")
+        raise ValueError("Work not found.")
     if action != "unchanged":
         go_next(changed.id, fast=True)
-    return {**(await _task_dict(changed)), "action": action}
+    return {**(await _work_dict(changed)), "action": action}
 
 
-@mcp_tool("task", approval="enabled", approval_reason="Stops a Task within the caller's scope",
+@mcp_tool("work", approval="enabled", approval_reason="Stops a work item within the caller's scope",
 
-    name="task_cancel",
+    name="work_cancel",
     conversation_policy="deferred",
     description=(
-        "Stop a Task identified by its exact galaris://task/<uuid> URI. In a conversation, "
-        "use this when the user requests cancellation. During a Task, stop another active root "
+        "Stop a work item identified by its exact galaris://work/<uuid> URI. In a conversation, "
+        "use this when the user requests cancellation. During a work item, stop another active root "
         "and its unfinished descendants. You cannot stop your own execution tree. An optional "
-        "reason is recorded when stopping from a Task. An already terminal target is left intact."
+        "reason is recorded when stopping from a work item. An already terminal target is left intact."
     ),
 )
-async def task_cancel(ctx: McpToolContext, task_id: str, reason: str | None = None) -> dict[str, Any]:
+async def work_cancel(ctx: McpToolContext, work_id: str, reason: str | None = None) -> dict[str, Any]:
     if ctx.conversation_only:
-        return await _mutate_task(ctx, task_id, "stop")
-    return await stop_agent_task(ctx, task_id=task_id, reason=reason)
+        return await _mutate_work(ctx, work_id, "stop")
+    return await stop_agent_work(ctx, work_id=work_id, reason=reason)
 
 
 @mcp_tool("process", approval="enabled", approval_reason="Prepare the current participant's inputs without launching a Process",
-    name="process_prepare", conversation_policy="deferred", task_enabled=False, timeout_seconds=60,
+    name="process_prepare", conversation_policy="deferred", work_enabled=False, timeout_seconds=60,
     description=("Prepare or update an assigned Process input dossier before launch. Read the process URI with file_read; search authorized "
         "Memory/files for existing information, pass verified ordinary JSON values in input, and reuse exact file URIs. "
         "An AI assesses the actual human message and known values, proposes searches and asks only for missing fields/files. "
@@ -1098,7 +1098,7 @@ async def process_prepare(ctx: McpToolContext, workflow_id: str,
 
     name="process_start_conversation",
     conversation_policy="deferred",
-    task_enabled=False,
+    work_enabled=False,
     description=(
         "Start an assigned business Process asynchronously, associate it with this conversation, "
         "and return its internal tracking UUID. Use file_read on galaris://processes/runs/<uuid> for progress. Never wait for completion "
@@ -1210,7 +1210,7 @@ async def process_start_conversation(
         wait_for_completion=False,
         idempotency_key=(f"conversation-preparation:{draft_scope}:{key}:{occurrence}"
             if draft_scope else f"conversation:{_effect_scope(turn)}:{action_key}")[:255],
-        task_id=None,
+        work_id=None,
         runtime="internal",
         requester_user_id=requester_user_id,
         external_input=True,
@@ -1247,14 +1247,14 @@ async def process_start_conversation(
 
 
 __all__ = [
-    "admit_background_task",
+    "admit_background_work",
     "chat_choice_resolve",
-    "task_list",
-    "task_pause",
-    "task_resume",
-    "task_get",
-    "task_cancel",
-    "task_run",
+    "work_list",
+    "work_pause",
+    "work_resume",
+    "work_get",
+    "work_cancel",
+    "work_run",
     "process_start_conversation",
     "process_prepare",
     "process_respond",

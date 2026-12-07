@@ -33,7 +33,7 @@ def pdf_bytes() -> bytes:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("typed_values", [False, True])
-@pytest.mark.parametrize("boundary", ["conversation", "task"])
+@pytest.mark.parametrize("boundary", ["conversation", "work"])
 async def test_pdf_image_is_a_real_page_and_launches_an_image_constrained_process(db, native, tmp_path, monkeypatch, typed_values, boundary):
     from sqlalchemy import select
     from app.connection import Connection
@@ -206,16 +206,16 @@ async def test_pdf_render_cancellation_kills_and_drains_the_worker(monkeypatch, 
             return self.returncode
     worker = Worker()
     monkeypatch.setattr(pdf_page.asyncio, "create_subprocess_exec", AsyncMock(return_value=worker))
-    task = asyncio.create_task(render_pdf_page(tmp_path / "source", tmp_path / "image"))
+    work = asyncio.create_task(render_pdf_page(tmp_path / "source", tmp_path / "image"))
     await asyncio.wait_for(entered.wait(), 2)
-    task.cancel()
+    work.cancel()
     await asyncio.wait_for(draining.wait(), 2)
-    task.cancel()
+    work.cancel()
     await asyncio.sleep(0)
-    assert not task.done() and worker.returncode == -9
+    assert not work.done() and worker.returncode == -9
     reaped.set()
     with pytest.raises(asyncio.CancelledError):
-        await task
+        await work
 
 
 @pytest.mark.asyncio

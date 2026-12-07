@@ -18,16 +18,16 @@
 
 [Trouver un écran, un menu ou un onglet](user/navigation.md)
 
-[Confier et suivre une tâche](user/tasks.md)
+[Confier et suivre un travail](user/work.md)
 
 | Parcours | Guide |
 |---|---|
 | Accepter une invitation, trouver son équipe et ouvrir un profil | [Accueil et comptes](user/navigation.md), [équipes](user/teams.md) |
 | Comprendre un plafond atteint et demander du crédit | [Consommation et renouvellements](user/usage.md#request-credit) |
-| Choisir le harnais des tâches et du mode Deep | [Claude Agent embarqué](components/claude-agent.md) |
+| Choisir le harnais des travaux et du mode Deep | [Claude Agent embarqué](components/claude-agent.md) |
 | Partager un MCP local ou une capture depuis son poste | [Client Windows/Linux](user/desktop.md) |
 | Retrouver un document annoncé dans le Chat et obtenir l’accès | [Résultats documentaires](user/documents.md#find-deliverable) |
-| Répondre à un agent ou comprendre une tâche en attente | [Questions et reprises](user/tasks.md#reply-to-task) |
+| Répondre à un agent ou comprendre un travail en attente | [Questions et reprises](user/work.md#reply-to-work) |
 | Retrouver un fichier ou une pièce jointe dans une boîte mail | [Fichiers de l’agent](user/files.md#browse-files), [boîtes mail](user/files.md#browse-mail) |
 | Donner accès à une API ou comprendre pourquoi un outil manque | [Connecter le Service](user/services.md#connect-service), [vérifier l’accès](user/services.md#service-access) |
 | Écrire, citer un objet, partager ou exporter | [Contenus riches](user/rich-content.md) |
@@ -42,13 +42,13 @@ Ce parcours explique avec des exemples :
 - comment [installer Galaris comme application](user/pwa.md) sur Android ou iPhone et conserver
   sa session ;
 - comment discuter, demander une action et lancer un travail de fond ;
-- comment suivre séparément conversations texte, appels vocaux, tâches et processus de fond ;
+- comment suivre séparément conversations texte, appels vocaux, travaux et processus de fond ;
 - comment faire résumer une réunion ou une vidéo YouTube à partir d’un fichier ou d’une URL ;
 - comment exploiter la mémoire, les documents de travail et les dossiers thématiques ;
-- la différence entre effort `standard`/`high`, suivi par jalons et plan de tâches ;
-- comment interpréter une tâche, une étape, une question ou un échec ;
+- la différence entre effort `standard`/`high`, suivi par jalons et plan de travaux ;
+- comment interpréter un travail, une étape, une question ou un échec ;
 - comment obtenir un résultat fiable sans apprendre le vocabulaire technique ;
-- comment utiliser le [Lab IA](user/lab-ai.md) pour analyser une tâche, construire un dataset et
+- comment utiliser le [Lab IA](user/lab-ai.md) pour analyser un travail, construire un dataset et
   interpréter un benchmark.
 
 ## 2. Administrateur
@@ -80,7 +80,7 @@ Ce parcours couvre l’installation et l’exploitation :
 Ce parcours décrit le contrat du code :
 
 - modularité `core`, `app` et `bridge` ;
-- séparation `app.agent`, `app.harness`, `bridge.hermes` et `app.task` ;
+- séparation `app.agent`, `app.harness`, `bridge.hermes` et `app.work` ;
 - control planes des conversations texte et voix, mémoire gouvernée, Dream et Lab IA ;
 - création d’un module et d’un futur `AgentDriver` ;
 - SQLAlchemy, Atlas, RBAC, API, toolsets MCP, Vue, Pinia et i18n ;

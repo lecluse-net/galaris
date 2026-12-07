@@ -22,7 +22,7 @@ from app.memory import (
     lexical_excerpt, local_source_date, mail_source_date_sql, parse_question_evidence, parse_reference_question,
     parse_source_time_query, personal_record_kind, rank_federated, resource_query_terms, title_dates_sql,
 )
-from app.task import Task, task_index_readable
+from app.work import Work, work_index_readable
 from core.database import Vector, get_db
 from core.params import runtime_settings
 from core.storage import FileAlias, StoredFile
@@ -31,7 +31,7 @@ from core.util import visible_text
 from .catalogue import catalogue_binding_is_current, descriptor_version, indexed_mail_account
 from .models import FileCatalogEntry, ManagedFileOwner, ResourceIndexContent, ResourceIndexLink, ResourceIndexPassage, ResourceIndexSource
 from .resource_contracts import ResourceContext, ResourceDescriptor, ResourceSearchHit, ResourceSearchResult
-from .resource_index import ANALYSIS_VERSION, embedding_model, indexable_task, task_fingerprint
+from .resource_index import ANALYSIS_VERSION, embedding_model, indexable_work, work_fingerprint
 from .resource_index_content import MAX_PASSAGES
 from .resource_observation import suspend_observations
 from .resource_uri import parse_resource_uri
@@ -135,10 +135,10 @@ async def readable_sources(ctx: ResourceContext) -> ColumnElement[bool]:
     readable_documents = exists(select(Document.id).where(Document.id == ResourceIndexSource.source_key,
         Document.deleted_at.is_(None), Document.content_hash == ResourceIndexSource.fingerprint,
         document_index_readable(ctx.agent_id)))
-    task_access = await task_index_readable(ctx.agent_id, allow_delegation=not ctx.browser_navigation)
-    readable_tasks = exists(select(Task.id).where(Task.id == ResourceIndexSource.source_key,
-        indexable_task(),
-        task_fingerprint() == ResourceIndexSource.fingerprint, task_access))
+    work_access = await work_index_readable(ctx.agent_id, allow_delegation=not ctx.browser_navigation)
+    readable_work_items = exists(select(Work.id).where(Work.id == ResourceIndexSource.source_key,
+        indexable_work(),
+        work_fingerprint() == ResourceIndexSource.fingerprint, work_access))
     readable_files = exists(select(FileCatalogEntry.id).where(FileCatalogEntry.id == ResourceIndexSource.source_key,
         FileCatalogEntry.agent_id == ctx.agent_id, FileCatalogEntry.present.is_(True),
         FileCatalogEntry.uri == ResourceIndexSource.uri,
@@ -153,7 +153,7 @@ async def readable_sources(ctx: ResourceContext) -> ColumnElement[bool]:
             DocumentAttachment.active.is_(True), Document.deleted_at.is_(None), document_index_readable(ctx.agent_id),
             StoredFile.deleted_at.is_(None), StoredFile.sha256 == ResourceIndexSource.fingerprint))
     return or_(and_(ResourceIndexSource.source_kind == "document", readable_documents),
-               and_(ResourceIndexSource.source_kind == "task", readable_tasks),
+               and_(ResourceIndexSource.source_kind == "work", readable_work_items),
                and_(ResourceIndexSource.source_kind == "file", readable_files),
                and_(ResourceIndexSource.source_kind == "stored", readable_stored),
                and_(ResourceIndexSource.source_kind == "attachment", readable_attachments))
@@ -317,9 +317,9 @@ async def search_resource_index(
     if topic is not None:
         filters.append(or_(and_(ResourceIndexSource.source_kind == "document", exists(select(Document.id).where(
             Document.id == ResourceIndexSource.source_key, Document.topic_id == topic))),
-            and_(ResourceIndexSource.source_kind == "task", exists(select(Task.id).where(
-                Task.id == ResourceIndexSource.source_key, Task.topic_id == topic))),
-            and_(ResourceIndexSource.source_kind.not_in(("document", "task")), ResourceIndexSource.topic_id == topic)))
+            and_(ResourceIndexSource.source_kind == "work", exists(select(Work.id).where(
+                Work.id == ResourceIndexSource.source_key, Work.topic_id == topic))),
+            and_(ResourceIndexSource.source_kind.not_in(("document", "work")), ResourceIndexSource.topic_id == topic)))
     if keyword:
         filters.append(or_(ResourceIndexContent.generated_keywords.contains([keyword]),
             and_(ResourceIndexSource.source_kind == "document", exists(select(Document.id).where(
@@ -617,7 +617,7 @@ def _federated_evidence(hit: ResourceSearchHit) -> FederatedEvidence:
 async def memory_index_search(request: MemoryRecallRequest, *, mode: Literal["text", "semantic"] = "semantic") -> list[MemorySearchItem]:
     if request.target_at is not None or request.memory_role:
         return []
-    names = {"document": "document", "file": "file", "task": "task", "stored": "file", "attachment": "attachment"}
+    names = {"document": "document", "file": "file", "work": "work", "stored": "file", "attachment": "attachment"}
     kinds = tuple(kind for kind, name in names.items() if not request.node_kinds or name in request.node_kinds)
     if not kinds:
         return []
@@ -626,7 +626,7 @@ async def memory_index_search(request: MemoryRecallRequest, *, mode: Literal["te
     topic = await get_db().scalar(select(MemoryItem.topic_id).where(MemoryItem.id == topic_node)) if topic_node else None
     if topic_node is not None and topic is None:
         return []
-    actor = ResourceContext(request.agent_id, "internal", task_id=request.task_id)
+    actor = ResourceContext(request.agent_id, "internal", work_id=request.work_id)
     query = request.query
     if (mode == "semantic" and personal_record_kind(query) is None
             and parse_reference_question(query) is None and parse_source_time_query(query) is None):

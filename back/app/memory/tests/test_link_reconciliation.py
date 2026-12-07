@@ -24,7 +24,7 @@ from app.memory.models import (
     MemoryTopicContactItem,
 )
 from app.memory.schemas import MemoryItemCreate, MemoryPayload, MemorySourceCreate
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from app.topic import TopicClassification, service as topic_service
 
 
@@ -44,13 +44,13 @@ async def test_targeted_reconciliation_creates_moves_and_removes_topic_links(
     )
     assert first_topic.memory_item_id is not None
     assert second_topic.memory_item_id is not None
-    task = Task(
+    work = Work(
         label="Source thématique",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=owner.id,
         topic_id=first_topic.id,
     )
-    db.add(task)
+    db.add(work)
     await db.flush()
     memory, _created = await service.create_item(
         MemoryItemCreate(
@@ -58,8 +58,8 @@ async def test_targeted_reconciliation_creates_moves_and_removes_topic_links(
             title="Souvenir thématique",
             payload=MemoryPayload(text="Une information durable liée au sujet."),
             source=MemorySourceCreate(
-                source_kind="task",
-                source_ref=f"task:{task.id}",
+                source_kind="work",
+                source_ref=f"work:{work.id}",
             ),
         )
     )
@@ -88,7 +88,7 @@ async def test_targeted_reconciliation_creates_moves_and_removes_topic_links(
     assert unchanged.removed == 0
     assert unchanged.unchanged == 1
 
-    task.topic_id = second_topic.id
+    work.topic_id = second_topic.id
     await db.commit()
     moved = await reconcile_memory_links(
         item_id=memory.id,
@@ -131,14 +131,14 @@ async def test_targeted_reconciliation_rebuilds_exact_contact_scope(
             display_name="Contact",
         )
     )
-    task = Task(
+    work = Work(
         label="Conversation classée",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=owner.id,
         topic_id=topic.id,
         contact_memory_item_id=contact_id,
     )
-    db.add(task)
+    db.add(work)
     await db.flush()
     memory, _created = await service.create_item(
         MemoryItemCreate(
@@ -146,8 +146,8 @@ async def test_targeted_reconciliation_rebuilds_exact_contact_scope(
             title="Préférence du contact",
             payload=MemoryPayload(text="Le contact préfère les réponses courtes."),
             source=MemorySourceCreate(
-                source_kind="task",
-                source_ref=f"task:{task.id}",
+                source_kind="work",
+                source_ref=f"work:{work.id}",
             ),
         )
     )
@@ -234,7 +234,7 @@ async def test_targeted_reconciliation_rebuilds_exact_contact_scope(
         )
         assert contact_link is not None
 
-    task.contact_memory_item_id = None
+    work.contact_memory_item_id = None
     await db.commit()
     removed = await reconcile_memory_links(
         item_id=memory.id,
@@ -266,33 +266,33 @@ async def test_reconciliation_collapses_multiple_sources_in_the_same_exact_scope
             display_name="Shared contact",
         )
     )
-    tasks = [
-        Task(
+    work_items = [
+        Work(
             label=f"Conversation classée {index}",
-            status=TaskStatus.SUCCESS,
+            status=WorkStatus.SUCCESS,
             agent_id=owner.id,
             topic_id=topic.id,
             contact_memory_item_id=contact_id,
         )
         for index in range(2)
     ]
-    db.add_all(tasks)
+    db.add_all(work_items)
     await db.flush()
-    source_refs = sorted(f"task:{task.id}" for task in tasks)
+    source_refs = sorted(f"work:{work.id}" for work in work_items)
     memory, _created = await service.create_item(
         MemoryItemCreate(
             owner_agent_id=owner.id,
             title="Préférence confirmée",
             payload=MemoryPayload(text="Le contact confirme la même préférence."),
             source=MemorySourceCreate(
-                source_kind="task",
+                source_kind="work",
                 source_ref=source_refs[1],
             ),
         )
     )
     await service.add_item_source(
         memory.id,
-        MemorySourceCreate(source_kind="task", source_ref=source_refs[0]),
+        MemorySourceCreate(source_kind="work", source_ref=source_refs[0]),
         actor_agent_id=owner.id,
     )
 
@@ -312,7 +312,7 @@ async def test_reconciliation_collapses_multiple_sources_in_the_same_exact_scope
     )
     assert result.topic_contact_memberships_created == 1
     assert len(memberships) == 1
-    assert memberships[0].source_kind == "task"
+    assert memberships[0].source_kind == "work"
     assert memberships[0].source_ref == source_refs[0]
 
     unchanged = await reconcile_memory_links(
@@ -335,13 +335,13 @@ async def test_reconciliation_never_acquires_a_matching_manual_link(
         TopicClassification(action="create", title="Sujet manuel")
     )
     assert topic.memory_item_id is not None
-    task = Task(
+    work = Work(
         label="Source du lien manuel",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=owner.id,
         topic_id=topic.id,
     )
-    db.add(task)
+    db.add(work)
     await db.flush()
     memory, _created = await service.create_item(
         MemoryItemCreate(
@@ -349,8 +349,8 @@ async def test_reconciliation_never_acquires_a_matching_manual_link(
             title="Souvenir lié explicitement",
             payload=MemoryPayload(text="Le triplet existe déjà sans projecteur."),
             source=MemorySourceCreate(
-                source_kind="task",
-                source_ref=f"task:{task.id}",
+                source_kind="work",
+                source_ref=f"work:{work.id}",
             ),
         )
     )
@@ -385,12 +385,12 @@ async def test_dream_completion_queues_each_affected_memory_node(
 ) -> None:
     del memory_storage
     owner, _peer = agents
-    task = Task(
+    work = Work(
         label="Dream source",
-        status=TaskStatus.SUCCESS,
+        status=WorkStatus.SUCCESS,
         agent_id=owner.id,
     )
-    db.add(task)
+    db.add(work)
     await db.flush()
     memory, _created = await service.create_item(
         MemoryItemCreate(
@@ -398,17 +398,17 @@ async def test_dream_completion_queues_each_affected_memory_node(
             title="Dream memory",
             payload=MemoryPayload(text="Mémoire créée par une opération Dream."),
             source=MemorySourceCreate(
-                source_kind="task",
-                source_ref=f"task:{task.id}",
+                source_kind="work",
+                source_ref=f"work:{work.id}",
             ),
         )
     )
     await db.commit()
 
     created = await automation.enqueue_dream_link_reconciliation(
-        mechanism_key="memory.extract_task",
-        subject_kind="task",
-        subject_id=str(task.id),
+        mechanism_key="memory.extract_work",
+        subject_kind="work",
+        subject_id=str(work.id),
         payload={},
     )
     assert created == 1
@@ -419,7 +419,7 @@ async def test_dream_completion_queues_each_affected_memory_node(
         )
     )
     assert job is not None
-    assert job.payload["trigger"] == "dream:memory.extract_task"
+    assert job.payload["trigger"] == "dream:memory.extract_work"
 
 
 @pytest.mark.asyncio
@@ -520,8 +520,8 @@ async def test_post_dream_reconciliation_respects_trigger_mode(
     )
 
     created = await automation.enqueue_dream_link_reconciliation(
-        mechanism_key="memory.extract_task",
-        subject_kind="task",
+        mechanism_key="memory.extract_work",
+        subject_kind="work",
         subject_id=str(uuid4()),
         payload={},
     )

@@ -42,7 +42,7 @@ EXCHANGE = f"""
 """
 
 
-def task_exchange(*, send=True, receive=True):
+def work_exchange(*, send=True, receive=True):
     xml = EXCHANGE
     if send:
         xml = xml.replace('<bpmn:intermediateThrowEvent id="dispatch"><bpmn:messageEventDefinition messageRef="tns:Dispatched"/>'
@@ -54,7 +54,7 @@ def task_exchange(*, send=True, receive=True):
 
 
 def gateway_exchange():
-    return task_exchange().replace('<bpmn:receiveTask id="awaitDispatch"', '''
+    return work_exchange().replace('<bpmn:receiveTask id="awaitDispatch"', '''
     <bpmn:eventBasedGateway id="chooseDelivery"/>
     <bpmn:intermediateCatchEvent id="timeout"><bpmn:timerEventDefinition>
       <bpmn:timeDuration>PT1H</bpmn:timeDuration>
@@ -159,10 +159,10 @@ def test_intermediate_throw_event_round_trip():
 
 @pytest.mark.parametrize(("process_ref", "task", "kind"), [("Sender", "dispatch", "send_task"),
     ("Receiver", "awaitDispatch", "receive_task")])
-def test_message_tasks_round_trip_with_explicit_and_inferred_references(process_ref, task, kind):
-    imported = compile_bpmn(task_exchange(), process_ref=process_ref)
-    assert imported.node(task).kind == kind
-    assert imported.node(task).message.reference.id == "Dispatched"
+def test_message_work_items_round_trip_with_explicit_and_inferred_references(process_ref, work, kind):
+    imported = compile_bpmn(work_exchange(), process_ref=process_ref)
+    assert imported.node(work).kind == kind
+    assert imported.node(work).message.reference.id == "Dispatched"
     assert compile_bpmn(to_bpmn(imported)).model_dump() == imported.model_dump()
 
 
@@ -170,7 +170,7 @@ def test_message_tasks_round_trip_with_explicit_and_inferred_references(process_
 @pytest.mark.parametrize(("send_task", "receive_task"), [(False, False), (True, False), (False, True), (True, True)])
 async def test_message_is_persisted_until_matching_receiver_and_delivered_once(db, native, send_task, receive_task):
     owner, outsider = native
-    xml = task_exchange(send=send_task, receive=receive_task)
+    xml = work_exchange(send=send_task, receive=receive_task)
     sent = await create(actor_agent_id=owner.id, title="Synthetic sender", xml=xml, process_ref="Sender")
     received = await create(actor_agent_id=owner.id, title="Synthetic receiver", xml=xml, process_ref="Receiver")
     if receive_task:
@@ -216,7 +216,7 @@ async def test_message_is_persisted_until_matching_receiver_and_delivered_once(d
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("winner", ["awaitDispatch", "timeout"])
-async def test_event_based_gateway_waits_for_receive_task_or_timer(db, native, monkeypatch, winner):
+async def test_event_based_gateway_waits_for_receive_work_or_timer(db, native, monkeypatch, winner):
     owner, _ = native
     clock = datetime.now(timezone.utc)
     monkeypatch.setattr(native_engine, "now", lambda: clock)
@@ -241,7 +241,7 @@ def test_event_based_gateway_rejects_mixed_message_receivers_and_attached_events
     xml = gateway_exchange()
     mixed = xml.replace('<bpmn:timerEventDefinition>\n      <bpmn:timeDuration>PT1H</bpmn:timeDuration>\n    </bpmn:timerEventDefinition>',
         '<bpmn:messageEventDefinition messageRef="tns:Dispatched"/>')
-    with pytest.raises(ValueError, match="choose either Receive Tasks or Message catch events"):
+    with pytest.raises(ValueError, match="choose either Receive WorkItems or Message catch events"):
         compile_bpmn(mixed, process_ref="Receiver")
     attached = xml.replace('<bpmn:endEvent id="endReceive"/>', '''
       <bpmn:boundaryEvent id="attached" attachedToRef="tns:awaitDispatch">
@@ -249,16 +249,16 @@ def test_event_based_gateway_rejects_mixed_message_receivers_and_attached_events
       </bpmn:boundaryEvent>
       <bpmn:sequenceFlow id="attachedBranch" sourceRef="attached" targetRef="endReceive"/>
       <bpmn:endEvent id="endReceive"/>''')
-    with pytest.raises(ValueError, match="Receive Task cannot have attached events"):
+    with pytest.raises(ValueError, match="Receive Work cannot have attached events"):
         compile_bpmn(attached, process_ref="Receiver")
 
 
 @pytest.mark.asyncio
-async def test_sequential_message_tasks_send_once_and_wait_once_per_instance(db, native):
+async def test_sequential_message_work_items_send_once_and_wait_once_per_instance(db, native):
     owner, _ = native
     instances = ('<bpmn:multiInstanceLoopCharacteristics isSequential="true">'
         '<bpmn:loopCardinality>2</bpmn:loopCardinality></bpmn:multiInstanceLoopCharacteristics>')
-    xml = (task_exchange().replace('<bpmn:sendTask id="dispatch"/>', f'<bpmn:sendTask id="dispatch">{instances}</bpmn:sendTask>')
+    xml = (work_exchange().replace('<bpmn:sendTask id="dispatch"/>', f'<bpmn:sendTask id="dispatch">{instances}</bpmn:sendTask>')
         .replace('<bpmn:receiveTask id="awaitDispatch" messageRef="tns:Dispatched"/>',
             f'<bpmn:receiveTask id="awaitDispatch" messageRef="tns:Dispatched">{instances}</bpmn:receiveTask>'))
     sent = await create(actor_agent_id=owner.id, title="Two send instances", xml=xml, process_ref="Sender")

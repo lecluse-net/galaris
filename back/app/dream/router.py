@@ -37,7 +37,7 @@ ReceiptStatus = Literal["running", "retry", "success", "error"]
 _SUBJECT_PRIVILEGES: dict[str, tuple[str, ...]] = {
     "document": (Privileges.DOCUMENT_ACCESS, Privileges.DOCUMENT_EDIT, Privileges.DOCUMENT_ADMIN),
     "dataset": (Privileges.DATASET_READ, Privileges.DATASET_EDIT, Privileges.DATASET_ADMIN),
-    "task": (Privileges.TASK_ACCESS, Privileges.TASK_EDIT),
+    "work": (Privileges.WORK_ACCESS, Privileges.WORK_EDIT),
     "message": (
         Privileges.CHAT_ACCESS,
         Privileges.CONVERSATION_ACCESS,

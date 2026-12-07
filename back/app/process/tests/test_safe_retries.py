@@ -107,7 +107,7 @@ async def test_lab_simulates_human_reply_and_service_effect_on_current_graph(db,
 
 
 @pytest.mark.asyncio
-async def test_resume_after_confirmed_service_refusal_never_replays_the_previous_task(db, native):
+async def test_resume_after_confirmed_service_refusal_never_replays_the_previous_work(db, native):
     from app.connection import Connection
     from app.connection.facade import set_connection_function_state
     from app.document import Document

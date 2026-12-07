@@ -12,7 +12,7 @@ from .cycle_context import goal_cycle_work_instructions, goal_judgement_runtime_
 
 async def evaluate_goal(
     *, llm: LLM, prompt: str, system_prompt: str,
-    task_id: UUID | None, agent_id: int | None,
+    work_id: UUID | None, agent_id: int | None,
     purpose: str = LLMCallPurpose.GOAL_TRACKING,
 ) -> StructuredInferenceResult[GoalDecision]:
     """Keep the specialist even when the profile allows text fallback elsewhere."""
@@ -27,7 +27,7 @@ async def evaluate_goal(
         llm_id=llm.id, fallback_llm_id=None, allow_text_fallback=False,
         questions=questions, prompt=prompt,
         system_prompt=system_prompt + "\n\n" + goal_judgement_runtime_instructions(),
-        task_id=task_id, agent_id=agent_id, purpose=purpose,
+        work_id=work_id, agent_id=agent_id, purpose=purpose,
         model_field=model_usages.DECISION, request_limit=1,
         count_tokens_before_request=False,
     ))

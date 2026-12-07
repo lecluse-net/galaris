@@ -110,7 +110,7 @@ class _MatrixCallHandle:
         self.in_queue: asyncio.Queue[AudioFrame] = asyncio.Queue()
         self.inbound_ready = asyncio.Event()
         self.subscription: MatrixEventSubscription | None = None
-        self.tasks: list[asyncio.Task[None]] = []
+        self.work_items: list[asyncio.Task[None]] = []
         self.pending_candidates: list[dict[str, Any]] = []
         self.connected = asyncio.Event()
         self.ended = asyncio.Event()
@@ -212,7 +212,7 @@ class MatrixCall(CallTransport):
         @pc.on("track")
         def _on_track(track: Any) -> None:  # pyright: ignore[reportUnusedFunction]
             if track.kind == "audio":
-                handle.tasks.append(
+                handle.work_items.append(
                     asyncio.create_task(
                         self._drain_inbound(track, handle),
                         name=f"matrix_call_audio:{handle.call_id}",
@@ -242,7 +242,7 @@ class MatrixCall(CallTransport):
                 await self._start_outgoing(handle)
             else:
                 await self._answer_incoming(handle)
-            handle.tasks.append(
+            handle.work_items.append(
                 asyncio.create_task(
                     self._signaling_loop(handle),
                     name=f"matrix_call_signal:{handle.call_id}",
@@ -524,10 +524,10 @@ class MatrixCall(CallTransport):
             except Exception:
                 logger.opt(exception=True).debug("Matrix call hangup event failed")
         handle.ended.set()
-        for task in handle.tasks:
-            task.cancel()
-        if handle.tasks:
-            await asyncio.gather(*handle.tasks, return_exceptions=True)
+        for work in handle.work_items:
+            work.cancel()
+        if handle.work_items:
+            await asyncio.gather(*handle.work_items, return_exceptions=True)
         if handle.pc is not None:
             await handle.pc.close()
         if handle.subscription is not None:

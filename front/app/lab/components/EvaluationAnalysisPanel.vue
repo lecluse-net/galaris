@@ -13,7 +13,7 @@
         </div>
         <div class="text-caption text-grey-7 text-right">
           <div>{{ formatDate(analysis.created_at) }}</div>
-          <div>{{ t('evaluation.taskRevision', { revision: analysis.task_revision }) }}</div>
+          <div>{{ t('evaluation.workRevision', { revision: analysis.work_revision }) }}</div>
           <div>{{ analysis.model }}</div>
           <div>{{ analysis.duration.toFixed(2) }} s · ${{ analysis.cost.toFixed(4) }}</div>
         </div>
@@ -135,7 +135,7 @@
     <q-separator />
     <q-card-section class="row items-center q-gutter-xs">
       <span class="text-caption text-grey-7 q-mr-xs">{{ t('evaluation.evidenceCoverage') }}</span>
-      <q-chip dense icon="account_tree">{{ t('evaluation.coverage.tasks', { count: analysis.evidence.task_count }) }}</q-chip>
+      <q-chip dense icon="account_tree">{{ t('evaluation.coverage.work_items', { count: analysis.evidence.work_count }) }}</q-chip>
       <q-chip dense icon="history">{{ t('evaluation.coverage.attempts', { count: analysis.evidence.attempt_count }) }}</q-chip>
       <q-chip dense icon="forum">{{ t('evaluation.coverage.calls', { count: analysis.evidence.llm_call_count }) }}</q-chip>
       <q-chip dense icon="build">{{ t('evaluation.coverage.tools', { count: analysis.evidence.tool_call_count }) }}</q-chip>
@@ -154,11 +154,11 @@ import type {
   AnalysisVerdict,
   FindingSeverity,
   RecommendationPriority,
-  TaskAnalysis,
+  WorkAnalysis,
 } from '../services/evaluationService'
 
 const { analysis } = defineProps<{
-  analysis: TaskAnalysis
+  analysis: WorkAnalysis
 }>()
 const { t, locale } = useI18n()
 const confidence = computed(() => `${Math.round(analysis.confidence * 100)}%`)

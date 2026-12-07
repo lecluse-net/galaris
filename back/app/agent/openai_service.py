@@ -1,4 +1,4 @@
-"""Expose agent execution through OpenAI-compatible task-backed completions."""
+"""Expose agent execution through OpenAI-compatible work-backed completions."""
 
 from __future__ import annotations
 
@@ -18,9 +18,9 @@ from core.i18n import render_prompt, tr
 from core.util import convert_to_html
 from app.agent.models import Agent
 
-from .contracts import TaskMessage
-from .contracts import AgentTaskDraft, ExecutionResult, TaskPhase
-from .task_port import task_port
+from .contracts import WorkMessage
+from .contracts import AgentWorkDraft, ExecutionResult, WorkPhase
+from .work_port import work_port
 from .dialogue_service import dialogue_scope_for
 from .openai_schemas import (
     ChatCompletionChunk,
@@ -38,10 +38,10 @@ from .openai_schemas import (
 def convert_openai_messages_to_messenger(
     messages: list[Message],
     self_id: str = "galaris-bot",
-) -> list[TaskMessage]:
+) -> list[WorkMessage]:
     """Convert OpenAI messages into canonical messages, preserving assistant identity."""
     current_time = int(time.time())
-    result: list[TaskMessage] = []
+    result: list[WorkMessage] = []
 
     for idx, msg in enumerate(messages):
         role = msg.role
@@ -62,7 +62,7 @@ def convert_openai_messages_to_messenger(
         else:
             user_id = msg.name or f"user-{idx}"
 
-        result.append(TaskMessage(
+        result.append(WorkMessage(
             external_message_id=f"openai-{idx}",
             timestamp=current_time,
             text=message_text,
@@ -98,13 +98,13 @@ async def list_models() -> ModelListResponse:
     return await list_agent_models()
 
 
-async def prepare_task(
+async def prepare_work(
     agent: Agent,
     request: ChatCompletionRequest,
     conversation_id: str | None = None,
     process_run_id: UUID | None = None,
 ) -> Any:
-    """Create a task for agent processing."""
+    """Create a work item for agent processing."""
     if conversation_id is None:
         conversation_id = f"galaris-{uuid4().hex[:12]}"
     from core.user import user_service
@@ -112,20 +112,20 @@ async def prepare_task(
     scoped_conversation = f"human:{human_id}:{conversation_id}" if human_id is not None else conversation_id
 
     label = render_prompt(
-        await tr("agent_api.openai_task.label"),
+        await tr("agent_api.openai_work.label"),
         agent_code=agent.code,
     )
     messages = convert_openai_messages_to_messenger(request.messages)
     # Transport text may contain literal tags or filename placeholders. Escape it
-    # explicitly before crossing into the Task's editorial HTML contract.
+    # explicitly before crossing into the Work's editorial HTML contract.
     objective = convert_to_html(
         render_prompt(
-            await tr("agent_api.openai_task.objective"),
+            await tr("agent_api.openai_work.objective"),
             message=messages[-1].text,
         ),
         "text/plain",
     )
-    task_data = AgentTaskDraft(
+    work_data = AgentWorkDraft(
         agent_id=agent.id,
         label=label,
         message_platform="openai",
@@ -139,13 +139,13 @@ async def prepare_task(
             for message in messages
         ),
         objective=objective,
-        status=TaskPhase.CREATE,
+        status=WorkPhase.CREATE,
         ai=True,
     )
-    new_task = await task_port.create(task_data)
+    new_work = await work_port.create(work_data)
     # Reload eager relationships required by the dispatcher and driver.
-    loaded = await task_port.get_by_id(new_task.id)
-    return loaded or new_task
+    loaded = await work_port.get_by_id(new_work.id)
+    return loaded or new_work
 
 
 async def run_local_chat_completion(
@@ -163,20 +163,20 @@ async def run_local_chat_completion(
     process_run_id: UUID | None = None
     if raw_body and raw_body.get("galaris_process_run_id"):
         process_run_id = UUID(str(raw_body["galaris_process_run_id"]))
-    task = (
-        await prepare_task(agent, request, conversation_id, process_run_id)
+    work = (
+        await prepare_work(agent, request, conversation_id, process_run_id)
         if process_run_id is not None
-        else await prepare_task(agent, request, conversation_id)
+        else await prepare_work(agent, request, conversation_id)
     )
 
     # The scheduler is the sole dispatcher-to-driver execution authority.
-    task_port.schedule(task.id, fast=True)
+    work_port.schedule(work.id, fast=True)
 
     if request.stream:
-        stream = _local_stream_response(task.id, request.model, conversation_id)
+        stream = _local_stream_response(work.id, request.model, conversation_id)
         return _authorized_stream(stream, agent.id, user_id, role_id)
 
-    execution_result = await _wait_for_task_completion(task.id)
+    execution_result = await _wait_for_work_completion(work.id)
     await _require_completion_access(agent.id, user_id, role_id)
     return _local_json_response(execution_result, request.model, conversation_id)
 
@@ -238,40 +238,40 @@ def _local_json_response(
     )
 
 
-_TASK_POLL_INTERVAL_SECONDS = 0.25
-_TERMINAL_STATUSES = {TaskPhase.SUCCESS, TaskPhase.ERROR}
+_WORK_POLL_INTERVAL_SECONDS = 0.25
+_TERMINAL_STATUSES = {WorkPhase.SUCCESS, WorkPhase.ERROR}
 
 
-async def _load_task(task_id: UUID) -> Any | None:
+async def _load_work(work_id: UUID) -> Any | None:
     from core.database import get_db_session
 
     async with get_db_session():
-        return await task_port.get_by_id(task_id)
+        return await work_port.get_by_id(work_id)
 
 
-async def _wait_for_task_completion(task_id: UUID) -> Any:
+async def _wait_for_work_completion(work_id: UUID) -> Any:
     while True:
-        task = await _load_task(task_id)
-        if task is None:
+        work = await _load_work(work_id)
+        if work is None:
             return ExecutionResult(
                 prompt="",
                 success=False,
                 result=render_prompt(
-                    await tr("agent_api.errors.task_not_found"),
-                    task_id=task_id,
+                    await tr("agent_api.errors.work_not_found"),
+                    work_id=work_id,
                 ),
             )
-        if task.status in _TERMINAL_STATUSES:
-            return task.get_execution_result() or ExecutionResult(
+        if work.status in _TERMINAL_STATUSES:
+            return work.get_execution_result() or ExecutionResult(
                 prompt="",
-                success=task.status == TaskPhase.SUCCESS,
-                result=task.feedback or "",
+                success=work.status == WorkPhase.SUCCESS,
+                result=work.feedback or "",
             )
-        await asyncio.sleep(_TASK_POLL_INTERVAL_SECONDS)
+        await asyncio.sleep(_WORK_POLL_INTERVAL_SECONDS)
 
 
-def _execution_text_snapshot(task: Any) -> str:
-    execution_result = task.get_execution_result()
+def _execution_text_snapshot(work: Any) -> str:
+    execution_result = work.get_execution_result()
     if execution_result is None:
         return ""
     return "".join(
@@ -282,11 +282,11 @@ def _execution_text_snapshot(task: Any) -> str:
 
 
 def _local_stream_response(
-    task_id: UUID,
+    work_id: UUID,
     model: str,
     conversation_id: str,
 ) -> AsyncIterator[str]:
-    """Observe a scheduler-owned task and relay new execution text as SSE chunks."""
+    """Observe a scheduler-owned work and relay new execution text as SSE chunks."""
     completion_id = f"chatcmpl-{uuid4().hex[:16]}"
     created = int(time.time())
 
@@ -312,23 +312,23 @@ def _local_stream_response(
 
         emitted = ""
         while True:
-            task = await _load_task(task_id)
-            if task is None:
+            work = await _load_work(work_id)
+            if work is None:
                 break
 
-            snapshot = _execution_text_snapshot(task)
+            snapshot = _execution_text_snapshot(work)
             if snapshot.startswith(emitted) and len(snapshot) > len(emitted):
                 yield _content_chunk(snapshot[len(emitted):])
                 emitted = snapshot
 
-            if task.status in _TERMINAL_STATUSES:
-                execution_result = task.get_execution_result()
+            if work.status in _TERMINAL_STATUSES:
+                execution_result = work.get_execution_result()
                 final_text = execution_result.result if execution_result is not None else ""
                 if final_text.startswith(emitted) and len(final_text) > len(emitted):
                     yield _content_chunk(final_text[len(emitted):])
                 break
 
-            await asyncio.sleep(_TASK_POLL_INTERVAL_SECONDS)
+            await asyncio.sleep(_WORK_POLL_INTERVAL_SECONDS)
 
         # Final chunk.
         final_chunk = ChatCompletionChunk(

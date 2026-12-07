@@ -526,9 +526,9 @@ def test_document_pages_survive_interleaved_tools_with_one_copy_of_the_html(othe
 
 
 def test_whole_history_budget_preserves_current_prompt_and_tool_pairs() -> None:
-    objective = "Amended task: edit only the introduction."
+    objective = "Amended work: edit only the introduction."
     messages: list[ModelMessage] = [
-        ModelRequest(parts=[UserPromptPart("Older task: rewrite the entire document. " * 200)]),
+        ModelRequest(parts=[UserPromptPart("Older work: rewrite the entire document. " * 200)]),
         ModelRequest(parts=[UserPromptPart(objective)]),
     ]
     for index in range(12):
@@ -539,7 +539,7 @@ def test_whole_history_budget_preserves_current_prompt_and_tool_pairs() -> None:
     prompts = [part.content for message in projected if isinstance(message, ModelRequest)
                for part in message.parts if isinstance(part, UserPromptPart)]
     assert prompts.count(objective) == 1
-    assert all("Older task" not in str(prompt) for prompt in prompts)
+    assert all("Older work" not in str(prompt) for prompt in prompts)
     assert len(ModelMessagesTypeAdapter.dump_json(projected)) <= 10_000
     assert [part.tool_call_id for message in projected if isinstance(message, ModelResponse)
             for part in message.parts if isinstance(part, ToolCallPart)] == [
@@ -614,7 +614,7 @@ async def test_document_read_loop_advances_with_the_exact_cursor_or_stops(monkey
         return_value=_CountingFunctionModel(stream_function=model),
     ))
     monkeypatch.setattr(runtime, "estimate_cost_from_usage", lambda *_args: 0.0)
-    agent = Agent(cast(LLM, SimpleNamespace(context_length=66_000)), task_id=uuid4(), tools=[file_read])
+    agent = Agent(cast(LLM, SimpleNamespace(context_length=66_000)), work_id=uuid4(), tools=[file_read])
     await agent.init()
     messages = [message async for message in agent.run("Read all pages of the synthetic report.")]
 
@@ -703,7 +703,7 @@ async def test_runtime_edits_a_long_document_after_three_reads(
         provider = ResponsesModel(stream_function=model)
     monkeypatch.setattr(runtime, "build_model_for_llm", AsyncMock(return_value=provider))
     monkeypatch.setattr(runtime, "estimate_cost_from_usage", lambda *_args: 0.0)
-    agent = Agent(cast(LLM, SimpleNamespace(context_length=66_000)), task_id=uuid4(), tools=[file_read, agent_list, file_edit])
+    agent = Agent(cast(LLM, SimpleNamespace(context_length=66_000)), work_id=uuid4(), tools=[file_read, agent_list, file_edit])
     await agent.init()
     output = [message async for message in agent.run(objective)]
 

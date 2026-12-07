@@ -7,11 +7,11 @@ from datetime import datetime, timedelta, timezone
 
 from loguru import logger
 
-from app.agent import register_terminal_task_observer, unregister_terminal_task_observer
+from app.agent import register_terminal_work_observer, unregister_terminal_work_observer
 from app.llm import BudgetUnavailable, automatic_budget_blocked, llm_correlation_scope, llm_execution_scope
 from core.database import get_db_session
 from app.llm.facade import llm_call_accounting
-from app.task import has_active_task_work
+from app.work import has_active_work
 from app.voice import (
     has_active_voice_calls,
     register_voice_activity_listener,
@@ -42,8 +42,8 @@ from .service import (
 )
 
 
-_worker_task: asyncio.Task[None] | None = None
-_runtime_update_task: asyncio.Task[None] | None = None
+_worker_work: asyncio.Task[None] | None = None
+_runtime_update_work: asyncio.Task[None] | None = None
 _runtime_update_pending = False
 _current_work: asyncio.Task[None] | None = None
 _current_mechanism: str | None = None
@@ -62,13 +62,13 @@ _worker_started_event: asyncio.Event | None = None
 _stopping = False
 _next_mechanism_index = 0
 _MESSAGE_TOPIC_KEY = "topic.classify_message"
-_TASK_TOPIC_KEY = "topic.classify_task"
+_WORK_TOPIC_KEY = "topic.classify_work"
 
 
 def _ordered_mechanisms(
     registered: tuple[DreamMechanism, ...], start_index: int
 ) -> list[DreamMechanism]:
-    """Rotate fairly while preserving Message Topic precedence over Task Topic."""
+    """Rotate fairly while preserving Message Topic precedence over Work Topic."""
 
     if not registered:
         return []
@@ -78,18 +78,18 @@ def _ordered_mechanisms(
         (index for index, item in enumerate(ordered) if item.key == _MESSAGE_TOPIC_KEY),
         None,
     )
-    task_index = next(
-        (index for index, item in enumerate(ordered) if item.key == _TASK_TOPIC_KEY),
+    work_index = next(
+        (index for index, item in enumerate(ordered) if item.key == _WORK_TOPIC_KEY),
         None,
     )
-    if message_index is None or task_index is None or message_index < task_index:
+    if message_index is None or work_index is None or message_index < work_index:
         return ordered
     message_mechanism = ordered[message_index]
     ordered.remove(message_mechanism)
-    task_index = next(
-        index for index, item in enumerate(ordered) if item.key == _TASK_TOPIC_KEY
+    work_index = next(
+        index for index, item in enumerate(ordered) if item.key == _WORK_TOPIC_KEY
     )
-    ordered.insert(task_index, message_mechanism)
+    ordered.insert(work_index, message_mechanism)
     return ordered
 
 
@@ -132,16 +132,16 @@ def _set_runtime_state(
 
 
 def _schedule_runtime_update() -> None:
-    """Coalesce state invalidations; slow clients cannot grow a task backlog."""
+    """Coalesce state invalidations; slow clients cannot grow a work item backlog."""
 
-    global _runtime_update_task, _runtime_update_pending
+    global _runtime_update_work, _runtime_update_pending
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
     _runtime_update_pending = True
-    if _runtime_update_task is None or _runtime_update_task.done():
-        _runtime_update_task = loop.create_task(
+    if _runtime_update_work is None or _runtime_update_work.done():
+        _runtime_update_work = loop.create_task(
             _emit_runtime_updates(), name="dream-runtime-websocket"
         )
 
@@ -181,7 +181,7 @@ def _on_voice_activity(active: bool) -> None:
         event.set()
 
 
-def _wake_after_task(_task: object) -> None:
+def _wake_after_work(_work: object) -> None:
     if _wake_event is not None:
         _wake_event.set()
 
@@ -213,11 +213,11 @@ async def run_cycle() -> int:
                 reason="voice_active",
             )
             return 0
-        if await has_active_task_work():
+        if await has_active_work():
             _set_runtime_state(
-                status="paused_tasks",
+                status="paused_work_items",
                 phase="waiting",
-                reason="task_active",
+                reason="work_active",
             )
             return 0
 
@@ -242,11 +242,11 @@ async def run_cycle() -> int:
                     reason="voice_active",
                 )
                 break
-            if await has_active_task_work():
+            if await has_active_work():
                 _set_runtime_state(
-                    status="paused_tasks",
+                    status="paused_work_items",
                     phase="waiting",
-                    reason="task_active",
+                    reason="work_active",
                 )
                 break
             _current_mechanism = mechanism.key
@@ -305,7 +305,7 @@ async def run_cycle() -> int:
             completed += 1
             break
 
-        if _runtime_status not in ("paused_voice", "paused_tasks", "faulted"):
+        if _runtime_status not in ("paused_voice", "paused_work_items", "faulted"):
             if completed:
                 _set_runtime_state(
                     status="idle",
@@ -538,8 +538,8 @@ async def _wait_for_next_cycle(*, full_operation_delay: bool, delay: float | Non
 
 
 async def start() -> None:
-    global _worker_started_event, _worker_task, _wake_event, _stopping
-    if _worker_task is not None and not _worker_task.done():
+    global _worker_started_event, _worker_work, _wake_event, _stopping
+    if _worker_work is not None and not _worker_work.done():
         return
     register_default_mechanisms()
     await reconcile_expired_receipts()
@@ -552,16 +552,16 @@ async def start() -> None:
         reason="startup",
     )
     register_voice_activity_listener(_on_voice_activity)
-    register_terminal_task_observer("dream-wakeup", _wake_after_task)
-    _worker_task = asyncio.create_task(_worker(), name="dream-scheduler")
+    register_terminal_work_observer("dream-wakeup", _wake_after_work)
+    _worker_work = asyncio.create_task(_worker(), name="dream-scheduler")
     try:
         await asyncio.wait_for(_worker_started_event.wait(), timeout=1.0)
     except TimeoutError:
-        unregister_terminal_task_observer("dream-wakeup")
+        unregister_terminal_work_observer("dream-wakeup")
         unregister_voice_activity_listener(_on_voice_activity)
-        _worker_task.cancel()
-        await asyncio.gather(_worker_task, return_exceptions=True)
-        _worker_task = None
+        _worker_work.cancel()
+        await asyncio.gather(_worker_work, return_exceptions=True)
+        _worker_work = None
         _set_runtime_state(
             status="faulted",
             phase="faulted",
@@ -576,8 +576,8 @@ async def start() -> None:
 
 
 async def stop() -> None:
-    global _worker_started_event, _worker_task, _current_work, _wake_event, _stopping
-    global _runtime_update_task, _runtime_update_pending
+    global _worker_started_event, _worker_work, _current_work, _wake_event, _stopping
+    global _runtime_update_work, _runtime_update_pending
     _stopping = True
     from .live_topics import stop as stop_live_topics
 
@@ -588,14 +588,14 @@ async def stop() -> None:
         reason="stopping",
     )
     unregister_voice_activity_listener(_on_voice_activity)
-    unregister_terminal_task_observer("dream-wakeup")
+    unregister_terminal_work_observer("dream-wakeup")
     current = _current_work
     if current is not None and not current.done():
         current.cancel()
         await asyncio.gather(current, return_exceptions=True)
     _current_work = None
-    worker = _worker_task
-    _worker_task = None
+    worker = _worker_work
+    _worker_work = None
     _worker_started_event = None
     _wake_event = None
     if worker is not None:
@@ -606,8 +606,8 @@ async def stop() -> None:
         phase="stopped",
         reason="not_started",
     )
-    notification = _runtime_update_task
-    _runtime_update_task = None
+    notification = _runtime_update_work
+    _runtime_update_work = None
     _runtime_update_pending = False
     if notification is not None:
         notification.cancel()
@@ -617,8 +617,8 @@ async def stop() -> None:
 
 def is_running() -> bool:
     return (
-        _worker_task is not None
-        and not _worker_task.done()
+        _worker_work is not None
+        and not _worker_work.done()
         and _worker_started_event is not None
         and _worker_started_event.is_set()
     )

@@ -7,8 +7,8 @@ from .models import (
     LabEvaluationDataset,
     LabEvaluationRun,
     LabEvaluationRunCase,
-    LabTask,
-    LabTaskDiagnosis,
+    LabWork,
+    LabWorkDiagnosis,
 )
 from . import (
     analysis_service,
@@ -22,7 +22,7 @@ from . import (
 
 
 def register_scheduler_jobs(register: PeriodicJobRegistrar) -> None:
-    """Register durable Lab work in the task scheduler composition root."""
+    """Register durable Lab work in the work item scheduler composition root."""
 
     from .operation_worker import tick
 
@@ -40,8 +40,8 @@ def register_scheduler_jobs(register: PeriodicJobRegistrar) -> None:
 
 
 __all__ = [
-    "LabTask",
-    "LabTaskDiagnosis",
+    "LabWork",
+    "LabWorkDiagnosis",
     "LabEvaluationDataset",
     "LabEvaluationCase",
     "LabEvaluationRun",

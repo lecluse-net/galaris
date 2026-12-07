@@ -63,7 +63,7 @@ async def own_session(session_id: UUID) -> AsyncGenerator[None]:
     """
     owner = asyncio.current_task()
     if owner is None:
-        raise RuntimeError("Voice execution requires an asyncio task")
+        raise RuntimeError("Voice execution requires an asyncio work")
     owners = _owners.get(session_id)
     if owners is not None and owner in owners:
         yield

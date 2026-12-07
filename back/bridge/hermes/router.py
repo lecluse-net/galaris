@@ -131,15 +131,15 @@ async def hermes_provider_search(
 
     agent_id = await _memory_provider_agent_id(request)
     del data
-    from app.agent import get_current_task
+    from app.agent import get_current_work
 
-    task_id = get_current_task(agent_id)
-    if task_id is None:
+    work_id = get_current_work(agent_id)
+    if work_id is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Hermes memory reads require an active Galaris task scope.",
+            detail="Hermes memory reads require an active Galaris work scope.",
         )
-    prepared = get_memory_context(agent_id=agent_id, task_id=task_id)
+    prepared = get_memory_context(agent_id=agent_id, work_id=work_id)
     return HermesMemorySearchResult(
         context=prepared.context if prepared is not None else "",
         memories=[],
@@ -154,13 +154,13 @@ async def hermes_provider_remember(
     """Apply an explicit built-in Hermes memory write through memory governance."""
 
     agent_id = await _memory_provider_agent_id(request)
-    from app.agent import get_current_task
+    from app.agent import get_current_work
 
-    task_id = get_current_task(agent_id)
-    if task_id is None:
+    work_id = get_current_work(agent_id)
+    if work_id is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Hermes memory writes require an active Galaris task scope.",
+            detail="Hermes memory writes require an active Galaris work scope.",
         )
     return await acquire_memory(
         MemoryAcquisitionCreate(
@@ -169,13 +169,13 @@ async def hermes_provider_remember(
             title=data.title,
             fact=AtomicMemoryFact.model_validate_json(data.content),
             source_kind="hermes_builtin_memory",
-            source_ref=f"task:{task_id}:hermes-memory",
+            source_ref=f"work:{work_id}:hermes-memory",
             metadata={
                 **data.metadata,
                 "hermes_target": data.target,
                 "hermes_action": data.action,
                 "hermes_session_id": data.session_id,
-                "galaris_task_id": str(task_id),
+                "galaris_work_id": str(work_id),
             },
         )
     )

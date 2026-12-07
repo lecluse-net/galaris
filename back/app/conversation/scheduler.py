@@ -29,7 +29,7 @@ _CANCEL_WAIT_SECONDS = 1.0
 _SHUTDOWN_DRAIN_SECONDS = 20.0
 _shutdown_requested = False
 _WORKER_ID = f"{socket.gethostname()}:{os.getpid()}:{uuid4().hex[:8]}"
-_scheduler_task: asyncio.Task[None] | None = None
+_scheduler_work: asyncio.Task[None] | None = None
 _wake_event: asyncio.Event | None = None
 _loop: asyncio.AbstractEventLoop | None = None
 _watching_changes = False
@@ -44,28 +44,28 @@ ClaimedRound = tuple[UUID, UUID]
 
 
 def start() -> None:
-    global _scheduler_task, _wake_event, _loop, _watching_changes, _shutdown_requested
-    if _scheduler_task is not None and not _scheduler_task.done():
+    global _scheduler_work, _wake_event, _loop, _watching_changes, _shutdown_requested
+    if _scheduler_work is not None and not _scheduler_work.done():
         return
     _shutdown_requested = False
     _loop = asyncio.get_running_loop()
     _wake_event = asyncio.Event()
     if not _watching_changes:
-        from app.task import Task, TaskStatus
+        from app.work import Work, WorkStatus
         from app.process import ProcessRun
         from app.messenger import PermissionDecision
         from app.agent import Agent
         from app.connection import Connection
-        from .models import ConversationRound, ConversationRoundMessage, ConversationTaskLink, ConversationProcessLink
+        from .models import ConversationRound, ConversationRoundMessage, ConversationWorkLink, ConversationProcessLink
 
         watch_committed_changes({
             ConversationRound: ("status", "lease_token"),
             ConversationRoundMessage: (),
         }, wake)
         watch_committed_changes({
-            ConversationTaskLink: ("notification_state", "notification_task_attempt_count"),
+            ConversationWorkLink: ("notification_state", "notification_work_attempt_count"),
             ConversationProcessLink: ("notification_state",),
-            Task: ("status", "lease_token", "attempt_count", "deleted_at"),
+            Work: ("status", "lease_token", "attempt_count", "deleted_at"),
             ProcessRun: ("status",),
             PermissionDecision: ("allowed", "deleted_at", "approver_user_id"),
             Agent: ("user_id",),
@@ -79,17 +79,17 @@ def start() -> None:
                 return True
             if isinstance(entity, ConversationRound):
                 return entity.status == "ERROR_RESOLVED"
-            if isinstance(entity, Task):
-                return entity.status in (TaskStatus.SUCCESS, TaskStatus.ERROR)
+            if isinstance(entity, Work):
+                return entity.status in (WorkStatus.SUCCESS, WorkStatus.ERROR)
             if isinstance(entity, ProcessRun):
                 return entity.status in {"success", "error", "cancelled"}
             return True
 
         watch_committed_changes({
             ConversationRound: ("status", "delivery_state"),
-            ConversationTaskLink: ("notification_state", "notification_task_attempt_count"),
+            ConversationWorkLink: ("notification_state", "notification_work_attempt_count"),
             ConversationProcessLink: ("notification_state",),
-            Task: ("status", "lease_token", "attempt_count", "deleted_at"),
+            Work: ("status", "lease_token", "attempt_count", "deleted_at"),
             ProcessRun: ("status",),
         }, _wake_deliveries, when=delivery_may_be_ready)
         watch_committed_changes(
@@ -97,15 +97,15 @@ def start() -> None:
             _wake_contacts, when=lambda entity: vars(entity).get("contact_authorization_pending") is not False,
         )
         _watching_changes = True
-    _scheduler_task = asyncio.create_task(_run_loop(), name="conversation-scheduler")
+    _scheduler_work = asyncio.create_task(_run_loop(), name="conversation-scheduler")
     logger.info("Conversation scheduler started")
 
 
 async def stop() -> None:
-    global _scheduler_task, _wake_event, _loop, _shutdown_requested
+    global _scheduler_work, _wake_event, _loop, _shutdown_requested
     _shutdown_requested = True
-    root = _scheduler_task
-    _scheduler_task = None
+    root = _scheduler_work
+    _scheduler_work = None
     _wake_event = None
     _loop = None
     if root is not None:
@@ -116,8 +116,8 @@ async def stop() -> None:
         # Preparation/model calls stop promptly. A tool already running may
         # finish and persist its receipt before we cancel the remaining work.
         _done, pending = await asyncio.wait(running, timeout=_SHUTDOWN_DRAIN_SECONDS)
-        for task in pending:
-            task.cancel()
+        for work in pending:
+            work.cancel()
         await asyncio.gather(*running, return_exceptions=True)
     _running.clear()
     _notifications.clear()
@@ -125,7 +125,7 @@ async def stop() -> None:
 
 
 def is_running() -> bool:
-    return _scheduler_task is not None and not _scheduler_task.done()
+    return _scheduler_work is not None and not _scheduler_work.done()
 
 
 def wake() -> None:
@@ -202,11 +202,11 @@ async def _claim_process_notification() -> UUID | None:
         return await claim_next_process_notification()
 
 
-async def _claim_task_notification() -> UUID | None:
-    from .service import claim_next_task_notification
+async def _claim_work_notification() -> UUID | None:
+    from .service import claim_next_work_notification
 
     async with get_db_session():
-        return await claim_next_task_notification()
+        return await claim_next_work_notification()
 
 
 @asynccontextmanager
@@ -445,30 +445,30 @@ async def _execute_process_notification(link_id: UUID) -> None:
         )
 
 
-async def _execute_task_notification(link_id: UUID) -> None:
-    from .service import deliver_task_notification
+async def _execute_work_notification(link_id: UUID) -> None:
+    from .service import deliver_work_notification
 
     try:
         async with get_db_session():
-            await deliver_task_notification(link_id)
+            await deliver_work_notification(link_id)
     except asyncio.CancelledError:
         raise
     except Exception:
         logger.exception(
-            "Conversation Task notification {} has an ambiguous delivery state",
+            "Conversation Work notification {} has an ambiguous delivery state",
             link_id,
         )
 
 
-def _done(task: asyncio.Task[None]) -> None:
-    _running.pop(task, None)
-    _notifications.pop(task, None)
+def _done(work: asyncio.Task[None]) -> None:
+    _running.pop(work, None)
+    _notifications.pop(work, None)
     try:
-        task.result()
+        work.result()
     except asyncio.CancelledError:
         pass
     except Exception:
-        logger.exception("Conversation worker {} terminated unexpectedly", task.get_name())
+        logger.exception("Conversation worker {} terminated unexpectedly", work.get_name())
     _signal()
 
 
@@ -489,7 +489,7 @@ async def _run_loop() -> None:
 
     deliveries = deque((
         ("round", _claim_round_notification, _execute_round_notification),
-        ("task", _claim_task_notification, _execute_task_notification),
+        ("work", _claim_work_notification, _execute_work_notification),
         ("process", _claim_process_notification, _execute_process_notification),
     ))
     loop = asyncio.get_running_loop()

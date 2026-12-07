@@ -115,15 +115,15 @@ class FailureIncident(Base):
     recovered_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )
-    task_id: Mapped[UUID | None] = mapped_column(
+    work_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("tasks.id", ondelete="SET NULL"),
+        ForeignKey("work.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )
-    task_attempt_id: Mapped[UUID | None] = mapped_column(
+    work_attempt_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("task_attempts.id", ondelete="SET NULL"),
+        ForeignKey("work_attempts.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )

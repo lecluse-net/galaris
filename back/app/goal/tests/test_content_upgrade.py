@@ -132,10 +132,10 @@ async def test_real_schema_upgrade_preserves_tracking_and_resumes_after_failure(
         for index in (1, 2):
             description = await create_document(owner_agent_id=agent.id,
                 title=f"Synthetic description {index}", content=f"<p>Objective {index} — é</p>",
-                task_id=None, deletion_protected=True)
+                work_id=None, deletion_protected=True)
             tracking = await create_document(owner_agent_id=agent.id,
                 title=f"Synthetic tracking {index}", content=f"<p>Progress {index}</p>",
-                task_id=None, deletion_protected=True)
+                work_id=None, deletion_protected=True)
             descriptions.append(description.id)
             tracking_ids.append(tracking.id)
             db.add(Goal(id=UUID(int=index), title=f"Synthetic Goal {index}", agent_id=agent.id,
@@ -200,7 +200,7 @@ async def test_real_schema_upgrade_preserves_tracking_and_resumes_after_failure(
         assert staged.exit_code == 1 and staged.verdict is DbAdminVerdict.DEGRADED
         async with get_db_session() as db:
             tracking = await create_document(owner_agent_id=agent.id, title="Synthetic new tracking",
-                content="<p>New staged progress.</p>", task_id=None)
+                content="<p>New staged progress.</p>", work_id=None)
             db.add(Goal(id=UUID(int=3), title="Synthetic staged creation", agent_id=agent.id,
                 description="<p>New staged objective.</p>", tracking_document_id=tracking.id))
             await db.execute(text("UPDATE goals SET description='<p>Edited after transfer.</p>' WHERE id=:id"),

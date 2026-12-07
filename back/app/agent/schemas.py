@@ -243,7 +243,7 @@ class AgentTeamProfile(AgentIdentity, AgentReadIdentity):
 
 
 class Agent(AgentBase, AgentReadIdentity):
-    task_harness_id: Optional[UUID] = None
+    work_harness_id: Optional[UUID] = None
     user_id: int
     user: AgentManagerInfo
     memory_item_id: Optional[UUID] = None

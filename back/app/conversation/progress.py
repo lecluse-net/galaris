@@ -4,9 +4,9 @@ from datetime import datetime, timezone
 import logfire
 from sqlalchemy import func, select
 from app.process import ProcessRun
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from core.database import get_db
-from .models import ConversationProcessLink, ConversationTaskLink
+from .models import ConversationProcessLink, ConversationWorkLink
 
 _age = logfire.metric_gauge("conversation_oldest_notification_seconds", unit="s")
 _uncertain = logfire.metric_gauge("conversation_unknown_notifications")
@@ -16,17 +16,17 @@ async def record_progress_metrics() -> None:
     now = datetime.now(timezone.utc)
     for kind, statement in (
         (
-            "task",
+            "work",
             select(
-                func.min(Task.updated_at),
-                func.count(ConversationTaskLink.id).filter(
-                    ConversationTaskLink.notification_state == "UNKNOWN"
+                func.min(Work.updated_at),
+                func.count(ConversationWorkLink.id).filter(
+                    ConversationWorkLink.notification_state == "UNKNOWN"
                 ),
             )
-            .join(ConversationTaskLink, ConversationTaskLink.task_id == Task.id)
+            .join(ConversationWorkLink, ConversationWorkLink.work_id == Work.id)
             .where(
-                Task.status.in_((TaskStatus.SUCCESS, TaskStatus.ERROR)),
-                ConversationTaskLink.notification_state.not_in(("DELIVERED", "SKIPPED")),
+                Work.status.in_((WorkStatus.SUCCESS, WorkStatus.ERROR)),
+                ConversationWorkLink.notification_state.not_in(("DELIVERED", "SKIPPED")),
             ),
         ),
         (

@@ -16,7 +16,7 @@ A reference stores its URI and display mode in the host content. Two occurrences
 | Native process or run | Link, Card, Embed | Link in Text, Card in a mind map |
 | Text and Mind map documents | Link, Card, Embed | Link in Text, Card in a mind map |
 | Data document, folder or contact | Link, Card | Card in the resource picker |
-| Agent, task, goal, topic, discussion, text exchange, call, voice turn, calendar | Link, Card | Link in Text, Card in a mind map |
+| Agent, work, goal, topic, discussion, text exchange, call, voice turn, calendar | Link, Card | Link in Text, Card in a mind map |
 | Private memory or a resource with navigation support only | Link | Link |
 | Other document format | Link, Card, Embed if it declares a compatible reader | Link in Text, Card in a mind map |
 

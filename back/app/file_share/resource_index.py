@@ -19,7 +19,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.document import Document, DocumentAttachment, extract_document_bytes
-from app.task import Task, TaskStatus
+from app.work import Work, WorkStatus
 from core.database import get_db
 from core.document import preparation_version, prepare_document
 from core.storage import FileAlias, StoredFile, file_path, get_storage
@@ -34,8 +34,8 @@ from .resource_index_content import MAX_PASSAGES, IndexedPassage, contact_eviden
 from .resource_observation import suspend_observations
 from .resource_uri import parse_resource_uri
 
-SourceKind = Literal["document", "file", "task", "stored", "attachment"]
-SOURCE_KINDS: tuple[SourceKind, ...] = ("document", "file", "task", "stored", "attachment")
+SourceKind = Literal["document", "file", "work", "stored", "attachment"]
+SOURCE_KINDS: tuple[SourceKind, ...] = ("document", "file", "work", "stored", "attachment")
 _MAX_BYTES = 32 * 1024**2
 ANALYSIS_VERSION = 3
 _EXTENSION_PATTERN = "(" + "|".join(re.escape(extension) for extension in sorted(DOCUMENTARY_EXTENSIONS)) + ")$"
@@ -93,7 +93,7 @@ class IndexInput:
     content_hash: str
     format_key: str
     scope: str
-    record: Document | FileCatalogEntry | Task | StoredFile
+    record: Document | FileCatalogEntry | Work | StoredFile
 
     @property
     def analysis_key(self) -> str:
@@ -103,14 +103,14 @@ class IndexInput:
         return _digest([f"resource-index-{version}", self.scope, self.format_key, self.content_hash])
 
 
-def task_fingerprint() -> ColumnElement[str]:
-    data = func.jsonb_build_array(Task.objective, Task.execution_result["result"]).cast(String)
+def work_fingerprint() -> ColumnElement[str]:
+    data = func.jsonb_build_array(Work.objective, Work.execution_result["result"]).cast(String)
     return func.encode(func.sha256(func.convert_to(data, "UTF8")), "hex")
 
 
-def indexable_task() -> ColumnElement[bool]:
-    return and_(Task.deleted_at.is_(None), Task.status.in_((TaskStatus.SUCCESS, TaskStatus.ERROR)),
-                Task.messenger_message_id.is_(None), Task.messenger_connection_id.is_(None), Task.message_platform.is_(None))
+def indexable_work() -> ColumnElement[bool]:
+    return and_(Work.deleted_at.is_(None), Work.status.in_((WorkStatus.SUCCESS, WorkStatus.ERROR)),
+                Work.messenger_message_id.is_(None), Work.messenger_connection_id.is_(None), Work.message_platform.is_(None))
 
 
 def _supported_file(mime: SQLColumnExpression[str], name: SQLColumnExpression[str]) -> ColumnElement[bool]:
@@ -143,9 +143,9 @@ def _pending(kind: SourceKind, handled: Select[tuple[str]]) -> Select[tuple[UUID
         key, fingerprint = Document.id, Document.content_hash
         selected = select(key, fingerprint).where(Document.deleted_at.is_(None),
             Document.document_format.not_in(("dataset", "process")), Document.size_bytes <= _MAX_BYTES)
-    elif kind == "task":
-        key, fingerprint = Task.id, task_fingerprint()
-        selected = select(key, fingerprint).where(indexable_task())
+    elif kind == "work":
+        key, fingerprint = Work.id, work_fingerprint()
+        selected = select(key, fingerprint).where(indexable_work())
     elif kind in ("stored", "attachment"):
         fingerprint = StoredFile.sha256
         if kind == "stored":
@@ -197,11 +197,11 @@ async def _source(subject: IndexSubject, *, lock: bool = False) -> IndexInput | 
         scheme = "data" if doc.document_format == "data" else "document"
         return IndexInput(f"{scheme}://{doc.id}", doc.content_hash,
             f"document:{doc.document_format}:{doc.format_version}", "documents", doc)
-    if subject.kind == "task":
-        statement = select(Task).where(Task.id == subject.key, indexable_task(),
-            task_fingerprint() == subject.fingerprint).execution_options(populate_existing=True)
-        task = await db.scalar(statement.with_for_update() if lock else statement)
-        return IndexInput(f"galaris://task/{task.id}", subject.fingerprint, "task", "tasks", task) if task is not None else None
+    if subject.kind == "work":
+        statement = select(Work).where(Work.id == subject.key, indexable_work(),
+            work_fingerprint() == subject.fingerprint).execution_options(populate_existing=True)
+        work = await db.scalar(statement.with_for_update() if lock else statement)
+        return IndexInput(f"galaris://work/{work.id}", subject.fingerprint, "work", "work_items", work) if work is not None else None
     if subject.kind in ("stored", "attachment"):
         if subject.kind == "stored":
             stored_statement = select(StoredFile, func.concat("file://", StoredFile.id)).join(
@@ -259,7 +259,7 @@ async def _extract(source: IndexInput) -> list[IndexedPassage]:
             parts = json_passages(data.decode())
         else:
             parts = passages(await complete_io(extract_document_bytes, record.document_format, data), section="document")
-    elif isinstance(record, Task):
+    elif isinstance(record, Work):
         result = (record.execution_result or {}).get("result")
         parts = (part for section, text in (("objective", record.objective or ""), ("result", result if isinstance(result, str) else ""))
                  for part in passages(_plain(text), section=section))
@@ -302,7 +302,7 @@ async def _embed(model: IndexEmbeddingModel, texts: Sequence[str]) -> list[list[
 async def _analyse(source: IndexInput) -> ResourceIndexContent:
     db = get_db()
     parts = await _extract(source)
-    kind = document_kind(parts) if source.format_key not in {"task", "text/vnd.galaris.mail"} else None
+    kind = document_kind(parts) if source.format_key not in {"work", "text/vnd.galaris.mail"} else None
     order = order_evidence(parts, kind)
     topic = await _topic_lookup("\n".join(part.text for part in parts[:16])) if parts and _topic_lookup is not None else None
     content = ResourceIndexContent(analysis_key=source.analysis_key, content_hash=source.content_hash, analysis_version=ANALYSIS_VERSION,
@@ -416,7 +416,7 @@ async def index_subject(subject: IndexSubject) -> bool:
         return False
     previous = await db.scalar(select(ResourceIndexSource.content_id).where(
         ResourceIndexSource.source_kind == subject.kind, ResourceIndexSource.source_key == subject.key))
-    topic = latest.record.topic_id if isinstance(latest.record, (Document, Task)) else content.suggested_topic_id
+    topic = latest.record.topic_id if isinstance(latest.record, (Document, Work)) else content.suggested_topic_id
     statement = insert(ResourceIndexSource).values(source_kind=subject.kind, source_key=subject.key,
         uri=source.uri, fingerprint=subject.fingerprint, content_id=content.id, topic_id=topic)
     statement = statement.on_conflict_do_update(index_elements=[ResourceIndexSource.source_kind, ResourceIndexSource.source_key],
@@ -443,8 +443,8 @@ async def prune_retired_index_sources() -> None:
         and_(ResourceIndexSource.source_kind == "document", exists(select(Document.id).where(
             Document.id == ResourceIndexSource.source_key, Document.deleted_at.is_(None),
             Document.content_hash == ResourceIndexSource.fingerprint))),
-        and_(ResourceIndexSource.source_kind == "task", exists(select(Task.id).where(
-            Task.id == ResourceIndexSource.source_key, indexable_task(), task_fingerprint() == ResourceIndexSource.fingerprint))),
+        and_(ResourceIndexSource.source_kind == "work", exists(select(Work.id).where(
+            Work.id == ResourceIndexSource.source_key, indexable_work(), work_fingerprint() == ResourceIndexSource.fingerprint))),
         and_(ResourceIndexSource.source_kind == "file", exists(select(FileCatalogEntry.id).where(
             FileCatalogEntry.id == ResourceIndexSource.source_key, FileCatalogEntry.present.is_(True),
             FileCatalogEntry.uri == ResourceIndexSource.uri, FileCatalogEntry.source_version == ResourceIndexSource.fingerprint,

@@ -13,12 +13,12 @@ from fastapi import HTTPException, Request
 
 from core.i18n import tr
 
-from .trace import task_id_from_messages
+from .trace import work_id_from_messages
 
 
 @asynccontextmanager
 async def runtime_deep_scope(request: Request, agent_id: int | None) -> AsyncGenerator[bool, None]:
-    """Authenticate session attribution independently from a task attempt."""
+    """Authenticate session attribution independently from a work item attempt."""
     credential = request.headers.get("X-Galaris-Deep-Context")
     if credential is None:
         yield False
@@ -43,18 +43,18 @@ async def runtime_deep_scope(request: Request, agent_id: int | None) -> AsyncGen
 
 
 @dataclass(frozen=True, slots=True)
-class RuntimeLLMTask:
-    task_id: UUID
+class RuntimeLLMWork:
+    work_id: UUID
     run_id: UUID
     attempt_id: UUID
 
 
-async def resolve_runtime_llm_task(
+async def resolve_runtime_llm_work(
     request: Request,
     *,
-    task_ids: tuple[object, ...],
+    work_ids: tuple[object, ...],
     run_ids: tuple[object, ...],
-) -> RuntimeLLMTask | None:
+) -> RuntimeLLMWork | None:
     """Resolve authenticated attribution before admitting a durable inference."""
     from app.services.facade import RuntimePrincipal, resolve_runtime_run_grant, runtime_dispatch_ready
 
@@ -74,51 +74,51 @@ async def resolve_runtime_llm_task(
         if not isinstance(principal, RuntimePrincipal) or not credential:
             raise PermissionError("A managed runtime principal is required")
         grant = await resolve_runtime_run_grant(credential, principal=principal)
-        if not grant.context_key.startswith("task:") or grant.attempt_key is None or not await runtime_dispatch_ready(grant):
-            raise PermissionError("An active task attempt context is required")
-        task_id = UUID(grant.context_key.removeprefix("task:"))
-        if any(value is not None and UUID(str(value)) != task_id for value in task_ids):
-            raise PermissionError("Conflicting runtime task")
+        if not grant.context_key.startswith("work:") or grant.attempt_key is None or not await runtime_dispatch_ready(grant):
+            raise PermissionError("An active work attempt context is required")
+        work_id = UUID(grant.context_key.removeprefix("work:"))
+        if any(value is not None and UUID(str(value)) != work_id for value in work_ids):
+            raise PermissionError("Conflicting runtime work")
         if any(value is not None and UUID(str(value)) != grant.run_key for value in run_ids):
             raise PermissionError("Conflicting runtime run")
     except (PermissionError, ValueError) as exc:
         raise HTTPException(403, await tr("llm_api.errors.runtime_run_context_invalid")) from exc
 
-    return RuntimeLLMTask(task_id, grant.run_key, grant.attempt_key)
+    return RuntimeLLMWork(work_id, grant.run_key, grant.attempt_key)
 
 
-async def resolve_runtime_task_id(
+async def resolve_runtime_work_id(
     *,
-    raw_task_id: Any,
+    raw_work_id: Any,
     messages: Any,
     agent_id: int | None,
 ) -> UUID | None:
-    """Resolve the Task owning a managed-runtime LLM call.
+    """Resolve the work item owning a managed-runtime LLM call.
 
     Explicit transport metadata is authoritative, followed by prompt metadata and
     the in-process execution context. A durable lease lookup covers calls reaching
-    another backend worker. It returns no Task when the agent has no unique lease,
-    so an ambiguous call can never be silently attached to the wrong Task.
+    another backend worker. It returns no Work when the agent has no unique lease,
+    so an ambiguous call can never be silently attached to the wrong Work.
     """
-    if raw_task_id:
-        return UUID(str(raw_task_id))
+    if raw_work_id:
+        return UUID(str(raw_work_id))
 
-    prompt_task_id = task_id_from_messages(messages)
-    if prompt_task_id is not None:
-        return prompt_task_id
+    prompt_work_id = work_id_from_messages(messages)
+    if prompt_work_id is not None:
+        return prompt_work_id
 
     if agent_id is None:
         return None
 
-    from app.agent import get_current_task
+    from app.agent import get_current_work
 
-    current_task_id = get_current_task(agent_id)
-    if current_task_id is not None:
-        return current_task_id
+    current_work_id = get_current_work(agent_id)
+    if current_work_id is not None:
+        return current_work_id
 
-    from app.task import unique_leased_task_for_agent
+    from app.work import unique_leased_work_for_agent
 
-    return await unique_leased_task_for_agent(agent_id)
+    return await unique_leased_work_for_agent(agent_id)
 
 
 async def resolve_runtime_process_run_id(
@@ -126,23 +126,23 @@ async def resolve_runtime_process_run_id(
     raw_process_run_id: Any,
     workflow_id: Any,
     engine_run_id: Any,
-    task_id: UUID | None,
+    work_id: UUID | None,
     agent_ids: Collection[int] | None,
 ) -> UUID | None:
     """Resolve the ProcessRun owning an API call.
 
     A canonical Galaris run UUID is authoritative. External engines may instead
     identify their workflow and execution; ``app.process`` resolves that pair under
-    the caller's agent scope. Calls made by a Task inherit the immutable ProcessRun
-    reference stored in the Task snapshot.
+    the caller's agent scope. Calls made by a work item inherit the immutable ProcessRun
+    reference stored in the work item snapshot.
     """
     stored_run_id: UUID | None = None
-    if task_id is not None:
-        from app.task import task_service
+    if work_id is not None:
+        from app.work import work_service
 
-        task = await task_service.get_by_id(task_id)
-        if task is not None and isinstance(task.data, dict):
-            raw_stored_run_id = task.data.get("process_run_id")
+        work = await work_service.get_by_id(work_id)
+        if work is not None and isinstance(work.data, dict):
+            raw_stored_run_id = work.data.get("process_run_id")
             stored_run_id = (
                 UUID(str(raw_stored_run_id)) if raw_stored_run_id else None
             )
@@ -168,10 +168,10 @@ async def resolve_runtime_process_run_id(
         and resolved_run_id != stored_run_id
     ):
         raise ValueError(
-            f"Task {task_id} belongs to ProcessRun {stored_run_id}, "
+            f"Work {work_id} belongs to ProcessRun {stored_run_id}, "
             f"not {resolved_run_id}."
         )
     return resolved_run_id
 
 
-__all__ = ["resolve_runtime_llm_task", "resolve_runtime_process_run_id", "resolve_runtime_task_id"]
+__all__ = ["resolve_runtime_llm_work", "resolve_runtime_process_run_id", "resolve_runtime_work_id"]

@@ -50,8 +50,8 @@ export interface FailureIncident {
   retry_limit: number | null
   will_retry: boolean | null
   recovered_at: string | null
-  task_id: string | null
-  task_attempt_id: string | null
+  work_id: string | null
+  work_attempt_id: string | null
   llm_call_id: string | null
   conversation_round_id: string | null
   process_run_id: string | null

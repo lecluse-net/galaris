@@ -261,7 +261,7 @@ The bridge supports:
 
 Attachments retain the Matrix Service URI and are downloaded only on demand into a server temporary
 file that is cleaned up after the call. Names, advertised sizes, and actually transferred bytes are
-bounded. `m.notice` messages never create a Task, to prevent loops between bots. An `m.replace`
+bounded. `m.notice` messages never create a work item, to prevent loops between bots. An `m.replace`
 edit is not interpreted as a new message.
 
 The bridge does not possess Megolm keys and therefore does not claim E2EE support. Encrypted events

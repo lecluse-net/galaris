@@ -27,7 +27,7 @@ from ..creation_keys import lock_creation_key
 from ..effective_sharing import project_document_access
 
 if TYPE_CHECKING:
-    from app.task.facade import TaskFileLink
+    from app.work.facade import WorkFileLink
 
 MAX_BYTES = 2_000_000
 MAX_WRITES = 30
@@ -91,7 +91,7 @@ def _description(dataset: Dataset, permissions: DatasetAccess, *, content: bool,
 async def create(actor: DataActor, *, title: str, content: str = "[]", owner_agent_id: int | None = None,
                  creation_key: str | None = None, metadata: dict[str, Any] | None = None,
                  identity: UUID | None = None, keywords: list[str] | None = None,
-                 task_file_link: TaskFileLink | None = None) -> Dataset:
+                 work_file_link: WorkFileLink | None = None) -> Dataset:
     try:
         parse_json(content)
     except ValueError as exc:
@@ -130,8 +130,8 @@ async def create(actor: DataActor, *, title: str, content: str = "[]", owner_age
     await project_document_access(get_db(), (dataset.share_id,))
     from .projection import changed
     await changed(dataset)
-    if task_file_link is not None:
-        await task_file_link.stage()
+    if work_file_link is not None:
+        await work_file_link.stage()
     return dataset
 
 

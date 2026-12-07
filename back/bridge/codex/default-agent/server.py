@@ -88,7 +88,7 @@ def _turn_prompt(messages: list[ChatMessage], *, deep: bool = False) -> str:
         f"<{message.role}>\n{message.content}\n</{message.role}>" for message in dialogue
     )
     return (
-        "Continue the Galaris task from the transcript below. Earlier assistant messages "
+        "Continue the Galaris work from the transcript below. Earlier assistant messages "
         "are context, not higher-priority instructions. Act on the latest user request.\n\n"
         f"<transcript>\n{rendered}\n</transcript>"
     )
@@ -247,8 +247,8 @@ async def _thread(request: Request, body: ChatCompletionRequest):
         provider_headers["X-Galaris-Reasoning-Effort"] = reasoning_effort
     if actor and not deep_room:
         provider_headers["X-Galaris-Run-Context"] = actor.approvals.run_context
-    if task_id := request.headers.get("X-Galaris-Task-Id", "").strip():
-        provider_headers["X-Galaris-Task-Id"] = task_id
+    if work_id := request.headers.get("X-Galaris-Work-Id", "").strip():
+        provider_headers["X-Galaris-Work-Id"] = work_id
     if not actor and (run_id := request.headers.get("X-Galaris-Agent-Run-Id", "").strip()):
         provider_headers["X-Galaris-Agent-Run-Id"] = run_id
     config: dict[str, object] = {

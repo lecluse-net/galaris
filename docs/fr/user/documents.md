@@ -11,9 +11,9 @@ supplémentaires sur vos documents et exposer sa collection aux destinataires au
 <a id="find-deliverable"></a>
 ## Retrouver un document produit par un agent
 
-Vous cherchez le document annoncé dans une discussion ou dans le bilan d’une tâche ?
+Vous cherchez le document annoncé dans une discussion ou dans le bilan d’un travail ?
 
-1. Ouvrez d’abord son lien dans la réponse de l’agent ou dans le résultat de la tâche. Le document s’ouvre avec les droits de votre compte.
+1. Ouvrez d’abord son lien dans la réponse de l’agent ou dans le résultat du travail. Le document s’ouvre avec les droits de votre compte.
 2. Si vous n’avez que son titre, ouvrez **Connaissances → Documents**. Recherchez-le dans la liste. Vérifiez le filtre **Propriétaire** : un document créé par l’agent peut lui appartenir. Un document sans classement apparaît dans la liste des non classés.
 3. Si l’agent a créé un document privé, demandez-lui de vous le partager en lecture, ou en modification pour le corriger ensemble. Une fois le partage confirmé, reprenez le même lien. [Choisir les droits de partage](rich-content.md#share-document)
 
@@ -683,7 +683,7 @@ L'agent conserve les informations utiles et peut ajouter des éléments distinct
 versions restent dans les révisions. Précisez si le résultat attendu est un journal chronologique
 ou un compte rendu : cette chronologie reste alors pertinente dans le document.
 
-Pour recevoir un document privé créé par l'agent dans votre tâche, demandez-lui de vous
+Pour recevoir un document privé créé par l'agent dans votre travail, demandez-lui de vous
 le partager, en lecture ou en modification. Le partage confirmé vous donne accès au lien.
 
 Le [guide des contenus riches](rich-content.md) explique l'édition, les liens et cartes,

@@ -22,7 +22,7 @@ Recovery scenarios in `front/browser-tests/preferences.spec.mjs` and
 of a Service form reopened during a save. Pinia interactions run in real Vue with its
 development proxies. The central `front/core/util/sessionStore.test.mjs` also protects
 proxy identity and response ordering; store tests cover mutations and session changes.
-`task-panel.spec.mjs` preserves Task details across a message-boundary change and closes
+`work-panel.spec.mjs` preserves Work details across a message-boundary change and closes
 them when the conversation changes. `llm-calls.spec.mjs` exercises shared resource details;
 `agents.spec.mjs` covers retry and clearing revealed MCP tokens when changing agents.
 The frontend baseline enforces acyclic module dependencies and no private cross-module
@@ -80,14 +80,14 @@ HTML, restored on reopening and included in the PDF export request.
 
 `app/calendar/tests/test_contacts.py` protects optional event references to the agent's private
 Contacts: MCP creation/updates, explicit removal, preservation across edits and remote refreshes,
-history, merge/forget lifecycle, recurrence splitting and due-Task context without expanded
+history, merge/forget lifecycle, recurrence splitting and due-Work context without expanded
 rights. The creation journey in `front/browser-tests/calendar.spec.mjs` also preserves the
 selected contact after a save failure.
 
 `app/calendar/tests/test_context.py` protects bounded automatic agenda context and access to
-personal agenda functions from Tasks and conversations, with live function permissions.
+personal agenda functions from work items and conversations, with live function permissions.
 The conversation projection exposes only `calendar_list` and `calendar_events`. The tests
-also check revocation on an already mounted MCP server and calendar writes in Tasks.
+also check revocation on an already mounted MCP server and calendar writes in work items.
 
 `app/calendar/tests/test_providers.py` exercises Google Calendar and Microsoft Graph on
 a synthetic HTTP boundary: discovery/read-only access, DB round trips, creation retries
@@ -97,15 +97,15 @@ for Google/Microsoft/CalDAV, refresh-token rotation and independent MCP grants.
 `mcp-oauth.spec.mjs` exercises both authorizations together, error recovery and targeted
 disconnects with real components.
 
-`app/goal/tests/test_calendar.py` covers passage identity, exact Task association, future-only
+`app/goal/tests/test_calendar.py` covers passage identity, exact Work association, future-only
 planning edits, interruption recovery, lateness, pause/resume and timezone boundaries.
 `goals.spec.mjs` checks fixed recurrence save/reopen. `calendar.spec.mjs` checks projected
-then cycle-linked passages, Goal/Task links and absence of competing Agenda actions on mobile
+then cycle-linked passages, Goal/Work links and absence of competing Agenda actions on mobile
 and desktop, in light and dark themes. HTTP checks separately enforce privileges and Agent scope.
 
 `front/browser-tests/calendar.spec.mjs` exercises the full Agenda workspace: creation and
 reopening, timezones, all-day dates, recurrence, moves, drafts retained on conflicts or failures,
-Task actions and access, settings, CalDAV conflicts and late responses.
+Work actions and access, settings, CalDAV conflicts and late responses.
 Calendar menus cover right click, button, keyboard, reference copying, visibility and synchronization.
 `app/calendar/tests/test_resources.py` protects stable references, search, previews without
 thumbnails and agent isolation; resource attachments retain the Calendar privilege check.
@@ -130,7 +130,7 @@ Synchronization scenarios protect the shared connection interval (2 h by default
 old short deadlines, pending writes and failure/interruption recovery without early polling.
 HTTP checks cover whole-hour validation, persistence and authorization.
 `connections-loading.spec.mjs` exercises the standard connection parameter, reopening and
-the absence of calendar reads. The former connection diagnostic listing calendars and Tasks
+the absence of calendar reads. The former connection diagnostic listing calendars and work items
 is retired; links and histories remain covered on the Agenda page in `calendar.spec.mjs`,
 including live attempts, retained history and reopening after failures on mobile and desktop.
 Discovery from the DAV root follows the account and its calendar home, ignoring delegation
@@ -141,7 +141,7 @@ The synthetic provider uses private IPv4 through the actual transport resolver.
 redirects and credential isolation. Special-purpose addresses remain rejected, including
 IPv4-mapped addresses and mixed DNS answers.
 `test_native.py` covers local CRUD, history, revisions, exceptions/rule splitting, independence
-of browsing and actions, lost admissions, Task outcomes and idempotent relaunches.
+of browsing and actions, lost admissions, Work outcomes and idempotent relaunches.
 `test_ical.py` covers cancellations, exclusive dates and daylight-saving timezone behavior.
 `test_volume.py` loads 10,000 and 100,000 synthetic events, verifies complete windows above
 1,000 occurrences and rejects source parsing during warm reads.
@@ -156,15 +156,15 @@ idempotent selection backfill. `system-services.spec.mjs` also covers the select
 button, duplicate prevention, catalogue failure recovery and reopening a plugin catalogue entry.
 
 `app/agent/tests/test_operating_instructions.py` checks editing, disabling and resetting the
-common Task/text/voice guide, preservation of executor-specific additions and frozen Lab
+common Work/text/voice guide, preservation of executor-specific additions and frozen Lab
 prompts. `app/lab/tests/test_operating_benchmark.py` checks real reference contracts, detection
 of missing effects, equivalent clock notation and clustered repetitions/translations with
 infrastructure failures excluded. `test_reference_corpus.py` covers authenticated import and
 persistence. The [paired campaign](lab-reference-corpus.md)
 uses real models with simulated tools; its scores do not prove business effects.
-Conversation-boundary cases require a Task attempt when means are unknown and protect
+Conversation-boundary cases require a work item attempt when means are unknown and protect
 prohibitions, human choices, Process priority and direct reads. Mutations remove a required
-call or add a forbidden Task to verify the oracles. The benchmark can reuse complete prompts
+call or add a forbidden Work to verify the oracles. The benchmark can reuse complete prompts
 from a prior freeze, rejecting different models, effort, inputs, tools, fixtures or oracles.
 Composition tests cover unique policy injection and shared capability context for text,
 turn-based voice and realtime voice. None of these judgments is added to the runtime.
@@ -173,11 +173,11 @@ by the framework. Earlier references supplied arguments explicitly; new cases ex
 omission and genuinely different values.
 
 `app/goal/tests/test_autonomous_goal.py` exercises continuation without reviews or automatic
-pauses, unchanged tracking, retained Task results, stale decisions, leases, human pauses and
+pauses, unchanged tracking, retained Work results, stale decisions, leases, human pauses and
 obsolete pause recovery with PostgreSQL. `test_review_retirement.py` uses PostgreSQL and real
 Atlas to prove reference removal, idempotent metadata cleanup, rollback and preservation of
-every Task and its state. Review cancellation tests are retired because Goals no longer control
-those Tasks. The unused generative Goal schema and its specific tests are removed; editable
+every Work and its state. Review cancellation tests are retired because Goals no longer control
+those work items. The unused generative Goal schema and its specific tests are removed; editable
 tracking and the generic JSON adapter retain their coverage.
 `test_decision_monitoring.py` requires one native
 choice without text inference or fallback. `test_goal_runner.py` retains cost, scheduling and
@@ -272,8 +272,8 @@ resumption with the matching message.
 `test_bpmn_message_dispatch.py` checks durable emission, late receivers, message
 correlation, and isolation by collaboration and owner. Chromium launches both
 participants and verifies resumption without a manual signal, with intermediate
-events and with Send and Receive Tasks. Backend tests also cover the race
-between receipt and a timer, and emission once per task instance.
+events and with Send and Receive work items. Backend tests also cover the race
+between receipt and a timer, and emission once per work item instance.
 `test_bpmn_message_data.py` checks association XML round-trips, incompatible
 types, durable payload recovery, and publication to the receiving variable.
 Chromium displays that variable and verifies the final value after automatic delivery.
@@ -296,7 +296,7 @@ manual start, missing or ambiguous destinations, and rollback on admission
 failure. Chromium verifies rejection of a manual launch and creation of one
 receiver run after sending the message.
 The correlated scenario starts two orders via a Message event, a Receive
-Task, or an exclusive Event-Based Gateway. It checks replay of the first
+Work, or an exclusive Event-Based Gateway. It checks replay of the first
 message on compatible revisions, rejection of an incompatible revision, and
 routing out-of-order replies that add a key to the conversation.
 Several Starts in an explicit Conversation join the same queued or waiting run,
@@ -457,7 +457,7 @@ and a deletion that would leave a dangling dependency. Chromium validates,
 saves, reopens, and runs a Link pair that references an imported file.
 The Call Activity journey verifies that each incoming flow retains its chosen child entry through saving and execution.
 `test_bpmn_terminate.py` verifies inline and referenced BPMN definitions,
-termination on the first token, recovery while stopping a task, and isolation
+termination on the first token, recovery while stopping a work item, and isolation
 of the affected subprocess or instance. The Chromium journey saves the event
 and verifies that a parallel timer is stopped.
 `test_bpmn_error_end.py` verifies BPMN error references, exact-code priority,
@@ -465,7 +465,7 @@ propagation through nested subprocesses and calls, stopping before delivery to
 the boundary, and the uncaught failure code. The Chromium journey saves an
 Error End and verifies the boundary path executed by the process.
 `test_bpmn_event_subprocess.py` verifies interrupting Error Start XML,
-precedence over a boundary, recovery while stopping a task, outward
+precedence over a boundary, recovery while stopping a work item, outward
 propagation of a new error, and the current instance's context. Chromium
 journeys cover saving, reopening, and triggering the event subprocess.
 `test_bpmn_event_timer.py` verifies Timer Start XML, recovery of its
@@ -479,7 +479,7 @@ XPath tests cover all three timer forms, invalid results, typed variables,
 and recovery of the armed deadline.
 `test_bpmn_timer_boundary.py` covers boundary XML and BPMN DI, cycle
 recovery, waiting for admitted branches, and convergence with the normal
-flow. It also verifies confirmed shutdown of an attached task and all
+flow. It also verifies confirmed shutdown of an attached work and all
 instances of an attached subprocess. Chromium verifies creation,
 reopening, and interruption with an XPath duration computed from a process variable.
 The suite also checks that a parallel gateway consumes one arrival per input,
@@ -503,7 +503,7 @@ checks late arrivals, paths that bypass an input, and reset with or without
 an outgoing flow. Chromium edits and reopens an imported gateway's activation
 condition and default flow.
 The **Synchronization** scenarios cover export and import of all three modes
-and task activation with two distinct links despite a duplicate and a late
+and work activation with two distinct links despite a duplicate and a late
 third arrival. Chromium saves and reopens all three modes from the same node.
 `test_bpmn_activity_flows.py` covers export of conditions and the BPMN
 default, flow reference validation and routing based on integrated results.
@@ -561,7 +561,7 @@ files during edits to the main model. Two runs retain their respective sources
 after deletion of an older revision.
 `test_bpmn_import_execution.py` sends an imported Message to a waiting process
 and to a Message Start Event. It checks duplicate process, activity, and
-flow identifiers across files. Tasks can infer a Message from an imported
+flow identifiers across files. work items can infer a Message from an imported
 flow. The test checks flow selection when a process specifies its defining
 collaboration. Two equally named correlation keys each route the value to the
 corresponding instance. It also covers a Signal Start that receives typed
@@ -582,14 +582,14 @@ preserve XML identifiers and expression namespaces.
 Port set cases cover XML precedence, waiting, optional inputs and outputs,
 links between sets, and recovery. An incompatible output set leaves the
 caller's data intact.
-`test_bpmn_global_tasks.py` covers local and imported Global Tasks, port
+`test_bpmn_global_work_items.py` covers local and imported Global work items, port
 contracts, non-operational elements, and script execution by the isolated
 runner. It verifies the admitted revision after edits and restart, and
 prevents integration of an incompatible output.
-`test_bpmn_global_user_tasks.py` checks call-level performer precedence,
+`test_bpmn_global_user_work_items.py` checks call-level performer precedence,
 XPath assignment, inbox and delivery ports, rejection of unauthorized or
 invalid replies, and response replay after recovery.
-`test_bpmn_global_rule_tasks.py` checks the Service operation binding,
+`test_bpmn_global_rule_work_items.py` checks the Service operation binding,
 permissions and approvals, result recovery after restart, rejection of
 incorrectly typed input collection items, and atomic failure when the result
 does not match the output ports.
@@ -635,7 +635,7 @@ subprocess in its parent run.
 `test_bpmn_standard_loop.py` verifies standard loop XML round-trips, testing
 before and after the first iteration, iteration caps, XPath conditions,
 engine recovery and cancellation. Chromium scenarios verify saved settings
-and run a capped task.
+and run a capped work.
 `test_foreach.py` verifies saving, BPMN import, restoration, and sequential
 traversal, including duplicates, empty arrays, and a type mismatch. Chromium
 checks insertion from connection handles and persistence of both branches and
@@ -644,9 +644,9 @@ bindings after reopening.
 admission, isolated convergence and cancellation. The Chromium scenarios verify
 selecting, saving and reopening both modes and instance sources. The end-to-end
 journey executes the parallel subprocess saved in the editor.
-The same suites cover task collection associations, retained input and output
+The same suites cover work collection associations, retained input and output
 selections, and the overall activity state before the final instance. The
-application journey executes a sequential task against an array and verifies
+application journey executes a sequential work against an array and verifies
 the business output and the current item's scope.
 `test_bpmn_call_collections.py` covers outer collection associations and the
 ports of each invocation. Its sequential and parallel scenarios verify
@@ -697,7 +697,7 @@ Delivery resumes after restart. An invalid condition prevents all deliveries
 for that completion. A Chromium journey edits the condition and verifies
 that the receiving process starts.
 Parallel cases cover completion of all branches in an instance, recovery
-during cancellation, stopping Tasks and child processes, rejecting late
+during cancellation, stopping work items and child processes, rejecting late
 admission, and preserving independent branches.
 Compensation cases exercise independent handlers after a parallel merge and a
 non-interrupting boundary whose downstream activity finishes before its host.
@@ -733,10 +733,10 @@ that only Start inputs are exposed to agents and accepted at launch. The browser
 saving and renaming without losing bindings.
 Process outputs come only from End nodes: unvisited branches do not publish their variables,
 and no generic Process usage is added.
-AI Task and simple IF scenarios verify the actual transmitted contract: selected values,
+AI Work and simple IF scenarios verify the actual transmitted contract: selected values,
 file/document URIs, absence distinct from null, output expectations and constraints,
 prepared parameters and exclusion of unselected variables. Text and decision LLM variants
-retain this context through the provider without creating an auxiliary agentic Task.
+retain this context through the provider without creating an auxiliary agentic Work.
 
 `app/memory/tests/test_messenger_contact.py` verifies that contacts store no content
 in Memory or its revisions, that every read returns current canonical JSON, and that
@@ -786,7 +786,7 @@ commit and `make release-check`; Quality results remain separate and do not gate
 ## Capacity-routed document RAG and file deletion
 
 `app/file_share/tests/test_resource_index.py` covers reuse across agents, edited
-summaries, JSON pointers, combined recall, Task and file access, revocation, cleanup,
+summaries, JSON pointers, combined recall, Work and file access, revocation, cleanup,
 and graph expansion across linked sales Documents. `bridge/mail/tests/test_inbound.py`
 exercises admission to the same index through Dream and denial after mailbox access
 is revoked.
@@ -861,7 +861,7 @@ acceleration with a real OpenAI account.
 
 ## Hugging Face specialist services
 
-`bridge/huggingface/tests/test_resources.py` covers task catalogs, pagination, live-provider
+`bridge/huggingface/tests/test_resources.py` covers work catalogs, pagination, live-provider
 filtering, native routes, MP3, invalid vectors and HTTP errors with entirely synthetic
 responses. The capability scenario fails before correcting the chat-only profile.
 `tests/test_profile_gateway.py` also exercises Hugging Face embeddings through HTTP and
@@ -964,7 +964,7 @@ the Memory-only role exercise populated content without requesting Documents ico
 Document readers do not load ownership editing options. Component scenarios cover role
 changes, preserve authorized personal icons and clear thumbnails after revocation.
 Preview scenarios use their source
-rights rather than reusing Task access for every object. `useAgentChoices.test.mjs`
+rights rather than reusing Work access for every object. `useAgentChoices.test.mjs`
 checks late responses, role changes, denial and disposal of metadata selectors.
 
 ## Batched catalogue reads and file retirement
@@ -1063,7 +1063,7 @@ reopening and released loading after two failed imports. Existing previews also 
 data retries, late-response handling and renaming. `localization.spec.mjs` checks the
 actual production bootstrap: the login label and HTML language remain consistent after
 Quasar installation in EN/FR/ZH. The assembled `business-references.spec.mjs` journey
-preserves the Tasks tab and direct Task links while privileges load;
+preserves the work items tab and direct Work links while privileges load;
 `domain-access.spec.mjs` retains denials and the absence of unauthorized domain requests.
 
 ## Team qualification with real models
@@ -1088,9 +1088,9 @@ checks two distinct sends after the first instruction is admitted; uncertain del
 `peer_failure` exposes Finance to an actual provider failure. `comparison` supplies the same mission
 and rubric for team and solo runs; results require review, without any presumed team advantage.
 
-`app/task/tests/test_amendment_service.py` covers an instruction received during two delegations,
+`app/work/tests/test_amendment_service.py` covers an instruction received during two delegations,
 idempotent replay, application order, recovery in a new session and the queue limit. Human pauses,
-cancellation and incompatible checkpoints retain their protections. `app/task/tests/test_collab.py`
+cancellation and incompatible checkpoints retain their protections. `app/work/tests/test_collab.py`
 verifies that concurrent fan-in consumes each contribution and instruction once before synthesis
 resumes. Conversation admission and resource tests cover receipts and pending/applied audit records.
 
@@ -1141,7 +1141,7 @@ late responses, retrying a mission message with the same identity and reopening 
 the saved document and reopening it on Welcome on desktop and mobile; the model is scripted.
 These guarantees do not measure a real provider's quality.
 The work follow-up block and its dedicated projection have been removed: Home retains
-Recent activity without a second Task and result list.
+Recent activity without a second Work and result list.
 The global search page and its dedicated tests have been removed; search remains in the
 resource screens. The first-mission journey remains covered on Welcome.
 
@@ -1222,8 +1222,8 @@ inspections. Domain journeys check filtering before
 pagination, denial of out-of-scope assignments and revocation after team removal.
 `app/agent/tests/test_agent_admin.py` covers team creation and the ban on self-mutation;
 avatar, connection and Harness journeys now target a separate managed agent.
-Turn and LLM inspection use Services scope. Tasks and their `galaris://task/` projections
-use the separate Tasks scope.
+Turn and LLM inspection use Services scope. work items and their `galaris://work/` projections
+use the separate work items scope.
 `service-parameters.spec.mjs` exercises the shared form, atomic saving, errors and reopening.
 `test_conversation_admin_mcp.py` exercises text and voice inspections with Services scope,
 Chat function permission and live revocation in one MCP session.
@@ -1258,17 +1258,17 @@ For commands and the scope of their results, see the [testing method](testing.md
 ## Memory evidence quality
 
 `app/memory/tests/test_evidence_quality.py` protects complementary facts, negations,
-amounts and dates when equivalence is unconfirmed; generated Task attribution; useful
+amounts and dates when equivalence is unconfirmed; generated Work attribution; useful
 memory under calendar saturation; accessible conflicts and same-origin receipt grouping.
 Existing acquisition tests retain exact deduplication, positive decisions and replay.
 `tests/test_document_analysis.py` reuses the same acquired analysis through a direct,
-child or delegated Task without another provider call. The conversation benchmark
+child or delegated Work without another provider call. The conversation benchmark
 separates retrieval from injection; real-model qualification is a separate opt-in
 campaign that records provider failures explicitly.
 
 `app/memory/tests/test_conversation_recall.py` exercises French/English follow-ups without
 embeddings, explicit topic changes, non-human messages and query limits. 360 generated
-histories verify bounds and independence of named Tasks. Four simultaneous searches use
+histories verify bounds and independence of named work items. Four simultaneous searches use
 real independent sessions/transactions for two agents with two contacts each, then reopen
 their capsules without mixing evidence. `test_recall_admission.py` retains interleaved
 permission revocations, corrections and deletions. `tests/test_memory_benchmark_query_routing.py`
@@ -1329,7 +1329,7 @@ fixtures had concealed the mismatch in Chat authorization controls.
 
 `metric-card.spec.mjs` protects displayed values, loading, optional mouse/keyboard activation
 and selected state in `MetricCard`. Text and voice histories retain their domain filter
-parameters and clearing behavior; `execution.spec.mjs` covers mutually exclusive Task filters.
+parameters and clearing behavior; `execution.spec.mjs` covers mutually exclusive Work filters.
 `dialogs.spec.mjs` exercises `DialogHeader` through confirmations and detail dialogs:
 accessible titles, closing, reopening and mobile scrolling. `dataset-dialog.spec.mjs`
 preserves invalid JSON draft protection when dismissing the dialog.
@@ -1372,7 +1372,7 @@ including persistence and reload.
 
 `context-menus.spec.mjs` protects pointer and keyboard opening without a dedicated button, dismissal, changing
 availability, recoverable errors and native menus on selected text. It also checks document
-protection, terminal task states and opening a conversation without a custom context menu.
+protection, terminal work states and opening a conversation without a custom context menu.
 The suite also covers hovering submenus: crossing nested popups, switching siblings,
 dismissal, keyboard focus, touch and disabled items.
 Outside dismissal also covers the source area, stopped events and embedded frames while
@@ -1524,7 +1524,7 @@ on mobile and desktop; in read-only mode, the avatar also opens the card.
 `galaris-links.spec.mjs` checks document card and text link navigation through a single
 click in read-only views and Ctrl/Cmd+click while editing. `editor-toolbar.spec.mjs` checks
 that a plain editing click selects the object and exposes actions without navigation. It also checks that
-Task citations open and reopen in a modal without navigation in reading and editing modes.
+Work citations open and reopen in a modal without navigation in reading and editing modes.
 
 `chat-document-workspace.spec.mjs` checks that document links and cards replace the Chat
 document without changing pages, with back/forward history, saving before navigation,
@@ -1569,7 +1569,7 @@ Process definitions remain excluded from Document creation.
 The Process E2E journey also checks that the definition is absent from the Documents
 library before editing and executing it.
 
-`tests/test_module_loading.py` checks required Task imports, several loading orders and injected
+`tests/test_module_loading.py` checks required Work imports, several loading orders and injected
 jobs, including Process refresh. The LLM embedding, Services search and Memory suites protect index
 identity and fallbacks. Scenarios in `app/memory/tests/test_mcp.py` use `file_search`/`file_read`
 for permissions, contact context and bounded reads; retired MCP wrappers no longer stand in for
@@ -1749,7 +1749,7 @@ summary projection for 10, 50 and 500 results, without hydrating private state o
 checking each row separately. Scenarios preserve connection revocation and exclude
 runs outside the delegated scope.
 The same suite bounds SQL reads to three for pages of 10, 50 and 500 summaries linked
-to scoped Tasks/runs, without loading private execution state or traces. It preserves
+to scoped work items/runs, without loading private execution state or traces. It preserves
 complete business JSON, ordering, archived labels and stored data, compares late changes
 against detail reads and reopens a result committed by an independent session. The
 catalogue E2E journey also verifies five summaries through the general API before and
@@ -1813,7 +1813,7 @@ and PostgreSQL, including rejection of invalid defaults at save time. Shared-poo
 described below concern the historical v1 profile.
 
 `back/app/process/tests/test_native_bpmn.py` exercises compilation, expressions,
-actual Documents/grants/Datasets, Task admission recovery, human/orphan permissions,
+actual Documents/grants/Datasets, Work admission recovery, human/orphan permissions,
 FOR/WHILE, joins, stopping on the first error, debugger and current-content calls. Services and PostgreSQL
 remain real; harness responses are synthetic. Lab campaigns admit and observe actual
 Runs without external mocks. `front/browser-tests/native-processes.spec.mjs` mounts
@@ -1821,7 +1821,7 @@ actual components with synthetic HTTP responses for graph connections/keyboard,
 read-only access, retained drafts and expected-revision saves. Existing Dataset/sharing
 suites protect shared consumers. These suites alone do not qualify real harness/n8n effects.
 `e2e/specs/native-processes.spec.mjs` exercises the assembled application: visual edits,
-saving, actual Task admission, live completion, persistent Dataset and a Run graph that
+saving, actual Work admission, live completion, persistent Dataset and a Run graph that
 survives later definition changes. APIs and PostgreSQL remain real; only the harness is
 synthetic. URL-encoded pagination parameters are also exercised over HTTP with actual
 authorization on Process and Lab routes.
@@ -1832,16 +1832,16 @@ open activity's final status after a late response.
 The journey in `test_activity_controls.py` uses the actual scheduler, leases, Agent facade,
 Harness client, MCP HTTP and PostgreSQL; only the remote Harness is synthetic. It covers losing
 the remote result before the human reply, reconciling without another effect, a fresh turn
-consuming the reply, a second question in the next Task, process pause, an engine restart and
+consuming the reply, a second question in the next Work, process pause, an engine restart and
 exactly one final notification. Tests also protect old references, concurrent withdrawal,
 rollback and a delegated activity that still exchanges messages in the launch conversation.
 
 `app/process/tests/test_decisions.py` covers both IF branches for AI/code/human, human
 authorization and receipts. `app/process/tests/test_llm_decisions.py` covers direct text and
-decision calls without a Task, acquired-result recovery, cancellation and failures without
-an implicit branch. It also covers single-call LLM tasks: selected outputs, delegated AI
-and human lanes, no Task creation, recovery, cancellation and invalid outputs.
-`graphEditing.test.mjs` protects explicit creation of the four task types and preservation
+decision calls without a work item, acquired-result recovery, cancellation and failures without
+an implicit branch. It also covers single-call LLM work items: selected outputs, delegated AI
+and human lanes, no Work creation, recovery, cancellation and invalid outputs.
+`graphEditing.test.mjs` protects explicit creation of the four work types and preservation
 of processing when changing actors. `native-processes.spec.mjs` exercises the settings panel and processing/model selection,
 catalogue retry, saving and reopening read-only. The original decision tests also cover
 run-data updates from ordinary Python return values and the
@@ -1855,7 +1855,7 @@ REST reply scenario retains the uncertain intent.
 of missing, foreign, contradictory, or duplicate proof, the original connection, and a single
 receipt across two workers. `make qualify-process-n8n` also exercises a lost receipt against
 the real API of a disposable n8n 2.48.5 instance.
-`make qualify-process-harness` executes a BPMN v2 activity through the Task scheduler,
+`make qualify-process-harness` executes a BPMN v2 activity through the work item scheduler,
 the real Claude Agent SDK, and the Galaris MCP server on an isolated Docker network.
 The model is deterministic. The cases verify valid and incompatible output, then read a file
 through `file_read` and submit output through `process_activity_complete`. An enabled function
@@ -1868,7 +1868,7 @@ Detailed results are retained under `artifacts/process-harness-qualification/`.
 Chromium components exercise the three diagram choices. The BPMN plan tracks supervisor
 and `runsc` qualification on a dedicated VM.
 The file journey uses the CPython bootstrap, real storage and real MCP file tools.
-It loses a broker reply and interrupts Task completion to verify a single creation
+It loses a broker reply and interrupts Work completion to verify a single creation
 and use of the resulting URI by the successor. Local scenarios also cover denial
 of a private URI, revocation after approval and an expired Python lease.
 `test_worker_concurrency.py` covers independent slots and restarts the real worker
@@ -1887,8 +1887,8 @@ Two PostgreSQL sessions exercise delivery of a late REST receipt. The second wor
 sends no duplicate request, a concurrent run-data change is preserved, and the tracker
 clears the active blocker when stopping completes with the original receipt.
 The File Sharing scenario loses the broker receipt after an approved local creation.
-The Services journal supplies the evidence needed to close the context Task, and the
-test checks that a single file was created. Evidence from another agent, task, or call is rejected.
+The Services journal supplies the evidence needed to close the context Work, and the
+test checks that a single file was created. Evidence from another agent, work, or call is rejected.
 
 `test_n8n_qualification_maps_a_result_between_two_native_runs` uses
 `back/bridge/n8n/tests/fixtures/qualification-cycle.json`, imported and published on a
@@ -1897,7 +1897,7 @@ and `QUALIFY_N8N_TOKEN_FILE` names a private file containing a key with workflow
 execution read access. Two BPMN runs surround the n8n execution and verify its variable
 transformation, denial for an unrelated agent, and admission after an early read.
 Local tests also cover five loop levels and pagination over 505 occurrences.
-Assembled Chromium journeys execute a code task, followed by a code IF or the human
+Assembled Chromium journeys execute a code work, followed by a code IF or the human
 False button in Chat for historical definitions. Component tests cover both handles and
 preserved processing when moving between actors.
 Actors survive XML round trips; human/agent type inversions are rejected. Coverage checks
@@ -1907,10 +1907,10 @@ insert through handles while retaining conditions, and filter compatible actors.
 survive network errors. Synthetic light/dark/mobile captures support visual inspection without
 freezing presentation. The human E2E journey inserts through a handle, saves, launches,
 answers from the assignee's inbox and checks that the Run resumes to completion.
-Dragging changes agent/human assignments on release, preserves task types and flows,
+Dragging changes agent/human assignments on release, preserves work types and flows,
 refuses incompatible lanes, and cancels on Escape or edit revocation. The assembled journey
 checks assignment after saving, reloading and launching.
-Business JSON and attachments are shared by all tasks in one Run. Tests exercise File Sharing
+Business JSON and attachments are shared by all work items in one Run. Tests exercise File Sharing
 reads/writes, stale revisions, preservation of parallel edits, human/agent access, loops and
 isolation between Runs. Legacy schema, file slot and mapping assertions are retired with
 those features; compilation verifies that they cannot create hidden requirements. Invalid
@@ -2032,7 +2032,7 @@ usable for the next turn. `app/voice/tests/test_engine.py` prevents that result 
 transcription or creating a round, message, or spoken reply. `front/app/chat/liveState.test.mjs`
 covers removing its indicator without an empty message. These synthetic tests do not measure
 real-call latency or STT hallucinations.
-`tests/test_embedded_claude_voice.py` checks that the Task harness assignment leaves voice routing
+`tests/test_embedded_claude_voice.py` checks that the work item harness assignment leaves voice routing
 to the realtime provider or to Pydantic AI for transcribed turns. The former Claude voice
 pipeline cases are retired. `app/voice/tests/test_engine.py` and
 `app/voice/tests/test_realtime_engine.py` still cover interruption and streaming transcription.
@@ -2102,7 +2102,7 @@ one attempt uses the provider's default resolution with the same references and 
 aspect ratio. Both calls retain diagnostics; a second rejection or cancellation ends recovery.
 Access denials, content rejections and ambiguous errors do not trigger another generation.
 `back/app/chat/tests/test_native_facade.py` verifies MCP file delivery to a human, with and
-without a Task, using independent PostgreSQL transactions: room synchronization does not block
+without a work item, using independent PostgreSQL transactions: room synchronization does not block
 its own receipt, and both bytes and the message remain readable. It uses `committed_database`;
 savepoints sharing one connection would conceal this lock failure.
 
@@ -2118,7 +2118,7 @@ under restrictive CSP, original-byte downloads, new tabs and small-screen reopen
 preview uploads. The former temporary HTML-copy/ticket contract is retired; Chat storage tests
 also protect the round trip of an ordinary HTML attachment.
 The same scenario connects acquired passages to a round without preparing bytes or starting
-new inference, and checks agent/Task/URI isolation, obsolete versions and late receipts.
+new inference, and checks agent/Work/URI isolation, obsolete versions and late receipts.
 `back/app/dream/tests/test_conversation_memory.py` protects audio-only capture, attribution
 and language, retries, revalidation before application and after capture (reads, recall and
 graph visibility), and preservation of an independent source.
@@ -2134,9 +2134,9 @@ document depend on that conversation evidence.
 
 ## Agent administration
 
-`app/task/tests/test_galaris_isolation.py` verifies refused delegation to and from the identified
+`app/work/tests/test_galaris_isolation.py` verifies refused delegation to and from the identified
 assistant, including renaming, administrative callers, inherited origins and already queued
-Tasks before inference. Human requests and same-agent steps remain admitted.
+Work items before inference. Human requests and same-agent steps remain admitted.
 `app/messenger/tests/test_contact_access.py` covers both transport directions, rooms, files and
 invitations under none/team/all scopes. `app/agent/tests/test_default_agent.py` verifies maximum
 installation permissions and preservation of later human restrictions during synchronization.
@@ -2168,7 +2168,7 @@ manager scope, system services, human-only delegation, the exact 34 functions an
 revocation on a mounted MCP server. Direct calls without Processes cover valid images, uncertain provider
 outcomes, revocation, changed profiles, late avatars, deletion and authorization replay without resubmission.
 `back/app/process/tests/test_dbadmin.py` verifies targeted purging of obsolete avatar workflows,
-including jobs and events, while preserving business processes and settling waiting Tasks.
+including jobs and events, while preserving business processes and settling waiting work items.
 `e2e/specs/agent-admin.spec.mjs` checks creation and two successive portraits displayed after
 Vue navigation without a full reload, a renamed title and refusal after revocation,
 using a synthetic provider.
@@ -2176,18 +2176,18 @@ using a synthetic provider.
 that it cannot remove the current catalogue's portrait and that its temporary URL is released.
 
 `front/browser-tests/agents.spec.mjs` also exercises the agent form during a harness
-switch. An active task prevents any write, including when other tasks are paused.
-Closing the dialog preserves paused tasks. When paused tasks are the only blockers,
+switch. An active work prevents any write, including when other work items are paused.
+Closing the dialog preserves paused work items. When paused work items are the only blockers,
 confirmation terminates them before saving. The journey also covers switching with
-no blocking tasks and preventing a save when the blocker check fails.
+no blocking work items and preventing a save when the blocker check fails.
 
 The synthetic `back/app/lab/planner_boundaries_corpus.json` contains 24 granularity cases:
-ordered collections, partial recovery, unknown sizes, small batches, complex coherent tasks,
+ordered collections, partial recovery, unknown sizes, small batches, complex coherent work items,
 forced PLAN, explicitly requested written plans and clarification. Import it with
 `scripts/import_lab_reference.py --corpus planner-boundaries --install`.
 `test_reference_corpus.py` checks authenticated import, persistence and contracts.
 References are semantic examples; `acceptance_by_case` distinguishes empty plans,
-fragmented coherent tasks and missed collections. Quality requires real inference and
+fragmented coherent work items and missed collections. Quality requires real inference and
 reviewing actual plans, beyond these model-free tests.
 `back/app/lab/tests/test_evaluation.py` rejects an output without a brief or executable
 steps, or mixing a plan with clarification, as a critical failure. Generation and review
@@ -2196,7 +2196,7 @@ success fixtures therefore contain executable plans.
 an empty tool call: the inference and its trace remain failed for both streaming and JSON
 responses, instead of accepting the tool call as a plan.
 
-## Task organization and planning
+## Work organization and planning
 
 `back/app/agent/tests/test_conversation_dispatch.py` protects conversation-only preanalysis
 gated by Decision configuration: exact references, answers versus progress, independent new
@@ -2206,7 +2206,7 @@ The controller scenario in `back/app/harness/tests/test_conversation_prompt.py` 
 injection, attachments and executor responsibility without analysis. These tests measure
 neither semantic quality nor latency with a real model.
 
-`back/app/task/tests/test_execution_scope.py` checks out-of-scope writes rejected before any
+`back/app/work/tests/test_execution_scope.py` checks out-of-scope writes rejected before any
 effect, a cause distinct from invalid arguments, MCP delivery to the model with and without
 a checkpoint, and success after a sourced amendment. The external-evidence test in
 `back/app/harness/tests/test_execution_evidence.py` prevents forging this diagnostic as native
@@ -2215,7 +2215,7 @@ compliance with the instruction not to retry.
 
 `back/app/agent/tests/test_planner_collections.py` covers repeated work: small mechanical batches
 of up to five known items in one leaf without discovery or replanning, decomposition of
-substantial work or oversized/unknown batches, one Task per collection item,
+substantial work or oversized/unknown batches, one work item per collection item,
 bounded waves, Dataset inventory validation with access rights, rejection of incomplete or
 ambiguous lists, progress and recovery after reload without replaying successful items.
 The PostgreSQL journey preserves the frozen inventory even if its Dataset changes later.
@@ -2230,13 +2230,13 @@ idempotent wake-ups and an updated report after manual retry. `test_planner_serv
 covers a closing action that itself fails. `test_document_retrieval.py` verifies document
 name discovery without semantic recall or body passages, including pagination and ACL denials.
 
-`back/app/agent/tests/test_task_organization.py` protects organization selection in the
+`back/app/agent/tests/test_work_organization.py` protects organization selection in the
 existing inference, waiting without execution, expiry and late answers.
 Its PostgreSQL scenario covers two organization clarification rounds followed by resumption,
 rejecting older replies; another case protects answers received during delivery.
-`back/app/task/tests/test_scheduler.py` checks that these failures finish without automatic
+`back/app/work/tests/test_scheduler.py` checks that these failures finish without automatic
 retry from routing onward, retaining diagnostics and releasing the lease.
-`back/app/task/tests/test_work_tracking.py` checks PostgreSQL milestone recovery,
+`back/app/work/tests/test_work_tracking.py` checks PostgreSQL milestone recovery,
 concurrent writes, revisions, ownership, pauses, idempotency and checkpoint preservation,
 including an execution checkpoint between reading and updating progress.
 These tests also check persistence and justified reopening of optional omissions, rejection
@@ -2247,8 +2247,8 @@ a rejected or omitted optional note does not fail the main reply.
 `back/app/file_share/tests/test_resource_service.py` checks complete snapshot exports containing
 historical markers, both creation and replacement; abbreviated content supplied by the model
 is still rejected on writes.
-Import the synthetic `task_organization_corpus.json` with
-`scripts/import_lab_reference.py --corpus task-organization --install`. Its eight cases
+Import the synthetic `work_organization_corpus.json` with
+`scripts/import_lab_reference.py --corpus work-organization --install`. Its eight cases
 complement fifteen routing boundaries; real-model comparison measures decisions and
 latency without certifying complete mission execution.
 
@@ -2310,7 +2310,7 @@ and bounded pagination. It also measures identity, Agents, the library, owners a
 cycles, then checks denials after manager reassignment and role removal.
 `app/messenger/tests/test_contact_access.py` checks `services.management_scope` at direct-send,
 room and incoming boundaries, immediate revocation, connection isolation and independent
-human rights. `test_mcp_routing.py` also covers internal requests, denial before Task creation
+human rights. `test_mcp_routing.py` also covers internal requests, denial before Work creation
 and both agents' scopes.
 `app/agent/tests/test_management_scope.py` covers scope invalidation on writes, role changes,
 transaction boundaries and after the response; `core/user/tests/test_refresh_session.py`
@@ -2358,14 +2358,14 @@ of lists without loading JSON contents, plus revocation when reopening the list.
 read/write permissions, bounded query counts and no materialized revision history.
 `app/services/tests/test_catalog_sql_budget.py` checks batched MCP catalogue reads, inherited
 function modes and immediate application of a disabled connection.
-`app/task/tests/test_tree_performance.py` exercises pause and resume of a tree against a real
-database, preserving other waiting reasons and leaving completed tasks unchanged.
+`app/work/tests/test_tree_performance.py` exercises pause and resume of a tree against a real
+database, preserving other waiting reasons and leaving completed work items unchanged.
 Lab comparisons retain ambiguity checks with a page-size-independent query budget in
 `app/lab/tests/test_comparison.py`. Vector searches remain exact; duplicate counts and pages
 share their computation within one SQL snapshot.
 `app/memory/tests/test_vector_read_cost.py` compares results with a known synthetic vector
-corpus and verifies owner isolation. `app/task/tests/test_list_plan.py` compares buffers
-for the same page over 20,000 tasks, with and without the temporal indexes, exclusively
+corpus and verifies owner isolation. `app/work/tests/test_list_plan.py` compares buffers
+for the same page over 20,000 work items, with and without the temporal indexes, exclusively
 inside the ephemeral database.
 
 `app/browser/tests/test_network_permissions.py` covers durable permissions per agent/origin,
@@ -2402,14 +2402,14 @@ scopes, reuse in another context, revocation, and changes of configuration, assi
 policy version. Browser scenarios `action-authorizations.spec.mjs` and `permissions.spec.mjs`
 cover the choice and revocation.
 These scenarios also cover **Always deny**: permanent function or action-type denial, no new
-question in another task, withdrawal and blocking of approved actions that have not started.
+question in another work item, withdrawal and blocking of approved actions that have not started.
 Chat projects the decision even when the question predates this option. Network denials,
 including all-sites denial, appear alongside approvals and can be withdrawn. All-sites denial
 takes priority over public-access mode.
 `mail-inbound.spec.mjs` and `bridge/mail/tests/test_inbound.py` also verify permanent denial
-of email processing: no body read, Task or new approval request for the next email.
-They cover following the exact Task from Reception on mobile and desktop with Task read access,
-recovering a receipt admitted without a Task, failed prefetch and selecting the source account
+of email processing: no body read, Work or new approval request for the next email.
+They cover following the exact Work from Reception on mobile and desktop with Work read access,
+recovering a receipt admitted without a work item, failed prefetch and selecting the source account
 when multiple mailboxes are connected.
 The assembled `tool-authorizations.spec.mjs` journey verifies actual blocking and withdrawal
 on mobile and desktop. Review dismissal uses its accessible button; component scenarios
@@ -2419,7 +2419,7 @@ It also covers concurrent claims, non-repeatable denial, expiry, quotas, context
 revocation, explicit approvals, and file preconditions. Permanent consent rejects changed MCP configuration,
 including changes between call preparation and creation of its question.
 Expiry scenarios compare a late answer, another invocation and reconciliation:
-each releases a real waiting task without dispatching the action. Cancellation and timeout
+each releases a real waiting work without dispatching the action. Cancellation and timeout
 after native tool dispatch preserve an unknown outcome and prevent replay.
 `app/voice/tests/test_conversation_service.py` verifies that approval or denial received
 before a turn suspends remains queued and wakes that turn once it enters its waiting state.
@@ -2456,7 +2456,7 @@ response, makes successive UI choices, reads back the policies and exercises the
 restart without re-execution. Mail and Process workflows check permits before effects and
 reconciliation after an unknown outcome.
 `bridge/mail/tests/test_inbound.py` drives an MCP read through message-owned consent,
-Task suspension and a new attempt: HTTP tracking without 404, no read before consent,
+Work suspension and a new attempt: HTTP tracking without 404, no read before consent,
 denial and registered-waiter checks. DeepSeek qualification also runs Landlock against
 two writable mounts: workspace writes succeed and writes outside it fail.
 The same qualification reads a file outside the workspace through the actual native `read`
@@ -2478,31 +2478,31 @@ common approvals and denials from both interfaces as well as historical Mail app
 including journal details and actions on mobile and desktop.
 Only external transports and the runtime continuation are synthetic.
 `app/process/tests/test_common_authorizations.py` exercises real MCP transport and transactions:
-pause, revocation, workflow changes, continuation after Task completion, lost replies,
+pause, revocation, workflow changes, continuation after Work completion, lost replies,
 and precedence of a terminal callback over revoked observation.
 `bridge/deepseek_harness/tests/test_runtime_authorizations.py` exercises runtime HTTP routes
 for agreement, denial, revocation and cancellation, without restarting the SDK.
 `make tests-harness-runtimes` exercises the embedded Codex, Claude, Hermes and DeepSeek SDKs
 with synthetic model and external transports: no effect before agreement, denial, resumption
 of the exact call, and MCP continuation. This qualification does not prove a deployment.
-The Claude image probe also checks that the scheduler resumes a Task after a `SIGKILL`
+The Claude image probe also checks that the scheduler resumes a work item after a `SIGKILL`
 between document creation and receipt delivery, recovering the original URI with a single
 creation. See [Claude Agent](../components/claude-agent.md).
 For Codex, Claude Agent and DeepSeek Harness, the synthetic model waits for five concurrent
 calls and checks each execution identity. The gateway scenario in
-`app/services/tests/test_action_authorizations.py` covers Task, run and attempt attribution,
+`app/services/tests/test_action_authorizations.py` covers Work, run and attempt attribution,
 missing or conflicting contexts, and revocation of a single run. The lineage test in
-`app/llm/tests/test_call_lineage.py` preserves the admitted attempt when a Task is retried.
+`app/llm/tests/test_call_lineage.py` preserves the admitted attempt when a work item is retried.
 Scheduler and Agent façade tests cover both configured and blank limits.
 For Codex and Claude, cancellation is exercised while authorization is pending:
 the subprocess must have exited before `stopped`, late approval has no effect and
 the same context does not restart. `test_runtime_control.py` also verifies that repeated
 stops preserve cleanup, including after an SDK-internal cancellation or a peer wait.
 The scenarios also check tool names, arguments, results, identities and failures for
-Codex, Claude and DeepSeek; Hermes retains its native history. Task projection and
+Codex, Claude and DeepSeek; Hermes retains its native history. Work projection and
 reconnection tests preserve bounded, redacted previews without changing effect receipts.
 `execution.spec.mjs` exercises reading and keyboard reopening at 390 and 1280 pixels;
-the Task scenario in `e2e/specs/chat.spec.mjs` crosses WebSocket, reload and completion.
+the work item scenario in `e2e/specs/chat.spec.mjs` crosses WebSocket, reload and completion.
 The synthetic transport delays the DeepSeek authorization response: the test waits for
 the suspended state before answering and cancels any active workers if it fails.
 `test_runtime_adapter.py` sets an HTTP idle deadline shorter than human waiting:
@@ -2513,8 +2513,8 @@ Services diagnostics use successive synthetic HTTP/SSE servers and check catalog
 without executing its functions. Each server starts with a reset SSE shutdown flag, which
 the library retains at the test process level.
 `e2e/specs/document-authorization.spec.mjs` crosses the real Chat controller, internal harness,
-MCP, persisted approvals, Task scheduler and Documents: creation on request, continuation
-after approval and an update to the same document by a background Task with another approval.
+MCP, persisted approvals, Work scheduler and Documents: creation on request, continuation
+after approval and an update to the same document by a background Work with another approval.
 It also checks creation and update denials, reopening while waiting, lease release,
 no effect before approval and preservation of the initial content. Only model responses
 are deterministic; decisions use the Chat buttons and effects are read back from the
@@ -2524,21 +2524,21 @@ explicit approvals and blocked functions in the assembled application at 390 and
 `front/browser-tests/action-authorizations.spec.mjs` covers the permanent choice with its explicit
 scope, all three languages, keyboard use, mobile layouts, and retry after an HTTP rejection.
 
-`app/task/tests/test_agent_run_trace.py` protects generated argument activity without a
+`app/work/tests/test_agent_run_trace.py` protects generated argument activity without a
 visible result, run isolation and preserved receipts. `activity.test.mjs` and the silence
 scenario in `front/browser-tests/execution.spec.mjs` verify the warning after inactivity,
 its removal when motion resumes, and its absence during declared waits or unavailable reads.
 The warning does not interrupt execution.
 
 Recovery scenarios in the same file verify the manual command, errors and refusals,
-duplicate-click prevention and late-response isolation after Task, run or attempt changes
-and reopening. `app/task/tests/test_call_recovery.py` covers the durable command, versions,
+duplicate-click prevention and late-response isolation after Work, run or attempt changes
+and reopening. `app/work/tests/test_call_recovery.py` covers the durable command, versions,
 HTTP permissions and delivery only by the current lease owner.
 `app/harness/tests/test_call_recovery.py` verifies call closure before recovery, preservation
 of completed effects and the original budget, and refusal to interrupt an active tool.
 The silence journey in `e2e/specs/chat.spec.mjs` exercises the assembled conversation,
 real PostgreSQL, scheduler and internal harness with a synthetic provider: current attempt preserved,
-the same Task, call closure followed by guided recovery and a durable result.
+the same Work, call closure followed by guided recovery and a durable result.
 
 `app/conversation/tests/test_service.py` also protects human Pause, Stop, Resume, Restart
 and Reply now commands: exact attempts, preserved inputs, suppressed unfinished answers,
@@ -2565,8 +2565,8 @@ fragments and retains early reasoning cancellation. `front/browser-tests/provide
 covers saving 0, reopening, validation and preservation of other settings.
 
 `tests/test_provider_admission_context.py` exercises PostgreSQL, the real queue and a
-synthetic HTTP provider: Tasks from the same round retain independent rotation,
-runs without a Task or round retain their owner, and direct dialogues keep their
+synthetic HTTP provider: work items from the same round retain independent rotation,
+runs without a work item or round retain their owner, and direct dialogues keep their
 protected capacity and text/voice identities. Each journey covers both durable
 inference and direct text calls.
 Process, server-owned source, agent, restored requester and authenticated user
@@ -2576,7 +2576,7 @@ calls; a server-owned source derived from a round remains background work.
 `back/tests/test_embedded_claude_lineage.py` uses the OpenAI-compatible agent API in
 JSON and SSE modes with both embedded harnesses. The scenario checks the result,
 the requester-scoped session, a single stream ending, and the match between provider
-receipts and the Task’s dispatch and execution attempts.
+receipts and the work item’s dispatch and execution attempts.
 
 The journal and streaming checks include
 `back/app/agent/tests/test_reasoning_guard.py` (irregular fragments, replayed snapshots,
@@ -2597,7 +2597,7 @@ fragment in a burst with one projection and discards buffered rendering on disco
 Consecutive delta batching is compared with sequential processing for Unicode, empty
 fragments, reasoning, tools, costs, errors, duplicates, gaps, snapshots, resets, attempts
 and stream completion. Incoming events and already published projections remain immutable.
-`front/app/task/aiResult.test.mjs` preserves block order when merging long traces,
+`front/app/work/aiResult.test.mjs` preserves block order when merging long traces,
 including missing messages, changed tool stream identifiers, and mixed legacy and identified
 messages. The Chat journey requires a fragment to be visible before completion.
 `storeCatchUp.test.mjs` also checks sharing only unfinished control reads, retrying
@@ -2624,7 +2624,7 @@ user tokens: available profile selection, copying without secrets, incomplete pr
 permissions, empty/error states, reopening and late responses with real Quasar components
 on desktop and mobile.
 
-`back/tests/test_profile_gateway.py` keeps Task, model or run references in external-client
+`back/tests/test_profile_gateway.py` keeps Work, model or run references in external-client
 tool results as content on OpenAI and Anthropic profile APIs: completed streams, preserved
 models and no correlation inferred from text. `test_anthropic_api.py` and
 `test_call_router_lineage.py` preserve managed-runtime correlation.
@@ -2640,15 +2640,15 @@ only in a `done` event: a missing suffix is added once, separate calls remain se
 a contradictory prefix is rejected before effects. The scenario traverses the real proxy
 and Pydantic AI SDK.
 
-Task activity during tool-argument generation is covered by
+Work activity during tool-argument generation is covered by
 `app/harness/tests/test_message_fragments.py` and `test_executor_streaming.py`:
 durable progress without a fabricated tool result, timeout for silent streams and empty
 deltas. The progress scenario distinguishes text, fragmented reasoning and actual tools:
 reasoning fragments do not force one save each, while block completion stays immediate.
 `app/agent/tests/test_message_contracts.py` retains one `tools_used` occurrence per invocation,
 including fragmented messages and repeated calls to the same tool.
-`app/task/tests/test_run_events.py` checks the same confidential-argument and result
-redaction in live previews and serialized Task snapshots, including `task.update`.
+`app/work/tests/test_run_events.py` checks the same confidential-argument and result
+redaction in live previews and serialized Work snapshots, including `work.update`.
 Complete snapshots preserve large business payloads without mutating their source.
 The Chat tool-inspection scenario checks details live, after reload and after completion,
 without exposing its synthetic secret.
@@ -2662,16 +2662,16 @@ delivery; it covers multiple readers and a commit between reading and waiting.
 `core/tests/test_commit_notifications.py` checks commits, savepoints and rollbacks.
 `tests/test_scheduler_wakeups.py` checks wakeups after durable mutations, retry deadlines
 and idle queues without scans even while periodic maintenance keeps running.
-`app/task/tests/test_scheduler.py` protects discussion priority over calendar and Goal work,
+`app/work/tests/test_scheduler.py` protects discussion priority over calendar and Goal work,
 including age, fairness, delivery context, fast resumptions and reserved interactive capacity.
-`test_task_service.py` checks trigger provenance through new calendar subtasks and delegations
+`test_work_service.py` checks trigger provenance through new calendar delegated work items and delegations
 without losing their own data.
 It also checks round admission while a Chat update locks its Room, without
 periodic recovery. The serialization scenario in
 `app/conversation/tests/test_service.py` uses simultaneous claims on separate
 connections and preserves the successor's inputs.
 
-These scenarios also cover graceful shutdown during dispatch, history, attachments and Task
+These scenarios also cover graceful shutdown during dispatch, history, attachments and Work
 preparation, and repeated lease expirations without exhausting the actual failure budget.
 Confirmed checkpoints are retained; stale tokens, uncertain or unreadable journals and delivery
 without a receipt cannot trigger replay. Persisted Messenger receipts are linked without
@@ -2753,17 +2753,17 @@ unavailability), using a real DB.
 
 | Workflow | Guarantee | Main evidence |
 |---|---|---|
-| Message → task | Source request and attachments survive an incomplete summary; context supplements them without downstream history. Redelivery retrieves admitted work without duplicating or rewriting it | `back/app/messenger/tests/test_journal.py`, `back/app/conversation/tests/test_task_admission.py`, `test_task_objective.py`, `test_service.py` |
+| Message → work | Source request and attachments survive an incomplete summary; context supplements them without downstream history. Redelivery retrieves admitted work without duplicating or rewriting it | `back/app/messenger/tests/test_journal.py`, `back/app/conversation/tests/test_work_admission.py`, `test_work_objective.py`, `test_service.py` |
 | Dossier approval | The prompt preserves the chat language; the authorized participant can answer numerically without an LLM round, or use an interpreted choice; DbAdmin repairs legacy recipients without approving | `back/app/dream/tests/test_topic_classification.py`, `back/app/messenger/tests/test_service_incoming.py`, `front/app/chat/services/chatService.test.mjs` |
-| Task → conversation | A durable completion delivers once and survives reload | `back/app/conversation/tests/test_service.py`, `e2e/specs/chat.spec.mjs` |
+| Work → conversation | A durable completion delivers once and survives reload | `back/app/conversation/tests/test_service.py`, `e2e/specs/chat.spec.mjs` |
 | Activity and recovery | The round's terminal result takes precedence over attempt errors; unavailable choices do not revoke selection and a new search permits recovery | `back/app/conversation/tests/test_monitoring_service.py`, `front/browser-tests/execution.spec.mjs`, `front/browser-tests/topics.spec.mjs` |
 | Choices loaded on demand | Empty agent/topic selectors load nothing before opening; cancellation, agent changes and closing do not create false errors; actual failures remain visible and a new search allows retry | `front/browser-tests/filter-loading.spec.mjs`, `front/browser-tests/goals.spec.mjs`, `front/browser-tests/topics.spec.mjs`, `front/core/api.test.mjs` |
-| Process → waiting task | An authenticated callback releases the wait; duplicates and late events preserve the outcome | `back/app/process/tests/test_recovery.py`, `test_worker_concurrency.py` |
-| Process → human → messaging | Private internal or external request, plain JSON reply converted to typed values, file-only message with source URI, retried delivery failure, rejection of another sender or a late reply; unrelated messages never complete the activity. An AI activity waits without an auxiliary Task, resumes even after an early answer, and preserves user holds; historical waits are retired, duplicates stay idempotent, and the Dataset and final message are preserved | `back/app/process/tests/test_human_messaging.py`, `back/app/process/tests/test_activity_controls.py`, `back/app/harness/tests/test_conversation_prompt.py`, `e2e/specs/native-processes.spec.mjs` |
+| Process → waiting work | An authenticated callback releases the wait; duplicates and late events preserve the outcome | `back/app/process/tests/test_recovery.py`, `test_worker_concurrency.py` |
+| Process → human → messaging | Private internal or external request, plain JSON reply converted to typed values, file-only message with source URI, retried delivery failure, rejection of another sender or a late reply; unrelated messages never complete the activity. An AI activity waits without an auxiliary Work, resumes even after an early answer, and preserves user holds; historical waits are retired, duplicates stay idempotent, and the Dataset and final message are preserved | `back/app/process/tests/test_human_messaging.py`, `back/app/process/tests/test_activity_controls.py`, `back/app/harness/tests/test_conversation_prompt.py`, `e2e/specs/native-processes.spec.mjs` |
 | Document → file → agent | Content, revision, canonical URIs and ACLs agree across readers and writers | `back/app/memory/tests/test_editorial_html.py`, `back/app/file_share/tests/test_resource_service.py`, `e2e/specs/editorial-html.spec.mjs` |
 | Datasets and document compatibility | Shared library, Text/Data creation and type filtering, native `data://` identity, exact JSON source and errors without extra resources/revisions; independent rights/history, copy/restore and conflicts; legacy aliases and invalid drafts preserved. Data journeys use the common Document editor | `back/app/memory/tests/test_dataset_documents.py`, `test_document_library.py`, `back/app/dataset/tests/test_datasets.py`, `front/browser-tests/dataset-documents.spec.mjs`, `e2e/specs/dataset-documents.spec.mjs`, `e2e/specs/datasets.spec.mjs` |
 | Interactive document HTML | Ordinary HTML forms using shared Datasets, viewer ACLs and personal revision-bound consent; revocation, unapproved cross-Dataset copies, JSON validation and quotas across workers; editable prose and usual toolbar, without a document Source view; static print/PDF with resource filtering; isolation, WebRTC, bridge saturation and late responses | `back/app/document/tests/test_document_apps.py`, `front/browser-tests/document-apps.spec.mjs`, `e2e/specs/document-apps.spec.mjs` |
-| Restart / concurrency | Stale workers cannot replace current owners; ambiguous effects are not blindly replayed | `back/app/task/tests/test_active_lease.py`, `back/app/harness/tests/test_checkpoint.py`, `back/tests/test_durable_concurrency.py` |
+| Restart / concurrency | Stale workers cannot replace current owners; ambiguous effects are not blindly replayed | `back/app/work/tests/test_active_lease.py`, `back/app/harness/tests/test_checkpoint.py`, `back/tests/test_durable_concurrency.py` |
 | Lost tool acknowledgement | An SSH command remains unique after a lost response and PostgreSQL reload; MCP timeouts after effects block replay; retry preserves the journal | `make tests-recovery`, `back/app/harness/tests/test_ssh_checkpoint_recovery.py`, `back/app/harness/tests/test_execution_evidence.py`, `back/app/console/tests/test_durable_operations.py` |
 
 <a id="domains"></a>
@@ -2792,7 +2792,7 @@ approval or denial while preserving arguments and updated instructions. Compacti
 calls awaiting retry and mutations reject omission markers (`test_agent_history_compaction.py`,
 `app/file_share/tests/test_resource_service.py`, `test_mcp_paths.py`). Delegation checks
 document grants before creation (`app/memory/tests/test_document_sharing.py`);
-`app/task/tests/test_collab.py` preserves the identity of equally labelled children, waits
+`app/work/tests/test_collab.py` preserves the identity of equally labelled children, waits
 for their results before success and consumes results once during concurrent wakeups.
 API authorization decisions also resolve Chat choices already being processed
 (`test_action_authorizations.py`), and replies preserve their language (`test_native_facade.py`).
@@ -2800,7 +2800,7 @@ Document journeys exercise native photos in the sandbox, retry after denial and 
 of loads from an older revision (`document-apps.spec.mjs`).
 
 `app/conversation/tests/test_service.py` covers repeated conversational stops of active,
-successful, and failed Tasks: terminal results, causes, and revisions are preserved, and
+successful, and failed work items: terminal results, causes, and revisions are preserved, and
 agent scope remains mandatory. `app/services/tests/test_mcp_loader.py` distinguishes remote
 HTTP 403 responses from local denials in French/English diagnostics, without changing the
 effect error category or exposing provider URLs or response bodies.
@@ -2823,7 +2823,7 @@ additive `contact_infos` list: emails, international phones and Unicode separato
 French/English addresses, postal blocks and messaging identities. Negative cases cover
 dates, prices, order references, malformed emails, generic links and routing directives.
 One message combines two emails, three phones and five addresses. Tests also exercise human
-routes without LLM calls, AI `END` results, forced and inferred Task routes, visible HTML
+routes without LLM calls, AI `END` results, forced and inferred Work routes, visible HTML
 text, coordinates beyond 500 characters and historical result readback. They impose no
 unstable CI timing threshold and do not prove universal postal coverage. Formats cover fifteen
 phone countries, extensions, Matrix relay links, explicit handles, short links and vCards.
@@ -2866,7 +2866,7 @@ The `test_activity_controls.py` scenarios retain the complete question, human re
 resumption and next-activity journey.
 The following change adds each provider's capability matrix and distinct application of
 EXEC standard, EXEC high and PLAN. `test_dispatcher_inference.py` proves persistence
-of a single-choice Task decision without an LLM call; `test_registry.py` protects historical
+of a single-choice Work decision without an LLM call; `test_registry.py` protects historical
 decision recovery. The Lab checks the same pairs through `test_contracts_and_passes.py`.
 
 The synthetic `back/app/lab/dispatcher_boundaries_corpus.json` corpus, imported with
@@ -2893,7 +2893,7 @@ and lineage for every physical attempt. This does not qualify real accounts or m
 competing objects within one provider response.
 
 `back/app/agent/tests/test_prompt_tree.py` verifies that the document revision policy reaches
-Task, text and voice executors, including with a custom personality and without a loaded skill.
+Work, text and voice executors, including with a custom personality and without a loaded skill.
 The same guarantee covers direct URI use and actual authorization states.
 It also covers guidance to use relevant memories and personal or library skills without
 loading the full guide into the foundation. The `core/params` tests cover canonical sources
@@ -2903,9 +2903,9 @@ reaches inference and that resetting it restores the default. The scenario in
 `app/lab/tests/test_evaluation.py` checks that each new tracking dataset copies that value
 without changing previous datasets. Parameter authorization checks and the shared prompt-editing
 journey also cover this setting in **Preferences → Instructions**.
-`app/conversation/tests/test_task_objective.py` verifies delivery to objective preparation
+`app/conversation/tests/test_work_objective.py` verifies delivery to objective preparation
 without imposing an unrequested browser method. The authorization-wait scenario in
-`app/task/tests/test_agent_run_trace.py` also verifies, in the database, that resumed success
+`app/work/tests/test_agent_run_trace.py` also verifies, in the database, that resumed success
 or failure clears old request UUIDs from current data while preserving the historical attempt.
 This proves instruction delivery; it does not measure a model's editorial quality after
 successive updates to the same document.
@@ -2927,9 +2927,9 @@ an already recorded decision and a prerequisite fact to read before asking;
 `test_synthetic_datasets.py` preserves generation. The
 eight transfer scenarios add new wording and an unavailable prerequisite; two resumption cases
 preserve a human reply received after older tracking. Import preserves
-`goal_referrer_type`; explicit Goal Task cases receive the cycle contract, without injecting
-it into other Tasks, conversation or voice. `app/goal/tests/test_goal_runner.py` also protects
-delivery to real Tasks with a human or agent referrer; `test_referrer_wait.py` exercises waiting,
+`goal_referrer_type`; explicit Goal Work cases receive the cycle contract, without injecting
+it into other work items, conversation or voice. `app/goal/tests/test_goal_runner.py` also protects
+delivery to real work items with a human or agent referrer; `test_referrer_wait.py` exercises waiting,
 reminding and resuming.
 `test_complete_referrer_journey.py` traverses Goal creation, scheduling, dispatch, the
 internal harness, native MCP tools, the Chat journal, the human reply and final judgement
@@ -2963,32 +2963,32 @@ are in `front/browser-tests/`.
 | Skill loading | Load only authorized skills according to their configuration, independently of agent identity; discover and load supporting templates in text and turn-based voice conversations, preserve revocations and fallback for invalid configuration | `app/harness/tests/test_skills.py`, `app/harness/tests/test_conversation_prompt.py`, `app/harness/tests/test_executor_streaming.py` |
 | Harness boundary | Reject invalid results and events before publication, close streams, honor declared capabilities | `make tests-harness-contracts`, `app/agent/tests/test_driver_boundary.py` |
 | Harness policies | Shared configuration, SQL conflicts, call-time tool restrictions, opaque checkpoints and safe retry | `test_execution_configuration.py`, `test_checkpoint_contract.py`, `harness-policy.spec.mjs` |
-| Driver-owned retry | Preserve internal effect journals; explicit managed-network retry starts a new inference with the same Task parameters and archived receipts in simple Tasks and plans; stop or observe the previous actor before issuing fresh authority; automatic recovery observes the same actor without resubmission | `back/app/task/tests/test_task_service.py`, `back/app/harnesses/tests/test_checkpoint_recovery.py`, `back/app/agent/tests/test_checkpoint_contract.py`, `back/app/services/tests/test_action_authorizations.py` |
+| Driver-owned retry | Preserve internal effect journals; explicit managed-network retry starts a new inference with the same Work parameters and archived receipts in simple work items and plans; stop or observe the previous actor before issuing fresh authority; automatic recovery observes the same actor without resubmission | `back/app/work/tests/test_work_service.py`, `back/app/harnesses/tests/test_checkpoint_recovery.py`, `back/app/agent/tests/test_checkpoint_contract.py`, `back/app/services/tests/test_action_authorizations.py` |
 | Real Harness SDKs | Execute all four pinned images against a local model; verify DeepSeek MCP loading. For Codex and Claude, exercise real SDK authorization/denial, cancellation while waiting, subprocess exit before `stopped`, no effect from late approval and no reopening on duplicate context submission. These interactions replace the old AST test requiring Claude's `query` function call; real SDKs still qualify streaming input and the permission callback. | `make tests-harness-runtimes`, `artifacts/harness-runtimes/summary.txt` |
 | `harnesses` | Runtime selection and configuration without losing active work | `test_service.py`, `test_runtime_actions.py`, `test_router.py`, `configuration.spec.mjs` |
-| `task` | Creation, pause, resume, completion and deletion; budgets and lease ownership | `test_task_service.py`, `test_workflow.py`, `test_active_lease.py`, `test_budget.py`, `task-panel.spec.mjs` |
-| Renewed request after failure | Preserve deliberate conversation and manual retry; independent creation preserves the failed Task's state, error and result and remains idempotent. The semantic choice between retry and creation is guided by model instructions | `back/app/services/tests/test_mcp_loader.py`, `back/app/conversation/tests/test_service.py`, `back/app/task/tests/test_task_service.py` |
-| Task Working Set | Preserve root/child resources, checkpoints and the first capsule across concurrent commits; idempotent registration and rollback with the caller | `back/app/task/tests/test_working_set.py` (independent PostgreSQL sessions) |
-| Task delivery evidence | Reject false success with a different file, destination, Task or stale file; preserve native receipts, Conversation delivery, exact in-place URIs and recovery without duplicate sends | `back/app/agent/tests/test_planner_service.py`, `back/app/agent/tests/test_executor_lifecycle.py`, `back/app/services/tests/test_resource_effects.py` |
-| Conversation amendment | Tolerate only technical revisions with a known definition; reject incompatible checkpoints or executions without a verifiable recovery point before interruption, including concurrent starts; preserve the target and allow explicit idempotent independent creation in the same document | `back/app/task/tests/test_amendment_service.py`, `back/app/conversation/tests/test_service.py`, `test_task_admission.py`, `back/app/agent/tests/test_checkpoint_contract.py`, `back/app/agent/tests/test_realtime.py` |
-| Explicit replacement | Persist one text/voice successor, wait for cleanup or valid stop evidence, recover across workers and preserve other holds and independent Tasks; block on predecessor restart, coordination or scope changes | `back/app/task/tests/test_replacement.py`, `back/app/conversation/tests/test_service.py`, `back/app/agent/tests/test_driver_boundary.py` |
-| Late owners and events | Reject expired lease renewal; an event from another round cannot replace the displayed round and requests server reconciliation | `back/app/task/tests/test_replacement.py`, `back/app/conversation/tests/test_service.py`, `front/app/chat/runtimeState.test.mjs` |
+| `work` | Creation, pause, resume, completion and deletion; budgets and lease ownership | `test_work_service.py`, `test_workflow.py`, `test_active_lease.py`, `test_budget.py`, `work-panel.spec.mjs` |
+| Renewed request after failure | Preserve deliberate conversation and manual retry; independent creation preserves the failed Work's state, error and result and remains idempotent. The semantic choice between retry and creation is guided by model instructions | `back/app/services/tests/test_mcp_loader.py`, `back/app/conversation/tests/test_service.py`, `back/app/work/tests/test_work_service.py` |
+| Work Working Set | Preserve root/child resources, checkpoints and the first capsule across concurrent commits; idempotent registration and rollback with the caller | `back/app/work/tests/test_working_set.py` (independent PostgreSQL sessions) |
+| Work delivery evidence | Reject false success with a different file, destination, Work or stale file; preserve native receipts, Conversation delivery, exact in-place URIs and recovery without duplicate sends | `back/app/agent/tests/test_planner_service.py`, `back/app/agent/tests/test_executor_lifecycle.py`, `back/app/services/tests/test_resource_effects.py` |
+| Conversation amendment | Tolerate only technical revisions with a known definition; reject incompatible checkpoints or executions without a verifiable recovery point before interruption, including concurrent starts; preserve the target and allow explicit idempotent independent creation in the same document | `back/app/work/tests/test_amendment_service.py`, `back/app/conversation/tests/test_service.py`, `test_work_admission.py`, `back/app/agent/tests/test_checkpoint_contract.py`, `back/app/agent/tests/test_realtime.py` |
+| Explicit replacement | Persist one text/voice successor, wait for cleanup or valid stop evidence, recover across workers and preserve other holds and independent work items; block on predecessor restart, coordination or scope changes | `back/app/work/tests/test_replacement.py`, `back/app/conversation/tests/test_service.py`, `back/app/agent/tests/test_driver_boundary.py` |
+| Late owners and events | Reject expired lease renewal; an event from another round cannot replace the displayed round and requests server reconciliation | `back/app/work/tests/test_replacement.py`, `back/app/conversation/tests/test_service.py`, `front/app/chat/runtimeState.test.mjs` |
 | Chat recovery | Preserve the current conversation against late HTTP successes/denials; retain a useful response when a newer request fails; rearm stream gaps during HTTP and across selection changes; current revocation still purges content | `front/browser-tests/chat-recovery.spec.mjs` (real page/store, replaced HTTP boundary) |
 | Client caches, avatars, and catalogues | Share reads across fifty bubbles and consumer screens; bound the avatar cache; separate authorized scopes; invalidate on mutation or session change; preserve other readers after cancellation; reuse selector lists and update labels as soon as edits are saved | `front/browser-tests/chat-avatars.spec.mjs`, `front/browser-tests/avatar-cache.spec.mjs`, `front/browser-tests/select-lifecycle.spec.mjs`, `front/core/util/sessionReadCache.test.mjs` |
 | User photos | Show directory portraits on desktop and mobile; replacing or deleting the signed-in user's photo updates open views even when their lists are older; a failed write preserves the photo; an anonymous signal refreshes authorized projections without losing filters or changing messages; the profile signal reaches only the account's sessions | `front/browser-tests/avatar-cache.spec.mjs`, `front/browser-tests/user-administration.spec.mjs`, `front/app/chat/storeCatchUp.test.mjs`, `back/core/tests/test_websocket_subscriptions.py`, `back/app/chat/tests/test_native_facade.py` |
 | Chat reads and attachments | Coalesce acknowledgements, advance to the latest visible message without parallel requests, allow retry and isolate selections/sessions; defer offscreen attachments, share two transfer slots, retain loaded previews, cancel obsolete contexts and preserve opening, download and retry | `front/app/chat/storeCatchUp.test.mjs`, `front/browser-tests/attachment-previews.spec.mjs` |
 | Chat send recovery | Retain text and attachments after a disconnect, retry unchanged content with the same identity and attachment URIs, accept a canonical receipt despite a lost HTTP response; release the composer after the POST without waiting for refresh and preserve a newer draft or another conversation when a receipt arrives late | `front/browser-tests/chat-recovery.spec.mjs`, `front/browser-tests/chat.spec.mjs`, `back/app/messenger/tests/test_journal.py` |
-| First pending message | Immediately display the first message and its links; keep its temporary identifier local, then load Documents, Tasks, Process and previews with the persistent identifier after the receipt, without duplicates | `front/browser-tests/chat-recovery.spec.mjs`, `e2e/specs/chat.spec.mjs` |
+| First pending message | Immediately display the first message and its links; keep its temporary identifier local, then load Documents, work items, Process and previews with the persistent identifier after the receipt, without duplicates | `front/browser-tests/chat-recovery.spec.mjs`, `e2e/specs/chat.spec.mjs` |
 | Chat timeline cost | Activity bursts do not reload the conversation list, while concurrent message invalidations and reconnects still do; dates share their formatter per locale; long text preserves Unicode, links and code without creating a node for each character | `front/app/chat/storeCatchUp.test.mjs`, `front/browser-tests/chat-recovery.spec.mjs`, `front/browser-tests/presentation.spec.mjs` |
 | Agent selection | Order API responses by first and last name before pagination, preserving access rules; reuse the last non-null choice between Memory and Contacts and in the shared selector, without overriding an explicit choice or restoring an unavailable agent; clear the preference on session changes | `back/app/agent/tests/test_agents.py`, `test_selection.py`, `front/browser-tests/agent-selection.spec.mjs`, `select-lifecycle.spec.mjs` |
 | Shared catalogues | Reuse agents, titles, groups and parameters across openings; reload after F5, expiry, saves or forced refresh; isolate drafts and ignore superseded responses | `front/browser-tests/agents.spec.mjs`, `front/app/agent/agentStore.test.mjs`, `front/app/agent/services/agentService.test.mjs`, `front/core/params/paramsStore.test.mjs` |
 | Chat interruption and reconnection | A correction supersedes the active round; both inputs and one final response survive offline completion and reload across all three browser engines | `e2e/specs/chat.spec.mjs` (full stack, scripted controller at its public port) |
 | Conversation commands | Preserve the entire request when stopping needs interpretation; immediately stop a unique target on a simple command; file requests and document context reach the model without keyword-triggered delivery; superseded preparation preserves inputs without effects | `back/app/harness/tests/test_conversation_prompt.py`, `back/app/conversation/tests/test_service.py` |
-| Conversation preparation | Interrupt dispatch/objective preparation without consuming inputs or admitting an obsolete Task; stop the owned inference and retain useful continuation resources | `back/app/conversation/tests/test_service.py`, `test_scheduler.py`, `test_task_objective.py`, `back/app/harness/tests/test_conversation_interrupt.py`, `back/tests/test_structured_inference.py` |
+| Conversation preparation | Interrupt dispatch/objective preparation without consuming inputs or admitting an obsolete Work; stop the owned inference and retain useful continuation resources | `back/app/conversation/tests/test_service.py`, `test_scheduler.py`, `test_work_objective.py`, `back/app/harness/tests/test_conversation_interrupt.py`, `back/tests/test_structured_inference.py` |
 | `goal` | Pause/resume, schedule, cycle judgment and lineage | `test_goal_runner.py`, `test_goal_settings.py`, `test_referrer_wait.py`, `goals.spec.mjs`, `schedule.spec.mjs` |
 | Goal categories | Create, rename, assign, clear and filter; isolate categories by creator even between administrators and in events; audit deletion without losing Goals; preserve drafts after an error; sort by category then Agent in either direction before pagination | `back/app/goal/tests/test_categories.py`, `front/browser-tests/goals.spec.mjs` |
 | `messenger` | Admission, deduplication and delivery within the correct connection and room | `test_journal.py`, `test_ingest.py`, `test_interactions.py`, `test_mcp_routing.py`, `test_mcp_files.py` |
-| `conversation` | Context, admissions, results and delivery resolution without repeated effects | `test_service.py`, `test_task_admission.py`, `test_delivery_resolution_http.py`, `e2e/specs/reliability.spec.mjs` |
+| `conversation` | Context, admissions, results and delivery resolution without repeated effects | `test_service.py`, `test_work_admission.py`, `test_delivery_resolution_http.py`, `e2e/specs/reliability.spec.mjs` |
 | `chat` | Sending, archive/restore, streaming recovery, user/room isolation and choices without an LLM (buttons, recovery, expiry) | `test_authorization.py`, `test_events.py`, `test_native_facade.py`, `chat.spec.mjs`, `chat-interactions.spec.mjs`, `e2e/specs/chat.spec.mjs` |
 | Chat and document | Open and edit in the full editor; save before sending and pass the URL to the prompt only while the document is displayed; retain selection and cursor across composer focus, send a bounded visible excerpt and invalidate stale positions in HTML; preserve the draft on failure; reserve the integrated pane for desktop (≥ 1024 px), with controls in the document title bar; open a dialog on mobile; resize both desktop layouts with a mouse, touch and keyboard without losing edits; keep side-by-side documents at least 560 px wide, automatically stacking the panes when space is insufficient; keep the right sidebar visible on desktop and preserve content and conversation across reconnect | `front/browser-tests/chat-document-workspace.spec.mjs`, `back/app/conversation/tests/test_service.py`, `back/app/chat/tests/test_native_facade.py`, `back/app/memory/tests/test_document_library.py`, `back/app/memory/tests/test_document_grants.py` |
 | `voice` | Call setup/cancellation, correct channel and media cleanup | `test_session.py`, `test_multichannel_routing.py`, `test_realtime_engine.py`, `voice.spec.mjs` |
@@ -3029,14 +3029,14 @@ are in `front/browser-tests/`.
 | `llm` | Provider/model resolution, functional parameter preservation, budgets and access policy, traces and costs; pause/resume, readback and rejection of late writes | `test_subscription_policy.py`, `test_structured_service.py`, `test_call_lineage.py`, `back/tests/test_provider_catalog.py`, `back/tests/test_provider_parameters.py`, `back/tests/test_inference_lifecycle.py`, `back/tests/test_protocol_inference.py`, `back/tests/test_structured_inference.py`, `back/tests/test_dispatcher_inference.py`, `execution.spec.mjs` |
 | `audio` | Canonical media transcription and result delivery | `test_audio_mcp.py`, `test_audio_service.py`, `test_summary_service.py` |
 | `image` | Image generation/reading, resource identity and call trace; render a PDF page as a faithful PNG, preserve source and permissions, then launch an image-constrained Process; reject invalid PDFs, missing pages, access denials and existing destinations, enforce source/render budgets and drain cancellation | `test_image_mcp.py`, `test_image_service_trace.py`, `test_pdf_conversion.py` |
-| PDF export | Convert images and all frames, Office/OpenDocument files and text/HTML in a Task through the static renderer; validate existing PDFs, preserve the source and its permissions, and supply a Process that requires a PDF; reject unsupported formats and drain converter process groups on cancellation | `app/file_share/tests/test_pdf_export.py`, `tests/test_document_pipeline.py`, `app/document/tests/test_document_thumbnails.py`, `app/services/tests/test_mcp_loader.py` |
+| PDF export | Convert images and all frames, Office/OpenDocument files and text/HTML in a work item through the static renderer; validate existing PDFs, preserve the source and its permissions, and supply a Process that requires a PDF; reject unsupported formats and drain converter process groups on cancellation | `app/file_share/tests/test_pdf_export.py`, `tests/test_document_pipeline.py`, `app/document/tests/test_document_thumbnails.py`, `app/services/tests/test_mcp_loader.py` |
 | Native multimodal inputs | Supply uploaded and internally referenced images, audio, video and PDFs to compatible models; otherwise supply specialist text analysis/transcription, including visual PDF pages; retain provenance, access checks, byte budgets and media on resume; validate video sources with real FFprobe | `app/harness/tests/test_native_media.py`, `test_media_resource_policy.py`, `app/llm/tests/test_input_video.py`, `tests/test_pydantic_ai_internal_model.py`, `app/messenger/tests/test_ingest.py` |
 | `multimedia` | MCP tool launch and domain-owned tracking, long-running generations, authenticated callbacks and publication; video analysis prioritizes supplied/embedded subtitles then STT, preserving provenance, permissions, limits, errors and cancellation cleanup | `test_multimedia.py`, `test_callback_security.py`, `test_providers.py`, `test_video_read.py` |
 | `lab` | Dataset/item isolation, parameters, rights and two passes; resume repetitions without duplicates, stop at budget and preserve independent reviews before judge disclosure; generate complete synthetic datasets for each contract without overwriting saved data or drafts; retain original inputs while showing plain previews, per-result percentages and a filter-independent mean that excludes absent scores and counts zero | `test_authorization.py`, `test_contracts_and_passes.py`, `test_run_publication.py`, `test_stability_and_review.py`, `test_synthetic_datasets.py`, `lab.spec.mjs`, `lab-access.spec.mjs`, `lab-insights.spec.mjs`, `lab-synthetic.spec.mjs` |
 | Lab comparison | Read two evaluations in each of the ten Labs with mechanism-specific privileges; preserve zero/absent scores, incompatibility and missing results; page-independent global counts distinguish cases/repetitions, missing judgments and errors; ambiguity across complete runs; find off-page critical and criterion regressions despite higher overall scores; paired medians and counts; navigation without stale responses | `app/lab/tests/test_comparison.py`, `app/lab/tests/test_mcp.py`, `lab-comparison.spec.mjs` |
 | Lab latency/cost/quality campaign | Import four synthetic FR/EN journeys without model calls or overwrites; execute their simulated tools; measure first text/tool output while draining the stream to completion; preserve candidate cost, duration and measurement through rejudging | `app/lab/tests/test_reference_corpus.py`, `app/llm/tests/test_structured_service.py`, `app/lab/tests/test_contracts_and_passes.py` |
-| Call accounting and economics | Distinguish unknown and free tariffs; freeze rates and provenance; retain failed paid retries; deduplicate lineage and lost-lease calls; survive trace deletion; separate candidate and judge; withhold unsupported ratios; enforce scope and discard stale Task cost responses | `app/llm/tests/test_cost_accounting.py`, `app/task/tests/test_cost_report.py`, `app/lab/tests/test_cost_report.py`, `app/lab/tests/test_publication_guarantees.py`, `task-budget.spec.mjs`, `lab-comparison.spec.mjs` |
-| First useful output | Ignore reasoning, internal decisions and empty text; retain initial measurements after retries; count concurrent calls once; keep missing evidence unknown and preserve agent scope | `app/llm/tests/test_timing.py`, `app/task/tests/test_activity_snapshot.py`, `app/conversation/tests/test_monitoring_service.py`, `execution.spec.mjs` |
+| Call accounting and economics | Distinguish unknown and free tariffs; freeze rates and provenance; retain failed paid retries; deduplicate lineage and lost-lease calls; survive trace deletion; separate candidate and judge; withhold unsupported ratios; enforce scope and discard stale Work cost responses | `app/llm/tests/test_cost_accounting.py`, `app/work/tests/test_cost_report.py`, `app/lab/tests/test_cost_report.py`, `app/lab/tests/test_publication_guarantees.py`, `work-budget.spec.mjs`, `lab-comparison.spec.mjs` |
+| First useful output | Ignore reasoning, internal decisions and empty text; retain initial measurements after retries; count concurrent calls once; keep missing evidence unknown and preserve agent scope | `app/llm/tests/test_timing.py`, `app/work/tests/test_activity_snapshot.py`, `app/conversation/tests/test_monitoring_service.py`, `execution.spec.mjs` |
 | Older document continuity | Recover the URI after fifty exchanges without documents, with current title/revision and provenance; exclude other contacts and forbidden, absent or deleted documents | `app/conversation/tests/test_context.py` |
 | `incident` | Group, diagnose and resolve failures with authorization and correction evidence | `test_incident_service.py`, `test_router.py`, `test_retention.py`, `lab-access.spec.mjs`, `e2e/specs/incident.spec.mjs` |
 | `dashboard` / frontend `index` | Scoped metrics with bounded aggregations; reuse visited months, refresh and invalidate the cache when access changes; preload every avatar once and share its cache; cancel reads on closing, release Blob URLs and pause hidden periodic reads with immediate reconciliation on return | `test_dashboard_service.py`, `dashboardStore.test.mjs`, `dashboard.spec.mjs`, `shell.spec.mjs`, `preferences.spec.mjs` |
@@ -3044,8 +3044,8 @@ are in `front/browser-tests/`.
 | `onboarding` | Initialize without overwriting configuration; keep Welcome even when preconfigured until persisted personal confirmation; errors, retry, account changes, mobile and reopening | `test_services.py`, `front/browser-tests/onboarding.spec.mjs`, `e2e/specs/onboarding.spec.mjs` |
 | `webhook` | Authenticate and identify incoming deliveries without duplicate admission | `test_router.py`, `test_delivery_identity.py` |
 
-`test_scheduler.py` verifies admission of a new internal-harness Task with one or four active
-Tasks for the same agent; the external harness keeps its separate limit.
+`test_scheduler.py` verifies admission of a new internal-harness Work with one or four active
+Work items for the same agent; the external harness keeps its separate limit.
 `tests/test_document_pipeline.py` checks that a twenty-page PDF's context contains its last page
 and reports missing visual coverage with the resumable analysis path. These checks do not prove
 a real model's semantic understanding of every page.
@@ -3081,13 +3081,13 @@ Visible, opened and playing media is protected from eviction; other previews sha
 original downloads are excluded. `services/chatPreviews.test.mjs` verifies request
 sharing, independent copies and metadata enrichment after a capture.
 
-`file-indexing.spec.mjs` and `useTaskActivity.test.mjs` verify that a hidden minute triggers
+`file-indexing.spec.mjs` and `useWorkActivity.test.mjs` verify that a hidden minute triggers
 no periodic reads, then returning immediately reconciles data without interrupting live
 messages. The streaming E2E journey attaches local preparation, first output, durable
 handoff and traffic-by-type measurements; they do not qualify remote provider latency.
 
 `front/browser-tests/topic-detail.spec.mjs` checks desktop and mobile dossier target dialogs
-for tasks, conversations, documents, Datasets and memories in their dedicated tab, including keyboard activation,
+for work items, conversations, documents, Datasets and memories in their dedicated tab, including keyboard activation,
 backdrop dismissal, retry after a denied read and late responses after closing.
 Direct text/voice round access from topics is retired with those tabs and counters;
 round inspection remains covered in `execution.spec.mjs` and `voice.spec.mjs`.
@@ -3123,9 +3123,9 @@ label in French and English without granting access to content.
 
 `TopicSelect` centralizes paginated search and selection by topic ID. Entry forms enable
 `allow-create`: new conversations, conversation preferences, messages with `@topic`, badge
-reassignment, assignment editors for tasks and text/voice conversations, and merge targets.
+reassignment, assignment editors for work items and text/voice conversations, and merge targets.
 The `+` button requires `TOPIC_EDIT` and `AGENT_MANAGE_ALL`, matching the global-topic creation
-API. Readonly and disabled fields cannot create topics. Task and text/voice history filters
+API. Readonly and disabled fields cannot create topics. Work and text/voice history filters
 keep `allow-create=false` while remaining selectable.
 
 The Memory filter is separate: its values are IDs of `MemoryItem` projections of topics,
@@ -3192,7 +3192,7 @@ is not tested for Telegram without a Telegram connection.
 Galaris account into a paused round, identity details, native manager notification and the
 shared Permissions decision: consent, denial, duplicates, isolation, revocation and manager
 changes. Conversation privileges are exercised over HTTP by
-`core/authorize/tests/test_domain_authorization.py`; obsolete `TASK_ACCESS/EDIT` monitoring
+`core/authorize/tests/test_domain_authorization.py`; obsolete `WORK_ACCESS/EDIT` monitoring
 expectations are replaced by the Conversation privileges already in effect.
 
 Contact and Conversation tests also cover model attribution after a merge: the retained
@@ -3691,25 +3691,25 @@ retain their existing guarantees.
 
 ## Scope and durable controls
 
-`app/conversation/tests/test_task_objective.py` and `test_service.py` also cover tracking
+`app/conversation/tests/test_work_objective.py` and `test_service.py` also cover tracking
 document resolution for a continuation: quote provenance, write-only grants, durable
 admission, and child inheritance without scope expansion.
 
-`app/agent/tests/test_execution_scope.py` and `app/task/tests/test_execution_scope.py`
+`app/agent/tests/test_execution_scope.py` and `app/work/tests/test_execution_scope.py`
 check inheritance without widening, amendments through the port, unknown versions,
 plan coverage and target provenance. The real wrapper persists refusal before effects,
 including an amendment during authorization. Decisions survive tool rollback, preserve
 checkpoint validity and appear in activity after rereading. `tests/test_inference_lifecycle.py`
 covers preparation without calls, concurrent start, idempotent receipts, stale revisions,
 global deadlines during preparation/execution/pause and partial output.
-`app/task/tests/test_replacement.py` freezes descendants and preserves independent work;
+`app/work/tests/test_replacement.py` freezes descendants and preserves independent work;
 `app/process/tests/test_lifecycle_workflows.py` covers requested stop, late confirmation and
 uncertain terminals without rewriting or replay. PostgreSQL and facades are real;
 providers and remote engines are synthetic.
 
 The same scope tests measure both preflights of a mutation call with 1 and 30 producer
-Tasks: read queries must remain bounded without one query per resource.
-`app/task/tests/test_activity_snapshot.py` checks that a long demand does not inflate the
+Work items: read queries must remain bounded without one query per resource.
+`app/work/tests/test_activity_snapshot.py` checks that a long demand does not inflate the
 scope summary returned on every refresh; the durable contract stays complete. Local
 measurements under `artifacts/` are distinct from real load qualification or provider latency.
 
@@ -3747,17 +3747,17 @@ undecryptable values in connection dictionaries.
 
 ### Business object references in Documents
 
-`front/browser-tests/business-references.spec.mjs` exercises Task, Goal, Topic, discussion,
+`front/browser-tests/business-references.spec.mjs` exercises Work, Goal, Topic, discussion,
 text-round, voice-call and voice-turn URIs and URLs: titled paste, reversible compact
 cards, preserved content, modal opening and reopening, copy, backdrop dismissal, search
-recovery and obsolete responses. Activity keeps a Task detail open through query
+recovery and obsolete responses. Activity keeps a work item detail open through query
 normalization; removing its identifier, Escape, backdrop dismissal and access revocation
 close it. The check waits for Quasar transitions to finish to detect delayed dismissal.
 The reader also exercises its context menu and keyboard.
-Task and exchange cards contain no execution body. The assembled journey lives in
+Work and exchange cards contain no execution body. The assembled journey lives in
 `e2e/specs/business-references.spec.mjs`: copy from Activity, paste, save, reload and
-Task/Topic detail modals. Identity validation and normalization are covered by
-`back/core/util/tests/test_rich_text.py`. Task-menu restrictions retain terminal mutation
+Work/Topic detail modals. Identity validation and normalization are covered by
+`back/core/util/tests/test_rich_text.py`. Work-menu restrictions retain terminal mutation
 denials without freezing the number of non-destructive actions.
 
 ### Self-learning and personal packages
@@ -3769,7 +3769,7 @@ An invalid proposal explains which fields or evidence to correct without leaving
 
 `app/skill/tests/test_learning.py` follows evidence-backed learning through the personal catalogue,
 canonical file, Harness capabilities and projection. It covers owner isolation, thresholds,
-weakening, distinct Task confirmations, replay, concurrent human edits, preserved deactivation
+weakening, distinct Work confirmations, replay, concurrent human edits, preserved deactivation
 and commit failure without orphaned files or evidence. `test_learning_upgrade.py` covers evidence
 and suspension transfer, name collisions, storage failure recovery and real DbAdmin/Atlas
 contraction. Former third-collection injection and DB-owned learned Markdown assertions are
@@ -3823,7 +3823,7 @@ slow Conversation polling without overlap, dismissal of an ongoing purge and pre
 of a Topic form reopened while its previous save completes. The Skills journey verifies
 that overlapping editor openings never mix identity and content. Store and composable tests
 cover session/role changes, concurrent loading flags, file selection, catalogue invalidation,
-Task timer disposal, Goal reconnection and the Agent MCP context. `topicReferences.test.mjs`
+Work timer disposal, Goal reconnection and the Agent MCP context. `topicReferences.test.mjs`
 protects freshness, invalidation, coalescing and batches exceeding 500 references.
 
 Lint tests centrally protect button conventions, accessible names, dialog dismissal,

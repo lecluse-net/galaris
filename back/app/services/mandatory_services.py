@@ -27,12 +27,12 @@ CONVERSATION_INSPECTION_TOOLS = ("chat_round_get", "voice_turn_get")
 VOICE_TOOLS = ("voice_call_start", "voice_call_stop", "voice_call_list")
 CHAT_TOOLS = (*CONVERSATION_INSPECTION_TOOLS, *VOICE_TOOLS, "chat_repository_show", "chat_choice_resolve", "chat_screenshot")
 CONTACT_TOOLS = ("contact_list", "contact_get", "contact_create", "contact_update")
-TASK_TOOLS = ("task_run", "task_get", "task_update", "task_cancel")
+WORK_TOOLS = ("work_run", "work_get", "work_update", "work_cancel")
 DOCUMENT_ANALYSIS_TOOLS = ("document_analyze", "document_analysis_get", "document_analysis_cancel")
-CONVERSATION_ONLY_TASK_TOOLS = (
-    "task_list", "task_pause", "task_resume",
+CONVERSATION_ONLY_WORK_TOOLS = (
+    "work_list", "work_pause", "work_resume",
 )
-CONVERSATION_TASK_TOOLS = (*CONVERSATION_ONLY_TASK_TOOLS, "task_run", "task_get", "task_cancel")
+CONVERSATION_WORK_TOOLS = (*CONVERSATION_ONLY_WORK_TOOLS, "work_run", "work_get", "work_cancel")
 CONVERSATION_PROCESS_TOOLS = (
     "process_start_conversation", "process_prepare", "process_pending", "process_respond",
 )
@@ -60,7 +60,7 @@ PROCESS_SELF_SERVICE_TOOLS = (
     "process_run_occurrence", "process_run_children", "process_run_metrics", "process_run_control", "process_run_cancel", "process_run_retry", "process_run_signal",
 )
 
-SYSTEM_SERVICE_CODES = frozenset({"galaris", "chat", "memory", "document", "file_sharing", "calendar", "contact", "task"})
+SYSTEM_SERVICE_CODES = frozenset({"galaris", "chat", "memory", "document", "file_sharing", "calendar", "contact", "work"})
 
 
 @dataclass(frozen=True)
@@ -143,14 +143,14 @@ INTEGRATED_SERVICE_SPECS: tuple[IntegratedServiceSpec, ...] = (
             "lab_process_campaign_get", "lab_process_campaign_cancel",
             "lab_expected_generate",
             "lab_run_analyze",
-            "lab_task_analyze",
+            "lab_work_analyze",
             "lab_operation_get",
             "lab_operation_cancel",
-            "lab_task_candidates",
-            "lab_task_list",
-            "lab_task_add",
-            "lab_task_remove",
-            "lab_task_diagnoses",
+            "lab_work_candidates",
+            "lab_work_list",
+            "lab_work_add",
+            "lab_work_remove",
+            "lab_work_diagnoses",
             "lab_review_list",
             "lab_review_get",
             "lab_review_submit",
@@ -218,8 +218,8 @@ INTEGRATED_SERVICE_SPECS: tuple[IntegratedServiceSpec, ...] = (
     ),
     IntegratedServiceSpec(code="contact", label="Contact", description=DESCRIPTIONS["contact"],
                           mcp_tools=CONTACT_TOOLS, default_active=True),
-    IntegratedServiceSpec(code="task", label="Tasks", description=DESCRIPTIONS["task"],
-                          mcp_tools=(*TASK_TOOLS, *CONVERSATION_ONLY_TASK_TOOLS), default_active=True),
+    IntegratedServiceSpec(code="work", label="Work", description=DESCRIPTIONS["work"],
+                          mcp_tools=(*WORK_TOOLS, *CONVERSATION_ONLY_WORK_TOOLS), default_active=True),
     IntegratedServiceSpec(
         code="file_sharing",
         label="File sharing",
@@ -618,7 +618,7 @@ def mandatory_service_rows() -> list[dict[str, Any]]:
             "listener_config": None,
             "connection_schema": connection_schema,
             "global_params": global_params,
-            "task_config": None,
+            "work_config": None,
         })
     from .capabilities import capabilities_from_values
     for row in rows:
@@ -688,7 +688,7 @@ async def initialize_admin_agent_connections(agent_id: int) -> None:
         )
     ):
         connection.active = True
-        if tool.code not in {"calendar", "contact", "document", "goal", "process", "task"} and MANAGEMENT_SCOPE_PARAM in tool.connection_schema.get("params", {}):
+        if tool.code not in {"calendar", "contact", "document", "goal", "process", "work"} and MANAGEMENT_SCOPE_PARAM in tool.connection_schema.get("params", {}):
             await set_management_scope(connection.id, "all", commit=False, authorized=True)
         if tool.code == "chat":
             await set_voice_auto_answer(connection.id, True, commit=False)

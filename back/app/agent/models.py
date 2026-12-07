@@ -72,13 +72,13 @@ class Agent(HistoryMixin, Base):
     # Only an OpenAI Messages selection references the reusable ``harnesses`` table.
     # Bridge selections and the local Pydantic AI Harness keep this column NULL;
     # ``agent_harnesses`` carries the bridge provider code and runtime state.
-    task_harness_id: Mapped[Optional[UUID]] = mapped_column(
+    work_harness_id: Mapped[Optional[UUID]] = mapped_column(
         PGUUID(as_uuid=True),
         ForeignKey(
             "harnesses.id",
             ondelete="SET NULL",
             use_alter=True,
-            name="fk_agents_task_harness_id",
+            name="fk_agents_work_harness_id",
         ),
         nullable=True,
         index=True,

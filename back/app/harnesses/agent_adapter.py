@@ -46,7 +46,7 @@ class HarnessSelectionAdapter:
             driver_code=target.driver_code,
             revision=target.revision,
             status=target.status,
-            max_parallel_tasks=target.max_parallel_tasks,
+            max_parallel_work_items=target.max_parallel_work_items,
             model=target.model,
             capabilities=frozenset(target.capabilities),
             pipeline_policy=get_provider(target.provider_code).pipeline_policy,

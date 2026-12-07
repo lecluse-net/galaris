@@ -19,7 +19,7 @@ from .models import (
     ConversationRound,
     ConversationRoundAttempt,
     ConversationRoundMessage,
-    ConversationTaskLink,
+    ConversationWorkLink,
 )
 
 
@@ -78,18 +78,18 @@ async def inspect_round(
             )
         ).all()
     )
-    task_links = list(
+    work_links = list(
         (
             await get_db().scalars(
-                select(ConversationTaskLink)
-                .where(ConversationTaskLink.round_id == round_id)
-                .order_by(ConversationTaskLink.created_at)
+                select(ConversationWorkLink)
+                .where(ConversationWorkLink.round_id == round_id)
+                .order_by(ConversationWorkLink.created_at)
             )
         ).all()
     )
-    from app.task import list_task_amendments_by_source, task_startup_timings
+    from app.work import list_work_amendments_by_source, work_startup_timings
 
-    task_amendments = await list_task_amendments_by_source(
+    work_amendments = await list_work_amendments_by_source(
         (
             f"text:{round_id}",
             f"conversation_round:{round_id}",
@@ -118,8 +118,8 @@ async def inspect_round(
 
     return {
         "execution_timing": (await conversation_execution_timing(round_id, agent_id=agent.id)).model_dump(mode="json"),
-        "task_startup_timings": [item.model_dump(mode="json") for item in
-                                 await task_startup_timings([link.task_id for link in task_links], agent_id=agent.id)],
+        "work_startup_timings": [item.model_dump(mode="json") for item in
+                                 await work_startup_timings([link.work_id for link in work_links], agent_id=agent.id)],
         "round": {
             "id": str(round_.id),
             "room_id": str(room.id),
@@ -190,24 +190,24 @@ async def inspect_round(
             }
             for item in attempts
         ],
-        "task_links": [
+        "work_links": [
             {
                 "id": str(item.id),
                 "round_id": str(item.round_id),
-                "task_id": str(item.task_id),
-                "task_uri": f"galaris://task/{item.task_id}",
+                "work_id": str(item.work_id),
+                "work_uri": f"galaris://work/{item.work_id}",
                 "action_key": item.action_key,
                 "notification_state": item.notification_state,
                 "notification_message_id": _uuid(item.notification_message_id),
-                "notification_task_attempt_count": (
-                    item.notification_task_attempt_count
+                "notification_work_attempt_count": (
+                    item.notification_work_attempt_count
                 ),
                 "notification_error": item.notification_error,
                 "created_at": _date(item.created_at),
             }
-            for item in task_links
+            for item in work_links
         ],
-        "task_amendments": task_amendments,
+        "work_amendments": work_amendments,
         "process_links": [
             {
                 "id": str(item.id),

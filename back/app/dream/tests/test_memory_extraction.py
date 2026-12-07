@@ -106,7 +106,7 @@ def test_default_prompt_actively_detects_single_durable_facts() -> None:
 
     assert "A fact can be durable even when it is stated only once" in prompt
     assert "Do not require words such as \"remember\"" in prompt
-    assert "A concrete Task outcome may support" in prompt
+    assert "A concrete Work outcome may support" in prompt
     assert "Do not discard a qualifying fact" in prompt
     assert "Do not compare the potential memory with a node as two whole documents" in prompt
     assert "speaker_name as authoritative attribution metadata" in prompt
@@ -140,7 +140,7 @@ async def test_continuity_preserves_content_sources_and_replay(db, memory_extrac
         values["expected_revision"] = existing.revision
     operation = operation_type.model_validate(values)
     prepared = MemoryExtractionPrepared(decision=MemoryExtractionDecision(operations=[operation]), candidate_memory_ids=[existing.id])
-    arguments = dict(agent_id=owner.id, source_kind="task", source_ref=f"task:{uuid4()}",
+    arguments = dict(agent_id=owner.id, source_kind="work", source_ref=f"work:{uuid4()}",
                      source_excerpt="Synthetic workshop policy", memory_created_at=datetime.now(timezone.utc),
                      metadata={"media_type": "text/html"}, contact_item_id=None, topic_item_id=None,
                      idempotency_prefix=f"continuity:{uuid4()}")
@@ -185,12 +185,12 @@ async def test_enrichment_rejects_a_concurrent_edit_without_losing_either_conten
     await memory_service.update_item(existing.id, MemoryItemUpdate(expected_revision=existing.revision,
         payload=MemoryPayload(text="<p>A concurrent correction.</p>")), actor_agent_id=owner.id)
     with pytest.raises(memory_service.MemoryConflictError, match="changed before enrichment"):
-        await apply_memory_extraction(prepared, agent_id=owner.id, source_kind="task", source_ref="task:stale-enrichment",
+        await apply_memory_extraction(prepared, agent_id=owner.id, source_kind="work", source_ref="work:stale-enrichment",
             source_excerpt="A complementary fact.", memory_created_at=datetime.now(timezone.utc), metadata={"media_type": "text/html"},
             contact_item_id=None, topic_item_id=None, idempotency_prefix=f"stale:{uuid4()}")
     _, content, *_ = await memory_service.get_item(existing.id, agent_id=owner.id)
     assert b"concurrent correction" in content and b"complementary" not in content
-    assert "task:stale-enrichment" not in await memory_service.source_refs(existing.id)
+    assert "work:stale-enrichment" not in await memory_service.source_refs(existing.id)
 
 
 def test_case_local_memory_corpus_is_limited_to_ten() -> None:
@@ -205,7 +205,7 @@ def test_case_local_memory_corpus_is_limited_to_ten() -> None:
 
     with pytest.raises(ValidationError):
         MemoryExtractionInput(
-            source_kind="task",
+            source_kind="work",
             topic={"title": "Test"},
             current=[
                 MemoryExtractionMessage(
@@ -375,10 +375,10 @@ async def test_ai_only_evidence_cannot_create_human_preferences(monkeypatch, spe
             "retention_reason": "explicit_user_preference", "future_utility": "high"}]}), cost=0.0, messages=[])
     monkeypatch.setattr(memory_extraction, "run_text", output)
     prepared, _ = await run_memory_extraction(llm=cast(LLM, object()), use_decision_profile=False,
-        input_data=MemoryExtractionInput(source_kind="task", topic={"title": "Reporting"},
+        input_data=MemoryExtractionInput(source_kind="work", topic={"title": "Reporting"},
             current=[MemoryExtractionMessage(speaker_name="Camille", speaker_kind=speaker_kind,
                 text="I prefer weekly reports.")]), system_prompt=MEMORY_EXTRACTION_SYSTEM_PROMPT,
-        task_id=None, agent_id=1, language_instruction="")
+        work_id=None, agent_id=1, language_instruction="")
     assert bool(prepared.decision.operations) == (speaker_kind == "human")
 
 
@@ -407,7 +407,7 @@ async def test_memory_extraction_retries_invalid_json_before_success(
         llm=cast(LLM, object()),
         use_decision_profile=False,
         input_data=MemoryExtractionInput(
-            source_kind="task",
+            source_kind="work",
             topic={"title": "Préférences"},
             current=[
                 MemoryExtractionMessage(
@@ -418,7 +418,7 @@ async def test_memory_extraction_retries_invalid_json_before_success(
             ],
         ),
         system_prompt=MEMORY_EXTRACTION_SYSTEM_PROMPT,
-        task_id=None,
+        work_id=None,
         agent_id=1,
         language_instruction="Required output language: French.",
     )
@@ -448,10 +448,10 @@ async def test_live_extraction_checks_reference_access_before_persisting_a_decis
 
     monkeypatch.setattr(memory_extraction, "run_text", infer)
     prepared, cost = await run_memory_extraction(llm=cast(LLM, object()), use_decision_profile=False,
-        input_data=MemoryExtractionInput(source_kind="task", topic={"title": "Workshop"},
+        input_data=MemoryExtractionInput(source_kind="work", topic={"title": "Workshop"},
             current=[MemoryExtractionMessage(speaker_name="Synthetic agent", speaker_kind="AI",
                 text="The recurring workshop meeting is on Friday.")]),
-        system_prompt=MEMORY_EXTRACTION_SYSTEM_PROMPT, task_id=None, agent_id=owner.id,
+        system_prompt=MEMORY_EXTRACTION_SYSTEM_PROMPT, work_id=None, agent_id=owner.id,
         language_instruction="", fact_validator=partial(validate_atomic_fact_references, agent_id=owner.id))
     assert len(calls) == 2 and cost == pytest.approx(0.02)
     assert prepared.decision.operations[0].fact.subject_ref == ""
@@ -478,7 +478,7 @@ async def test_memory_extraction_fails_when_every_json_attempt_is_invalid(
             llm=cast(LLM, object()),
             use_decision_profile=False,
             input_data=MemoryExtractionInput(
-                source_kind="task",
+                source_kind="work",
                 topic={"title": "Préférences"},
                 current=[
                     MemoryExtractionMessage(
@@ -489,7 +489,7 @@ async def test_memory_extraction_fails_when_every_json_attempt_is_invalid(
                 ],
             ),
             system_prompt=MEMORY_EXTRACTION_SYSTEM_PROMPT,
-            task_id=None,
+            work_id=None,
             agent_id=1,
             language_instruction="Required output language: French.",
         )
@@ -577,8 +577,8 @@ async def test_link_adds_provenance_without_rewriting_existing_memory(
     application = await apply_memory_extraction(
         prepared,
         agent_id=owner.id,
-        source_kind="task",
-        source_ref="task:memory-link-test",
+        source_kind="work",
+        source_ref="work:memory-link-test",
         source_excerpt="Réponds-moi toujours de façon concise.",
         memory_created_at=datetime(2026, 8, 7, tzinfo=timezone.utc),
         metadata={"evidence_validator": "conversation", "source_evidence": []},
@@ -598,7 +598,7 @@ async def test_link_adds_provenance_without_rewriting_existing_memory(
     if node_kind == "memory":
         assert application.operations[0].memory_id == existing.id
         assert application.operations[0].status == "merged"
-        assert await memory_service.source_refs(existing.id) == ["task:memory-link-test"]
+        assert await memory_service.source_refs(existing.id) == ["work:memory-link-test"]
     else:
         # The Document stays canonical; private evidence remains in the acquisition
         # journal and is neither copied into a generic memory nor disclosed on it.
@@ -687,8 +687,8 @@ async def test_server_reports_a_threshold_merge_as_a_link(
     application = await apply_memory_extraction(
         prepared,
         agent_id=1,
-        source_kind="task",
-        source_ref="task:threshold-merge",
+        source_kind="work",
+        source_ref="work:threshold-merge",
         source_excerpt="The reporting cadence is monthly.",
         memory_created_at=datetime(2026, 8, 24, tzinfo=timezone.utc),
         metadata={},

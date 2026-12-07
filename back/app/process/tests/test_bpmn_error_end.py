@@ -9,7 +9,7 @@ from app.process.bpmn import BPMN, Flow, Node, Workflow, compile_bpmn, to_bpmn
 from app.process.models import ProcessNodeAttempt, ProcessNodeRun, ProcessRun
 from app.process.native_definitions import create
 from app.process.native_runs import inspect_run
-from app.task import task_service
+from app.work import work_service
 
 from .test_bpmn_multi_instance import integer
 from .test_bpmn_terminate import stop_workflow
@@ -70,14 +70,14 @@ async def test_error_propagates_to_the_matching_enclosing_scope_after_restart(db
     for _ in range(20):
         await process_service.refresh_run(run_id)
         attempts = dict((await db.execute(select(ProcessNodeRun.node_key, ProcessNodeAttempt).join(ProcessNodeAttempt)
-            .where(ProcessNodeRun.run_id == run_id, ProcessNodeAttempt.task_id.is_not(None)))).all())
+            .where(ProcessNodeRun.run_id == run_id, ProcessNodeAttempt.work_id.is_not(None)))).all())
         if set(attempts) == {"left", "right", "unrelated"}:
             break
     else:
         pytest.fail("The three activities must be admitted")
     left = attempts["left"].id
-    right_task = attempts["right"].task_id
-    held = await task_service.get_by_id(right_task)
+    right_work = attempts["right"].work_id
+    held = await work_service.get_by_id(right_work)
     held.lease_token = uuid4()
     await db.commit()
     await tick_run(db, run_id, result={"a": integer(3)}, complete_attempt=lambda attempt: attempt.id == left)
@@ -93,7 +93,7 @@ async def test_error_propagates_to_the_matching_enclosing_scope_after_restart(db
         assert "specific" not in statuses
     registry.register(native_engine.NativeProcessEngine())
     db.expire_all()
-    held = await task_service.get_by_id(right_task)
+    held = await work_service.get_by_id(right_work)
     held.lease_token = None
     await db.commit()
     for _ in range(10):

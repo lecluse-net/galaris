@@ -103,8 +103,8 @@ async def setup(db, agents):
     human = UserModel(email=f"apps-{uuid4()}@example.test", hashed_password="unused", is_active=True)
     db.add(human)
     await db.flush()
-    dataset = await legacy_dataset(owner_agent_id=owner.id, task_id=None, title="Responses", content="[]", document_format="dataset")
-    document = await document_service.create_document(owner_agent_id=owner.id, task_id=None, title="Form", content=block(dataset.id))
+    dataset = await legacy_dataset(owner_agent_id=owner.id, work_id=None, title="Responses", content="[]", document_format="dataset")
+    document = await document_service.create_document(owner_agent_id=owner.id, work_id=None, title="Form", content=block(dataset.id))
     scope = AgentManagementScope(user_id=human.id, agent_ids=frozenset({owner.id}))
     viewer_scope = AgentManagementScope(user_id=human.id, agent_ids=frozenset({viewer.id}))
     return document, dataset, scope, viewer_scope
@@ -127,7 +127,7 @@ async def test_html_reads_current_data_document_values_with_independent_permissi
     dataset = await datasets.create(owner.id, title="Synthetic amount", content='{"amount":100}')
     scope = AgentManagementScope(user_id=human.id, agent_ids=frozenset({owner.id}))
     source = f'<p>Synthetic report</p><div data-dataset="data://{dataset.id}" data-dataset-alias="budget" data-dataset-access="read"></div>'
-    document = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic report", content=source, task_id=None)
+    document = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic report", content=source, work_id=None)
     with pytest.raises(service.DocumentPermissionError):
         await app_dataset(document.id, "document-html", "budget", AppDatasetRequest(document_revision=1), scope)
     await approve(document, scope, app_key="document-html", alias="budget", access="read")
@@ -366,7 +366,7 @@ async def test_consent_is_personal_revocable_and_cannot_be_forged_or_transferred
 @pytest.mark.asyncio
 async def test_cross_dataset_exfiltration_needs_separate_consent_for_each_binding(db, agents, memory_storage):
     document, secret, scope, _ = await setup(db, agents)
-    sink = await legacy_dataset(owner_agent_id=agents[0].id, task_id=None,
+    sink = await legacy_dataset(owner_agent_id=agents[0].id, work_id=None,
         title="Shared collection", content="[]", document_format="dataset")
     source = block(secret.id, datasets={
         "secret": {"uri": f"document://{secret.id}", "access": "read"},
@@ -411,7 +411,7 @@ async def test_write_budget_survives_other_documents_and_permission_renewal(db, 
     from app.dataset import service as security
     monkeypatch.setattr(security, "MAX_WRITES", 2)
     document, dataset, scope, _ = await setup(db, agents)
-    second = await document_service.create_document(owner_agent_id=agents[0].id, task_id=None,
+    second = await document_service.create_document(owner_agent_id=agents[0].id, work_id=None,
         title="Second application", content=block(dataset.id))
     await approve(document, scope)
     await approve(second, scope)
@@ -460,10 +460,10 @@ async def test_concurrent_workers_share_the_same_durable_write_budget(committed_
         db.add(owner)
         await db.flush()
         scope = AgentManagementScope(user_id=human.id, agent_ids=frozenset({owner.id}))
-        dataset = await legacy_dataset(owner_agent_id=owner.id, task_id=None, title="Concurrent data", content="[]", document_format="dataset")
+        dataset = await legacy_dataset(owner_agent_id=owner.id, work_id=None, title="Concurrent data", content="[]", document_format="dataset")
         documents = []
         for index in range(2):
-            document = await document_service.create_document(owner_agent_id=owner.id, task_id=None, title=f"Concurrent form {index}", content=block(dataset.id))
+            document = await document_service.create_document(owner_agent_id=owner.id, work_id=None, title=f"Concurrent form {index}", content=block(dataset.id))
             await approve(document, scope)
             documents.append(document.id)
         dataset_id, owner_id = dataset.id, owner.id

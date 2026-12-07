@@ -113,15 +113,15 @@
                       <q-select v-if="showNodeActor" :model-value="nodeActorKey(selected)" :options="actorOptions"
                         :display-value="selected.human_performer ? t('nativeProcesses.bpmnPerformer') : undefined"
                         emit-value map-options outlined dense hide-bottom-space :readonly="!editable || Boolean(selected.human_performer)"
-                        :label="t('nativeProcesses.taskActor')" @update:model-value="setActor" />
+                        :label="t('nativeProcesses.workActor')" @update:model-value="setActor" />
                       <ProcessVariableBindings v-if="showNodeVariables" :key="`${selected.id}-bindings`" class="process-node-variables"
                         :kind="selected.kind" :inputs="selected.inputs" :outputs="selected.outputs" :variables="visibleVariables" :readonly="!editable" :multi-instance="selected.multi_instance"
                         @update:inputs="setNodeVariables('inputs', $event)" @update:outputs="setNodeVariables('outputs', $event)" />
                     </div>
-                    <CodeEditor v-if="pythonTask" :key="`${selected.id}-code`" :model-value="configString('code')"
+                    <CodeEditor v-if="pythonWork" :key="`${selected.id}-code`" :model-value="configString('code')"
                       language="python" :readonly="!editable" @update:model-value="setConfig('code', $event)" />
                   </template>
-                  <template v-if="selected && !pythonTask">
+                  <template v-if="selected && !pythonWork">
                     <q-select v-if="selected.kind === 'if' && currentMode === 'human'" :model-value="configString('human_prompt_variable') || null"
                       :options="textInputOptions" outlined emit-value map-options clearable :readonly="!editable"
                       :label="t('nativeProcesses.humanQuestionTextSource')" @update:model-value="setConfig('human_prompt_variable', $event)" />
@@ -937,7 +937,7 @@ function foreachVariableOptions(excluded: IterationVariable, arraysOnly = false)
 }
 const foreachArrayOptions = computed(() => foreachVariableOptions('item_variable', true))
 const foreachItemOptions = computed(() => foreachVariableOptions('array_variable'))
-const pythonTask = computed(() => selected.value?.kind === 'python')
+const pythonWork = computed(() => selected.value?.kind === 'python')
 const modeEditable = computed(() => {
   const node = selected.value
   if (!node || node.exclusive_gateway) return false
@@ -1021,7 +1021,7 @@ const processingOptions = computed(() => {
   }))
 })
 
-function taskFields(kind: BpmnNode['kind']): string[] {
+function workFields(kind: BpmnNode['kind']): string[] {
   const mapping = ['input_mapping', 'preprocess', 'postprocess']
   const external = [...mapping, 'external_output', 'external_output_typed']
   if (kind === 'tool_call') return [...external, 'tool', 'input', 'tool_arguments']
@@ -1031,9 +1031,9 @@ function taskFields(kind: BpmnNode['kind']): string[] {
 }
 
 // Keep unsaved settings when switching back, while exposing only active mappings and capabilities to the engine.
-function switchTaskFields(node: BpmnNode, config: BpmnNode['config'], next: BpmnNode['kind']): void {
-  const fields = taskFields(next)
-  for (const field of taskFields(node.kind)) {
+function switchWorkFields(node: BpmnNode, config: BpmnNode['config'], next: BpmnNode['kind']): void {
+  const fields = workFields(next)
+  for (const field of workFields(node.kind)) {
     if (fields.includes(field)) continue
     const key = node.id + ':' + field
     inactiveFields.set(key, { value: config[field], invalid: invalidDrafts.value[key] })
@@ -1063,7 +1063,7 @@ function setProcessingMode(value: unknown): void {
       config.code ??= defaultDecisionCode
     } else {
       delete config.mode
-      switchTaskFields(node, config, kind)
+      switchWorkFields(node, config, kind)
     }
     if (kind === 'python') { config.code ??= defaultTaskCode; config.dataset_code = true }
     if (value === 'llm') config.ai_mode = 'llm'

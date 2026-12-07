@@ -12,7 +12,7 @@ from app.agent.contracts import AgentContextContribution, AgentContextRequest
 async def contact_identity_context_provider(request: AgentContextRequest) -> AgentContextContribution:
     """Always present the canonical interlocutor, independently of historical recall."""
     contact_id = request.contact_memory_item_id
-    if contact_id is None or request.task_data.get("sender_is_ai"):
+    if contact_id is None or request.work_data.get("sender_is_ai"):
         return AgentContextContribution()
     labels = await contact_labels(owner_agent_id=request.agent.id, contact_item_ids={contact_id})
     label = labels.get(contact_id)

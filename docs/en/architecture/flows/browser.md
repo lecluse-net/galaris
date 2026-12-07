@@ -8,9 +8,9 @@ activation, followed by any function-by-function deactivations, determines exact
 harness and Hermes see in their catalog.
 
 ```text
-Agent / Task
+Agent / Work
    → app.browser MCP functions
-   → validation and owner {agent_id, task_id}
+   → validation and owner {agent_id, work_id}
    → authenticated API on executor_net
    → browser-executor
       ├── one shared Chromium process
@@ -28,7 +28,7 @@ Agent / Task
 to 320–3840 px wide and 240–2160 px high, to select the responsive layout at load time (for
 example, 1440 × 900 on desktop or 390 × 844 on mobile). Every subsequent operation must provide
 the same
-`agent_id` and the same `task_id`; another task, even one belonging to the same agent, therefore
+`agent_id` and the same `work_id`; another work item, even one belonging to the same agent, therefore
 cannot take over this session. Chromium contexts share neither cookies, cache, nor local storage.
 They expire after a bounded period of inactivity, and `browser_close` immediately releases their
 resources.
@@ -66,7 +66,7 @@ return both MCP blocks visible to multimodal models and, when a console is activ
 under `console://browser/<session>/`. Without a console, no implicit local destination exists.
 
 The contract provided to the model prescribes the robust sequence: open with
-`output="content"`, retain the `session_id`, perform interactions in the same Task, reread
+`output="content"`, retain the `session_id`, perform interactions in the same Work, reread
 `browser_content` to check the URL and final state, then capture immediately. It recommends
 `1440 × 900` for desktop, `390 × 844` for mobile, JPEG by default, and PNG for fine details. An
 expired session is never retried: the model opens a new session and uses its new ID.

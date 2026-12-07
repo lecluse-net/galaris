@@ -8,8 +8,8 @@ export {
   type HarnessProbeResult,
   type HarnessRuntimeState,
   type HarnessSelection,
-  type HarnessTaskBlocker,
-  type HarnessTaskBlockers,
+  type HarnessWorkBlocker,
+  type HarnessWorkBlockers,
 } from './services/harnessService'
 export { harnessBrand, type HarnessBrand } from './branding'
 export { useHarnessCatalogueStore } from './stores/harnessCatalogueStore'

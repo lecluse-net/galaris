@@ -194,7 +194,7 @@ test('judge repeatability retries errors and rejects late responses across runs 
     await route.fulfill({ json: { run_id: 'old', groups: [], unqualified_campaign_ids: ['late-old-campaign'] } }).catch(() => {})
   })
   let calls = 0
-  await page.route('**/api/evaluation/task_executor/runs/new/judge-repeatability', route => {
+  await page.route('**/api/evaluation/work_executor/runs/new/judge-repeatability', route => {
     calls++
     return route.fulfill({ json: { run_id: 'new', groups: [], unqualified_campaign_ids: [] } })
   })
@@ -204,7 +204,7 @@ test('judge repeatability retries errors and rejects late responses across runs 
   await page.getByRole('button', { name: 'Retry', exact: true }).press('Enter')
   await expect.poll(() => lateRequested).toBe(true)
   await expect(page.getByText('Loading historical judgments…', { exact: true })).toBeVisible()
-  await page.evaluate(run => window.testApp.setProps({ mechanism: 'task_executor', run }), { ...run, id: 'new' })
+  await page.evaluate(run => window.testApp.setProps({ mechanism: 'work_executor', run }), { ...run, id: 'new' })
   await expect(page.getByText(/No campaign with a complete configuration/)).toBeVisible()
   releaseLate()
   await expect(page.getByText('Excluded campaigns', { exact: true })).toHaveCount(0)

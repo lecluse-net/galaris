@@ -117,9 +117,9 @@ async def main() -> None:
     )
     agent_handle: Any = None
     peer_handle: Any = None
-    engine_task: asyncio.Task[None] | None = None
+    engine_work: asyncio.Task[None] | None = None
     turns: Any = None
-    answer_task: asyncio.Task[Any] | None = None
+    answer_work: asyncio.Task[Any] | None = None
     conversation_id = None
     try:
         agent_handle = await agent_transport.join(ROOM_TOKEN)
@@ -139,7 +139,7 @@ async def main() -> None:
             room_id=ROOM_TOKEN,
             language="fr",
         )
-        engine_task = asyncio.create_task(engine.run(), name="talk_voice_e2e_agent")
+        engine_work = asyncio.create_task(engine.run(), name="talk_voice_e2e_agent")
 
         peer_handle = await peer_transport.join(ROOM_TOKEN)
         await _wait_for_media(agent_handle, peer_handle)
@@ -161,7 +161,7 @@ async def main() -> None:
             zip(sources, probes, strict=True),
             start=1,
         ):
-            answer_task = asyncio.create_task(
+            answer_work = asyncio.create_task(
                 anext(turns),
                 name=f"talk_voice_e2e_answer:{turn_index}",
             )
@@ -169,8 +169,8 @@ async def main() -> None:
                 peer_handle,
                 _spoken_frames(source.content),
             )
-            utterance = await asyncio.wait_for(answer_task, timeout=45.0)
-            answer_task = None
+            utterance = await asyncio.wait_for(answer_work, timeout=45.0)
+            answer_work = None
             transcript = await transcription_service.transcribe_audio(
                 pcm_to_wav(utterance.pcm),
                 filename=f"talk-e2e-answer-{turn_index}.wav",
@@ -184,14 +184,14 @@ async def main() -> None:
                     f"answer, got {transcript!r}"
                 )
     finally:
-        if answer_task is not None and not answer_task.done():
-            answer_task.cancel()
-            await asyncio.gather(answer_task, return_exceptions=True)
+        if answer_work is not None and not answer_work.done():
+            answer_work.cancel()
+            await asyncio.gather(answer_work, return_exceptions=True)
         if turns is not None:
             await turns.aclose()
-        if engine_task is not None:
-            engine_task.cancel()
-            await asyncio.gather(engine_task, return_exceptions=True)
+        if engine_work is not None:
+            engine_work.cancel()
+            await asyncio.gather(engine_work, return_exceptions=True)
         if peer_handle is not None:
             await peer_transport.leave(peer_handle)
         if agent_handle is not None:

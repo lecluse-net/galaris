@@ -203,13 +203,13 @@ for (const treeRow of [false, true]) for (const width of [1440, 390]) test(`docu
   await expect.poll(() => page.evaluate(() => window.testApp.events.filter(event => event.name === 'select').length)).toBe(1)
 })
 
-test('task menus preserve user pause and terminal state restrictions', async ({ page }) => {
-  const task = { id: 'task-menu', label: 'Synthetic task', status: 'EXEC', paused: true, data: { pause_reasons: ['user'] }, revision: 3, cost: 0, ai: true }
-  await mount(page, 'app/task/components/ActiveTaskNode.vue', { props: { task }, privileges: ['TASK_EDIT'] })
-  await page.locator('.active-task-row').click({ button: 'right' })
+test('work menus preserve user pause and terminal state restrictions', async ({ page }) => {
+  const work = { id: 'work-menu', label: 'Synthetic work', status: 'EXEC', paused: true, data: { pause_reasons: ['user'] }, revision: 3, cost: 0, ai: true }
+  await mount(page, 'app/work/components/ActiveWorkNode.vue', { props: { work }, privileges: ['WORK_EDIT'] })
+  await page.locator('.active-work-row').click({ button: 'right' })
   await expect(page.getByRole('menuitem', { name: 'Resume', exact: true })).toBeVisible()
   await expect(page.getByRole('menuitem', { name: 'Pause', exact: true })).toHaveCount(0)
-  await page.evaluate(task => window.testApp.setProps({ task }), { ...task, status: 'SUCCESS', paused: false })
+  await page.evaluate(work => window.testApp.setProps({ work }), { ...work, status: 'SUCCESS', paused: false })
   await expect(page.getByRole('menuitem', { name: 'Resume', exact: true })).toHaveCount(0)
   await expect(page.getByRole('menuitem', { name: /^(Run|Pause|Retry|Force terminate)$/ })).toHaveCount(0)
   await expect(page.getByRole('menuitem', { name: 'Copy reference', exact: true })).toBeVisible()

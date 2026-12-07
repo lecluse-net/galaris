@@ -106,11 +106,11 @@
           </div>
           <div class="col-12 col-sm-6 col-xl-3">
             <DashboardMetricCard
-              :label="t('index.dashboard.tasksHandled')"
-              :value="formatInteger(totals.tasks)"
+              :label="t('index.dashboard.workItemsHandled')"
+              :value="formatInteger(totals.work_items)"
               icon="task_alt"
               tone="teal"
-              :trend="trend(totals.tasks, previousTotals.tasks)"
+              :trend="trend(totals.work_items, previousTotals.work_items)"
               :hint="t('index.dashboard.vsPrevious')"
             />
           </div>
@@ -260,15 +260,15 @@
                   <div class="health-gauge">
                     <q-circular-progress
                       show-value
-                      :value="totals.task_success_rate"
+                      :value="totals.work_success_rate"
                       size="96px"
                       :thickness="0.12"
                       color="positive"
                       track-color="grey-3"
                     >
-                      <strong>{{ formatPercent(totals.task_success_rate) }}</strong>
+                      <strong>{{ formatPercent(totals.work_success_rate) }}</strong>
                     </q-circular-progress>
-                    <span>{{ t('index.dashboard.taskSuccess') }}</span>
+                    <span>{{ t('index.dashboard.workSuccess') }}</span>
                   </div>
                   <div class="health-gauge">
                     <q-circular-progress
@@ -298,8 +298,8 @@
                   </div>
                   <div class="health-stat health-stat--neutral">
                     <q-icon name="task_alt" />
-                    <span>{{ t('index.dashboard.taskErrors') }}</span>
-                    <strong>{{ formatInteger(totals.task_errors) }}</strong>
+                    <span>{{ t('index.dashboard.workErrors') }}</span>
+                    <strong>{{ formatInteger(totals.work_errors) }}</strong>
                   </div>
                   <div class="health-stat health-stat--neutral">
                     <q-icon name="memory" />

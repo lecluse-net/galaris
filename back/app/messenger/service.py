@@ -1,6 +1,6 @@
 """Application-side messaging resolution, inbound handling, and listener lifecycle.
 
-Canonical ``message_received`` events become tasks for the receiving agent. The injected
+Canonical ``message_received`` events become work_items for the receiving agent. The injected
 ``AppMessengerResolver`` maps configured connections to concrete bridges, while listener
 supervision manages pull-based bridge loops. Dependencies remain directed from app to core.
 """
@@ -111,7 +111,7 @@ async def messaging_tool_records(kind: str) -> list[Any]:
     ]
 
 
-# Human-readable messaging driver labels used in incoming task labels.
+# Human-readable messaging driver labels used in incoming work labels.
 _DRIVER_LABELS: dict[str, str] = {
     "nextcloud_talk": "Nextcloud Talk",
     "matrix": "Matrix",
@@ -147,10 +147,10 @@ def _incoming_sender_name(data: dict[str, Any]) -> str:
     )
 
 
-def _incoming_task_label(driver_label: str, data: dict[str, Any]) -> str:
+def _incoming_work_label(driver_label: str, data: dict[str, Any]) -> str:
     return _truncate(
         _incoming_message(
-            "task_label", driver=driver_label, sender=_incoming_sender_name(data)
+            "work_label", driver=driver_label, sender=_incoming_sender_name(data)
         ),
         400,
     )
@@ -209,7 +209,7 @@ class AppMessengerResolver:
 
 
 # =============================================================================
-# Inbound subscriber: human conversation or AI collaboration Task
+# Inbound subscriber: human conversation or AI collaboration Work
 # =============================================================================
 
 async def handle_incoming(message: Message) -> None:
@@ -229,7 +229,7 @@ def is_stale_instant_message(
 ) -> bool:
     """Return whether an inbound instant message is too old for business admission.
 
-    Mail owns an explicit Task admission policy and is intentionally exempt: an email remains
+    Mail owns an explicit Work admission policy and is intentionally exempt: an email remains
     actionable asynchronously. Every conversation-mode or legacy Messenger bridge is instant and
     therefore becomes journal/Dream-only after one hour.
     """
@@ -237,7 +237,7 @@ def is_stale_instant_message(
     if message.direction != "inbound":
         return False
     spec = facade.get_spec(message.platform)
-    if spec is not None and spec.inbound_admission == "task":
+    if spec is not None and spec.inbound_admission == "work":
         return False
     created_at = cast(datetime | None, message.created_at)
     if created_at is None:
@@ -299,7 +299,7 @@ async def archive_stale_instant_message(message: Message) -> bool:
 async def admit_incoming(message: Message) -> bool:
     """Admit one canonical message, or archive a stale instant message for Dream only.
 
-    The boolean is false only when the permanent one-hour policy blocks Conversation and Task
+    The boolean is false only when the permanent one-hour policy blocks Conversation and Work
     effects. Failures still propagate to durable listeners.
     """
 
@@ -307,22 +307,22 @@ async def admit_incoming(message: Message) -> bool:
         return False
     spec = facade.get_spec(message.platform)
     async with get_db_session():
-        task_id = await _process_incoming(message)
-        if spec is not None and spec.inbound_admission == "task" and task_id is None:
-            raise MissingInboundTaskError("The inbound message did not create a processing task")
+        work_id = await _process_incoming(message)
+        if spec is not None and spec.inbound_admission == "work" and work_id is None:
+            raise MissingInboundWorkError("The inbound message did not create a processing work")
         return True
 
 
-class MissingInboundTaskError(RuntimeError):
-    """A task-only inbound message failed to acquire its durable Task."""
+class MissingInboundWorkError(RuntimeError):
+    """A work-only inbound message failed to acquire its durable Work."""
 
 
 async def _process_incoming(message: Message) -> UUID | None:
     from app.services import service
     from app.connection import connection_service
     from app.agent import agent_service
-    from app.task import TaskCreate, TaskMessage, TaskStatus, task_service
-    from app.task import runner
+    from app.work import WorkCreate, WorkMessage, WorkStatus, work_service
+    from app.work import runner
 
     recipient = message.recipient
     if recipient is None or not message.service_id:
@@ -378,7 +378,7 @@ async def _process_incoming(message: Message) -> UUID | None:
             connection_kind,
         )
     # The server-owned connection is authoritative. A bridge payload cannot
-    # relabel its transport and later redirect task output to another channel.
+    # relabel its transport and later redirect work output to another channel.
     actual_kind = connection_kind or declared_kind or str(tool.code)
     if not facade.is_kind_enabled(actual_kind):
         logger.info(
@@ -439,7 +439,7 @@ async def _process_incoming(message: Message) -> UUID | None:
             return None
 
     # Human dialogue belongs to the independent low-latency control plane. AI-to-AI
-    # collaboration deliberately keeps the durable Task workflow below.
+    # collaboration deliberately keeps the durable Work workflow below.
     if (
         not message.is_ai
         and (
@@ -498,11 +498,11 @@ async def _process_incoming(message: Message) -> UUID | None:
     sender_is_ai = message.is_ai
 
     # Annotate an incoming turn when this agent already awaits that peer in the room. The
-    # dispatcher remains the semantic arbiter, and peer task completion resolves the await.
+    # dispatcher remains the semantic arbiter, and peer work completion resolves the await.
     open_exchange_await_id: Optional[UUID] = None
     open_exchange_parent_id: Optional[UUID] = None
     if room_id and message.sender is not None:
-        from app.task import collab
+        from app.work import collab
 
         open_exchange = await collab.open_exchange_await(
             agent_id=connection.agent_id,
@@ -522,7 +522,7 @@ async def _process_incoming(message: Message) -> UUID | None:
         and sender_is_ai
         and message.sender is not None
     ):
-        from app.task import collab
+        from app.work import collab
 
         late_await = await collab.timed_out_await_for_late_reply(
             agent_id=connection.agent_id,
@@ -537,13 +537,13 @@ async def _process_incoming(message: Message) -> UUID | None:
                 message.sender.display_name or message.sender.external_id,
             )
 
-    # Stamp an incoming peer task with the await it resolves. Nesting it below awaited child S
+    # Stamp an incoming peer work with the await it resolves. Nesting it below awaited child S
     # preserves the requester's objective tree. Peer completion resolves S before parent resumption.
     resolves_await_id: Optional[str] = None
     await_anchor_id: Optional[UUID] = None
     source_anchor_id: Optional[UUID] = None
     if room_id and message.sender is not None and message.sender.agent_id is not None:
-        from app.task import collab
+        from app.work import collab
 
         awaited = await collab.awaited_for_incoming(
             sender_agent_id=message.sender.agent_id,
@@ -563,13 +563,13 @@ async def _process_incoming(message: Message) -> UUID | None:
 
     # Keep canonical message data plus flat aliases required by legacy OneBot templates.
     sender = message.sender
-    message_snapshot = TaskMessage.from_messenger(message)
+    message_snapshot = WorkMessage.from_messenger(message)
     from .agent_identity import project_agent_messages
 
     projected = await project_agent_messages(
         [message_snapshot.model_dump(mode="json")], owner_agent_id=connection.agent_id,
     )
-    message_snapshot = TaskMessage.model_validate(projected[0])
+    message_snapshot = WorkMessage.model_validate(projected[0])
     data: dict[str, Any] = message_snapshot.model_dump(mode="json")
     data.update({
         "text": message.text,
@@ -601,37 +601,37 @@ async def _process_incoming(message: Message) -> UUID | None:
     })
     # Stamp collaboration resolution. Auto-approval still stops at the agent boundary.
     if resolves_await_id is not None:
-        from app.task import collab
+        from app.work import collab
 
         data[collab.RESOLVES_KEY] = resolves_await_id
     if open_exchange_await_id is not None:
-        from app.task import collab
+        from app.work import collab
 
         data[collab.OPEN_EXCHANGE_KEY] = str(open_exchange_await_id)
 
-    # Build localized task metadata using the active bridge display name.
+    # Build localized work metadata using the active bridge display name.
     driver_label = _driver_label(actual_kind)
 
-    label = _incoming_task_label(driver_label, data)
-    # The message body becomes the task objective; executor context is reconstructed from data.
+    label = _incoming_work_label(driver_label, data)
+    # The message body becomes the work item objective; executor context is reconstructed from data.
     objective = str(data.get("raw_message") or "").strip() or _incoming_message("no_text")
 
-    task_create = TaskCreate(
+    work_create = WorkCreate(
         agent_id=connection.agent_id,
         label=label,
         messenger_connection_id=(
             int(connection.id)
-            if bridge_spec is None or bridge_spec.deliver_task_result
+            if bridge_spec is None or bridge_spec.deliver_work_result
             else None
         ),
         message_platform=(
             actual_kind
-            if bridge_spec is None or bridge_spec.deliver_task_result
+            if bridge_spec is None or bridge_spec.deliver_work_result
             else None
         ),
         message_group_id=(
             room_id
-            if bridge_spec is None or bridge_spec.deliver_task_result
+            if bridge_spec is None or bridge_spec.deliver_work_result
             else None
         ),
         data=data,
@@ -641,53 +641,53 @@ async def _process_incoming(message: Message) -> UUID | None:
             topic_overridden=message.topic_overridden,
             room_topic_id=message.room.topic_id if message.room is not None else None,
         ),
-        status=TaskStatus.CREATE,
+        status=WorkStatus.CREATE,
         ai=sender_is_ai,
         cost=0.0,
         messages=(
-            [TaskMessage.model_validate(item) for item in await project_agent_messages(
-                [TaskMessage.from_messenger(item).model_dump(mode="json") for item in history],
+            [WorkMessage.model_validate(item) for item in await project_agent_messages(
+                [WorkMessage.from_messenger(item).model_dump(mode="json") for item in history],
                 owner_agent_id=connection.agent_id,
             )]
             if history
             else None
         ),
         parent_id=await_anchor_id,
-        source_task_id=source_anchor_id,
+        source_work_id=source_anchor_id,
     )
     # Serialize admission on the canonical journal row and persist the message UUID as a unique
-    # Task key.  This closes both crash and multi-instance races: even when the process dies after
-    # committing the Task but before setting Message.status="admitted", a redelivery finds the
-    # already-created Task and cannot reproduce its effects.
+    # Work key.  This closes both crash and multi-instance races: even when the process dies after
+    # committing the work item but before setting Message.status="admitted", a redelivery finds the
+    # already-created Work and cannot reproduce its effects.
     await _lock_inbound_message(message.id)
-    new_task, created = await task_service.create_from_messenger(
-        task_create,
+    new_work, created = await work_service.create_from_messenger(
+        work_create,
         message.id,
     )
     if not created:
         logger.info(
-            "Inbound Messenger message {} already admitted as Task {}",
+            "Inbound Messenger message {} already admitted as Work {}",
             message.id,
-            new_task.id,
+            new_work.id,
         )
     else:
-        runner.go_next(new_task.id, fast=True)
-    return new_task.id
+        runner.go_next(new_work.id, fast=True)
+    return new_work.id
 
 
 # =============================================================================
-# Resolve outgoing task messaging
+# Resolve outgoing work messaging
 # =============================================================================
 
-async def resolve_task_messaging(
-    task: Any,
+async def resolve_work_messaging(
+    work: Any,
 ) -> Tuple[Optional[facade.MessengerFacade], Optional[str]]:
-    """Return ``(messenger, self_id)`` for a task room, or ``(None, None)``.
+    """Return ``(messenger, self_id)`` for a work item room, or ``(None, None)``.
 
     Concrete bridges remain encapsulated behind the Messenger facade.
     """
-    platform = getattr(task, "message_platform", None)
-    if not platform or not task.agent_id:
+    platform = getattr(work, "message_platform", None)
+    if not platform or not work.agent_id:
         return None, None
     if not facade.is_kind_enabled(str(platform)):
         return None, None
@@ -696,13 +696,13 @@ async def resolve_task_messaging(
 
     connection = None
     pinned_id: object | None = cast(
-        object | None, getattr(task, "messenger_connection_id", None)
+        object | None, getattr(work, "messenger_connection_id", None)
     )
     if pinned_id is None:
-        raw_task_data: object = getattr(task, "data", None)
-        if isinstance(raw_task_data, dict):
-            task_data = cast(dict[str, Any], raw_task_data)
-            pinned_id = task_data.get("messenger_connection_id") or task_data.get(
+        raw_work_data: object = getattr(work, "data", None)
+        if isinstance(raw_work_data, dict):
+            work_data = cast(dict[str, Any], raw_work_data)
+            pinned_id = work_data.get("messenger_connection_id") or work_data.get(
                 "connection_id"
             )
     has_pinned_connection = pinned_id is not None
@@ -713,20 +713,20 @@ async def resolve_task_messaging(
     if has_pinned_connection:
         if pinned_int <= 0:
             logger.warning(
-                "Task {} declares an invalid messaging connection {}",
-                getattr(task, "id", ""),
+                "Work {} declares an invalid messaging connection {}",
+                getattr(work, "id", ""),
                 pinned_id,
             )
             return None, None
         candidate = await connection_service.get_connection(pinned_int)
         if (
             candidate is None
-            or int(candidate.agent_id) != int(task.agent_id)
+            or int(candidate.agent_id) != int(work.agent_id)
             or not candidate.active
         ):
             logger.warning(
-                "Task {} cannot use pinned messaging connection {}",
-                getattr(task, "id", ""),
+                "Work {} cannot use pinned messaging connection {}",
+                getattr(work, "id", ""),
                 pinned_int,
             )
             return None, None
@@ -734,7 +734,7 @@ async def resolve_task_messaging(
     else:
         candidates: list[Any] = []
         for candidate in await connection_service.get_connections_by_agent(
-            int(task.agent_id)
+            int(work.agent_id)
         ):
             if not candidate.active:
                 continue
@@ -763,8 +763,8 @@ async def resolve_task_messaging(
         messenger = None
     if messenger is not None and messenger.kind != str(platform):
         logger.warning(
-            "Task {} is pinned to connection {} ({}) but declares platform {}",
-            getattr(task, "id", ""),
+            "Work {} is pinned to connection {} ({}) but declares platform {}",
+            getattr(work, "id", ""),
             connection.id,
             messenger.kind,
             platform,
@@ -773,29 +773,29 @@ async def resolve_task_messaging(
     return messenger, self_id
 
 
-async def send_task_progress(agent_id: int, task_id: UUID, message: str) -> bool:
-    """Send a non-terminal progress message without suppressing final task delivery."""
-    from app.task import task_service
+async def send_work_progress(agent_id: int, work_id: UUID, message: str) -> bool:
+    """Send a non-terminal progress message without suppressing final work delivery."""
+    from app.work import work_service
 
     text = message.strip()
     if not text:
         return False
     try:
         async with get_db_session():
-            task = await task_service.get_by_id(task_id)
+            work = await work_service.get_by_id(work_id)
             if (
-                task is None
-                or task.agent_id != agent_id
-                or not task.message_group_id
+                work is None
+                or work.agent_id != agent_id
+                or not work.message_group_id
             ):
                 return False
-            messenger, _self_id = await resolve_task_messaging(task)
+            messenger, _self_id = await resolve_work_messaging(work)
             if messenger is None:
                 return False
-            await messenger.send_to_room(task.message_group_id, text)
+            await messenger.send_to_room(work.message_group_id, text)
         return True
     except Exception:
-        logger.exception("Could not send progress message for task {}", task_id)
+        logger.exception("Could not send progress message for work {}", work_id)
         return False
 
 
@@ -833,7 +833,7 @@ async def messenger_for_agent_connection(
 ) -> facade.MessengerFacade:
     """Resolve one exact active messaging connection owned by ``agent_id``.
 
-    Goal Tasks use this stricter resolver so a user selected on one platform is never
+    Goal WorkItems use this stricter resolver so a user selected on one platform is never
     reached through another arbitrary connection of the same agent.
     """
     from app.connection import connection_service
@@ -1156,7 +1156,7 @@ async def search_agent_users(
 # Pull-based bridge listener lifecycle
 # =============================================================================
 
-_listener_tasks: dict[int, "asyncio.Task[None]"] = {}
+_listener_work_items: dict[int, "asyncio.Task[None]"] = {}
 _listener_signatures: dict[int, str] = {}
 _listener_retry_after: dict[int, float] = {}
 _listener_supervisor: "asyncio.Task[None] | None" = None
@@ -1380,21 +1380,21 @@ async def _reconcile_listeners() -> None:
     now = time.monotonic()
     signatures = await _listener_configuration_signatures(active_ids)
 
-    for connection_id, task in list(_listener_tasks.items()):
+    for connection_id, work in list(_listener_work_items.items()):
         signature_changed = (
             _listener_signatures.get(connection_id)
             != signatures.get(connection_id)
         )
         if (
             connection_id in active_ids
-            and not task.done()
+            and not work.done()
             and not signature_changed
         ):
             continue
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        _listener_tasks.pop(connection_id, None)
+        if not work.done():
+            work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
+        _listener_work_items.pop(connection_id, None)
         _listener_signatures.pop(connection_id, None)
         # Keep the cooldown recorded by a listener that failed with the same
         # configuration. Dropping it here caused invalid credentials to be
@@ -1405,10 +1405,10 @@ async def _reconcile_listeners() -> None:
         if connection_id not in active_ids:
             logger.info("Messaging listener stopped connection={}", connection_id)
 
-    for connection_id in sorted(active_ids - set(_listener_tasks)):
+    for connection_id in sorted(active_ids - set(_listener_work_items)):
         if _listener_retry_after.get(connection_id, 0.0) > now:
             continue
-        _listener_tasks[connection_id] = asyncio.create_task(
+        _listener_work_items[connection_id] = asyncio.create_task(
             _run_listener(connection_id), name=f"messenger_listen_{connection_id}"
         )
         _listener_signatures[connection_id] = signatures[connection_id]
@@ -1459,24 +1459,24 @@ async def _run_listener(connection_id: int) -> None:
         return
     # Construction may finish while shutdown is already under way. Some bridge
     # constructors perform network cleanup before propagating cancellation, so
-    # cancellation alone is not a sufficient barrier against a late listen task.
+    # cancellation alone is not a sufficient barrier against a late listen work.
     if _listeners_stopping:
         return
-    listen_tasks = [asyncio.create_task(
+    listen_work_items = [asyncio.create_task(
         listener.listen(), name=f"messenger_bridge_listen_{connection_id}_{listener.kind}"
     ) for listener in listeners]
     try:
-        await asyncio.gather(*listen_tasks)
+        await asyncio.gather(*listen_work_items)
     except asyncio.CancelledError:
         raise
     except Exception:
         logger.exception("Connection listener {} stopped after an error", connection_id)
     finally:
         _listener_retry_after[connection_id] = time.monotonic() + _LISTENER_RETRY_DELAY
-        for listen_task in listen_tasks:
-            if not listen_task.done():
-                listen_task.cancel()
-        await asyncio.gather(*listen_tasks, return_exceptions=True)
+        for listen_work in listen_work_items:
+            if not listen_work.done():
+                listen_work.cancel()
+        await asyncio.gather(*listen_work_items, return_exceptions=True)
 
 
 async def stop_listeners() -> None:
@@ -1487,11 +1487,11 @@ async def stop_listeners() -> None:
         _listener_supervisor.cancel()
         await asyncio.gather(_listener_supervisor, return_exceptions=True)
         _listener_supervisor = None
-    for task in _listener_tasks.values():
-        task.cancel()
-    if _listener_tasks:
-        await asyncio.gather(*_listener_tasks.values(), return_exceptions=True)
-    _listener_tasks.clear()
+    for work in _listener_work_items.values():
+        work.cancel()
+    if _listener_work_items:
+        await asyncio.gather(*_listener_work_items.values(), return_exceptions=True)
+    _listener_work_items.clear()
     _listener_signatures.clear()
     _listener_retry_after.clear()
 

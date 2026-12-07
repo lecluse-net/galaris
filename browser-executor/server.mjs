@@ -52,16 +52,16 @@ function ownerFrom(body) {
   const raw = body?.owner;
   const agentId = raw?.agent_id == null ? null : Number(raw.agent_id);
   const userId = raw?.user_id == null ? null : Number(raw.user_id);
-  const taskId = raw?.task_id == null ? null : String(raw.task_id);
+  const workId = raw?.work_id == null ? null : String(raw.work_id);
   const identity = agentId ?? userId;
-  if ((agentId === null) === (userId === null) || !Number.isSafeInteger(identity) || identity <= 0 || (userId !== null && taskId !== null)) {
+  if ((agentId === null) === (userId === null) || !Number.isSafeInteger(identity) || identity <= 0 || (userId !== null && workId !== null)) {
     throw new BrowserRequestError("invalid_owner", "A valid session owner is required.");
   }
-  return { agent_id: agentId, user_id: userId, task_id: taskId };
+  return { agent_id: agentId, user_id: userId, work_id: workId };
 }
 
 function sameOwner(left, right) {
-  return left.agent_id === right.agent_id && left.user_id === right.user_id && left.task_id === right.task_id;
+  return left.agent_id === right.agent_id && left.user_id === right.user_id && left.work_id === right.work_id;
 }
 
 async function readBody(request, maxBytes = 1_048_576) {

@@ -11,19 +11,19 @@ empêcher une application utilisable de démarrer.
 
 ## Budgets et conservation
 
-Les réglages avancés de tâches exposent `TASK_ROOT_MAX_TOKENS`, `TASK_ROOT_MAX_COST` et
-`TASK_ROOT_MAX_SECONDS` (0 = désactivé). Ils couvrent une tâche racine et ses descendants causaux,
+Les réglages avancés de travaux exposent `WORK_ROOT_MAX_TOKENS`, `WORK_ROOT_MAX_COST` et
+`WORK_ROOT_MAX_SECONDS` (0 = désactivé). Ils couvrent un travail racine et ses descendants causaux,
 y compris les nouvelles tentatives. Les réservations par phase sont des estimations : une phase
 active peut dépasser sa réserve et un harnais externe peut déclarer un usage incomplet. Activer
-`TASK_BUDGET_SHARE_GOAL` partage ces plafonds entre toutes les tâches des cycles du même Goal,
-depuis la création de la première tâche ; les tâches archivées restent comptabilisées.
+`WORK_BUDGET_SHARE_GOAL` partage ces plafonds entre toutes les travaux des cycles du même Goal,
+depuis la création de la première travail ; les travaux archivées restent comptabilisées.
 Les Goals distincts gardent des budgets séparés. Ces contrôles ne garantissent donc
 pas un plafond de facture. Augmenter/désactiver le plafond permet la reprise au prochain passage
 du scheduler, au plus tard après le délai d’admission de 60 secondes.
 
-Le panneau **Consommation et budgets** du détail d'une tâche charge un instantané à l'ouverture,
-actualisable manuellement. `GET /api/tasks/<uuid>/budget` applique le même périmètre de gestion
-que la tâche. Il expose la consommation enregistrée de la lignée, les phases actives, les
+Le panneau **Consommation et budgets** du détail d'un travail charge un instantané à l'ouverture,
+actualisable manuellement. `GET /api/work/<uuid>/budget` applique le même périmètre de gestion
+que le travail. Il expose la consommation enregistrée de la lignée, les phases actives, les
 réservations estimées et le reste après réservations. `null` pour un plafond ou un reste
 signifie absence de limite, jamais zéro disponible. Aucun budget n'est activé par cet affichage.
 Le relevé ne modifie ni le lease ni l'admission ; la réservation disparaît à l'expiration du bail.
@@ -35,10 +35,10 @@ garde son quota explicite de 10/minute/IP. Le stockage reste local au worker ; l
 l'activent explicitement. La confiance accordée aux en-têtes proxy se configure au déploiement :
 le backend doit rester derrière le proxy de confiance, sans accès direct non fiable.
 
-`TASK_SCHEDULER_FAIRNESS_SECONDS` promeut les tâches anciennes devant les nouvelles demandes.
-À 0, les priorités existantes sont conservées. `TASK_SCHEDULER_MAX_CONCURRENCY_PER_USER` borne
+`WORK_SCHEDULER_FAIRNESS_SECONDS` promeut les travaux anciennes devant les nouvelles demandes.
+À 0, les priorités existantes sont conservées. `WORK_SCHEDULER_MAX_CONCURRENCY_PER_USER` borne
 les phases simultanées de tous les agents d’un propriétaire (0 = désactivé). Les baux réservent
-les places sous verrou transactionnel ; une expiration les libère. Une tâche excédentaire
+les places sous verrou transactionnel ; une expiration les libère. Un travail excédentaire
 attend au moins cinq secondes sans changer de phase ni perdre son résultat.
 
 `INCIDENT_TRACE_RETENTION_DAYS` vaut 0 par défaut. Une valeur positive autorise une purge
@@ -55,7 +55,7 @@ garde les 500 premiers caractères de leur champ `prompt`. Les coûts, les jeton
 restent dans `llm_calls` et continuent d’alimenter les bilans après un archivage manuel.
 La fiche de l’appel garde le nom, le statut et les horaires disponibles
 de chaque outil. La purge retire ses arguments et le contenu de son résultat.
-Les détails de diagnostic nécessaires aux tâches, conversations, processus et inférences
+Les détails de diagnostic nécessaires aux travaux, conversations, processus et inférences
 encore actifs restent disponibles jusqu’à la fin de leur utilisation. La prévisualisation
 indique combien d’appels sont éligibles sans modifier leurs données.
 
@@ -70,19 +70,19 @@ budgets et les limites de harnais. Une maintenance répétitivement en échec n�
 son exception et la disponibilité de son fournisseur. Ne pas redémarrer automatiquement une
 phase à effets externes pour faire disparaître ces signaux.
 
-Le démarrage initial utilise `task_objective_preparation_seconds`, `task_admission_seconds`
-et `task_initial_queue_wait_upper_bound_seconds`. Ces histogrammes sont émis à la première
+Le démarrage initial utilise `work_objective_preparation_seconds`, `work_admission_seconds`
+et `work_initial_queue_wait_upper_bound_seconds`. Ces histogrammes sont émis à la première
 prise en charge lorsque les bornes correspondantes ont été enregistrées. Toutes les sources de
-tâches enregistrent désormais leur mise en file ; la conversation mesure en plus la préparation.
+travaux enregistrent désormais leur mise en file ; la conversation mesure en plus la préparation.
 La dernière mesure inclut la persistance avant commit et les éventuelles pauses avant la
 première prise en charge : c’est un maximum, pas une preuve de saturation. Les reprises et les
-tâches historiques sans mesure sont exclues. L’ancien `task_queue_wait_seconds`, dérivé de
+travaux historiques sans mesure sont exclues. L’ancien `work_queue_wait_seconds`, dérivé de
 `updated_at`/`created_at`, n’est plus émis ; actualiser les tableaux de bord sans mélanger les
-deux séries. Les durées restent consultables dans la fiche tâche et le détail du round après
+deux séries. Les durées restent consultables dans la fiche travail et le détail du round après
 redémarrage, indépendamment de la disponibilité de Logfire.
 
-`Task.lifecycle_timing` conserve séparément file, traitement sous bail, pauses utilisateur,
-attentes externes et backoff, avec leur répartition par phase. Pour une tâche historique,
+`Work.lifecycle_timing` conserve séparément file, traitement sous bail, pauses utilisateur,
+attentes externes et backoff, avec leur répartition par phase. Pour un travail historique,
 consulter les heures de traitement récupérées depuis `llm_calls` ; l’heure de commit ancienne
 ne peut pas être reconstituée exactement si aucune trace ne l’a enregistrée.
 Les coûts du dispatcher sont projetés depuis les appels persistés, même quand la réponse
@@ -93,7 +93,7 @@ que la préparation d’un objectif ne remplace pas un coût connu par une estim
 Les écritures de fichiers vers un transport Messenger enregistrent leur reçu après l’envoi :
 la notification finale reconnaît l’URI et la destination exactes et ne renvoie pas la même image.
 
-Les livraisons de conversation et notifications tâche/Process `UNKNOWN` se résolvent dans le
+Les livraisons de conversation et notifications travail/Process `UNKNOWN` se résolvent dans le
 détail du tour, avec preuve et privilège d’édition dans le périmètre de l’agent. La décision est
 enregistrée par tentative ; un bail actif ou une tentative obsolète empêche sa résolution.
 Cette opération ne renvoie aucun message et ne relance aucun travail. Vérifier la destination avant de
@@ -259,15 +259,15 @@ ou secret n'est une dimension de métrique. Seuils initiaux à calibrer en prép
 | `process_oldest_observation_seconds` | > 120 s pendant 2 min | Examiner le dernier échec ; corriger connexion/credentials puis rafraîchir le même run |
 | `process_unknown_runs` | > 0 pendant 2 min | Séparer indisponibilité d'observation et livraison incertaine |
 | `runtime_event_loop_lag_seconds` | > 1 s pendant 1 min | Corréler CPU et I/O, réduire la charge et rétablir les composants en échec |
-| `task_oldest_ready_seconds` | > 60 s pendant 5 min | Examiner l'admission et les agents occupés |
-| `task_expired_leases` | > 0 pendant deux mesures | Contrôler boucle, pool SQL et reprise du scheduler |
+| `work_oldest_ready_seconds` | > 60 s pendant 5 min | Examiner l'admission et les agents occupés |
+| `work_expired_leases` | > 0 pendant deux mesures | Contrôler boucle, pool SQL et reprise du scheduler |
 | `conversation_oldest_notification_seconds` | > 60 s pendant 5 min | Vérifier la destination et résoudre avec preuve |
 | `buffered_io_reserved_bytes` | > 90 % de 1 Gio pendant 5 min | Réduire la charge binaire ; examiner les opérations actives |
 | `db_pool_checked_out / db_pool_capacity` | > 90 % pendant 1 min | Rechercher les transactions longues avant d'augmenter le pool |
 | `db_pool_acquisition_seconds` | p95 > 0,5 s pendant 1 min | Distinguer attente de place, connexion et pré-ping ; examiner les timeouts |
 | `temporary_filesystem_free_bytes` | < 1 Gio | Libérer le stockage temporaire avant de relancer les transferts |
 
-L'âge d'observation inclut les runs jamais observés. L'âge d'une notification tâche
+L'âge d'observation inclut les runs jamais observés. L'âge d'une notification travail
 part de sa dernière mise à jour ; ce n'est pas un percentile de livraison. L'histogramme
 du pool mesure toute l'acquisition, attente, ouverture et pré-ping compris, avec issue
 `acquired`, `timeout` ou `error`. Les mesures de boucle et du système complètent ces jauges.
@@ -399,7 +399,7 @@ Le parcours synthétique de streaming dans `e2e/specs/chat.spec.mjs` joint les t
 préparation, de première réponse visible et de relais durable, ainsi que les transferts
 JS/CSS/fontes/API de sa navigation. Le fournisseur est simulé et la fin libérée explicitement.
 
-Les lectures périodiques de l'indexation de fichiers, de l'activité des tâches et de
+Les lectures périodiques de l'indexation de fichiers, de l'activité des travaux et de
 l'activité de l'accueil s'arrêtent
 dans un onglet masqué et reprennent immédiatement à son retour. Les événements temps réel
 restent traités ; une requête déjà engagée peut se terminer. Aucun délai ni droit n'est mis en cache.
@@ -472,7 +472,7 @@ base éphémère. Les expressions CHECK/exclusion sont observées exactement dep
 leur équivalence sémantique et les transformations destructives ne sont pas automatisées.
 
 Le webhook générique accepte `Idempotency-Key` (1 à 255 caractères). Une même clé pour une
-même connexion et un même payload renvoie la même tâche, même après perte de réponse.
+même connexion et un même payload renvoie le même travail, même après perte de réponse.
 La réutilisation avec un autre payload renvoie 409 ; sans clé, deux demandes restent distinctes.
 
 Les révisions Memory se consultent avec `limit`/`offset`, 50 par défaut et 500 au maximum.
@@ -508,7 +508,7 @@ Les fichiers de routage peuvent conserver leurs noms `index.vue` et `[id].vue`.
 Le typage strict reste assuré par `make typecheck`, y compris Vite et les bridges.
 
 `make tests-coverage` mesure les branches des contrats DbAdmin, session navigateur,
-transitions/budgets tâche, Process, reçus multimédia et entrées-sorties bornées. Le seuil
+transitions/budgets travail, Process, reçus multimédia et entrées-sorties bornées. Le seuil
 bloquant de 95 % ne représente pas la couverture de tout Galaris. Les lignes et branches
 manquantes restent visibles dans `artifacts/coverage.xml`. `make tests-mutations` vérifie
 séparément que les gardes de transition sont détectées lorsqu'elles sont affaiblies.

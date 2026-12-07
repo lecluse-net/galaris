@@ -1,4 +1,4 @@
-"""Global thematic dossiers used to organize tasks and durable memory."""
+"""Global thematic dossiers used to organize work_items and durable memory."""
 
 from __future__ import annotations
 

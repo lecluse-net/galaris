@@ -117,7 +117,7 @@ class ExecutionTransport(Protocol):
         command: str,
         cwd: str = ".",
         *,
-        task_id: UUID | None = None,
+        work_id: UUID | None = None,
         operation_id: UUID | None = None,
     ) -> ConsoleResult: ...
 

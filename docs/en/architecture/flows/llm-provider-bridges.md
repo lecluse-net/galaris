@@ -45,7 +45,7 @@ for compatibility rules and validation.
 
 ## Hugging Face specialist services
 
-Hugging Face keeps `/v1/models` for chat and vision. Specialist catalogs use the task-based
+Hugging Face keeps `/v1/models` for chat and vision. Specialist catalogs use the work-based
 Hub API and live inference providers: embeddings and transcription through HF Inference
 or DeepInfra, MP3 speech through DeepInfra, images through HF Inference. Download-only
 models and unimplemented protocols remain excluded. Routed requests use the existing HF

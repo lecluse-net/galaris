@@ -1,6 +1,6 @@
 import type { LLMCall } from '@/app/llm/types'
-import type { ExecutionResult } from '@/app/task/types'
-import type { TaskStartupTiming } from '@/app/task'
+import type { ExecutionResult } from '@/app/work/types'
+import type { WorkStartupTiming } from '@/app/work'
 
 export type ConversationStatus = 'IDLE' | 'READY' | 'RUNNING' | 'WAITING_APPROVAL' | 'PAUSED'
 
@@ -67,7 +67,7 @@ export interface ContactAuthorizationDetails {
 }
 
 export interface ConversationUnknownNotification {
-  kind: 'task' | 'process'
+  kind: 'work' | 'process'
   link_id: string
   target_id: string
   attempt_number: number
@@ -76,7 +76,7 @@ export interface ConversationUnknownNotification {
 
 export interface ConversationRoundDetail extends ConversationRound {
   execution_timing?: LLMExecutionTiming
-  task_startup_timings?: TaskStartupTiming[]
+  work_startup_timings?: WorkStartupTiming[]
   agent_id: number
   agent_name: string | null
   channel_kind: string

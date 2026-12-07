@@ -135,7 +135,7 @@ back/
 ├── app/                  domaines métier Galaris
 │   ├── agent/            façade et orchestration agentiques génériques
 │   ├── harness/            harnais interne Pydantic AI
-│   ├── task/             persistance et ordonnanceur de tâches
+│   ├── work/             persistance et ordonnanceur de travaux
 │   ├── llm, tools, messenger, memory, process, browser, ...
 │   ├── file_share/       URI de ressources, providers et transferts streamés
 │   └── audio/            normalisation multimédia et tool MCP de transcription
@@ -158,9 +158,9 @@ bootstrap central charge seulement les éléments déclarés.
 
 Les traitements périodiques des domaines reçoivent le contrat
 `core.scheduling.PeriodicJobRegistrar` depuis `main` ; Process reçoit aussi le retrait des jobs
-pour préserver le rafraîchissement à chaud. Tâche héberge toujours leur exécution. Ses surfaces
+pour préserver le rafraîchissement à chaud. Travail héberge toujours leur exécution. Ses surfaces
 obligatoires propagent les erreurs d'import. Le contexte conversationnel lit des projections
-Tâche par sa façade, sans exposer ses modèles ORM.
+Travail par sa façade, sans exposer ses modèles ORM.
 
 Le modèle vectoriel est résolu par `app.llm.configured_embedding_model` ou sa variante obligatoire.
 Memory, Services et la documentation partagent ce contrat ; leurs délais et replis restent propres
@@ -173,7 +173,7 @@ le routage basé sur les fichiers ; la navigation est agrégée depuis les `navi
 Le navigateur agentique est décrit dans
 [`docs/fr/architecture/flows/browser.md`](../architecture/flows/browser.md). Son conteneur
 partage Chromium, mais chaque session possède un contexte isolé et une autorisation liée à
-l’agent et à la tâche.
+l’agent et au travail.
 
 Règles de dépendance :
 
@@ -212,7 +212,7 @@ ou un cycle nouveau/élargi fait échouer `make architecture-check`.
 - le registre et l’état de disponibilité des drivers ;
 - la résolution des modèles et stratégies d’exécution `standard` et `high` ;
 - le dispatcher, le planner et le workflow commun ;
-- la façade publique `run`, `stream`, `cancel`, ainsi que les adaptateurs de tâches ;
+- la façade publique `run`, `stream`, `cancel`, ainsi que les adaptateurs de travaux ;
 - le port vers la persistance durable.
 
 `app.harness` est le harnais interne Pydantic AI : adaptation au contrat `AgentDriver`,
@@ -237,7 +237,7 @@ Préférences → Harnais distingue **Harnais interne**, **Harnais managés** et
 Chaque politique technique se règle dans la configuration du harnais concerné et s’applique
 à tous les harnais du même fournisseur. L’onglet interne expose la politique `internal`
 et la limite des fichiers binaires envoyés au modèle.
-**Tâches et exécution** regroupe l’ordonnancement, les reprises, les budgets globaux, la création
+**Travaux et exécution** regroupe l’ordonnancement, les reprises, les budgets globaux, la création
 des objectifs, la collaboration et les limites de requêtes modèle et d’appels d’outils par
 exécution. Le moteur interne applique ces limites ; les harnais réseau compatibles les
 reçoivent et sont responsables de leur application. Les anciens liens vers les onglets
@@ -289,12 +289,12 @@ Le harness manager, son authentification et son service systemd sont documentés
 du consommateur Hermès sont documentées dans
 [`docs/fr/components/hermes.md`](../components/hermes.md).
 
-`app.task` possède les modèles SQLAlchemy, la machine d’état durable, les leases, tentatives,
+`app.work` possède les modèles SQLAlchemy, la machine d’état durable, les leases, tentatives,
 reprises, commandes d’administration et le scheduler. Il ne choisit ni le driver, ni le
 modèle, ni l’usage du planner.
 
 Ses limites d’ordonnancement, de reprise, de planification, de budget et de collaboration
-sont stockées dans `params` et administrées dans **Préférences → Tâches**. Les consommateurs
+sont stockées dans `params` et administrées dans **Préférences → Travaux**. Les consommateurs
 lisent leur vue typée à la frontière d’une nouvelle action ; une exécution déjà lancée
 conserve les bornes capturées à son démarrage.
 
@@ -308,7 +308,7 @@ défaut après comparaison. Le démarrage reste toujours non interactif.
 
 Les trois suffixes d'exécuteur et l'ajout au classement thématique restent vides par défaut :
 les réflexes communs sont fournis par le code, sans recopier le guide Galaris dans chaque Param.
-Le socle tâche/texte/voix rappelle l'usage des souvenirs pertinents, des ressources déjà liées et
+Le socle travail/texte/voix rappelle l'usage des souvenirs pertinents, des ressources déjà liées et
 des compétences personnelles ou génériques autorisées. Le harness interne distingue les compétences
 déjà chargées de celles à charger à la demande. Les détails restent dans les packages et les
 schémas effectifs ; ce rappel n'active ni contexte historique désactivé, ni fonction, ni permission.
@@ -320,28 +320,28 @@ et la réponse ne détaille les modifications que sur demande ou pour une décis
 `app.agent.context` compose des providers nommés avant l'entrée dans un driver. Un provider peut
 apporter des instructions, un contexte partagé, un historique conversationnel, des candidats
 structurés et des métadonnées,
-mais ne doit pas modifier la tâche. Chaque échec est fail-open et enregistré dans les métadonnées du
+mais ne doit pas modifier le travail. Chaque échec est fail-open et enregistré dans les métadonnées du
 run. `app.agent.observers` est un petit bus de projection, pas un gestionnaire du cycle de vie du
-runtime : il notifie les changements de profil et les tâches terminales. Ses observers doivent
+runtime : il notifie les changements de profil et les travaux terminales. Ses observers doivent
 inscrire un travail court et idempotent, jamais effectuer une extraction coûteuse sur le chemin de
 réponse. La projection Memory des profils d’agent est son consommateur actif principal.
 
-Pour une tâche Messenger humaine, les candidats non conversationnels forment une capsule de
-continuité strictement liée au contact canonique : tâches racines récentes, ressources actives de
+Pour un travail Messenger humaine, les candidats non conversationnels forment une capsule de
+continuité strictement liée au contact canonique : travaux racines récentes, ressources actives de
 leurs Working Sets et mémoires scellées au contact. Le Topic, attribué plus tard par Dream, n'est
 jamais un filtre de cette capsule. Le compositeur déduplique, classe et borne les extraits, fusionne
 les ressources proposées plusieurs fois sous la même URI canonique, puis fige le manifeste sur la
-Tâche racine avant dispatch. Tous les enfants et retries reçoivent les mêmes références ; le Working
+Travail racine avant dispatch. Tous les enfants et retries reçoivent les mêmes références ; le Working
 Set courant reste dynamique. Une identité non prouvée n'autorise aucun repli vers l'historique
-collectif de la room. La vue tâche rend le manifeste et sa provenance inspectables sous « Contexte
+collectif de la room. La vue travail rend le manifeste et sa provenance inspectables sous « Contexte
 fourni ».
 
-Exception explicite : lorsqu'une nouvelle tâche de conversation a déjà reçu un objectif autonome
+Exception explicite : lorsqu'une nouveau travail de conversation a déjà reçu un objectif autonome
 construit par l'appel d'admission, cette capsule et l'historique source ne sont pas reconstruits.
-Les providers conservent seulement le contexte vivant de la tâche, notamment son Working Set, et
+Les providers conservent seulement le contexte vivant du travail, notamment son Working Set, et
 les métadonnées serveur du salon et de l'interlocuteur.
 
-`app.messenger.session` projette la session récente depuis le journal canonique. Pour une tâche
+`app.messenger.session` projette la session récente depuis le journal canonique. Pour un travail
 humaine identifiée, la lecture suit le contact exact à travers les rooms et connexions ; la room
 continue de borner le round conversationnel et son routage. Dès qu'une ligne canonique existe, les
 historiques locaux des runtimes ne sont plus fusionnés :
@@ -352,7 +352,7 @@ de continuité. Dans le prompt conversationnel, le rappel durable et la continui
 ou documentaire possèdent respectivement les sections `Long-term memory` et `Continuity context`.
 Ces échanges ordinaires ne deviennent pas des souvenirs durables à chaque tour ;
 leur promotion explicite reste disponible par les tools mémoire. L'extraction autonome est
-effectuée hors du chemin terminal par `app.dream`, une tâche historique à la fois.
+effectuée hors du chemin terminal par `app.dream`, un travail historique à la fois.
 
 Une session peut être demandée avec l'UUID canonique de `MessengerRoom` ou son identifiant externe.
 La résolution est toujours bornée à la connexion, puis la requête accepte les deux colonnes
@@ -364,25 +364,25 @@ l'adresse complète reste stable dans `X-Hermes-Session-Key`, tandis qu'un `sess
 la lignée de compaction. Le checkpoint conserve à la fois l'origine du run et son tip effectif. Les
 bindings historiques sont dédupliqués par agent pendant l'upgrade, puis un scope `room:*` ne peut
 être revendiqué que par une seule connexion concrète. La rotation finale compare toujours le
-pointeur d'origine du checkpoint : une tâche reprise tardivement ne peut pas faire reculer une
+pointeur d'origine du checkpoint : un travail reprise tardivement ne peut pas faire reculer une
 conversation qu'un run plus récent a déjà avancée.
 
-Les appels vocaux temps réel suivent une lignée distincte des tâches. `app.voice` persiste la
-session et chaque tour ; la façade agentique reçoit un `AgentRunRequest(task_id=None)` corrélé par
+Les appels vocaux temps réel suivent une lignée distincte des travaux. `app.voice` persiste la
+session et chaque tour ; la façade agentique reçoit un `AgentRunRequest(work_id=None)` corrélé par
 `run_id` et `voice_turn_id`. Un barge-in termine le tour en `INTERRUPTED` et reporte son objectif
 effectif dans le tour suivant. Le nouveau transcript complète donc la demande interrompue au lieu
-de la remplacer, et aucune erreur de tâche n'est créée pour une interruption normale de dialogue.
+de la remplacer, et aucune erreur de travail n'est créée pour une interruption normale de dialogue.
 
-Avant de déléguer un nouveau travail substantiel, les contrôleurs texte et voix lisent les tâches
+Avant de déléguer un nouveau travail substantiel, les contrôleurs texte et voix lisent les travaux
 liées encore actives ou à venir, les pauses humaines âgées d'au plus 24 heures et au plus les
-deux tâches terminales achevées depuis moins d'une heure. Leur projection contient la date locale
+deux travaux terminales achevées depuis moins d'une heure. Leur projection contient la date locale
 de création et `state_since`, fondé sur la dernière mise à jour avec repli sur la création, ainsi
 qu'un objectif borné à 250 caractères, la
 révision, l'amendabilité et l'état opérationnel. Le
 modèle choisit `CREATE_NEW`, `AMEND_CURRENT` ou `AMEND_QUEUED`, ou pose une question si la relation
-entre livrables est ambiguë. Le service tâche reste l’autorité : il vérifie le scope et la révision,
+entre livrables est ambiguë. Le service travail reste l’autorité : il vérifie le scope et la révision,
 refuse notamment les plans matérialisés et inscrit chaque amendement accepté dans
-`task_amendments`. Les attentes de collègue ou de Process sont projetées comme `WAITING` avec leur
+`work_amendments`. Les attentes de collègue ou de Process sont projetées comme `WAITING` avec leur
 question et leur échéance ; une pause humaine reste `PAUSED`.
 Pendant une délégation, l'instruction acceptée est conservée avec `applied_at=null` et un reçu
 `deferred=true`. Le fan-in l'applique après les contributions et avant la synthèse, dans la même
@@ -391,40 +391,40 @@ checkpoints incompatibles et états terminaux gardent leurs protections.
 Un amendement conserve strictement le même artefact ou la même cible principale et des critères de
 réussite substantiellement identiques. Une cible, un dépôt, une ressource, un livrable ou un
 résultat vérifiable séparément impose `CREATE_NEW`, même lorsqu'il prolonge le même incident. Le
-round expose les `TaskAmendment` qu'il a produits. La reprise d'une tâche amendée conserve le journal
+round expose les `WorkAmendment` qu'il a produits. La reprise d'un travail amendée conserve le journal
 anti-rejeu des effets, mais invalide l'ancien historique modèle ; l'empreinte de l'objectif empêche
 un checkpoint ou un résultat terminal obsolète d'écraser le nouveau run. Le scheduler clôt cet
-ancien attempt comme annulé, sans retry ni erreur sur la tâche amendée.
+ancien attempt comme annulé, sans retry ni erreur sur le travail amendée.
 
 Toute nouvelle racine issue d'une conversation passe ensuite par un appel structuré dédié avec le
 modèle `standard` de l'agent. Il produit le libellé et un contexte d'exécution autonome depuis le
 tour admis, l'historique canonique, Memory, la continuité, les travaux liés et leurs références. Les
 instructions de cette construction viennent du Param Markdown administrable
-`ai.task-objective-system-prompt` et suivent le défaut livré lorsqu'aucune personnalisation n'est
+`ai.work-objective-system-prompt` et suivent le défaut livré lorsqu'aucune personnalisation n'est
 enregistrée. Le serveur compose ensuite l'objectif avec deux sections : la demande source citée
 sans réécriture et le contexte complémentaire généré. Les messages sources du tour admis et leurs
 pièces jointes sont conservés avant le budget conversationnel et les annotations d'affichage ;
 le HTML éventuel du message est échappé comme texte. Pour la voix, la demande admise sert de source.
-`Task.data._original_demand` conserve cette source seule. Le contexte résout les références aux
+`Work.data._original_demand` conserve cette source seule. Le contexte résout les références aux
 échanges antérieurs, conserve les contraintes encore applicables et précise le périmètre de la
-Tâche si le message demande plusieurs résultats indépendants. Les
-valeurs envoyées à `task_run` restent des indices et ne peuvent effacer une
+Travail si le message demande plusieurs résultats indépendants. Les
+valeurs envoyées à `work_run` restent des indices et ne peuvent effacer une
 contrainte source. Le backend conserve seul la connexion, le salon, l'interlocuteur, le Topic, le
 contact et les choix `@exec`, `@plan`, `@standard`, `@high` ou `@effort`. `@approve` ne donne
 aucun accord ; les autorisations se configurent par fonction ou type d’action. Dans le Chat
-natif, `task_run` n'expose aucun choix d'effort : le dispatcher de tâche décide
+natif, `work_run` n'expose aucun choix d'effort : le dispatcher de travail décide
 entre `standard` et `high`. Les directives explicites contournent ce choix conversationnel et
 restent persistées comme contraintes de création, notamment `@high`. `@plan` implique la création
-d'une tâche planifiée et `@effort` implique la création d'une tâche avec une surcharge de
-raisonnement ; `@task` seul conserve le réglage du profil. Les tags
-`@task` et `@effort` sont retirés du texte visible et leur intention
+d'un travail planifié et `@effort` implique la création d'un travail avec une surcharge de
+raisonnement ; `@work` seul conserve le réglage du profil. Les tags
+`@work` et `@effort` sont retirés du texte visible et leur intention
 est transportée par les métadonnées serveur. Le parseur refuse les
 URI inventées, contrôle l'idempotence avant cet appel et revérifie la fraîcheur du round avant de
-persister directement la `Task`; aucun objet d'objectif intermédiaire n'existe.
-Cette tâche est ensuite marquée comme portant un objectif autonome. Le dispatcher lit ce `label` et
+persister directement la `Work`; aucun objet d'objectif intermédiaire n'existe.
+Ce travail est ensuite marquée comme portant un objectif autonome. Le dispatcher lit ce `label` et
 cet `objective`, tandis que la session Messenger, Memory et la continuité utilisées par l'appel
 d'admission sont purgées des prompts aval. Les champs serveur de salon et d'interlocuteur restent
-dans `Task.data` et le contexte de messagerie ; les futurs apports du planner, du
+dans `Work.data` et le contexte de messagerie ; les futurs apports du planner, du
 Working Set et du harnais restent indépendants.
 
 Pour une interaction numérotée, les réponses exactes restent traitées sans modèle. Un texte qui ne
@@ -432,7 +432,7 @@ correspond à aucune option est admis comme round conversationnel avec les seule
 attente de sa portée Messenger. Le LLM conversationnel peut les résoudre par
 `chat_choice_resolve`, mais uniquement vers une option persistée. Une intention ambiguë
 provoque une question ; une instruction du type « ne fais pas cela, fais plutôt ceci » peut refuser
-l'approbation courante puis amender la tâche par le chemin durable ci-dessus.
+l'approbation courante puis amender le travail par le chemin durable ci-dessus.
 
 Pour un round textuel humain, la porte de réponse retourne `EXEC standard` sans inférence.
 Une préanalyse distincte du dispatcher ne s'active que si le profil effectif configure Décision :
@@ -445,21 +445,21 @@ L'exécuteur décide d'utiliser ses outils ou
 d'admettre un travail durable selon la politique d'action. Le contrôleur restitue une réponse
 réussie sans juger sa formulation, sa répétition ou l'absence d'appel d'outil. Seule une erreur
 d'exécution peut déclencher la reprise bornée du scheduler, sous ses conditions de sécurité des effets.
-L'admission persiste la tâche avant son accusé de succès. Cette tâche conserve le driver de l'agent,
+L'admission persiste le travail avant son accusé de succès. Ce travail conserve le driver de l'agent,
 notamment Hermès, alors que le round court reste exécuté par le contrôleur interne. Les libellés
 techniques de conversation sont ignorés comme sujets de rappel mémoire et les candidats récents
 injectés sont bornés. Pour les pairs IA, le dispatcher conserve le choix `EXEC`/`END` et applique
 son fallback déterministe sans retenter une sortie structurée invalide.
 
 Le Param `ai.conversation-action-policy` possède seul l'arbitrage entre réponse directe, petit effet
-conversationnel gouverné, Process affecté et tâche. Une recherche, lecture, capture, correction ou
+conversationnel gouverné, Process affecté et travail. Une recherche, lecture, capture, correction ou
 suppression Memory explicitement disponible peut ainsi être exécutée dans le round sans créer une
-Tâche. Un Process compatible garde la priorité absolue ; la tâche prend en charge les ressources
+Travail. Un Process compatible garde la priorité absolue ; le travail prend en charge les ressources
 durables, livraisons, tiers, systèmes externes sans Process et travaux substantiels. Le catalogue
 conversationnel des Processes reste une projection de données et ne répète plus cette politique.
 
 Cette politique possède aussi le traitement des limites de capacité : une fonction absente du
-round ou une méthode inconnue ne prouve pas l'impossibilité en Task. La Task peut explorer les
+round ou une méthode inconnue ne prouve pas l'impossibilité en Work. La Work peut explorer les
 moyens et tenter le résultat demandé ; une interdiction vérifiée reste applicable. Les inventaires
 fournissent des faits bornés, communs au texte et aux deux chemins vocaux, sans seconde consigne
 d'admission. Le guide opérationnel renvoie à cette politique ; les règles de transport conservent
@@ -472,7 +472,7 @@ ressources et résultats récupérés. Les prompts conversation et voix déclare
 parole directe à la première personne, puis rappellent brièvement cette incarnation en fin d'arbre,
 avant le suffixe configurable. Ce rappel intentionnel évite les préfixes de personnage et la
 narration du rôle sans modifier l'inventaire textuel des outils.
-Pour les tâches, le même constructeur rend nom, genre, poste, personnalité et fiche de poste dans
+Pour les travaux, le même constructeur rend nom, genre, poste, personnalité et fiche de poste dans
 le socle système commun. Le profil gouverne aussi la rédaction, la mise en forme et l’auteur des
 livrables, y compris une préférence explicite de signature lorsqu’elle est pertinente. Internal,
 Hermès et les harnais réseau reçoivent ce profil canonique ; une signature modifie le contenu et
@@ -485,10 +485,10 @@ internes au routage et à la trace. Le prompt système rend langue, canal, room,
 localisation et continuité une seule fois dans `Turn context` ou `Call context` ; le parseur de
 sortie continue de retirer les anciennes enveloppes pour assurer la compatibilité des sessions.
 
-Les commandes simples d'arrêt d'une tâche active contournent le modèle lorsque leur cible est unique.
+Les commandes simples d'arrêt d'un travail actif contournent le modèle lorsque leur cible est unique.
 Les demandes de renvoi de pièce jointe passent par le modèle conversationnel : il interprète
 la demande, choisit le fichier et la destination, puis appelle les outils autorisés. Aucun
-détecteur lexical ne déclenche un envoi ni ne refuse une admission de tâche. Le contexte du
+détecteur lexical ne déclenche un envoi ni ne refuse une admission de travail. Le contexte du
 document affiché reste une donnée descriptive. Une erreur d'inférence du dispatcher pour un pair
 IA produit `END`; les autres erreurs d'exécution remontent au scheduler. Les narrations précédant un appel
 d'outil restent uniquement dans la trace d'audit.
@@ -539,7 +539,7 @@ vecteurs ; aucun de ces signaux ne modifie seul un `topic_contains` canonique.
 
 Les documents de travail HTML appartiennent à `app.document` et sont persistés dans `documents`, indépendamment des souvenirs privés de `app.memory`.
 Ils sont le support canonique des contenus rédigés et partagés par les agents, même
-pour une seule tâche. Document, Memory et File Sharing sont des services système obligatoires ; les ACL
+pour une seule travail. Document, Memory et File Sharing sont des services système obligatoires ; les ACL
 des ressources et les restrictions de contexte restent applicables. Voir le [contrat documentaire](editorial-html.md).
 Ils restent privés à la création, ne sont ni dédupliqués avec les souvenirs ordinaires, ni ciblés
 par Dream, ni oubliés automatiquement pour inactivité. `file_create`, `file_edit`,
@@ -548,30 +548,30 @@ atomiques sans exposer de protocole de patch complexe au modèle. `document_shar
 `read|edit|none` après résolution de l'humain, de l'agent ou de l'équipe cible ; seul le propriétaire administre ces grants et
 supprime le document depuis son éditeur et l'API dédiée ; `memory_forget` refuse les
 synthèses documentaires. `file_search` assure leur découverte et le brief n'en injecte que des
-extraits bornés. Chaque révision conserve l'agent et, lorsqu'elle existe, la tâche auteure.
+extraits bornés. Chaque révision conserve l'agent et, lorsqu'elle existe, le travail auteure.
 Les pièces jointes sont exposées sous `document://<uuid>/attachments/` : `file_list` les énumère,
 `file_read` et les outils spécialisés les consomment, tandis que `file_create`, `file_copy` et
 `file_delete` exigent le droit d'écriture sur le document parent. Leur ajout ou suppression ne
 crée pas de révision de contenu.
 
-Chaque arbre de tâche possède en parallèle un Working Set versionné dans les données de sa racine.
+Chaque arbre de travail possède en parallèle un Working Set versionné dans les données de sa racine.
 Il centralise les références actives — document principal, documents auxiliaires, ressources
 provider, artefact final, destination et reçu de livraison — sans recopier leur contenu. Une
 nouvelle ressource de même rôle conserve l'ancienne en état `superseded`. Le provider
-`task_working_set` projette ce registre borné dans chaque étape et dans les reprises
+`work_working_set` projette ce registre borné dans chaque étape et dans les reprises
 conversationnelles liées, selon les droits documentaires courants de l'agent exécutant.
 En conversation directe et en audio temps réel, où aucun Working Set
-courant n'existe, les providers injectent les documents récemment manipulés par les tâches et les
+courant n'existe, les providers injectent les documents récemment manipulés par les travaux et les
 traces d'outils des rounds terminés du même agent et du même contact sous leur URI `document://`,
 sans élargir la sélection à la room ni extraire une URI depuis du texte libre. Le premier document
-créé dans une tâche prend le rôle canonique `primary_working_document`; les suivants reçoivent un
+créé dans un travail prend le rôle canonique `primary_working_document`; les suivants reçoivent un
 rôle de référence distinct.
 
 Les références fichier de ce Working Set et des outils suivent le contrat URI de
 `app.file_share` : `console://path`,
 `<code-tool>://room-provider/attachment-uuid`, `memory://uuid`, `document://uuid`,
 `document://uuid/attachments/attachment-uuid`,
-`galaris://task/uuid`, `galaris://process/workflow-id`,
+`galaris://work/uuid`, `galaris://process/workflow-id`,
 `galaris://skill/skill-code/SKILL.md`, une URL HTTPS publique ou
 `<code-tool>://locator`. Le code d'un Service
 portant file-share ou Messenger est son schéma et doit être en minuscules ;
@@ -589,7 +589,7 @@ consomment des octets (`image_read`, pièces jointes de `image_generate`, `audio
 Messenger) acceptent ces mêmes URI directement et utilisent `materialize_resource` pour créer un
 temporaire borné et automatiquement nettoyé. Ils ne demandent jamais à l'agent une copie locale
 préparatoire. Une destination collection conserve le nom renvoyé par les métadonnées source, y
-compris lorsque son locator est opaque. `galaris://` projette en lecture seule les tâches,
+compris lorsque son locator est opaque. `galaris://` projette en lecture seule les travaux,
 rounds de conversation, Goals, cycles de Goal et Processes affectés, avec les ACL de leur domaine.
 Sous `galaris://skill/`, une connexion `skills` active permet de lire les compétences autorisées
 et d'administrer les packages selon sa portée locale. L'espace personnel est
@@ -629,7 +629,7 @@ consommer directement une ressource console, Nextcloud, Mail, Messenger ou HTTPS
 étape de copie préparatoire.
 
 Pour éviter de transformer un objectif de Goal très long en requête FTS impossible, le brief
-utilise une graine bornée : titre du Goal, sinon libellé de tâche sans suffixe de cycle, sinon court
+utilise une graine bornée : titre du Goal, sinon libellé de travail sans suffixe de cycle, sinon court
 extrait de l'objectif. Une politique système commune demande au modèle d'évaluer la pertinence du
 rappel pour les travaux `high`, récurrents ou longs, mais de n'appeler `file_search(memory://)` que si le
 brief est insuffisant et qu'un contexte durable peut changer le travail. Les tools métier
@@ -645,7 +645,7 @@ Les acquisitions admissibles sont appliquées immédiatement et les refus sont a
 journal interne sert à la provenance, à l'idempotence et à la reprise, jamais à constituer une file
 de validation humaine. L'interface permet l'audit, la correction et l'oubli.
 
-L'extraction automatique Dream couvre les tâches réussies, les rounds conversationnels textuels et
+L'extraction automatique Dream couvre les travaux réussies, les rounds conversationnels textuels et
 les tours Voice transcrits. Elle ne réclame une source que lorsque son `topic_id` est non nul ; les
 sources conversationnelles exigent aussi leur contact exact. Les rounds texte et Voice fournissent
 au plus cinq messages antérieurs, séparés du tour courant. Le serveur rappelle d'abord des
@@ -688,16 +688,16 @@ jusqu'à réactivation. Les droits de partage et le document parent ne sont pas 
 
 La rotation conserve toutefois une dépendance stricte entre les deux classements : lorsqu'ils se
 présentent dans le même passage, `topic.classify_message` est toujours tenté avant
-`topic.classify_task`. Une tâche issue d'une conversation ne peut ainsi devancer le Topic de sa
+`topic.classify_work`. Un travail issue d'une conversation ne peut ainsi devancer le Topic de sa
 source ; les autres mécanismes conservent leur ordre relatif dans la rotation.
-Une extraction tâche reste inéligible tant que son reçu de classification Topic est `running` ou
+Une extraction travail reste inéligible tant que son reçu de classification Topic est `running` ou
 `retry`; les compteurs ne comptent donc pas simultanément les deux étapes du même sujet.
 `DREAM_POLL_SECONDS` est une pause de fin à début : elle commence lorsque l'opération courante est
 entièrement terminée, puis doit s'écouler avant la suivante. Elle ne constitue pas une fenêtre
 périodique dont un appel LLM long consommerait une partie.
 
-Lorsqu'un tool Memory écrit pendant une tâche, il associe immédiatement l'item créé ou fusionné à
-la provenance `task:<uuid>`. Le réconciliateur d'`app.memory` en déduit ensuite les arêtes Topic,
+Lorsqu'un tool Memory écrit pendant un travail, il associe immédiatement l'item créé ou fusionné à
+la provenance `work:<uuid>`. Le réconciliateur d'`app.memory` en déduit ensuite les arêtes Topic,
 contact, Contact–Topic, Goal et Process ainsi que les scopes conversationnels autoritatifs. Il est
 idempotent, n'appelle aucun modèle, traite les nœuds touchés après chaque succès Dream et effectue
 un sweep global planifié uniquement à charge nulle. Les déclenchements après Dream et planifié se
@@ -741,7 +741,7 @@ l'URI `document://` du suivi ; `goal_update_suivi` conserve le contrôle de rév
 
 Le suivi est créé non classé : visible dans la liste, absent de l'arborescence et de sa racine.
 Chaque utilisateur choisit son classement. Aucun dossier Objectifs n'est créé ou renommé
-automatiquement, même pour les livrables des tâches. Les anciens jobs sont neutralisés ; les
+automatiquement, même pour les livrables des travaux. Les anciens jobs sont neutralisés ; les
 dossiers et classements existants deviennent ordinaires et restent modifiables.
 
 Dream examine aussi les tours Voice terminés qui possèdent un objectif textuel, puis associe les
@@ -767,10 +767,10 @@ commande Messenger rejoue les derniers expéditeurs humains du journal sans dép
 des bridges. Les deux commandes d'index réparent ou recalculent l'index sémantique pour le modèle
 vectoriel sélectionné. La synchronisation du dataset réconcilie automatiquement les projections source, attribue
 aux projections publiques de Topic leur clé propriétaire `topic_id`, puis réconcilie les contacts
-Messenger et l'index. Les tâches de Goal sont exclues de la capture terminale générique,
+Messenger et l'index. Les travaux de Goal sont exclues de la capture terminale générique,
 puisque leur résultat appartient à la projection `GoalCycle`.
 
-Le plugin MemoryProvider projeté dans Hermès récupère exactement ce brief déjà calculé pour la tâche
+Le plugin MemoryProvider projeté dans Hermès récupère exactement ce brief déjà calculé pour le travail
 active. Il n'expose pas une seconde série de tools : les actions complètes passent par les MCP
 `memory_*`, et les écritures natives Hermès deviennent des acquisitions immédiates. Voir le
 [flux mémoire](../architecture/flows/memory.md) et
@@ -790,10 +790,10 @@ Hermès après cette projection.
 ### Flux d’exécution
 
 ```text
-Task SQLAlchemy
-    │  app.task.agent_adapter
+Work SQLAlchemy
+    │  app.work.agent_adapter
     ▼
-AgentTask + app.agent facade
+AgentWork + app.agent facade
     │
     ├── dispatcher ──► EXEC / PLAN
     ├── politique du driver ──► exécution directe
@@ -812,12 +812,12 @@ AgentRunRequest immuable
 AgentEvent* + un unique ExecutionResult terminal
     │
     ▼
-app.agent applique le résultat, app.task le persiste et reprend le workflow
+app.agent applique le résultat, app.work le persiste et reprend le workflow
 ```
 
 La résolution du modèle et du `reasoning_effort` associé à son palier a lieu une fois avant
 l’entrée dans le driver. Ces deux valeurs restent indépendantes de l’effort d’exécution de la
-Tâche. Les gateways LLM Hermès et Codex utilisent ce contexte de trace figé ; ils ne doivent pas
+Travail. Les gateways LLM Hermès et Codex utilisent ce contexte de trace figé ; ils ne doivent pas
 recalculer un modèle ou un effort de raisonnement différent au milieu du run. Codex emploie le nom
 fournisseur pour les capacités de l'App Server et transmet en parallèle le code stable Galaris au
 gateway Responses. La sélection interne de l’adaptateur Kanban appartient exclusivement au driver
@@ -846,7 +846,7 @@ Completions restent des événements live éphémères. Les fins d'outils et rai
 utilisent `galaris.agent-message/v1` et ne sont jamais reconstruits depuis le texte final.
 Le frontend conserve ces événements live exclusivement comme une liste d'`AIMessage` ; il ne
 fabrique pas d'`ExecutionResult` partiel. À la terminaison, seul l'`ExecutionResult` persistant de
-la tâche ou du round devient la source autoritaire.
+le travail ou du round devient la source autoritaire.
 La projection live est append-only : un fragment déjà diffusé n'est ni remplacé ni supprimé. Les
 révisions divergentes sont conservées dans un nouveau bloc sémantique, notamment pour les
 réflexions Codex segmentées par `itemId` et `summaryIndex`. Le `stream_id` optionnel d'un
@@ -856,7 +856,7 @@ client Harness compacte la trace terminale, sans persister un événement de tim
 La façade observe les blocs `thinking` et le texte généré de tous les drivers. Si un même motif
 raisonné se répète plus de 30 fois consécutives sans activité d'outil, elle ferme immédiatement le
 stream et fait échouer le run avec une erreur de dégénérescence explicite, sans retry automatique
-de la tâche. Le contenu du motif n'est pas recopié dans l'erreur ni dans les journaux du garde-fou.
+du travail. Le contenu du motif n'est pas recopié dans l'erreur ni dans les journaux du garde-fou.
 
 Un driver déclaré sans streaming utilise automatiquement son résultat non streamé. La
 capacité d’annulation est refusée tant que `supports_cancellation` n’est pas explicitement
@@ -874,14 +874,14 @@ une fois confirmée, reprend directement sur son résultat terminal.
 Après un résultat d'outil réellement réussi, une projection générique inscrit ses références dans
 le Working Set. Les erreurs métier des documents, fichiers partagés et livraisons Messenger sont
 des erreurs d'outil et non des chaînes ressemblant à un succès. Une production de fichier ne peut
-terminer la tâche racine sans artefact final ; une origine Messenger exige en plus un reçu. Les
-sous-tâches n'émettent jamais automatiquement leur texte terminal dans la conversation, même si
+terminer le travail racine sans artefact final ; une origine Messenger exige en plus un reçu. Les
+travaux délégués n'émettent jamais automatiquement leur texte terminal dans la conversation, même si
 elles peuvent utiliser explicitement un outil Messenger requis par leur étape.
 
 Les outils du harnais interne explicitement déclarés `safe` peuvent s'exécuter en parallèle sous
 une limite bornée ; les outils `exclusive` restent des barrières. Chaque appel natif ouvre sa
 propre session SQLAlchemy courte. Le journal de checkpoint sérialise seulement ses écritures et
-les persiste dans des transactions indépendantes qui rechargent la tâche sous verrou. Une erreur et
+les persiste dans des transactions indépendantes qui rechargent le travail sous verrou. Une erreur et
 son rollback ne peuvent donc contaminer ni un autre outil, ni la session du scheduler. Le driver
 conserve cette session séquentielle pendant son initialisation, puis le harnais interne libère sa
 transaction avant l'exécution du modèle. Chaque branche parallèle remplace explicitement le
@@ -895,7 +895,7 @@ inclus comme capacités compagnes.
 
 ### Politiques statiques
 
-Les aides ne sont pas choisies par `app.task`. Elles sont définies en dur dans le descripteur
+Les aides ne sont pas choisies par `app.work`. Elles sont définies en dur dans le descripteur
 du driver :
 
 ```python
@@ -915,22 +915,22 @@ Le dispatcher filtre les routes selon cette politique et annote sa décision ave
 les routes autorisées et les notes de politique. Les transitions de workflow honorent
 ensuite cette décision ; elles ne relancent pas une seconde décision cachée.
 
-### Port de tâches
+### Port de travaux
 
-`app.agent` n’importe jamais `app.task`. Il dépend d’`AgentTaskPort`, enregistré par
-`app.task.agent_adapter` au bootstrap. Le port expose seulement les opérations nécessaires :
+`app.agent` n’importe jamais `app.work`. Il dépend d’`AgentWorkPort`, enregistré par
+`app.work.agent_adapter` au bootstrap. Le port expose seulement les opérations nécessaires :
 charger, lister les candidats, créer, amender, lire l’état opérationnel, sauver, changer de phase,
 suspendre, reprendre et coordonner les enfants.
 
 SQLAlchemy représente les attributs par `Mapped[T]`, ce qui ne satisfait pas directement le
 protocole mutable aux yeux de Pyright. La conversion statique est centralisée dans
-`as_agent_task`; ne dispersez pas des `cast()` dans les domaines consommateurs.
+`as_agent_work`; ne dispersez pas des `cast()` dans les domaines consommateurs.
 
 ### Ajouter un futur driver
 
 Lorsqu’un autre driver sera implémenté :
 
-1. créer son package concret, sans modifier `app.task` ;
+1. créer son package concret, sans modifier `app.work` ;
 2. implémenter `AgentDriver` avec `run`, `stream` et `cancel` ;
 3. définir un `AgentDriverSpec` dans le registre : factory, politiques, capacités et
    configuration ;
@@ -939,7 +939,7 @@ Lorsqu’un autre driver sera implémenté :
 6. pour un runtime externe optionnel, déclarer son paramètre d’activation dans le spec ; le
    harnais interne reste inconditionnellement disponible.
 
-Un driver ne doit pas importer le modèle ORM `Task`. Une capacité optionnelle utilise un
+Un driver ne doit pas importer le modèle ORM `Work`. Une capacité optionnelle utilise un
 protocole dédié, par exemple `DriverConfigurationProvider`, pas
 un test `if driver == ...` dans la façade.
 
@@ -966,17 +966,17 @@ explicitement garde priorité.
 La politique du driver reste prioritaire sur l’activation :
 configurer un modèle de planner ne l’active pas pour Hermès.
 
-Le dispatcher tâche peut utiliser la sélection facultative **Décision** du profil. Ajouter Jev
+Le dispatcher travail peut utiliser la sélection facultative **Décision** du profil. Ajouter Jev
 dans le catalogue OpenRouter, capacité Décision, puis le sélectionner dans les usages du profil.
 Une sélection vide conserve le modèle Texte Low. Le réglage de repli autorise un appel texte
 après un échec récupérable du modèle spécialisé ; les refus d'accès, budgets épuisés et annulations
 ne déclenchent pas ce repli. Aucun SDK ni service supplémentaire n'est requis.
 Le Lab Dispatcher propose les deux catégories de candidats et fige le modèle de chaque run.
-Ses essais de candidat désactivent le repli ; les traces des tâches exposent le repli en usage
+Ses essais de candidat désactivent le repli ; les traces des travaux exposent le repli en usage
 normal. Voir l'[ADR 0127](../../../project/decisions/0127-optional-dispatcher-decision-model.md).
 
 La même sélection **Décision** traite désormais la continuité des topics des messages,
-le choix d'un topic existant pour une activité ou tâche, et les décisions de rétention mémoire
+le choix d'un topic existant pour une activité ou travail, et les décisions de rétention mémoire
 du Dream : ignorer, rattacher une source à des souvenirs existants ou demander une extraction.
 Elle vérifie aussi l'équivalence sémantique avant de rattacher un nouveau souvenir à un doublon
 vectoriel. Ce rattachement conserve le contenu existant. Les faits nouveaux, contradictions et
@@ -1003,7 +1003,7 @@ Le schéma de génération du planner exige les outils, l'effort et la forme de 
 disponibles pour relire les anciens plans ; elles ne remplacent pas ces choix lors de la
 génération. Les politiques d'artefact et de livraison restent calculées par le serveur.
 
-Le planner produit un brief de mission puis un arbre borné. Toutes les tâches sont
+Le planner produit un brief de mission puis un arbre borné. Toutes les travaux sont
 matérialisées durablement, mais une seule feuille est activée à la fois. Les résultats des
 étapes précédentes alimentent la suivante ; le parent réalise la synthèse finale. Il construit
 cet arbre complet en une seule passe et évalue la décomposition d'après les composants
@@ -1022,8 +1022,8 @@ avant matérialisation. La reprise est idempotente et le scheduler réconcilie u
 Une feuille qui rapporte `BLOCKED:` provoque une unique décision de récupération du planner. Une
 alternative n'est insérée que si elle est sûre, autorisée et matériellement différente de l'action
 bloquée ; sinon le plan échoue explicitement. Cette reprise ne peut pas boucler et ne peut jamais
-affaiblir un contrôle de sécurité. Les échecs des tâches issues d'une conversation sont notifiés par
-leur lien durable après libération du lease ; les anciennes tâches Messenger sans lien reçoivent un
+affaiblir un contrôle de sécurité. Les échecs des travaux issues d'une conversation sont notifiés par
+leur lien durable après libération du lease ; les anciennes travaux Messenger sans lien reçoivent un
 avis direct.
 
 Dans une feuille planifiée, les outils choisis restent chargés avidement. Les autres outils MCP
@@ -1057,7 +1057,7 @@ les empreintes distinguent corpus, contexte, candidat et juge. Les coûts sont s
 Un contrôle critique interdit un verdict favorable même avec une bonne note sémantique.
 L’échec d’un juge reste inconclusif et réduit la couverture.
 
-Les captures tâche, conversation et voix conservent leur provenance. Un dossier incomplet
+Les captures travail, conversation et voix conservent leur provenance. Un dossier incomplet
 reste un brouillon. Les captures ne modifient pas les sources métier.
 
 Toute modification doit vérifier le contrat des intrants, les services métier réellement appelés,
@@ -1071,7 +1071,7 @@ correspondant avant de copier le cas.
 Les modales texte et voix proposent également la copie du JSON complet et la suppression du tour.
 Les routes de suppression exigent respectivement `CONVERSATION_CONTROL` et
 `VOICE_HISTORY_CONTROL` et conservent les
-Tâches, ProcessRuns et appels LLM d’audit déjà produits. Les appels LLM sont détachés du tour
+Travaux, ProcessRuns et appels LLM d’audit déjà produits. Les appels LLM sont détachés du tour
 supprimé afin que leur journal global demeure exploitable.
 La suppression texte interrompt le round ; la suppression vocale peut rester en attente
 (HTTP 202) pendant la révocation et le nettoyage durable. Voir les
@@ -1206,13 +1206,13 @@ cibler un carnet dans la liste ou à la création. Sans cible, la création util
 de l'appelant. Les écritures sont sur demande par défaut et les mises à jour préservent les
 identités et les coordonnées omises.
 
-Les outils Documents et Tâches appliquent leur propre portée de connexion, avec
+Les outils Documents et Travaux appliquent leur propre portée de connexion, avec
 `personal` par défaut. Les outils Documents combinent le propriétaire ciblé et
 les ACL de la ressource. Les opérations de partage déléguées exigent un droit
 d'écriture. L'analyse revérifie l'accès à la source entre ses étapes.
-Les projections MCP de tâches utilisent la portée Tâches, y compris sous
-`galaris://task/`. Le filtre s'applique avant pagination et résolution d'un
-préfixe UUID. Le suivi de travail vise la tâche en cours.
+Les projections MCP de travaux utilisent la portée Travaux, y compris sous
+`galaris://work/`. Le filtre s'applique avant pagination et résolution d'un
+préfixe UUID. Le suivi de travail vise le travail en cours.
 
 La projection `galaris://contact/<uuid>` accepte aussi `file_write` et `file_edit` :
 seuls `display_name` et `coordinates` sont modifiables. Le port Contact lié au bootstrap
@@ -1228,11 +1228,11 @@ au niveau outil puis connexion affinent cette exposition.
 
 Le prompt de chaque driver reçoit un inventaire compact construit depuis cette même projection
 d’autorisation : connexion active, capacité du runtime, état de fonction et éventuel scope de la
-tâche. Il ne doit jamais contenir une liste statique de fonctions. `services_list` applique le même
+travail. Il ne doit jamais contenir une liste statique de fonctions. `services_list` applique le même
 principe et omet entièrement les groupes et fonctions non autorisés au lieu de les signaler comme
 indisponibles.
 
-Le harnais interne expose les noms natifs exacts (`task_get`, `file_read`, `process_start`, etc.)
+Le harnais interne expose les noms natifs exacts (`work_get`, `file_read`, `process_start`, etc.)
 sans leur ajouter de préfixe `galaris_`. Les noms historiques déjà présents dans une trace ou un
 checkpoint sont normalisés à la lecture. Un serveur MCP externe conserve en revanche le code de sa
 connexion comme namespace afin d'éviter les collisions entre fournisseurs.
@@ -1241,7 +1241,7 @@ Les lectures Goal en libre-service passent par le Service `file_sharing`, via `f
 `file_search` et `file_read` sous `galaris://goal/`. Les commandes
 `goal_update_suivi`, `goal_run_now` et
 `goal_ask_referrer` appartiennent au service `goal`. `app.goal` contrôle le responsable de
-l’objectif et la portée déléguée. `goal_ask_referrer` exige la tâche courante d’un objectif de
+l’objectif et la portée déléguée. `goal_ask_referrer` exige le travail courant d’un objectif de
 l’agent appelant, quelle que soit la portée de gestion.
 
 `file_list("galaris://goal/")` expose un répertoire par Goal, nommé avec son titre,
@@ -1257,22 +1257,22 @@ et les exécutions sous `galaris://processes/runs/`. `file_read` prend l’URI r
 le catalogue. La définition fournit le `workflow_id` attendu par les outils de lancement.
 La pagination des collections s’effectue dans la requête SQL.
 
-Les tâches se découvrent et se lisent complètement par `galaris://task/`. Le service Tâches
-(`task`) expose `task_get` comme vue opérationnelle compacte : elle projette la
+Les travaux se découvrent et se lisent complètement par `galaris://work/`. Le service Travaux
+(`work`) expose `work_get` comme vue opérationnelle compacte : elle projette la
 progression, les attentes, la pause et l'amendabilité sans remplacer le snapshot complet de
 `file_read`.
 
-`task_run`, `task_get` et `task_cancel` sont communs à l'exécution d'une tâche et à la conversation.
-Sans `agent_id`, `task_run` admet ou modifie le travail de fond du Chat. Avec `agent_id`,
-il délègue une sous-tâche depuis le contexte d'exécution.
-`task_list` retrouve le travail récent de la conversation. Lors de la mise à niveau, DbAdmin
+`work_run`, `work_get` et `work_cancel` sont communs à l'exécution d'un travail et à la conversation.
+Sans `agent_id`, `work_run` admet ou modifie le travail de fond du Chat. Avec `agent_id`,
+il délègue une travail délégué depuis le contexte d'exécution.
+`work_list` retrouve le travail récent de la conversation. Lors de la mise à niveau, DbAdmin
 regroupe les réglages de fonction des anciens noms selon le droit effectif le plus restrictif.
 
 Navigateur (`browser`) et Multimédia (`multimedia`) sont actifs par défaut. La liste native
 admet `search_web`, `image_read`, `audio_listen` et `audio_transcribe` en conversation, sous
 réserve des permissions et du runtime. Chaque outil audio n’est monté que si le profil LLM
 effectif dispose d’un modèle utilisable pour cet usage.
-`image_from_pdf` est accessible en tâche.
+`image_from_pdf` est accessible en travail.
 La Console interne est provisionnée pour le harnais interne et activée après
 vérification SSH/SFTP. Le provisionnement peut être relancé depuis les connexions.
 
@@ -1287,7 +1287,7 @@ toolset. Sans ce témoin, les fonctions partagées injectent l'identifiant de l'
 dans la requête du service et répondent comme si tout Goal étranger était inexistant.
 
 Les Services `galaris`, `chat`, `document`, `memory`, `file_sharing`, `calendar`, `contact`
-et `task` portent `can_disable=false`. Voir le [guide des Services](../admin/service-administration.md).
+et `work` portent `can_disable=false`. Voir le [guide des Services](../admin/service-administration.md).
 Cette propriété persistée appartient au logiciel et n'est pas acceptée par les contrats d'écriture.
 Leurs connexions sont créées pour tous les agents et convergent vers l'état actif, y compris après
 une désactivation historique. L’API protège leurs définitions, connexions actives et paramètres système contre les mutations
@@ -1299,7 +1299,7 @@ de harnais et les restrictions de contexte restent appliquées.
 
 Processus expose `process_start_conversation` et `process_respond` en conversation.
 Documents porte `document_show` pour le Chat texte interne. `process_start` est accessible
-en tâche. Le clic sur un Service
+en travail. Le clic sur un Service
 décrit ouvre sa description ; aucun lien n'est présenté pour une description vide. Le catalogue
 livré décrit tous les Services natifs et les bridges de messagerie et de fichiers connus ; la
 synchronisation complète les descriptions de bridges vides et actualise les anciens textes courts
@@ -1514,7 +1514,7 @@ agent. Les deux drivers ajoutent au prompt un catalogue compact des seuls proces
 l’appelant, y compris lorsqu’il dispose de droits d’administration. Tous sont affichés lorsque
 l’agent en possède au plus dix ; au-delà, le modèle vectoriel multilingue configuré sélectionne les
 dix plus pertinents pour la demande, sans seuil, avec repli lexical déterministe. Un Process
-compatible reste prioritaire sur toute création ou modification de tâche.
+compatible reste prioritaire sur toute création ou modification de travail.
 
 Les fonctions `process_admin_*` du même service appliquent la portée de gestion locale.
 Les portées d’équipe et globale nécessitent une délégation humaine. La découverte des moteurs,
@@ -1600,7 +1600,7 @@ langue, l’attribut HTML `lang` et les requêtes API sont synchronisés par le 
 Les préférences `DEFAULT_LANGUAGE` et `LOCALIZATION` sont facultatives et vides par défaut.
 Les valeurs déjà enregistrées sont conservées ; « Non renseignée » permet d’effacer la langue
 de repli. La langue du profil utilisateur est prioritaire sur celle du contexte et du routage.
-L’admission des conversations et des tâches la conserve pour les traitements en arrière-plan.
+L’admission des conversations et des travaux la conserve pour les traitements en arrière-plan.
 Sans utilisateur associé, la langue du contexte est conservée, puis la préférence de repli
 s’applique ; sans aucune langue connue, Galaris utilise l’anglais. Aucun lieu n’est inventé
 lorsque la localisation est vide.
@@ -1690,7 +1690,7 @@ le SQL visible dans les journaux PostgreSQL ; la corrélation reste disponible d
 
 `app.incident` complète cette télémétrie par un journal PostgreSQL durable de chaque appel LLM ou
 outil en échec. La capture intervient avant le compactage des événements du harnais, conserve les
-corrélations de tâche, tentative, run, agent, fournisseur, modèle et outil, ainsi que la politique
+corrélations de travail, tentative, run, agent, fournisseur, modèle et outil, ainsi que la politique
 de retry disponible. Les secrets sont masqués et les octets sont remplacés par leur taille et leur
 empreinte. Une limite globale de 8 Mio, signalée dans la fiche, protège la base d’un payload
 accidentellement non borné.
@@ -1725,7 +1725,7 @@ langue ; utilisez des paramètres nommés.
 Voir aussi le [guide d’exploitation de la fiabilité](reliability-operations.md) pour les budgets,
 la rétention, les images à promouvoir et les exercices d’upgrade/restauration.
 `make lint` bloque les erreurs Python à forte confiance ; `make tests-coverage` mesure les branches
-de DbAdmin, du budget et de la machine d’états tâche, avec un seuil bloquant de 95 %.
+de DbAdmin, du budget et de la machine d’états travail, avec un seuil bloquant de 95 %.
 
 ```bash
 make typecheck
@@ -1760,7 +1760,7 @@ L'activation du runner et des protections du distant GitLab est décrite dans
 [le guide de tests](testing.md) ; un YAML présent ne garantit pas leur activation.
 
 Ne lancez pas pytest dans le backend de développement : l’ancien comportement pouvait créer
-des tâches et modifier des données réelles.
+des travaux et modifier des données réelles.
 
 Tests attendus pour une modification agentique :
 
@@ -1841,7 +1841,7 @@ Format de commit conseillé :
 
 ```text
 refactor(agent): isolate runtime drivers behind the agent facade
-fix(task): keep pytest writes out of the development database
+fix(work): keep pytest writes out of the development database
 docs: rebuild user, administrator and developer guides
 ```
 
@@ -1850,12 +1850,12 @@ change, rendez-le explicite dans le contrat, les tests et la documentation.
 
 ## 11. Pièges connus
 
-- importer `app.task.models.Task` dans un driver recrée le couplage que la façade élimine ;
+- importer `app.work.models.Work` dans un driver recrée le couplage que la façade élimine ;
 - choisir un modèle dans le proxy après le début du run rend les traces incohérentes ;
 - faire décider le planner une seconde fois annule le choix du dispatcher ;
 - conserver un fallback silencieux pour un code driver inconnu masque une erreur de config ;
 - considérer un texte final comme preuve d’une action permet les confirmations hallucinées ;
-- persister une fixture de test sur la base de développement crée des tâches parasites ;
+- persister une fixture de test sur la base de développement crée des travaux parasites ;
 - ajouter une chaîne visible en anglais sans clé française casse la promesse i18n ;
 - réduire une table au cours de la même version que son backfill empêche un rollback sûr.
 

@@ -11,20 +11,20 @@ from uuid import uuid4
 import pytest
 
 from app.agent import executor_service
-from app.task.models import Task
+from app.work.models import Work
 
 
-def _task(*, data: dict[str, object] | None = None) -> Task:
-    return Task(id=uuid4(), label="Recovery", data=data)
+def _work(*, data: dict[str, object] | None = None) -> Work:
+    return Work(id=uuid4(), label="Recovery", data=data)
 
 
 @pytest.mark.asyncio
 async def test_retry_prompt_carries_previous_failure() -> None:
-    task = _task(data={"language": "fr"})
-    task.consecutive_failures = 1
-    task.last_error = "RuntimeError: provider connection failed."
+    work = _work(data={"language": "fr"})
+    work.consecutive_failures = 1
+    work.last_error = "RuntimeError: provider connection failed."
 
-    prompt = await executor_service.build_task_prompt(task)
+    prompt = await executor_service.build_work_prompt(work)
 
     assert "# Previous Attempt Failure" in prompt
     assert "provider connection failed" in prompt
@@ -32,9 +32,9 @@ async def test_retry_prompt_carries_previous_failure() -> None:
 
 @pytest.mark.asyncio
 async def test_first_attempt_prompt_has_no_failure_section() -> None:
-    task = _task(data={"language": "fr"})
+    work = _work(data={"language": "fr"})
 
-    prompt = await executor_service.build_task_prompt(task)
+    prompt = await executor_service.build_work_prompt(work)
 
     assert "# Previous Attempt Failure" not in prompt
 
@@ -49,12 +49,12 @@ async def test_delivery_recovery_bypasses_model_and_calls_exact_tool(
     db.add(title)
     await db.flush()
     agent = Agent(title_id=title.id, first_name="Delivery", last_name="Test", code=f"delivery-{uuid4().hex[:8]}")
-    parent = Task(id=uuid4(), label="Delivery parent")
+    parent = Work(id=uuid4(), label="Delivery parent")
     db.add_all([agent, parent])
     await db.flush()
     execute_tool = AsyncMock(return_value="File sent: final.html")
     monkeypatch.setattr("app.services.execute_native_mcp_tool", execute_tool)
-    task = Task(
+    work = Work(
         id=uuid4(),
         parent_id=parent.id,
         agent_id=agent.id,
@@ -71,9 +71,9 @@ async def test_delivery_recovery_bypasses_model_and_calls_exact_tool(
         },
     )
 
-    db.add(task)
+    db.add(work)
     await db.commit()
-    result = await executor_service._run_delivery_recovery(task)  # pyright: ignore[reportPrivateUsage]
+    result = await executor_service._run_delivery_recovery(work)  # pyright: ignore[reportPrivateUsage]
 
     assert result is not None
     assert result.success is True
@@ -81,7 +81,7 @@ async def test_delivery_recovery_bypasses_model_and_calls_exact_tool(
     execute_tool.assert_awaited_once_with(
         agent.id,
         runtime="internal",
-        task_id=task.id,
+        work_id=work.id,
         tool_name="messenger_room_send_file",
         arguments={
             "room_id": "room-1",
@@ -89,8 +89,8 @@ async def test_delivery_recovery_bypasses_model_and_calls_exact_tool(
             "message": "",
         },
     )
-    await db.refresh(task)
-    repeated = await executor_service._run_delivery_recovery(task)
+    await db.refresh(work)
+    repeated = await executor_service._run_delivery_recovery(work)
     assert repeated.success is True
     assert repeated.result == result.result
     execute_tool.assert_awaited_once()
@@ -98,7 +98,7 @@ async def test_delivery_recovery_bypasses_model_and_calls_exact_tool(
 
 @pytest.mark.asyncio
 async def test_delivery_recovery_rejects_broadened_tool_scope() -> None:
-    task = Task(
+    work = Work(
         id=uuid4(),
         parent_id=uuid4(),
         agent_id=7,
@@ -114,7 +114,7 @@ async def test_delivery_recovery_rejects_broadened_tool_scope() -> None:
         },
     )
 
-    result = await executor_service._run_delivery_recovery(task)  # pyright: ignore[reportPrivateUsage]
+    result = await executor_service._run_delivery_recovery(work)  # pyright: ignore[reportPrivateUsage]
 
     assert result is not None
     assert result.success is False

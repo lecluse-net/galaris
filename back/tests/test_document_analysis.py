@@ -37,8 +37,8 @@ async def setup_source(db, tmp_path, monkeypatch, count=17, content=None):
     messenger = await get_messenger(room.connection_id)
     path = tmp_path / 'source.pdf'; pdf(path, count=count)
     message = await messenger.upload_file(room.id, path.read_bytes() if content is None else content, name=path.name)
-    from app.agent.contracts import TaskMessage
-    uri = TaskMessage.from_messenger(message).attachments[0].uri
+    from app.agent.contracts import WorkMessage
+    uri = WorkMessage.from_messenger(message).attachments[0].uri
     return agent, uri
 
 
@@ -57,20 +57,20 @@ async def test_document_analysis_distinguishes_metadata_edits_from_content_chang
     from app.document import document_service, resource_service as documents
     from app.document.schemas import DocumentUpdate, DocumentPayload
     from app.file_share import resource_info
-    from app.task import Task
+    from app.work import Work
     from app.llm.facade import acquired_document_evidence
 
     db, llm, _, _ = runtime
     agent, _uri = await setup_source(db, tmp_path, monkeypatch, count=1)
     document = await document_service.create_document(owner_agent_id=agent.id, title="Synthetic reference",
-        content="<p>Synthetic workshop backup schedule: Friday.</p>", task_id=None)
+        content="<p>Synthetic workshop backup schedule: Friday.</p>", work_id=None)
     uri = f"document://{document.id}"
     descriptor = await resource_info(ResourceContext(agent_id=agent.id, runtime="internal"), uri)
     run, reference = await setup_run(db, agent, uri, llm.id)
-    task = Task(agent_id=agent.id, label="Synthetic document analysis")
-    db.add(task)
+    work = Work(agent_id=agent.id, label="Synthetic document analysis")
+    db.add(work)
     await db.flush()
-    run.task_id = task.id
+    run.work_id = work.id
     run.input = {**run.input, "source_version": descriptor.model_dump(
         include={"revision", "etag", "checksum", "modified_at", "size"}, exclude_none=True)}
     if consumer == "evidence":
@@ -83,7 +83,7 @@ async def test_document_analysis_distinguishes_metadata_edits_from_content_chang
             DocumentUpdate(payload=DocumentPayload(text="<p>Synthetic new content.</p>"), expected_revision=document.revision))
         await documents.update_item(document.id, update, actor_agent_id=agent.id)
     if consumer == "evidence":
-        evidence = await acquired_document_evidence(agent.id, [task.id], [uri])
+        evidence = await acquired_document_evidence(agent.id, [work.id], [uri])
         assert bool(evidence) == (change != "content")
         return
     result = await advance_analysis(reference)
@@ -199,31 +199,31 @@ async def test_document_analysis_does_not_create_a_business_process(runtime, tmp
 async def test_acquired_document_evidence_is_scoped_and_read_without_repreparing(runtime, tmp_path, monkeypatch, lineage):
     from app.file_share import resource_info
     from app.llm.facade import acquired_document_evidence
-    from app.task import Task
+    from app.work import Work
     from uuid import UUID
 
     db, llm, requests, mode = runtime
     agent, uri = await setup_source(db, tmp_path, monkeypatch, count=2)
     descriptor = await resource_info(ResourceContext(agent_id=agent.id, runtime="internal"), uri)
-    task = Task(agent_id=agent.id, label="Synthetic analysis", objective="<p>Read a synthetic source.</p>")
-    db.add(task)
+    work = Work(agent_id=agent.id, label="Synthetic analysis", objective="<p>Read a synthetic source.</p>")
+    db.add(work)
     await db.flush()
-    root_task = task
+    root_work = work
     if lineage != "direct":
-        root_task = Task(agent_id=agent.id, label="Synthetic analysis coordinator", objective="<p>Coordinate analysis.</p>")
-        db.add(root_task)
+        root_work = Work(agent_id=agent.id, label="Synthetic analysis coordinator", objective="<p>Coordinate analysis.</p>")
+        db.add(root_work)
         await db.flush()
         if lineage == "child":
-            task.parent_id = root_task.id
+            work.parent_id = root_work.id
         else:
-            task.source_task_id = root_task.id
+            work.source_work_id = root_work.id
     run, reference = await setup_run(db, agent, uri, llm.id)
-    run.task_id = task.id
+    run.work_id = work.id
     run.input = {**run.input, "source_version": descriptor.model_dump(
         include={"revision", "etag", "checksum", "modified_at", "size"}, exclude_none=True)}
     await db.commit()
 
-    from app.conversation import ConversationRound, ConversationRoundMessage, ConversationTaskLink
+    from app.conversation import ConversationRound, ConversationRoundMessage, ConversationWorkLink
     from app.messenger import Attachment, Message, Room
     from app.memory import MessengerContactObservation, observe_messenger_contact
     from app.topic import Topic
@@ -241,7 +241,7 @@ async def test_acquired_document_evidence_is_scoped_and_read_without_repreparing
     db.add(round_)
     await db.flush()
     db.add_all([ConversationRoundMessage(round_id=round_.id, message_id=source_message.id, role="input", sequence=1),
-        ConversationTaskLink(round_id=round_.id, task_id=root_task.id, action_key="synthetic-document-analysis")])
+        ConversationWorkLink(round_id=round_.id, work_id=root_work.id, action_key="synthetic-document-analysis")])
     await db.commit()
     unanalysed = await build_conversation_extraction_input(round_, topic)
     assert {part.kind for message in unanalysed.current for part in message.evidence} == {"attachment"}
@@ -273,7 +273,7 @@ async def test_acquired_document_evidence_is_scoped_and_read_without_repreparing
     import app.file_share as file_share
     monkeypatch.setattr(file_share, "prepared_resource", no_preparation)
     calls_before = await db.scalar(select(func.count()).select_from(LLMCall))
-    evidence = await acquired_document_evidence(agent.id, [task.id], [uri])
+    evidence = await acquired_document_evidence(agent.id, [work.id], [uri])
     assert len(evidence) == 1
     assert evidence[0].analysis_id == reference
     assert [part["locator"] for part in evidence[0].passages] == ["page:1", "page:2"]
@@ -289,13 +289,13 @@ async def test_acquired_document_evidence_is_scoped_and_read_without_repreparing
     late_claim = await conversation_memory_mechanism.claim_one()
     assert late_claim is not None and late_claim.subject_id != first_claim.subject_id
     assert await acquired_document_evidence(agent.id, [uuid4()], [uri]) == []
-    assert await acquired_document_evidence(agent.id + 10000, [task.id], [uri]) == []
-    assert await acquired_document_evidence(agent.id, [task.id], [uri + "x"]) == []
+    assert await acquired_document_evidence(agent.id + 10000, [work.id], [uri]) == []
+    assert await acquired_document_evidence(agent.id, [work.id], [uri + "x"]) == []
     assert await db.scalar(select(func.count()).select_from(LLMCall)) == calls_before
 
     run.input = {**run.input, "source_version": {"etag": "obsolete"}}
     await db.commit()
-    assert await acquired_document_evidence(agent.id, [task.id], [uri]) == []
+    assert await acquired_document_evidence(agent.id, [work.id], [uri]) == []
 
 
 @pytest.mark.asyncio
@@ -555,12 +555,12 @@ async def test_cancelling_during_conversion_kills_local_worker(db, tmp_path, mon
     process = SimpleNamespace(pid=123456, returncode=None, communicate=communicate, wait=AsyncMock())
     monkeypatch.setattr(service.asyncio, 'create_subprocess_exec', AsyncMock(return_value=process))
     kill = Mock(); monkeypatch.setattr(os, 'killpg', kill)
-    task = asyncio.create_task(advance_analysis(reference))
+    work = asyncio.create_task(advance_analysis(reference))
     await asyncio.wait_for(entered.wait(), 5)
     snapshot = DocumentAnalysisSnapshot.model_validate(await cancel_analysis(agent.id, reference, runtime='internal'))
     assert snapshot.status == 'cancelling'
     with pytest.raises(asyncio.CancelledError):
-        await task
+        await work
     kill.assert_called_once()
     process.wait.assert_awaited_once()
     assert (await advance_analysis(reference)).status == 'cancelled'
@@ -644,7 +644,7 @@ async def test_document_analysis_delegation_requires_scope_and_source_access(run
     service_id = await db.scalar(select(ServiceModel.id).where(ServiceModel.code == "document"))
     connection = await get_or_create_connection(service_id, peer.id)
     document = await document_service.create_document(owner_agent_id=owner.id, title="Synthetic report",
-        content="<p>Synthetic report content.</p>", task_id=None)
+        content="<p>Synthetic report content.</p>", work_id=None)
     _, reference = await setup_run(db, owner, f"document://{document.id}", llm.id)
     ctx = McpToolContext(agent_id=peer.id, runtime="internal")
     await set_management_scope(connection.id, "all", authorized=True)

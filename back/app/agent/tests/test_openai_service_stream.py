@@ -11,12 +11,12 @@ from app.agent.models import Agent, Title
 from app.agent import openai_service as service
 from app.agent.contracts import AIMessage, ExecutionResult
 from app.agent.openai_schemas import ChatCompletionRequest, Message
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 from core.util import normalize_html, visible_text
 
 
 @pytest.mark.asyncio
-async def test_openai_stream_relays_only_text_task_messages(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_openai_stream_relays_only_text_work_messages(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeSession:
         async def __aenter__(self) -> "FakeSession":
             return self
@@ -38,18 +38,18 @@ async def test_openai_stream_relays_only_text_task_messages(monkeypatch: pytest.
         result="ok",
     )
 
-    async def fake_get_by_id(task_id: UUID) -> SimpleNamespace:
+    async def fake_get_by_id(work_id: UUID) -> SimpleNamespace:
         return SimpleNamespace(
-            id=task_id,
-            status=TaskStatus.SUCCESS,
+            id=work_id,
+            status=WorkStatus.SUCCESS,
             get_execution_result=lambda: execution_result,
         )
 
     monkeypatch.setattr("core.database.database.get_db_session", lambda: FakeSession())
-    monkeypatch.setattr("app.task.task_service.get_by_id", fake_get_by_id)
+    monkeypatch.setattr("app.work.work_service.get_by_id", fake_get_by_id)
 
     stream = service._local_stream_response(
-        task_id=UUID("00000000-0000-0000-0000-000000000001"),
+        work_id=UUID("00000000-0000-0000-0000-000000000001"),
         model="demo",
         conversation_id="conv-1",
     )
@@ -84,7 +84,7 @@ async def test_openai_stream_relays_only_text_task_messages(monkeypatch: pytest.
         (None, ""),
     ],
 )
-async def test_prepare_openai_task_is_scheduler_managed(
+async def test_prepare_openai_work_is_scheduler_managed(
     db, content, expected_text,
 ) -> None:
     title = Title(label="Synthetic API agent", gender="X")
@@ -98,13 +98,13 @@ async def test_prepare_openai_task_is_scheduler_managed(
         messages=[Message(role="user", content=content)],
     )
 
-    task = await service.prepare_task(agent, request, "conv-1")
-    task_id = task.id
-    db.expunge(task)
-    saved = await db.get(Task, task_id)
+    work = await service.prepare_work(agent, request, "conv-1")
+    work_id = work.id
+    db.expunge(work)
+    saved = await db.get(Work, work_id)
 
     assert saved is not None
-    assert saved.status == TaskStatus.CREATE
+    assert saved.status == WorkStatus.CREATE
     assert saved.message_platform == "openai"
     assert saved.data["conversation_id"] == "conv-1"
     assert normalize_html(saved.objective) == saved.objective
@@ -121,18 +121,18 @@ async def test_shared_agent_api_session_is_isolated_between_humans(monkeypatch):
         drafts.append(draft)
         return SimpleNamespace(id=uuid4())
 
-    async def load(_task_id):
+    async def load(_work_id):
         return None
 
-    monkeypatch.setattr("app.task.task_service.create", create)
-    monkeypatch.setattr("app.task.task_service.get_by_id", load)
+    monkeypatch.setattr("app.work.work_service.create", create)
+    monkeypatch.setattr("app.work.work_service.get_by_id", load)
     agent = cast(Agent, SimpleNamespace(id=12, code="shared"))
     request = ChatCompletionRequest(model="shared", messages=[Message(role="user", content="Hello")])
     previous = user_service.get_current_user_id()
     try:
         for human_id in (7, 8):
             user_service.set_current_user(SimpleNamespace(id=human_id))
-            await service.prepare_task(agent, request, "same-client-conversation")
+            await service.prepare_work(agent, request, "same-client-conversation")
         assert drafts[0].data["conversation_id"] != drafts[1].data["conversation_id"]
         assert drafts[0].agent_id == drafts[1].agent_id == 12
     finally:
@@ -141,32 +141,32 @@ async def test_shared_agent_api_session_is_isolated_between_humans(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_openai_stream_wakes_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
-    task_id = uuid4()
-    task = SimpleNamespace(id=task_id)
+    work_id = uuid4()
+    work = SimpleNamespace(id=work_id)
     calls: list[tuple[UUID, bool]] = []
 
-    async def fake_prepare_task(
+    async def fake_prepare_work(
         agent: Agent,
         request: ChatCompletionRequest,
         conversation_id: str | None,
     ) -> SimpleNamespace:
-        return task
+        return work
 
-    def fake_go_next(woken_task_id: UUID, fast: bool = False) -> None:
-        calls.append((woken_task_id, fast))
+    def fake_go_next(woken_work_id: UUID, fast: bool = False) -> None:
+        calls.append((woken_work_id, fast))
 
     async def fake_stream() -> AsyncIterator[str]:
         yield "data: [DONE]\n\n"
 
     def fake_local_stream_response(
-        task_id: UUID,
+        work_id: UUID,
         model: str,
         conversation_id: str,
     ) -> AsyncIterator[str]:
         return fake_stream()
 
-    monkeypatch.setattr(service, "prepare_task", fake_prepare_task)
-    monkeypatch.setattr("app.task.runner.go_next", fake_go_next)
+    monkeypatch.setattr(service, "prepare_work", fake_prepare_work)
+    monkeypatch.setattr("app.work.runner.go_next", fake_go_next)
     monkeypatch.setattr(service, "_local_stream_response", fake_local_stream_response)
 
     agent = cast(Agent, SimpleNamespace(id=12, code="demo"))
@@ -179,4 +179,4 @@ async def test_openai_stream_wakes_scheduler(monkeypatch: pytest.MonkeyPatch) ->
     result = await service.run_local_chat_completion(agent, request, {"conversation_id": "conv-1"})
 
     assert hasattr(result, "__aiter__")
-    assert calls == [(task_id, True)]
+    assert calls == [(work_id, True)]

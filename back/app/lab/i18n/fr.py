@@ -1,4 +1,4 @@
-"""French task-analysis Lab messages."""
+"""French work-analysis Lab messages."""
 
 default = {
     "evaluation_api": {
@@ -12,14 +12,14 @@ default = {
             "review_dimensions": "Notez chaque critère de la rubrique exactement une fois",
             "budget_exhausted": "Le budget du benchmark est épuisé ; créez un nouveau benchmark",
             "suite_not_found": "Suite introuvable",
-            "task_not_found": "Tâche introuvable",
-            "lab_task_not_found": "Cette tâche n’est pas enregistrée dans le Lab IA",
+            "work_not_found": "Travail introuvable",
+            "lab_work_not_found": "Ce travail n’est pas enregistrée dans le Lab IA",
             "conversation_turn_not_found": "Ce tour de conversation n’existe pas",
             "dataset_not_found": "Ce jeu d’évaluation n’existe pas",
             "case_not_found": "Ce cas d’évaluation n’existe pas",
             "run_not_found": "Cette exécution d’évaluation n’existe pas",
             "revision_conflict": "Cet élément a été modifié par un autre utilisateur ; rechargez-le avant d’enregistrer",
-            "dispatch_result_missing": "Cette tâche ne possède aucun résultat de dispatcher à capturer",
+            "dispatch_result_missing": "Ce travail ne possède aucun résultat de dispatcher à capturer",
             "source_capture_missing": "Ce cas ne possède aucune capture originale à restaurer",
             "message_range_empty": "Aucun message ne correspond à cette IA, cette personne et cette période",
             "message_range_too_large": "Cette sélection dépasse 500 messages ; réduisez la période avant l’import",

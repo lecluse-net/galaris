@@ -12,7 +12,7 @@ async def executor_instructions(executor: ExecutorKind) -> str:
     value so experiments never depend on later changes to either parameter.
     """
     specific = {
-        "task": Params.AI_EXECUTOR_SYSTEM_PROMPT,
+        "work": Params.AI_EXECUTOR_SYSTEM_PROMPT,
         "conversation": Params.AI_CONVERSATION_EXECUTOR_SYSTEM_PROMPT,
         "voice": Params.AI_VOICE_EXECUTOR_SYSTEM_PROMPT,
     }[executor]

@@ -136,12 +136,12 @@ async def budget_blocked(user_id: int | None) -> bool:
                                   await envelopes(user_id, policy, datetime.now(timezone.utc)))
 
 
-async def automatic_budget_blocked(*, task_id: UUID | None = None, process_run_id: UUID | None = None,
+async def automatic_budget_blocked(*, work_id: UUID | None = None, process_run_id: UUID | None = None,
                                    source_kind: str | None = None, source_id: str | None = None,
                                    requester_user_id: int | None = None) -> bool:
     db = get_db()
     authority = LLMExecutionAuthority(source_kind=source_kind, source_id=source_id)
-    user_id = await resolve_call_user(db, LLMCall(task_id=task_id, process_run_id=process_run_id,
+    user_id = await resolve_call_user(db, LLMCall(work_id=work_id, process_run_id=process_run_id,
                                       requester_user_id=requester_user_id), None, authority)
     if user_id is not None:
         return await budget_blocked(user_id)

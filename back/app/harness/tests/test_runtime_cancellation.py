@@ -44,7 +44,7 @@ def _request(
 ) -> AgentRunRequest:
     return AgentRunRequest(
         run_id=uuid4(),
-        task_id=uuid4(),
+        work_id=uuid4(),
         agent=AgentSnapshot(
             id=3,
             code="alice",
@@ -124,7 +124,7 @@ async def test_mcp_disconnect_resumes_pending_safe_call_before_model_decision(ef
     effects = {}
     invocations = []
     receipts = []
-    content = "<p>Synthetic task objective.</p>" * 100
+    content = "<p>Synthetic work objective.</p>" * 100
 
     @server.tool
     async def save_receipt() -> str:
@@ -140,7 +140,7 @@ async def test_mcp_disconnect_resumes_pending_safe_call_before_model_decision(ef
             effects.setdefault(operation_id, objective)
         if interrupted:
             raise asyncio.CancelledError("synthetic worker shutdown")
-        return "Synthetic task admitted"
+        return "Synthetic work admitted"
 
     async def model_stream(messages, _info):
         if interrupted:
@@ -154,8 +154,8 @@ async def test_mcp_disconnect_resumes_pending_safe_call_before_model_decision(ef
         else:
             assert len(invocations) == 2, "The pending call must run before asking the model what to do"
             returns = [part.content for message in messages for part in message.parts if isinstance(part, ToolReturnPart)]
-            assert returns == ["Receipt stored", "Synthetic task admitted"]
-            yield "Task started."
+            assert returns == ["Receipt stored", "Synthetic work admitted"]
+            yield "Work started."
 
     save = AsyncMock()
     journal = HarnessRunCheckpoint(_request(save))
@@ -169,7 +169,7 @@ async def test_mcp_disconnect_resumes_pending_safe_call_before_model_decision(ef
         return agent
 
     with pytest.raises(asyncio.CancelledError):
-        _ = [message async for message in runtime(journal).run("Submit the synthetic task")]
+        _ = [message async for message in runtime(journal).run("Submit the synthetic work")]
     assert len(invocations) == 1
     assert journal.effects[1]["status"] == "started"
     interrupted = False
@@ -177,11 +177,11 @@ async def test_mcp_disconnect_resumes_pending_safe_call_before_model_decision(ef
     agent = runtime(resumed)
     if not replay_safe:
         with pytest.raises(ToolOutcomeUnknownError):
-            _ = [message async for message in agent.run("Finish submitting the synthetic task")]
+            _ = [message async for message in agent.run("Finish submitting the synthetic work")]
         assert len(invocations) == 1
         assert receipts == ["Receipt stored"]
         return
-    _ = [message async for message in agent.run("Finish submitting the synthetic task")]
+    _ = [message async for message in agent.run("Finish submitting the synthetic work")]
     assert not agent.error
     assert invocations[0] == invocations[1]
     assert list(effects.values()) == [content]

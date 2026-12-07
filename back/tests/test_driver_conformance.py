@@ -64,7 +64,7 @@ async def test_registered_adapter_preserves_stream_identity_and_closes(monkeypat
             assert origin.model_id == request.model.id and origin.model_code == request.model.code
             return stream(origin)
 
-        monkeypatch.setattr(claude_driver.executor_service, "build_task_prompt", AsyncMock(return_value=request.objective))
+        monkeypatch.setattr(claude_driver.executor_service, "build_work_prompt", AsyncMock(return_value=request.objective))
         monkeypatch.setattr(claude_driver, "resolve_ssh_connection", AsyncMock(return_value=None))
         monkeypatch.setattr(claude_driver, "build_mounted_mcp_client", AsyncMock(return_value=None))
         monkeypatch.setattr(claude_driver, "aggregate_llm_run_usage", AsyncMock(return_value=None))
@@ -79,7 +79,7 @@ async def test_registered_adapter_preserves_stream_identity_and_closes(monkeypat
     assert report.message_events == 1
     assert report.terminal_result.success is not failure
     identity = seen[0].identity if code == "openai_messages" else seen[0]
-    assert identity.task_id == request.task_id
+    assert identity.work_id == request.work_id
     assert identity.run_id == request.run_id
     assert identity.attempt_id == request.attempt_id
 

@@ -42,9 +42,9 @@ l’autorisation d’installation sont gérées séparément. [Guide auteur de p
 
 Un cycle d’auto-apprentissage peut créer un package personnel avec son `SKILL.md` ou réviser une
 procédure existante à partir de résultats observés. Sa fiche conserve les preuves,
-le nombre de tâches distinctes confirmées et la fiabilité. Une candidate reste consultable et
+le nombre de travaux distinctes confirmées et la fiabilité. Une candidate reste consultable et
 éditable, mais ne devient utilisable qu'après les seuils des compétences apprises
-(trois tâches et une note de 0,75 par défaut). Une preuve négative peut la rendre à nouveau inéligible.
+(trois travaux et une note de 0,75 par défaut). Une preuve négative peut la rendre à nouveau inéligible.
 Le plafond de compétences apprises reste applicable ; les packages personnels créés manuellement
 conservent leur activation habituelle.
 
@@ -131,7 +131,7 @@ Sa portée locale `services.management_scope` n'a ni valeur globale ni héritage
 avec édition des connexions et gestion globale des agents, peut modifier cette délégation.
 Activer une connexion seule ne donne aucune portée globale.
 
-En conversation et dans les tâches Claude Agent embarqué, l’agent utilise `skills_list` et
+En conversation et dans les travaux Claude Agent embarqué, l’agent utilise `skills_list` et
 `skill_read` pour découvrir ses compétences autorisées et lire leur `SKILL.md`. Les modes
 configurés sur le Service Skills déterminent les demandes d’accord.
 Les fichiers passent par `file_*` sur `galaris://skill/` ; l'espace personnel est
@@ -148,7 +148,7 @@ et leurs réglages. Une connexion désactivée reste désactivée.
 
 Avant une nouvelle exécution, les harnais managés réconcilient les packages et affectations
 autorisés, y compris les personnels du seul propriétaire. Un échec de projection bloque
-le départ avec une copie périmée et reste réessayable. Une tâche déjà lancée conserve son
+le départ avec une copie périmée et reste réessayable. Un travail déjà lancée conserve son
 contexte ; une reprise avec checkpoint conserve celui de l'opération qu'elle réconcilie.
 Les prochaines lectures et mutations revérifient néanmoins les droits courants.
 

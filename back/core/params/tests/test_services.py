@@ -367,7 +367,7 @@ class TestSet:
         assert params_service.normalize(Params.VOICE_ENABLED, "0") == "false"
         assert params_service.normalize(Params.SEARCH_TIMEOUT, "0010") == "10"
         assert (
-            params_service.normalize(Params.TASK_SCHEDULER_MAX_CONCURRENCY, "08")
+            params_service.normalize(Params.WORK_SCHEDULER_MAX_CONCURRENCY, "08")
             == "8"
         )
 
@@ -414,7 +414,7 @@ class TestSet:
         assert not issubclass(RuntimeSettings, BaseSettings)
 
         with pytest.raises(ValueError):
-            params_service.normalize(Params.TASK_SCHEDULER_MAX_CONCURRENCY, "11")
+            params_service.normalize(Params.WORK_SCHEDULER_MAX_CONCURRENCY, "11")
 
     def test_runtime_defaults_match_parameter_declarations(self):
         defaults = RuntimeSettings()
@@ -469,7 +469,7 @@ class TestSet:
         )
 
     def test_prompt_declarations_share_the_governed_kind(self) -> None:
-        assert Params.AI_TASK_OBJECTIVE_SYSTEM_PROMPT in params_service.prompt_names()
+        assert Params.AI_WORK_OBJECTIVE_SYSTEM_PROMPT in params_service.prompt_names()
         assert Params.AI_PLANNER_SYSTEM_PROMPT in params_service.prompt_names()
         assert Params.AI_TOPIC_CLASSIFICATION_SYSTEM_PROMPT in params_service.prompt_names()
         assert Params.AUDIO_SUMMARY_VIDEO_FINAL_SYSTEM_PROMPT in params_service.prompt_names()
@@ -539,10 +539,10 @@ class TestSet:
     def test_agent_execution_defaults_support_large_runs(self) -> None:
         defaults = RuntimeSettings()
 
-        assert defaults.TASK_AGENT_MAX_REQUESTS == 200
+        assert defaults.WORK_AGENT_MAX_REQUESTS == 200
         assert defaults.LLM_CALL_TIMEOUT_MINUTES == 30
-        assert defaults.TASK_AGENT_MAX_TOOL_CALLS == 5_000
-        assert defaults.TASK_TOOL_TIMEOUT_SECONDS == 300.0
+        assert defaults.WORK_AGENT_MAX_TOOL_CALLS == 5_000
+        assert defaults.WORK_TOOL_TIMEOUT_SECONDS == 300.0
 
     def test_content_size_uses_one_decimal_megabyte_parameter(self) -> None:
         defaults = RuntimeSettings()
@@ -630,14 +630,14 @@ class TestRefresh:
         monkeypatch.setattr(params_service, "get_db", lambda: db)
         # Failure after the rows were read must not publish them partially.
         monkeypatch.setattr(params_service, "load_web_push_keys", Mock(side_effect=ValueError("invalid keys")))
-        task = asyncio.create_task(params_service.refresh())
+        work = asyncio.create_task(params_service.refresh())
         await started.wait()
         try:
             assert await params_service.get("app.timeout") == "30"
         finally:
             release.set()
         with pytest.raises(ValueError, match="invalid keys"):
-            await task
+            await work
         assert await params_service.get("app.timeout") == "30"
         db.execute.assert_awaited_once()
 

@@ -1,4 +1,4 @@
-export const agent = { id: 7, code: 'alice', first_name: 'Alice', last_name: 'Example', agent_driver: 'pydantic_ai', user_id: 1, user: { id: 1, email: 'test@example.invalid', display_name: 'Test User', is_current_user: true }, is_owner: true, memory_item_id: null, title_id: 1, task_harness_id: null, profile_id: null, voice: null, personality: 'Precise and helpful', job_description: 'An agent for testing', job_title: 'Assistant', has_avatar: false }
+export const agent = { id: 7, code: 'alice', first_name: 'Alice', last_name: 'Example', agent_driver: 'pydantic_ai', user_id: 1, user: { id: 1, email: 'test@example.invalid', display_name: 'Test User', is_current_user: true }, is_owner: true, memory_item_id: null, title_id: 1, work_harness_id: null, profile_id: null, voice: null, personality: 'Precise and helpful', job_description: 'An agent for testing', job_title: 'Assistant', has_avatar: false }
 export const call = {
   id: 'call-1', purpose: 'agent.execution', provider_name: 'Example', requested_model: 'model-a', effective_model: 'model-a', reasoning_effort: 'high',
   call_type: 'chat', status: 'completed', stream: true, request_messages: [], prompt: 'User request', system_prompt: 'System instructions',
@@ -20,7 +20,7 @@ export const goal = {
   id: 'goal-a', revision: 4, title: 'Publish report', description: 'Prepare the report', tracking_content: '', tracking_document_id: 'tracking-a',
   agent_id: 7, agent_name: 'Alice Example', agent_code: 'alice', referrer: null, cycle_delay_seconds: null, parent_goal_id: null, parent_title: null, children_count: 0,
   schedule_enabled: false, schedule: [], referrer_max_reminders: 3, status: 'ACTIVE', pause_reason: null, next_cycle_at: null, completed_at: null, last_error: null,
-  cycle_count: 0, task_cost: 0, evaluation_cost: 0, total_cost: 0, current_task_id: null, last_task_finished_at: null, last_verdict: null, created_at: '2026-09-01T12:00:00Z', updated_at: null,
+  cycle_count: 0, work_cost: 0, evaluation_cost: 0, total_cost: 0, current_work_id: null, last_work_finished_at: null, last_verdict: null, created_at: '2026-09-01T12:00:00Z', updated_at: null,
 }
 export const contactResource = {
   memory_item_id: '00000000-0000-4000-8000-000000000741', owner_agent_id: 7,

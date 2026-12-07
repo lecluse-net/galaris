@@ -4,12 +4,12 @@ const oldDataset = { id: 'existing', name: 'Existing experiment', description: '
 const generated = { ...oldDataset, id: 'synthetic', name: 'Observatory', case_count: 3, ready_case_count: 0 }
 
 async function workbench(page, props = {}) {
-  await jsonRoute(page, '**/api/evaluation/mechanisms', ['planner', 'task_executor'].map(key => ({
+  await jsonRoute(page, '**/api/evaluation/mechanisms', ['planner', 'work_executor'].map(key => ({
     key, executor: null, configuration_schema: {}, algorithm: {},
     contract: { variable_name: 'objective', variable_schema: { type: 'string' }, parameters_schema: {}, parameter_defaults: {}, result_name: 'plan_or_clarification' },
   })))
   await jsonRoute(page, '**/api/evaluation/config', { lab_llm_id: 7, llms: [{ id: 7, label: 'Generator' }] })
-  for (const key of ['planner', 'task_executor']) {
+  for (const key of ['planner', 'work_executor']) {
     await jsonRoute(page, `**/api/evaluation/${key}/datasets`, [oldDataset])
     await jsonRoute(page, `**/api/evaluation/${key}/datasets/*/cases`, [])
     await jsonRoute(page, `**/api/evaluation/${key}/datasets/*/runs?*`, [])
@@ -91,7 +91,7 @@ test('late generation from another lab cannot change the current experiment', as
   const dialog = await openGenerator(page)
   await dialog.getByRole('button', { name: 'Generate', exact: true }).click()
   await expect(dialog.getByRole('status')).toBeVisible()
-  await page.evaluate(() => window.testApp.setProps({ mechanism: 'task_executor' }))
+  await page.evaluate(() => window.testApp.setProps({ mechanism: 'work_executor' }))
   await expect(dialog).not.toBeVisible()
   release()
   await page.getByRole('button', { name: 'Generate a synthetic dataset', exact: true }).click()

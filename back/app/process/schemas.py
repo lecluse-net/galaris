@@ -106,7 +106,7 @@ class ProcessFileRef(BaseModel):
     id: str
     uri: str = Field(validation_alias=AliasChoices("uri", "path"))
     runtime: str = "internal"
-    task_id: UUID | None = None
+    work_id: UUID | None = None
     filename: str
     content_type: str
     size: int | None
@@ -169,7 +169,7 @@ class ProcessStartRequest(BaseModel):
 
 class AdminProcessStartRequest(ProcessStartRequest):
     agent_id: int
-    task_id: Optional[UUID] = None
+    work_id: Optional[UUID] = None
     runtime: str = "internal"
 
 
@@ -190,8 +190,8 @@ class ProcessRunRead(BaseModel):
     process_label: Optional[str] = None
     launcher_agent_id: int
     launcher_agent_code: Optional[str] = None
-    task_id: Optional[UUID] = None
-    await_task_id: Optional[UUID] = None
+    work_id: Optional[UUID] = None
+    await_work_id: Optional[UUID] = None
     service_code: str = Field(validation_alias=AliasChoices("engine_code", "service_code"))
     engine_run_id: Optional[str] = None
     correlation_id: str
@@ -230,7 +230,7 @@ class ProcessRunEventRead(BaseModel):
 
 class ProcessLLMCallRead(BaseModel):
     id: UUID
-    task_id: Optional[UUID] = None
+    work_id: Optional[UUID] = None
     purpose: Optional[str] = None
     provider_name: str
     requested_model: str
@@ -249,7 +249,7 @@ class ProcessLLMCallRead(BaseModel):
 
 class ProcessRunDetail(ProcessRunRead):
     events: list[ProcessRunEventRead] = Field(default_factory=lambda: [])
-    task_ids: list[UUID] = Field(default_factory=lambda: [])
+    work_ids: list[UUID] = Field(default_factory=lambda: [])
     llm_calls: list[ProcessLLMCallRead] = Field(default_factory=lambda: [])
 
 

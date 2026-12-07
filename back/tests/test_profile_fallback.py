@@ -37,8 +37,8 @@ from app.llm import llm_service, model_usages, profile_service
 from app.llm.profile_fallback import ProfileFallbackRoute, provider_failure_allows_fallback
 from app.llm.facade import read_inference
 from app.services import ServiceModel
-from app.task import Task, TaskStatus
-from app.task.models import TaskAttempt
+from app.work import Work, WorkStatus
+from app.work.models import WorkAttempt
 from pydantic_ai.exceptions import ModelHTTPError
 from core.database import get_db_session, middleware
 from core.params import runtime_settings
@@ -112,7 +112,7 @@ async def test_chat_preserves_call_origin_when_a_profile_can_fail_over(
     agent.profile_id = profiles[0].id
     agent.fallback_profile_id = profiles[1].id
     await db.commit()
-    monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_REQUESTS", 2)
+    monkeypatch.setattr(runtime_settings, "WORK_AGENT_MAX_REQUESTS", 2)
     monkeypatch.setattr(claude_driver, "CLAUDE_WORKSPACE_ROOT", tmp_path)
     monkeypatch.setattr(round_controller, "_controller", HarnessConversationController())
     provider_receipts = []
@@ -150,7 +150,7 @@ async def test_chat_preserves_call_origin_when_a_profile_can_fail_over(
     expected_models = [primary, secondary] if can_fail_over else [primary] * len(requests)
     assert [request["model"] for request in requests] == [model.llm_name for model in expected_models]
     assert [call.llm_id for call in calls] == [model.id for model in expected_models]
-    assert all(call.agent_id == agent.id and call.agent_run_id == round_id and call.task_id is None for call in calls)
+    assert all(call.agent_id == agent.id and call.agent_run_id == round_id and call.work_id is None for call in calls)
     attempt = await db.scalar(select(ConversationRoundAttempt).where(ConversationRoundAttempt.round_id == round_id))
     assert attempt is not None
     assert calls[0].status == "error"
@@ -181,21 +181,21 @@ async def test_chat_preserves_call_origin_when_a_profile_can_fail_over(
     pytest.param("standard", True, "text", id="cut-after-tool-text"),
     pytest.param("standard", True, "tool_calls", id="cut-after-tool-proposal"),
 ])
-async def test_task_keeps_the_secondary_after_failover_and_one_native_tool_effect(
+async def test_work_keeps_the_secondary_after_failover_and_one_native_tool_effect(
     runtime, committed_database, monkeypatch, tmp_path, driver, effort, dedicated_high, cut_after_tool,
 ):
     db, primary, requests, mode = runtime
     monkeypatch.setattr(middleware, "AsyncSessionLocal", committed_database)
-    monkeypatch.setattr(runtime_settings, "TASK_AGENT_MAX_REQUESTS", 4)
+    monkeypatch.setattr(runtime_settings, "WORK_AGENT_MAX_REQUESTS", 4)
     monkeypatch.setattr(claude_driver, "CLAUDE_WORKSPACE_ROOT", tmp_path)
     standard_secondary, high_secondary = [
         LLM(llm_provider_id=primary.llm_provider_id, code=f"fallback-{uuid4().hex}",
-            llm_name=f"task-secondary-{tier}", label=f"Synthetic task secondary {tier}",
+            llm_name=f"work-secondary-{tier}", label=f"Synthetic work secondary {tier}",
             cost_per_input_token=2, cost_per_output_token=5)
         for tier in ("standard", "high")
     ]
     secondary = high_secondary if effort == "high" and dedicated_high else standard_secondary
-    user = UserModel(email=f"task-fallback-{uuid4().hex}@example.test", hashed_password="unused")
+    user = UserModel(email=f"work-fallback-{uuid4().hex}@example.test", hashed_password="unused")
     db.add_all([standard_secondary, high_secondary, user])
     await db.flush()
     profiles = [
@@ -207,7 +207,7 @@ async def test_task_keeps_the_secondary_after_failover_and_one_native_tool_effec
     db.add_all(profiles)
     await db.flush()
     agent = Agent(user_id=user.id, title_id=await db.scalar(select(Title.id).limit(1)),
-                  code=f"task-fallback-{uuid4().hex}", first_name="Synthetic", last_name="Fallback",
+                  code=f"work-fallback-{uuid4().hex}", first_name="Synthetic", last_name="Fallback",
                   agent_driver=driver, profile_id=profiles[0].id, fallback_profile_id=profiles[1].id)
     db.add(agent)
     await db.flush()
@@ -221,23 +221,23 @@ async def test_task_keeps_the_secondary_after_failover_and_one_native_tool_effec
 
     async def admit(label, objective):
         lease = uuid4()
-        task = Task(label=label, objective=objective, agent=agent, requester_user_id=user.id,
-                    status=TaskStatus.EXEC, effort=effort, lease_token=lease, lease_owner="task-fallback-test",
+        work = Work(label=label, objective=objective, agent=agent, requester_user_id=user.id,
+                    status=WorkStatus.EXEC, effort=effort, lease_token=lease, lease_owner="work-fallback-test",
                     attempt_count=1, lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5))
-        db.add(task)
+        db.add(work)
         await db.flush()
-        attempt = TaskAttempt(task_id=task.id, attempt_number=1, phase="EXEC", worker_id="task-fallback-test",
+        attempt = WorkAttempt(work_id=work.id, attempt_number=1, phase="EXEC", worker_id="work-fallback-test",
                               lease_token=lease)
         db.add(attempt)
         await db.commit()
-        admitted = await build_run_request(task)
+        admitted = await build_run_request(work)
         assert admitted.model.id == primary.id and admitted.attempt_id == attempt.id
         assert admitted.model.requested_effort == effort
         assert admitted.model.fallback_used == (effort == "high" and not dedicated_high)
         await db.commit()
-        return task, admitted
+        return work, admitted
 
-    task, admitted = await admit("Synthetic fallback with a durable effect", "Create the synthetic inventory once and confirm.")
+    work, admitted = await admit("Synthetic fallback with a durable effect", "Create the synthetic inventory once and confirm.")
 
     title = "Synthetic inventory via fallback"
     abandoned_title = "Synthetic inventory from an abandoned proposal"
@@ -279,14 +279,14 @@ async def test_task_keeps_the_secondary_after_failover_and_one_native_tool_effec
     assert receipt["tool_call_id"] == proposed["id"]
     assert f"data://{docs[0].id}" in json.dumps(receipt["content"])
     assert "Aba" not in json.dumps(continuation) and abandoned_title not in json.dumps(continuation)
-    calls = (await db.scalars(select(LLMCall).where(LLMCall.task_id == task.id).order_by(LLMCall.started_at))).all()
+    calls = (await db.scalars(select(LLMCall).where(LLMCall.work_id == work.id).order_by(LLMCall.started_at))).all()
     assert [call.status for call in calls] == (["completed", "error", "completed"] if cut_after_tool
                                                else ["error", "completed", "completed"])
     if not cut_after_tool:
         incident = await db.scalar(select(FailureIncident).where(FailureIncident.llm_call_id == calls[0].id))
         assert incident is not None
         assert (incident.error_type, incident.category) == ("usage_limit_reached", "rate_limit")
-    assert [(call.task_attempt_id, call.agent_run_id, call.requester_user_id) for call in calls] == [
+    assert [(call.work_attempt_id, call.agent_run_id, call.requester_user_id) for call in calls] == [
         (admitted.attempt_id, admitted.run_id, user.id),
     ] * 3
     physical_responses = calls if cut_after_tool else calls[1:]
@@ -298,16 +298,16 @@ async def test_task_keeps_the_secondary_after_failover_and_one_native_tool_effec
                for call in calls if call.llm_id == secondary.id)
     assert result.cost > 0 and result.cost == pytest.approx(sum(call.cost for call in calls))
 
-    next_task, next_run = await admit("Synthetic independent task", "Say hello without using any tools.")
+    next_work, next_run = await admit("Synthetic independent work", "Say hello without using any tools.")
     assert next_run.run_id != admitted.run_id
     async with _gateway(monkeypatch), asyncio.timeout(30), aclosing(stream_agent(next_run)) as events:
         [result] = [event.result async for event in events if event.result is not None]
     assert result.success and result.result == "Bonjour !"
-    [call] = (await db.scalars(select(LLMCall).where(LLMCall.task_id == next_task.id))).all()
+    [call] = (await db.scalars(select(LLMCall).where(LLMCall.work_id == next_work.id))).all()
     assert len(requests) == 4 and requests[-1]["model"] == primary.llm_name
     assert call.llm_id == primary.id and call.fallback_from_llm_id is None
     assert call.upstream_request_id == provider_receipts[-1]
-    assert (call.agent_run_id, call.task_attempt_id) == (next_run.run_id, next_run.attempt_id)
+    assert (call.agent_run_id, call.work_attempt_id) == (next_run.run_id, next_run.attempt_id)
 
 
 @pytest.mark.asyncio
@@ -319,9 +319,9 @@ async def test_automatic_mail_routes_around_chatgpt_before_transport(failover, m
     from app.llm.facade import proxy_chat_completion
     from app.llm.subscription_policy import MailSubscriptionAccessError
     from app.messenger import Message
-    from app.task import Task
-    from app.task.activity_snapshot import activity_snapshots
-    from app.task.models import TaskAttempt, TaskStatus
+    from app.work import Work
+    from app.work.activity_snapshot import activity_snapshots
+    from app.work.models import WorkAttempt, WorkStatus
     from bridge.openai import codex_oauth
     from tests.protocol_tools import protocol_tool
 
@@ -344,15 +344,15 @@ async def test_automatic_mail_routes_around_chatgpt_before_transport(failover, m
                       requester_user_id=agent.user_id, text="Synthetic incoming mail")
     db.add(message)
     await db.flush()
-    parent = Task(agent_id=agent.id, label="Synthetic inbox", messenger_message_id=message.id)
+    parent = Work(agent_id=agent.id, label="Synthetic inbox", messenger_message_id=message.id)
     db.add(parent)
     await db.flush()
     lease_token = uuid4()
-    task = Task(agent_id=agent.id, label="Synthetic child", parent_id=parent.id, lease_token=lease_token,
+    work = Work(agent_id=agent.id, label="Synthetic child", parent_id=parent.id, lease_token=lease_token,
                 requester_user_id=agent.user_id)
-    db.add(task)
+    db.add(work)
     await db.flush()
-    db.add(TaskAttempt(task_id=task.id, attempt_number=1, phase="DISPATCH", worker_id="test", lease_token=lease_token))
+    db.add(WorkAttempt(work_id=work.id, attempt_number=1, phase="DISPATCH", worker_id="test", lease_token=lease_token))
     if entrypoint == "durable":
         parent.soft_delete()
         message.soft_delete()
@@ -375,17 +375,17 @@ async def test_automatic_mail_routes_around_chatgpt_before_transport(failover, m
     blocked_fallback = entrypoint in {"no_fallback", "inactive_fallback"}
     if blocked_fallback:
         with pytest.raises(MailSubscriptionAccessError, match="fallback profile") as blocked:
-            await proxy_chat_completion({"messages": []}, llm_override=models[0], task_id=task.id, agent_id=agent.id)
+            await proxy_chat_completion({"messages": []}, llm_override=models[0], work_id=work.id, agent_id=agent.id)
         with pytest.raises(MailSubscriptionAccessError, match="fallback profile"):
-            await build_model_for_llm(models[0], task_id=task.id, agent_id=agent.id)
-        task.status = TaskStatus.ERROR
-        task.last_error = f"{type(blocked.value).__name__}: {blocked.value}"
+            await build_model_for_llm(models[0], work_id=work.id, agent_id=agent.id)
+        work.status = WorkStatus.ERROR
+        work.last_error = f"{type(blocked.value).__name__}: {blocked.value}"
         await db.commit()
-        assert (await activity_snapshots([task]))[0].mail_subscription_routing == "blocked"
+        assert (await activity_snapshots([work]))[0].mail_subscription_routing == "blocked"
         assert upstream == []
     elif entrypoint in {"inference", "durable"}:
         request = TextInferenceRequest(
-            llm_id=models[0].id, task_id=task.id, agent_id=agent.id, prompt="Synthetic request",
+            llm_id=models[0].id, work_id=work.id, agent_id=agent.id, prompt="Synthetic request",
             purpose="agent.dispatch", model_field=model_usages.DISPATCHER,
         )
         if entrypoint == "durable":
@@ -393,18 +393,18 @@ async def test_automatic_mail_routes_around_chatgpt_before_transport(failover, m
         else:
             assert (await run_text_inference(request)).result == "Processed"
     elif entrypoint == "sdk":
-        model = await build_model_for_llm(models[0], task_id=task.id, agent_id=agent.id,
+        model = await build_model_for_llm(models[0], work_id=work.id, agent_id=agent.id,
                                           purpose="agent.exec", model_field=model_usages.EXECUTOR)
         assert (await PydanticAgent(model).run("Synthetic request")).output == "Processed"
     else:
         response = await proxy_chat_completion(
             {"messages": [{"role": "user", "content": "Synthetic request"}], "stream": True},
-            llm_override=models[0], task_id=task.id, agent_id=agent.id, purpose="agent.exec",
+            llm_override=models[0], work_id=work.id, agent_id=agent.id, purpose="agent.exec",
         )
         assert b"Processed" in b"".join([chunk async for chunk in response.body_iterator])
     if not blocked_fallback:
         assert upstream == ["secondary.test"]
-        assert (await activity_snapshots([task]))[0].mail_subscription_routing == "fallback"
+        assert (await activity_snapshots([work]))[0].mail_subscription_routing == "fallback"
     access_token.assert_not_awaited()
 
 
@@ -446,7 +446,6 @@ async def test_default_fallback_routes_around_subscription_refusal(failover, mon
     db.add(round_)
     assert await profile_service.set_default_fallback_profile(profiles[1].id)
 
-    monkeypatch.setattr(subscription_policy, "_chatgpt_acknowledged", True)
     access_token = AsyncMock(side_effect=AssertionError("The requester cannot use the subscription"))
     monkeypatch.setattr(codex_oauth, "get_access_token", access_token)
     upstream = []
@@ -479,7 +478,7 @@ async def test_default_fallback_routes_around_subscription_refusal(failover, mon
     else:
         response = await proxy_chat_completion(
             {"messages": [{"role": "user", "content": "Synthetic request"}], "stream": True},
-            llm_override=models[0], agent_id=agent.id, task_id=None,
+            llm_override=models[0], agent_id=agent.id, work_id=None,
             conversation_round_id=round_.id, purpose="conversation.text",
         )
         assert b"Recovered" in b"".join([chunk async for chunk in response.body_iterator])
@@ -715,7 +714,7 @@ async def test_internal_harness_reports_paid_secondary_cost_after_subscription_f
             super().__init__(**kwargs, transport=httpx.MockTransport(handler))
     monkeypatch.setattr(proxy_service.httpx, "AsyncClient", ProviderClient)
     request = AgentRunRequest(
-        run_id=uuid4(), task_id=None, driver_code="internal", effort="standard", objective="Recover once",
+        run_id=uuid4(), work_id=None, driver_code="internal", effort="standard", objective="Recover once",
         agent=AgentSnapshot(id=agent.id, code=agent.code, first_name=agent.first_name, last_name="", driver_code="internal"),
         model=ResolvedModel(id=models[0].id, code=models[0].code, model_name=models[0].llm_name,
                             label="Synthetic", requested_effort="standard"),

@@ -43,6 +43,7 @@ from app.messenger import (
     read_internal_interaction,
     answer_internal_interaction,
     ChatViewerAgent,
+    ChatParticipant,
     MessageResourcePreview,
     chat_file_access,
     create_internal_room,
@@ -65,6 +66,7 @@ from app.messenger import (
     list_chat_viewer_agents,
     list_chat_messages,
     list_chat_rooms,
+    search_chat_participants,
     mark_chat_room_read,
     set_chat_room_archived,
     set_chat_room_muted,
@@ -91,14 +93,15 @@ from app.conversation import (
     ConversationDocumentList,
     ConversationDocument,
     ConversationProcessList,
-    ConversationTaskTree,
+    ConversationWorkTree,
     get_agent_chat_directives,
     get_room_activity_detail,
     list_room_activity,
+    active_chat_agent_ids,
     list_room_documents,
     create_conversation_room_document,
     list_room_processes,
-    list_room_tasks,
+    list_room_work_items,
 )
 
 from . import storage
@@ -593,6 +596,25 @@ async def read_agent_profile(agent_id: int) -> ChatAgentProfile:
     )
 
 
+@router.get("/rooms/participants", response_model=list[ChatParticipant])
+@authorize(privileges=ACCESS, assertion=ChatScopeAssertion)
+async def read_room_participants(
+    agent_id: int | None = Query(default=None, ge=1),
+    search: str = Query(default="", max_length=200),
+) -> list[ChatParticipant]:
+    scope = await current_management_scope() if agent_id is not None else None
+    return await search_chat_participants(
+        await _user_id(), agent_id=agent_id, agent_ids=scope.agent_ids if scope else None, search=search,
+    )
+
+
+@router.get("/rooms/active-agents", response_model=list[int])
+@authorize(privileges=ACCESS)
+async def read_room_active_agents() -> list[int]:
+    scope = await current_dialogue_scope()
+    return await active_chat_agent_ids(await _user_id(), scope.agent_ids)
+
+
 @router.get("/rooms", response_model=NativeMessengerRoomPage)
 @authorize(privileges=ACCESS, assertion=ChatScopeAssertion)
 async def read_rooms(
@@ -605,6 +627,7 @@ async def read_rooms(
     recent_days: int | None = Query(default=None, ge=1, le=365),
     unread_only: bool = False,
     document_id: UUID | None = None,
+    participant: str | None = Query(default=None, max_length=43, pattern=r"^(?:(?:agent|user):[1-9][0-9]*|member:[0-9a-f-]{36})$"),
 ) -> NativeMessengerRoomPage:
     scope = await current_management_scope() if agent_id is not None else await current_dialogue_scope()
     agent_ids = scope.agent_ids if agent_id is not None else None
@@ -621,6 +644,7 @@ async def read_rooms(
         recent_days=recent_days,
         unread_only=unread_only,
         agent_ids=agent_ids,
+        participant=participant,
     )
     return result.model_copy(update={"items": [_room_for_scope(room, scope) for room in result.items]})
 
@@ -1236,20 +1260,20 @@ async def control_response(
         raise HTTPException(status_code=409, detail=await tr(f"conversation.control.{exc.code}")) from exc
 
 
-@router.get("/rooms/{room_id}/tasks", response_model=ConversationTaskTree)
+@router.get("/rooms/{room_id}/work", response_model=ConversationWorkTree)
 @authorize(
-    privileges=["TASK_ACCESS", "TASK_EDIT"],
+    privileges=["WORK_ACCESS", "WORK_EDIT"],
     assertion=ChatRoomAccessAssertion,
 )
-async def read_room_tasks(
+async def read_room_work_items(
     room_id: UUID,
     agent_id: int | None = Query(default=None, ge=1),
     from_message_id: UUID | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=10, ge=1, le=500),
-) -> ConversationTaskTree:
+) -> ConversationWorkTree:
     del agent_id
-    return await list_room_tasks(
+    return await list_room_work_items(
         room_id,
         from_message_id,
         page=page,
@@ -1410,7 +1434,7 @@ async def create_message(room_id: UUID, data: MessageCreate,
             topic_id=data.topic_id,
             reply_to_message_id=data.reply_to_message_id,
             reasoning_effort_override=data.reasoning_effort_override,
-            task_requested=data.task_requested,
+            work_requested=data.work_requested,
             displayed_document_id=data.displayed_document_id,
             repository_context=repository_context,
             document_focus=data.document_focus,
@@ -1495,7 +1519,7 @@ async def create_attachment_message(
     topic_id: UUID | None = Form(default=None),
     reply_to_message_id: UUID | None = Form(default=None),
     reasoning_effort_override: ReasoningEffort | None = Form(default=None),
-    task_requested: bool = Form(default=False),
+    work_requested: bool = Form(default=False),
     displayed_document_id: UUID | None = Form(default=None),
     displayed_repository_id: UUID | None = Form(default=None),
     language: str = Form(default="", max_length=10),
@@ -1579,7 +1603,7 @@ async def create_attachment_message(
             attachments=observations,
             resource_uris=prepared_resources,
             reasoning_effort_override=reasoning_effort_override,
-            task_requested=task_requested,
+            work_requested=work_requested,
             displayed_document_id=displayed_document_id,
             repository_context=repository_context,
             document_focus=document_focus,

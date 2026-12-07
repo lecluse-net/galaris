@@ -39,7 +39,7 @@ def dream(monkeypatch, db):
     monkeypatch.setattr(runtime_settings, "CONTACT_CAPTURE_ENABLED", True)
     monkeypatch.setattr(runtime_settings, "MEMORY_DUPLICATE_SIMILARITY_THRESHOLD", 0.92)
     monkeypatch.setattr(scheduler, "has_active_voice_calls", lambda: False)
-    monkeypatch.setattr(scheduler, "has_active_task_work", AsyncMock(return_value=False))
+    monkeypatch.setattr(scheduler, "has_active_work", AsyncMock(return_value=False))
     reset_registry()
     register_mechanism(module.contact_reconciliation_mechanism)
     yield

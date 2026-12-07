@@ -1,6 +1,6 @@
 import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
 
-async function setup(page, overrides = {}, catalogOverrides = {}) {
+async function setup(page, overrides = {}, catalogOverrides = {}, users = [], inShell = false) {
   let provider = {
     id: 31, name: 'Synthetic connection', provider_type: 'openai_compatible',
     base_url: 'https://provider.example.invalid', is_active: false,
@@ -17,11 +17,13 @@ async function setup(page, overrides = {}, catalogOverrides = {}) {
   const other = { ...item, key: 'other', code: 'other', display_name: 'Other synthetic connection', connection: null }
   const writes = []
   const reads = { providers: 0, catalogue: 0 }
-  const controls = { beforeSave: null, failSave: false }
+  const controls = { beforeSave: null, failSave: false, removed: false, sharedLimit: item.chatgpt_max_concurrent_calls }
   await page.route('**/api/llm-providers', route => { reads.providers++; return route.fulfill({ json: [provider] }) })
   await page.route('**/api/llm-providers/catalog', route => {
     reads.catalogue++
-    return route.fulfill({ json: { items: [{ ...item, connection: provider }, other], users: [], active_user_count: 1 } })
+    return route.fulfill({ json: { items: [{
+      ...item, connection: controls.removed ? null : provider, chatgpt_max_concurrent_calls: controls.sharedLimit,
+    }, other], users, active_user_count: 1 } })
   })
   await jsonRoute(page, '**/api/llm-providers/llms', [])
   await jsonRoute(page, '**/api/llm-providers/31/resources?*', { models: [] })
@@ -30,6 +32,7 @@ async function setup(page, overrides = {}, catalogOverrides = {}) {
     writes.push(data)
     if (controls.beforeSave) await controls.beforeSave(data)
     if (controls.failSave) return route.fulfill({ status: 503, json: { detail: 'Synthetic save unavailable' } })
+    controls.removed = false
     provider = { ...provider, ...data }
     if (Object.hasOwn(data, 'api_key')) provider.api_key_configured = Boolean(data.api_key)
     if (Object.hasOwn(data, 'management_api_key')) provider.management_api_key_configured = Boolean(data.management_api_key)
@@ -40,10 +43,14 @@ async function setup(page, overrides = {}, catalogOverrides = {}) {
   await page.route('**/api/llm-providers/31', route => route.request().method() === 'PUT'
     ? persist(route) : route.fulfill({ json: provider }))
   await page.route(`**/api/llm-providers/catalog/${item.code}`, persist)
-  await mount(page, 'app/llm/components/ProviderWorkspace.vue', { privileges: ['LLM_PROVIDER_EDIT'] })
+  await mount(page, inShell ? 'app/llm/pages/index.vue' : 'app/llm/components/ProviderWorkspace.vue', {
+    privileges: ['LLM_PROVIDER_EDIT'], ...(inShell ? { shell: true, route: '/llm?tab=providers' } : {}),
+  })
   const panel = page.locator('.provider-config-panel')
   await expect(panel.getByText(item.display_name, { exact: true })).toBeVisible()
-  await expect(panel.getByRole('textbox', { name: 'Region', exact: true })).toHaveValue(provider.configuration.region || '')
+  if (item.configuration_fields.some(field => field.label === 'Region')) {
+    await expect(panel.getByRole('textbox', { name: 'Region', exact: true })).toHaveValue(provider.configuration.region || '')
+  }
   return { panel, reads, writes, controls, read: () => provider }
 }
 
@@ -294,7 +301,7 @@ test('rapid deactivation and reactivation keep the latest toggle while earlier s
   await expect(toggle).toBeChecked()
 })
 
-test('an incomplete subscription can be disabled without acknowledging or selecting an owner', async ({ page }) => {
+test('an incomplete subscription can be disabled without acknowledging its terms', async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 1100 })
   await mount(page, 'app/llm/components/ProviderConfigPanel.vue', {
     privileges: ['LLM_PROVIDER_EDIT'], props: {
@@ -302,14 +309,14 @@ test('an incomplete subscription can be disabled without acknowledging or select
         key: 'openai-codex', code: 'openai-codex', display_name: 'Synthetic subscription',
         provider_type: 'openai_compatible', auth_type: 'oauth_device', is_custom: false,
         default_base_url: 'https://synthetic.example.invalid', configuration_fields: [],
-        connection: { is_active: true, user_id: null, subscription_acknowledged: false, oauth_connected: false },
+        connection: { id: 31, is_active: true, user_id: 1, subscription_acknowledged: false, oauth_connected: false },
       },
-      detail: null, users: [], activeUserCount: 1,
+      detail: null, users: [{ id: 1, label: 'Synthetic owner' }], activeUserCount: 1,
     },
   })
   await page.getByRole('switch').click()
-  await expect.poll(() => page.evaluate(() => window.testApp.events.filter(event => event.name === 'auto-save').map(event => event.value)))
-    .toMatchObject([{ is_active: false, user_id: null, subscription_acknowledged: false }])
+  await expect.poll(() => page.evaluate(() => window.testApp.events.filter(event => event.name === 'set-chatgpt-active').map(event => event.args)))
+    .toEqual([[31, false]])
 })
 
 test('connecting and disconnecting updates the provider catalogue without rereading it', async ({ page }) => {
@@ -337,6 +344,155 @@ test('connecting and disconnecting updates the provider catalogue without reread
   await disconnect.click()
   await expect(panel.getByRole('button', { name: 'Connect account', exact: true })).toBeVisible()
   expect(reads).toEqual({ providers: 0, catalogue: 1 })
+})
+
+test('ChatGPT cards allow an unassigned connection alongside personal accounts and a shared limit', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 900 })
+  const connections = [
+    { provider_id: 31, user_id: 1, label: 'Synthetic owner', status: 'connected', is_active: true, oauth_connected: true, updated_at: null },
+    { provider_id: 32, user_id: 2, label: 'Synthetic colleague', status: 'not_connected', is_active: false, oauth_connected: false, updated_at: null },
+  ]
+  await jsonRoute(page, '**/api/llm-providers/31/quota', {
+    scope: 'account', checked_at: '2033-05-18T02:00:00Z', windows: [
+      { name: 'primary', used_percent: 37, window_seconds: 18000, resets_at: '2033-05-18T03:33:20Z' },
+      { name: 'secondary', used_percent: 12, window_seconds: 604800, resets_at: '2033-05-24T05:30:00Z' },
+      { name: 'credits', unit: 'credits', remaining: 125.5 },
+    ],
+  })
+  await page.route(/\/api\/llm-providers\/(32|33|34)\/quota$/, route => route.fulfill({ json: {
+    scope: 'account', checked_at: '2033-05-18T02:00:00Z', windows: [
+      { name: 'primary', used_percent: route.request().url().includes('/32/') ? 64 : 18, window_seconds: 18000 },
+    ],
+  } }))
+  const { panel, reads, writes, controls } = await setup(page, {
+    name: 'ChatGPT', user_id: 1, is_active: true, configuration: { region: 'synthetic-region' },
+    subscription_acknowledged: true, oauth_connected: true,
+  }, {
+    code: 'openai-codex', auth_type: 'oauth_device', chatgpt_connections: connections, chatgpt_max_concurrent_calls: 10,
+    configuration_fields: [], supports_quota: true,
+  }, [{ id: 1, label: 'Synthetic owner' }, { id: 2, label: 'Synthetic colleague' }, { id: 3, label: 'Synthetic assignee' }], true)
+  const drawer = page.locator('.q-drawer__backdrop')
+  if (await drawer.isVisible()) await drawer.click({ position: { x: 380, y: 200 } })
+  const cards = panel.getByRole('region', { name: 'ChatGPT connections' })
+  const colleague = cards.getByRole('article', { name: 'Synthetic colleague' })
+  const own = cards.getByRole('article', { name: 'Synthetic owner' })
+  const add = cards.getByRole('button', { name: 'Add a connection' })
+  await expect(add).toBeEnabled()
+  await expect(colleague.getByText('Not connected', { exact: true })).toBeVisible()
+  await page.route('**/api/llm-providers/32/oauth/device', route => {
+    expect(route.request().postDataJSON()).toEqual({ on_behalf_of: 2 })
+    return route.fulfill({ json: {
+      verification_uri: 'https://provider.example.invalid/activate', user_code: 'TEST-COLLEAGUE',
+      device_auth_id: 'synthetic-colleague', interval: 1, expires_in: 60,
+    } })
+  })
+  await page.route('**/api/llm-providers/32/oauth/device/poll', route => {
+    expect(route.request().postDataJSON()).toEqual({
+      user_code: 'TEST-COLLEAGUE', device_auth_id: 'synthetic-colleague', on_behalf_of: 2,
+    })
+    Object.assign(connections[1], { status: 'connected', is_active: true, oauth_connected: true })
+    return route.fulfill({ json: { status: 'connected', oauth_connected: true } })
+  })
+  await colleague.getByRole('button', { name: 'Connect account', exact: true }).click()
+  await expect(page.getByRole('dialog').getByText('TEST-COLLEAGUE', { exact: true })).toBeVisible()
+  await expect(page.getByRole('dialog').getByText('ChatGPT connection for Synthetic colleague', { exact: true })).toBeVisible()
+  await expect(colleague.getByText('Connected', { exact: true })).toBeVisible()
+  await expect(colleague.getByText('64% used', { exact: true })).toBeVisible()
+  await page.mouse.move(1, 1)
+  await expect(page.getByText('Refresh connections', { exact: true })).toBeHidden()
+  await own.getByRole('progressbar').first().waitFor()
+  await cards.screenshot({ path: testInfo.outputPath('chatgpt-cards-mobile.png') })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const desktopCard = panel.locator('.q-scrollarea').getByRole('article', { name: 'Synthetic owner' })
+  await expect(desktopCard).toBeVisible()
+  const quota = desktopCard.getByRole('region', { name: 'Usage and credits' })
+  await quota.screenshot({ path: testInfo.outputPath('chatgpt-quota-desktop-light.png') })
+  await page.evaluate(() => window.testApp.dark(true))
+  await quota.screenshot({ path: testInfo.outputPath('chatgpt-quota-desktop-dark.png') })
+
+  await page.route('**/api/llm-providers/catalog/openai-codex/concurrency', route => {
+    expect(route.request().postDataJSON()).toEqual({ max_concurrent_calls: 3 })
+    controls.sharedLimit = 3
+    return route.fulfill({ json: { max_concurrent_calls: 3 } })
+  })
+  const limit = panel.getByRole('spinbutton', { name: 'Concurrent calls', exact: true })
+  await expect(cards.getByRole('spinbutton', { name: 'Concurrent calls', exact: true })).toHaveCount(0)
+  await limit.fill('3')
+  const saveLimit = panel.getByRole('button', { name: 'Save limit', exact: true })
+  await saveLimit.click()
+  await expect(saveLimit).toBeDisabled()
+  expect(writes).toHaveLength(0)
+
+  await page.route('**/api/llm-providers', route => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    const data = route.request().postDataJSON()
+    writes.push(data)
+    connections.push({ provider_id: 33, user_id: null, label: null, status: 'not_connected', can_stage_oauth: true,
+      is_active: false, oauth_connected: false, updated_at: null })
+    return route.fulfill({ status: 201, json: { ...data, id: 33 } })
+  })
+  await page.route('**/api/llm-providers/33', route => {
+    const data = route.request().postDataJSON()
+    writes.push(data)
+    const id = data.user_id === null ? 34 : 33
+    connections[2] = { ...connections[2], provider_id: id, user_id: data.user_id,
+      label: data.user_id === null ? null : 'Synthetic assignee' }
+    return route.fulfill({ json: { ...data, id } })
+  })
+  await jsonRoute(page, '**/api/llm-providers/33/oauth/device', {
+    verification_uri: 'https://provider.example.invalid/activate', user_code: 'TEST-STAGE',
+    device_auth_id: 'synthetic-stage', interval: 1, expires_in: 60,
+  })
+  await page.route('**/api/llm-providers/33/oauth/device/poll', route => {
+    expect(route.request().postDataJSON()).toEqual({ user_code: 'TEST-STAGE', device_auth_id: 'synthetic-stage' })
+    Object.assign(connections[2], { status: 'connected', is_active: true, oauth_connected: true })
+    return route.fulfill({ json: { status: 'connected', oauth_connected: true } })
+  })
+  await add.click()
+  const draft = cards.getByRole('article', { name: 'New connection' })
+  await expect(draft.getByRole('combobox', { name: 'User', exact: true })).toBeVisible()
+  expect(writes).toHaveLength(0)
+  const connectDraft = draft.getByRole('button', { name: 'Connect account', exact: true })
+  await connectDraft.click()
+  await expect(page.getByRole('dialog').getByText('TEST-STAGE', { exact: true })).toBeVisible()
+  const unassigned = cards.getByRole('article', { name: 'Unassigned connection #33' })
+  await expect(unassigned).toBeVisible()
+  await expect(unassigned.getByText('Connected', { exact: true })).toBeVisible()
+  await expect(unassigned.getByText('18% used', { exact: true })).toBeVisible()
+  expect(writes[0]).toMatchObject({ catalog_code: 'openai-codex', user_id: null, subscription_acknowledged: true })
+  expect(writes[0]).not.toHaveProperty('max_concurrent_calls')
+  await unassigned.getByRole('combobox', { name: 'User', exact: true }).click()
+  await expect(page.getByRole('option', { name: 'Synthetic owner', exact: true })).toBeDisabled()
+  await page.getByRole('option', { name: 'Synthetic assignee', exact: true }).click()
+  await unassigned.getByRole('button', { name: 'Save', exact: true }).click()
+  const assignee = cards.getByRole('article', { name: 'Synthetic assignee' })
+  await expect(assignee.getByText('Connected', { exact: true })).toBeVisible()
+  expect(writes[1]).toEqual({ user_id: 3 })
+  await assignee.getByRole('button', { name: 'Clear', exact: true }).press('Enter')
+  await assignee.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(cards.getByRole('article', { name: 'Unassigned connection #34' }).getByText('Connected', { exact: true })).toBeVisible()
+  expect(writes[2]).toEqual({ user_id: null })
+
+  await page.route('**/api/llm-providers/32', route => {
+    if (route.request().method() === 'DELETE') {
+      connections.splice(1, 1)
+      return route.fulfill({ status: 204 })
+    }
+    if (route.request().method() !== 'PUT') return route.fallback()
+    expect(route.request().postDataJSON()).toEqual({ is_active: false })
+    Object.assign(connections[1], { status: 'disabled', is_active: false })
+    return route.fulfill({ json: { ...connections[1], id: 32 } })
+  })
+  await colleague.getByRole('switch', { name: 'Connection enabled', exact: true }).click()
+  await expect(colleague.getByText('Disabled', { exact: true })).toBeVisible()
+  await expect(colleague.getByText('64% used', { exact: true })).toBeVisible()
+  await colleague.getByRole('button', { name: 'Delete', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(colleague).toHaveCount(0)
+  await expect(own.getByText('Connected', { exact: true })).toBeVisible()
+  await expect(limit).toHaveValue('3')
+  expect(reads.catalogue).toBe(8)
+  await expect(add).toBeEnabled()
 })
 
 test('save errors preserve input for retry and missing edit privileges prevent autosave', async ({ page }) => {

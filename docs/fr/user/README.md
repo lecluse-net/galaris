@@ -16,7 +16,7 @@ par le [tour des fonctionnalités](../features.md).
 | Montrer une fenêtre à un agent depuis mon poste | [Client desktop](desktop.md) |
 | Ajouter un service depuis le catalogue | [Services](services.md) |
 | Trouver un menu ou un écran | [Navigation et parcours](navigation.md), [carte générée](../architecture/generated/navigation.md) |
-| Confier et suivre un travail | [tâches, jalons et reprise](tasks.md) |
+| Confier et suivre un travail | [travaux, jalons et reprise](work.md) |
 | Organiser les contenus rédigés | [Bibliothèque documentaire](documents.md) |
 | Écrire, relier, partager et exporter | [Contenus riches](rich-content.md) |
 | Gérer des données JSON | [Documents Données](datasets.md) |
@@ -39,7 +39,7 @@ Un agent Galaris est un collaborateur logiciel avec :
 - un driver d’exécution, c’est-à-dire la manière concrète dont son travail est exécuté.
 
 Galaris est l’orchestrateur autour de ces agents. Il reçoit une demande, choisit un agent,
-conserve la tâche, supervise son exécution et restitue le résultat. Un modèle peut se
+conserve le travail, supervise son exécution et restitue le résultat. Un modèle peut se
 tromper : l’interface montre donc les étapes, les outils utilisés et les échecs au lieu de
 faire croire que toute réponse est forcément une action réussie.
 
@@ -109,13 +109,13 @@ La barre latérale ne montre que les écrans autorisés par votre rôle :
 |---|---|
 | Accueil | retrouver vos équipes, vos interlocuteurs et les espaces accessibles avec votre rôle |
 | Agents | connaître le rôle, la personnalité et les capacités de chaque agent |
-| Suivi d’exécution | suivre séparément conversations texte, appels, tâches, processus et appels LLM en temps réel |
+| Suivi d’exécution | suivre séparément conversations texte, appels, travaux, processus et appels LLM en temps réel |
 | Objectifs | suivre les missions de fond, leurs cycles, preuves et résultats |
 | Dossiers thématiques | retrouver les sujets globaux et les connaissances liées entre plusieurs canaux |
 | Mémoire | rechercher, lire et corriger les souvenirs privés d’un agent et les synthèses des documents autorisés ; oublier uniquement les souvenirs autonomes |
 | [Fichiers](files.md) | choisir un agent, explorer ses emplacements et ouvrir ses fichiers, dont la liste complète se charge automatiquement avant les miniatures |
 | Dream | suivre le travail de fond, consulter son historique et gérer l’indexation des fichiers par agent |
-| Lab IA | analyser une tâche et mesurer les mécanismes IA sur des jeux de cas reproductibles |
+| Lab IA | analyser un travail et mesurer les mécanismes IA sur des jeux de cas reproductibles |
 | Processus | construire et suivre un workflow BPMN interne, ou lancer un workflow externe comme n8n |
 | Services | voir les capacités MCP et API REST et les connexions des agents ; principalement destiné aux responsables |
 
@@ -137,16 +137,16 @@ Pour une source **CalDAV**, associer dans l’onglet du protocole l’URL et les
 aux paramètres standards `url`, `login` et `password`, puis saisir leurs valeurs dans la
 connexion de l’agent. L’URL utilise le type mot de passe car elle peut contenir un jeton privé.
 **Connaissances → Agenda** propose les vues Mois, Semaine, Jour et Planning, la création
-et l’édition des rendez-vous, leurs répétitions et les lancements de Tasks par événement.
-Voir [Agenda et lancements de tâches](calendar.md).
+et l’édition des rendez-vous, leurs répétitions et les lancements de WorkItems par événement.
+Voir [Agenda et lancements de travaux](calendar.md).
 Les rendez-vous sont consultés dans une copie locale ; les modifications externes sont synchronisées
 en arrière-plan. Une écriture en attente n'est pas encore confirmée chez le fournisseur.
 Le type de source iCalendar permet également un abonnement en lecture seule. Les nouveaux
-agendas internes et synchronisés activent les lancements de tâches par défaut ; une
+agendas internes et synchronisés activent les lancements de travaux par défaut ; une
 désactivation enregistrée reste conservée. Sans action particulière, chaque événement
-déclenche une tâche à son début. Les alarmes VALARM ou actions configurées remplacent ce
+déclenche un travail à son début. Les alarmes VALARM ou actions configurées remplacent ce
 lancement par défaut pour l'occurrence concernée. L’**Historique d’exécution** suit séparément chaque occurrence,
-avec le lien vers sa tâche et son état. Seule une tâche terminée avec succès est marquée traitée.
+avec le lien vers son travail et son état. Seule un travail terminé avec succès est marquée traitée.
 Elle peut lancer un processus si nécessaire, avec les autorisations ordinaires de ses outils.
 
 Pour configurer une intégration REST, un responsable active **API** sur le Service, puis
@@ -176,7 +176,7 @@ un administrateur peut renommer ou supprimer ces rubriques sans qu’une mise à
 
 Les rubriques LLM, paramètres, utilisateurs et autorisations sont administratives. Leur
 absence dans votre menu est normale. Dans **Profil**, choisissez Français, English ou 简体中文 ; ce
-choix traduit l’interface et devient aussi la langue de référence de vos nouvelles tâches.
+choix traduit l’interface et devient aussi la langue de référence de vos nouveaux travaux.
 Le menu de votre compte permet de changer d’affectation si plusieurs rôles vous ont été
 attribués. Les droits visibles changent immédiatement avec le rôle actif.
 
@@ -205,11 +205,11 @@ codes erronés, Galaris ralentit temporairement les nouvelles tentatives de conn
 Les gestionnaires d'agents peuvent choisir un **Profil principal** et un **Profil secondaire
 (secours)** dans **Agents → Modifier → Modèles**. Ce profil secondaire prend la priorité
 sur le réglage global. La bascule reprend le modèle du même usage dans le profil de secours,
-si cet usage est renseigné. La conversation ou la tâche conserve le travail déjà effectué.
-Avec les harnais embarqués, la tâche continue sur le modèle de secours après un résultat d’outil
-tant que ce modèle est disponible dans le profil de secours. Si une tâche à effort élevé démarre
+si cet usage est renseigné. La conversation ou le travail conserve le travail déjà effectué.
+Avec les harnais embarqués, le travail continue sur le modèle de secours après un résultat d’outil
+tant que ce modèle est disponible dans le profil de secours. Si un travail à effort élevé démarre
 sur le modèle standard faute de modèle élevé, elle utilise le secours standard. Une nouvelle
-tâche évalue à nouveau son profil principal.
+travail évalue à nouveau son profil principal.
 Les détails de la bascule apparaissent dans les journaux d'appels LLM.
 [Règles de bascule](../reference/functional-catalogue.md#fallback-profiles)
 
@@ -231,7 +231,7 @@ d’inactivité par défaut.
 - sur iPhone, elle se fait dans Safari avec **Partager**, puis **Sur l’écran d’accueil**.
 
 L’adresse doit être fournie en HTTPS par l’administrateur. La PWA met en cache son interface,
-mais les conversations, tâches et autres données restent en ligne : Galaris n’est pas une
+mais les conversations, travaux et autres données restent en ligne : Galaris n’est pas une
 application métier hors connexion.
 
 Le [guide PWA détaillé](pwa.md) décrit l’installation pas à pas, les mises à jour, la sécurité
@@ -251,24 +251,24 @@ Si le menu annoncé est absent, indiquez à l’agent votre rôle actif et les c
 <a id="first-mission"></a>
 ## Obtenir un premier document accompagné
 
-Pour essayer le travail avec un agent, utilisez quelques notes que vous aimeriez retrouver sous forme de document. Sur la page de bienvenue (`/welcome`), la rubrique **Réaliser votre première mission** apparaît après la configuration initiale. Il vous faut un agent actif accessible en Discussion, les droits de créer une discussion et d’y envoyer des messages, ainsi que l’accès au suivi des tâches et à la lecture des documents.
+Pour essayer le travail avec un agent, utilisez quelques notes que vous aimeriez retrouver sous forme de document. Sur la page de bienvenue (`/welcome`), la rubrique **Réaliser votre première mission** apparaît après la configuration initiale. Il vous faut un agent actif accessible en Discussion, les droits de créer une discussion et d’y envoyer des messages, ainsi que l’accès au suivi des travaux et à la lecture des documents.
 
 1. Choisissez l’agent puis **Synthétiser des notes**. Remplacez les notes fictives par les vôtres. Vous pouvez aussi choisir **Préparer un document** ou **Organiser un projet**.
 2. Relisez la demande et cliquez sur **Lancer la mission**. Galaris ouvre une discussion et confie le travail à l’agent. La mission utilise les modèles configurés et peut entraîner un coût.
 3. Si l’agent attend une précision ou une autorisation, cliquez sur **Ouvrir la discussion**. Revenez sur la page de bienvenue dans le même onglet et choisissez **Actualiser le suivi**.
-4. Quand le lien du document apparaît, ouvrez-le et vérifiez la synthèse. Si la tâche est terminée et que le lien manque, consultez le résultat dans la discussion, vérifiez que l’agent a pu enregistrer le document et que vous pouvez le lire, puis actualisez le suivi.
+4. Quand le lien du document apparaît, ouvrez-le et vérifiez la synthèse. Si le travail est terminée et que le lien manque, consultez le résultat dans la discussion, vérifiez que l’agent a pu enregistrer le document et que vous pouvez le lire, puis actualisez le suivi.
 
 Après un échec de création de la discussion, vérifiez d’abord si elle apparaît déjà dans **Discussion**. Si seul l’envoi reste à confirmer, **Réessayer** reprend le même message pour éviter de lancer deux missions.
 
-## Créer sa première tâche dans l’interface
+## Créer sa première travail dans l’interface
 
-1. Ouvrez **Superviser → Activité → Tâches**, puis **Nouvelle tâche**.
+1. Ouvrez **Superviser → Activité → Travaux**, puis **Nouveau travail**.
 2. Donnez un libellé court, par exemple « Synthèse des factures de juin ».
 3. Choisissez l’agent dont le métier correspond au besoin.
 4. Placez la consigne complète dans **Objectif** : résultat attendu, entrées, contraintes et
    vérification souhaitée.
 5. Laissez **Mode** et **Effort** sur **Auto** lors d’un premier essai.
-6. Cliquez sur **Créer & exécuter**. **Créer** seul enregistre une tâche en pause, utile pour
+6. Cliquez sur **Créer & exécuter**. **Créer** seul enregistre un travail en pause, utile pour
    préparer ou faire relire la demande avant son lancement.
 
 Les fonctions d'outils utilisent leurs règles Actif, Bloqué ou Sur demande. Les accords
@@ -282,16 +282,16 @@ Avec le réglage par défaut, une capture d’écran demandée dans Chat exige d
 autorisation de l’outil. Choisissez ensuite l’écran ou la fenêtre à partager sur le poste
 qui a envoyé le message.
 
-Depuis la liste, cliquez sur une tâche pour ouvrir son détail. Vous y retrouvez la phase
-courante, les sous-tâches, les appels d’outils, les processus liés, les coûts LLM connus et le
+Depuis la liste, cliquez sur un travail pour ouvrir son détail. Vous y retrouvez la phase
+courante, les travaux délégués, les appels d’outils, les processus liés, les coûts LLM connus et le
 retour final. Les boutons de pause et de reprise agissent sur l’arbre de travail. **Forcer la fin**
-est une récupération administrative pour une exécution réellement bloquée : elle marque la tâche
+est une récupération administrative pour une exécution réellement bloquée : elle marque le travail
 en erreur et libère sa lease, elle ne constitue pas une annulation ordinaire du travail externe.
 
 Une erreur fournisseur temporaire dans DeepSeek déclenche une reprise automatique dans la
-même session, en conservant le travail déjà enregistré. Les limites de reprise des tâches
+même session, en conservant le travail déjà enregistré. Les limites de reprise des travaux
 s'appliquent ; une action dont le résultat reste incertain exige une réconciliation avant
-de continuer. Un texte partiel après erreur ne valide pas la tâche.
+de continuer. Un texte partiel après erreur ne valide pas le travail.
 
 Les nouvelles exécutions et les messages des modèles réveillent leur suivi dès leur
 enregistrement. Pour une inférence interne, pause et arrêt restent réactifs même si le
@@ -301,9 +301,9 @@ sans relancer la génération ; fermer une vue de suivi seule ne l'arrête pas.
 Les exécutions sans budget de réponse explicite demandent automatiquement la capacité de
 sortie publiée du modèle lorsqu'elle est connue. Aucun réglage n'est nécessaire pour les
 modèles déjà configurés. Cela évite les petits plafonds par défaut de certains fournisseurs ;
-leur limite physique reste applicable et une réponse coupée ne valide pas la tâche.
+leur limite physique reste applicable et une réponse coupée ne valide pas le travail.
 
-Si vous demandez de remplacer une tâche Hermès en cours, le nouveau travail attend la
+Si vous demandez de remplacer un travail Hermès en cours, le nouveau travail attend la
 confirmation de l'arrêt du précédent. Une coupure réseau ou un redémarrage de Galaris ne
 déclenche pas automatiquement le remplaçant : la vérification reprend depuis les informations
 enregistrées. Une pause que vous avez posée reste active après confirmation. Si l'attente
@@ -320,7 +320,7 @@ vérifier l’état, corriger l’appel ou choisir une autre méthode. Une répo
 erreur ne garantit pas qu’une écriture n’a eu aucun effet ; l’agent doit la vérifier avant
 de la répéter. Les résultats très longs peuvent être présentés au modèle sous forme
 d’aperçu explicitement partiel, avec les informations de pagination disponibles. Cet
-aperçu ne signifie ni disparition des données sources, ni réussite de la tâche.
+aperçu ne signifie ni disparition des données sources, ni réussite du travail.
 
 Si l’agent invente un paramètre de premier niveau dans un outil dont le schéma énumère
 strictement les paramètres acceptés, Galaris l’ignore et indique à l’agent les paramètres
@@ -328,13 +328,13 @@ disponibles dans le résultat. Les objets imbriqués et les schémas composés g
 invalide provoque toujours un refus ; l'agent doit corriger son appel. Les outils qui acceptent
 des paramètres libres conservent ces paramètres.
 
-Pour un agent Hermès configuré avec son propre fournisseur LLM, la tâche et son résultat
+Pour un agent Hermès configuré avec son propre fournisseur LLM, le travail et son résultat
 restent visibles, mais Galaris ne peut pas afficher les appels LLM intermédiaires ni leur coût
-détaillé. Ce n’est pas une perte de tâche : ces appels ont lieu directement dans Hermès.
+détaillé. Ce n’est pas une perte de travail : ces appels ont lieu directement dans Hermès.
 
-Quand un agent délègue une tâche, il vérifie l’accès de son collègue aux documents cités.
+Quand un agent délègue un travail, il vérifie l’accès de son collègue aux documents cités.
 Un partage manquant empêche le lancement et indique le destinataire et le droit requis.
-Le parent attend les résultats enfants avant de reprendre la consolidation ; des tâches
+Le parent attend les résultats enfants avant de reprendre la consolidation ; des travaux
 de même nom restent distinguées par leurs références. Une autorisation traitée depuis
 la page des permissions affiche aussi la décision dans Chat.
 
@@ -368,18 +368,18 @@ au planner de créer un plan durable.
 Exemple : « Compare ces trois offres, produis un tableau argumenté, vérifie les totaux et
 partage le fichier dans le salon Achats. »
 
-Une tâche planifiée reste un travail fini : elle se termine après la livraison demandée. Un
+Un travail planifié reste un travail fini : elle se termine après la livraison demandée. Un
 **objectif durable** est différent : Galaris lance des cycles successifs, examine leur résultat après
 chaque cycle et continue jusqu’à réussite ou arrêt explicite.
 
 Vous pouvez donner le résultat recherché sans connaître la méthode. L'agent peut rechercher,
 expérimenter, améliorer l'existant sans information nouvelle et solliciter ses collègues.
 Il organise librement sa stratégie et ses pistes dans le suivi documentaire, en conservant
-les raisons des choix et des abandons. Après chaque Task, seul le LLM décisionnel du profil
+les raisons des choix et des abandons. Après chaque Work, seul le LLM décisionnel du profil
 peut choisir de poursuivre ou de terminer. Il ne réécrit pas le suivi et ne crée aucune revue.
 Un blocage conserve l'objectif actif pour une réévaluation selon son planning. Sans modèle
 décisionnel, les cycles continuent sans monitoring ni clôture automatique. Une panne de ce
-modèle conserve le diagnostic sans arrêter le travail. Le résultat de la Task est transmis
+modèle conserve le diagnostic sans arrêter le travail. Le résultat de la Work est transmis
 au cycle suivant. Les pauses humaines et les attentes de réponse restent respectées.
 La réussite dépend des critères d'origine et des
 preuves disponibles ; ce mécanisme ne garantit pas de résoudre tout objectif.
@@ -394,7 +394,7 @@ l’avatar et le nom de l’agent responsable.
 Vous pouvez demander à un agent habilité de lancer un processus natif à chaque cycle en lui
 indiquant le code exact du processus. Les outils `goal_create` et `goal_update` utilisent ce code
 dans `process_code`. L’agent responsable doit avoir accès au processus et avoir `process_start`
-activé pour le sélectionner. Pour revenir aux tâches ordinaires, utilisez `clear_process=true`
+activé pour le sélectionner. Pour revenir aux travaux ordinaires, utilisez `clear_process=true`
 dans `goal_update`.
 Le mode **À dates fixes dans l’agenda** permet une récurrence dans un fuseau choisi.
 Chaque agent reçoit automatiquement un objectif **Auto-apprentissage**. L’onglet du même
@@ -405,7 +405,7 @@ appliqués à ses [compétences personnelles](skills.md).
 **Tout mettre en pause** suspend les nouveaux cycles de l’onglet ouvert, y compris les
 lancements manuels. Les cycles en cours peuvent se terminer et les pauses individuelles sont conservées.
 La couche **Objectifs** de l’[Agenda](calendar.md) montre les passages
-futurs puis le cycle et la Task exacts de chaque passage arrivé à échéance. Les changements
+futurs puis le cycle et la Work exacts de chaque passage arrivé à échéance. Les changements
 de configuration conservent le passé et ne remplacent que la planification future.
 Le détail s’ouvre sans charger tout l’historique : l’onglet **Cycles** récupère sa page lors
 de son ouverture. Chaque cycle affiche la décision appliquée, l’état du monitoring et les
@@ -431,7 +431,7 @@ hérité et conservent chaque parent avant ses descendants. La catégorie propre
 elle s’applique de nouveau si le sous-objectif est détaché de son parent. Un changement de
 catégorie de la racine reclasse donc toute sa branche, sans modifier les catégories propres.
 
-Le résultat de chaque Task conserve les preuves et les éléments utiles au prochain cycle.
+Le résultat de chaque Work conserve les preuves et les éléments utiles au prochain cycle.
 Le monitoring ne réécrit pas le document de suivi. Une livraison demandée reste une action
 à réaliser avec les autorisations nécessaires.
 
@@ -532,13 +532,13 @@ sont aussi actifs, et les fonctions natives sont autorisées. Les prérequis de 
 droits propres aux ressources restent applicables. Les synchronisations suivantes conservent vos restrictions et désactivations ;
 un assistant déjà initialisé se configure dans le formulaire de chaque connexion.
 
-Les autres agents ne peuvent pas échanger de messages, fichiers ou tâches avec cet assistant,
+Les autres agents ne peuvent pas échanger de messages, fichiers ou travaux avec cet assistant,
 même avec une portée globale ou une équipe commune : ils reçoivent une interdiction explicite.
 Son identité interne persiste après renommage ; nommer un autre agent « Galaris » ne le protège pas.
 
 Pour l’administration des services, les niveaux personnel et équipe permettent de gérer
 les connexions. Les définitions et réglages partagés exigent `all`. La portée de **Services**
-s’applique aussi aux conversations, appels LLM et incidents. **Tâches** et **Documents**
+s’applique aussi aux conversations, appels LLM et incidents. **Travaux** et **Documents**
 ont leur propre portée, personnelle par défaut. Les définitions de
 processus suivent l’agent affecté, les exécutions leur lanceur et les objectifs leur responsable.
 
@@ -567,9 +567,9 @@ active au même Service, réglée sur `team` ou `all`. Les messageries externes 
 leurs propres connexions, même quand le Chat interne est désactivé. Les contacts humains
 suivent leur propre politique.
 
-Lorsqu'une tâche doit solliciter un autre agent par le canal interne, elle lui crée une demande
+Lorsqu'un travail doit solliciter un autre agent par le canal interne, elle lui crée une demande
 suivie et attend son résultat, sans nécessiter de conversation avec un humain. Vous pouvez suivre
-la demande par son lien tâche. Son acceptation ne confirme ni une réponse du collègue ni
+la demande par son lien travail. Son acceptation ne confirme ni une réponse du collègue ni
 l'accomplissement de l'action demandée ; les droits de contact et de partage restent nécessaires.
 
 Par défaut, l’agent **Galaris** reçoit individuellement `galaris-lab`, `galaris-knowledge`
@@ -585,7 +585,7 @@ historique ; vous pouvez la retrouver dans les archives. La création de groupes
 des participants ne sont pas proposées dans la messagerie interne.
 
 Dans une conversation texte, vous pouvez demander à l’agent de situer ses objectifs,
-ses tâches, ses processus et ses prochains rendez-vous. Il s’appuie sur le contexte
+ses travaux, ses processus et ses prochains rendez-vous. Il s’appuie sur le contexte
 disponible et sur les opérations autorisées pour vérifier les détails.
 
 Sur Android, y compris dans la PWA installée, utilisez les boutons physiques du téléphone
@@ -621,7 +621,7 @@ contenu sauvegardé est effacé après confirmation de l'envoi, en conservant
 les modifications saisies pendant cet envoi. Effacer les données du navigateur supprime
 les modifications qui n'ont pas encore atteint le serveur.
 
-Dans les messages, cliquer sur la carte d’une tâche, d’un contact, d’un objectif, d’un
+Dans les messages, cliquer sur la carte d’un travail, d’un contact, d’un objectif, d’un
 thème ou d’une conversation ouvre sa modale habituelle. Cela fonctionne aussi pour les
 ressources ajoutées comme PJ internes. Les droits de consultation et d’édition restent applicables.
 
@@ -637,7 +637,7 @@ disponibles, sans nouveaux outils. Un outil déjà engagé termine avant l’arr
 accomplies ne sont pas annulées. Une reprise dont les effets précédents sont incertains est
 refusée. Une réponse en pause reste visible après réouverture ; une réponse arrêtée reste
 absente, et vous pouvez envoyer une nouvelle demande. Ces commandes visent
-la réponse conversationnelle ; les tâches et processus de fond ont leurs propres commandes.
+la réponse conversationnelle ; les travaux et processus de fond ont leurs propres commandes.
 
 Dans un fil privé, envoyez `@deep` seul pour activer ou désactiver le mode. Vous
 pouvez aussi écrire `@deep` suivi de votre demande pour activer Deep et envoyer
@@ -671,15 +671,21 @@ Avant de sélectionner une conversation, l’accueil de **Discussion** affiche d
 y compris les anciennes et celles sans message, avec la pagination habituelle.
 Depuis une conversation, utilisez le bouton **Accueil des discussions** (flèche et grille)
 en haut à gauche du panneau, au-dessus de la liste. Sur mobile, ouvrez d’abord **Détails**.
-Les agents apparaissent en dessous,
-sous **Avec qui souhaitez-vous échanger ?**. Cliquez sur un agent pour ouvrir une nouvelle conversation avec cet agent
+Sur ordinateur, les agents restent sous les conversations. Sur mobile, ouvrez l’onglet
+**Interlocuteurs** pour accéder directement à **Avec qui souhaitez-vous échanger ?**.
+Un indicateur s’anime en temps réel à côté d’un agent qui traite une conversation à laquelle
+vous avez accès ou un travail que vos droits vous permettent de consulter.
+Cliquez sur un agent pour ouvrir une nouvelle conversation avec cet agent
 présélectionné, puis confirmez son nom et ses préférences. Le nom proposé tient compte de vos
 conversations existantes avec cet agent, y compris les archives : si le nom est déjà pris,
 Galaris ajoute **(2)**, **(3)**, etc. Vous pouvez modifier ce nom ; sa disponibilité est
 revérifiée lors de la création, et un suffixe est ajouté si nécessaire. Les **Conversations**
 apparaissent en cartes avec l’agent, les non-lus et la date du dernier message. L’aperçu respecte
 votre préférence de confidentialité. Sur cet accueil, la recherche et les filtres restent
-visibles : conversations externes, archives et, selon vos droits, vue d’un agent.
+visibles. Le filtre **Avec qui ?** retrouve les conversations avec l’agent ou la personne
+sélectionnée. Le sélecteur **Voir les conversations de** change de point de vue pour consulter les
+conversations d’un agent, si vous avez ce droit. Les filtres de canaux externes et d’archives
+restent disponibles.
 Le bouton **Conversations non lues** reprend le compteur du menu et permet de retrouver
 les conversations internes non archivées ayant des messages non lus. Il efface la recherche
 en cours. Cliquez à nouveau pour revenir aux filtres précédents. Les conversations archivées
@@ -690,7 +696,7 @@ Les agents et les conversations se chargent par pages de 50. Chaque liste affich
 sa pagination uniquement au-delà de 50 résultats, avec un choix de 10, 20, 50, 100 ou 500
 éléments par page. Modifier un filtre ramène les conversations à la première page.
 
-Les rubriques du panneau sont présentées dans l’ordre **Conversations, Documents, Tâches, Processus**.
+Les rubriques du panneau sont présentées dans l’ordre **Conversations, Documents, Travaux, Processus**.
 Elles s’ouvrent automatiquement lorsqu’elles contiennent des éléments et se replient lorsqu’elles
 deviennent vides. Vous pouvez les replier manuellement ; une simple actualisation ne les rouvre pas.
 La loupe de l’en-tête **Documents** permet de rechercher un document accessible.
@@ -724,27 +730,27 @@ Le **+** permet de créer une conversation selon vos droits.
 visible après lecture et disparaît quand la question est traitée ou expire.
 Dans le menu latéral, le compteur orange de **Discussion** indique le nombre de questions
 en attente de votre réponse, à gauche du compteur des messages non lus.
-La rubrique **Tâches** conserve les tâches liées aux messages affichés et leurs sous-tâches.
-Elle affiche aussi les tâches en cours ou en attente de réponse de l’agent, même créées
+La rubrique **Travaux** conserve les travaux liées aux messages affichés et leurs travaux délégués.
+Elle affiche aussi les travaux en cours ou en attente de réponse de l’agent, même créées
 ailleurs ou avant les messages visibles, y compris dans une conversation encore vide.
-Les tâches en file et les attentes automatiques restent visibles ; les tâches extérieures
+Les travaux en file et les attentes automatiques restent visibles ; les travaux extérieures
 terminées ou mises en pause manuellement ne sont pas ajoutées. La liste se met à jour en direct
-et un clic ouvre le détail de la tâche, selon vos droits de consultation.
+et un clic ouvre le détail du travail, selon vos droits de consultation.
 
-Redemander un travail ne relance pas systématiquement une ancienne tâche échouée. L’agent doit
-examiner l’erreur et les résultats partiels : il peut relancer la même tâche si vous le demandez
+Redemander un travail ne relance pas systématiquement une ancienne travail échouée. L’agent doit
+examiner l’erreur et les résultats partiels : il peut relancer le même travail si vous le demandez
 explicitement ou si la cause de l’échec a été corrigée. Si l’approche ou les instructions doivent
-changer, il privilégie une nouvelle tâche tenant compte de l’échec et de vos corrections, sur un
-canal autorisant les tâches. La relance manuelle reste aussi disponible depuis la fiche tâche.
+changer, il privilégie une nouveau travail tenant compte de l’échec et de vos corrections, sur un
+canal autorisant les travaux. La relance manuelle reste aussi disponible depuis la fiche travail.
 
-Une conversation native n'ouvre jamais de tâche, même si le message le demande explicitement. Elle
-peut toutefois lancer un Processus configuré. Pour confier un travail durable à une tâche, utilisez
-la page tâches ou un autre canal dont la politique d'admission l'autorise.
+Une conversation native n'ouvre jamais de travail, même si le message le demande explicitement. Elle
+peut toutefois lancer un Processus configuré. Pour confier un travail durable à un travail, utilisez
+la page travaux ou un autre canal dont la politique d'admission l'autorise.
 
 Si votre organisation relie Nextcloud Talk, Matrix, OneBot, Telegram ou WhatsApp Business,
 adressez votre demande au compte de l’agent dans le salon prévu. Les plateformes configurées
 peuvent fonctionner simultanément et la réponse revient par la connexion et la conversation
-d’origine. Évitez de relancer plusieurs fois une demande lente : ouvrez plutôt la tâche ou le
+d’origine. Évitez de relancer plusieurs fois une demande lente : ouvrez plutôt le travail ou le
 Processus créé, ou demandez son état.
 
 Les pièces jointes restent des fichiers. Précisez leur nom et l’action attendue : « lis »,
@@ -776,8 +782,8 @@ deux demandes distinctes.
 
 ### Comprendre les conversations courtes et le travail de fond
 
-L'absence d'une fonction dans la conversation ne prouve pas qu'elle manque aux tâches.
-Pour un travail qui dépasse le dialogue, l'agent peut lancer une Task afin de rechercher
+L'absence d'une fonction dans la conversation ne prouve pas qu'elle manque aux travaux.
+Pour un travail qui dépasse le dialogue, l'agent peut lancer une Work afin de rechercher
 les moyens disponibles et tenter le résultat demandé, même si la méthode est encore inconnue.
 Un Process affecté correspondant reste prioritaire. Les droits, refus et accords en attente
 restent applicables ; un choix humain non résolu demande une clarification. Cette politique
@@ -790,25 +796,25 @@ erreurs. Si une action externe ou une livraison reste incertaine, le suivi le si
 vérification avant de la répéter.
 
 Un agent peut consulter l’annuaire des agents pendant une conversation pour identifier un
-collègue et son rôle, sans créer de tâche. Demander la contribution d’un collègue suit la
+collègue et son rôle, sans créer de travail. Demander la contribution d’un collègue suit la
 politique d’action habituelle et les droits de contact ; lire sa fiche ne le contacte pas.
 
 En conversation, seuls les outils MCP admis peuvent être utilisés. Galaris fixe la liste des
 outils de ses services intégrés. Pour les services personnalisés, un administrateur active
 chaque outil souhaité depuis **Outils en conversation** sur la carte du service, dans
 **Configurer → Services & connexions → Services**.
-Les permissions habituelles s’appliquent et les tâches gardent leur propre catalogue d’outils.
+Les permissions habituelles s’appliquent et les travaux gardent leur propre catalogue d’outils.
 
-Si une tâche attend votre accord pour lire un mail, répondez à la demande d’autorisation.
-Le harnais reprend la lecture du même message après la reprise de la tâche ; un refus
+Si un travail attend votre accord pour lire un mail, répondez à la demande d’autorisation.
+Le harnais reprend la lecture du même message après la reprise du travail ; un refus
 laisse son contenu privé. Cet accord de lecture n’autorise pas l’envoi d’un mail.
-Si une modification de la configuration Mail a bloqué une tâche, sélectionnez **Réessayer**
-dans la tâche. Si Galaris demande un nouvel accord, répondez pour poursuivre le traitement
-du courriel d’origine. Le résultat apparaît dans la tâche.
-Pour les tâches issues de la relève Mail et leurs sous-tâches, Galaris redirige les appels prévus
+Si une modification de la configuration Mail a bloqué un travail, sélectionnez **Réessayer**
+dans le travail. Si Galaris demande un nouvel accord, répondez pour poursuivre le traitement
+du courriel d’origine. Le résultat apparaît dans le travail.
+Pour les travaux issues de la relève Mail et leurs travaux délégués, Galaris redirige les appels prévus
 sur un abonnement personnel ChatGPT vers un modèle API admissible pour le même usage.
 Il utilise le profil secondaire de l’agent s’il est renseigné, ou le profil de secours par défaut
-dans le cas contraire. Un bandeau dans la tâche indique si la bascule a eu lieu ou quoi configurer
+dans le cas contraire. Un bandeau dans le travail indique si la bascule a eu lieu ou quoi configurer
 si aucun modèle ne convient. L’expéditeur du mail reste visible comme contact dans le journal.
 Pour consulter vous-même la boîte d’un agent, ouvrez **Connaissances → Fichiers** et le Service
 du fournisseur portant le protocole Mail,
@@ -826,10 +832,10 @@ le dossier Envoyés de votre serveur.
 La consultation d'une compétence déjà disponible dans le harnais DeepSeek ne demande pas
 d'accord de modification. Les opérations qui modifient des fichiers conservent leur autorisation.
 
-Un message reçu n’est plus systématiquement transformé en tâche. Le contrôleur conversationnel
+Un message reçu n’est plus systématiquement transformé en travail. Le contrôleur conversationnel
 agrège les messages arrivés en rafale, reconstruit l’historique utile et prépare une réponse courte.
 Lorsqu’un outil doit produire un effet durable ou qu’un travail va prendre du temps, il crée une
-Tâche ou un Processus de fond et vous en donne la référence.
+Travail ou un Processus de fond et vous en donne la référence.
 
 Dans **Superviser → Activité → Conversations textuelles**, vous pouvez voir les messages traités ou en
 attente, les rounds, leurs tentatives, les appels LLM, la livraison et les éventuelles erreurs. Une
@@ -837,7 +843,7 @@ réponse entre deux agents est admise seulement lorsqu’une requête fraîche l
 évite les boucles automatiques de politesse.
 
 Les détails d'exécution montrent le délai jusqu'au premier texte ou appel d'outil observé,
-avec le temps dans les appels LLM et entre ces appels. Pour une tâche, la préparation,
+avec le temps dans les appels LLM et entre ces appels. Pour un travail, la préparation,
 l'admission et l'attente avant sa prise en charge restent séparées. « Non mesuré » signifie
 que les traces nécessaires manquent ; ces délais serveur ne prouvent pas la livraison.
 
@@ -874,8 +880,8 @@ se met à jour pendant que vous parlez. Sinon, le texte apparaît d'un bloc lors
 la transcription est prête. La bulle est remplacée par le message définitif.
 
 L’onglet **Appels téléphoniques** montre les appels actifs ou terminés, leurs tours, interruptions,
-réponses, appels LLM et erreurs. Un tour vocal peut aussi créer une tâche de fond ; celle-ci apparaît
-alors dans l’onglet **tâches** et continue après la fin de l’appel.
+réponses, appels LLM et erreurs. Un tour vocal peut aussi créer un travail de fond ; celle-ci apparaît
+alors dans l’onglet **travaux** et continue après la fin de l’appel.
 
 La voix choisie dans la fiche agent détermine le mode de l’appel. Une voix temps réel ouvre une
 session audio native chez le fournisseur. Une ressource de synthèse utilise Pydantic AI entre la
@@ -913,7 +919,7 @@ L'extrait transmis au spécialiste vidéo est borné par son budget de prompt ; 
 speech-to-text sont comptabilisés séparément du coût d'analyse vidéo.
 
 Dans le détail d'un tour de l'onglet **Appels téléphoniques**, les gestionnaires disposant
-du droit de modification des tâches peuvent **Raccrocher de force** un traitement audio.
+du droit de modification des travaux peuvent **Raccrocher de force** un traitement audio.
 La confirmation conserve l'historique ; un arrêt encore en cours reste signalé.
 Lors d'une suppression, le tour reste affiché tant que le nettoyage audio n'est pas
 achevé. Le suivi reprend après réouverture et traverse les indisponibilités temporaires.
@@ -1066,7 +1072,7 @@ ou **Tous les agents** ne remplace pas cet agent mémorisé. Une sélection expl
 dans un lien, reste prioritaire. Un rechargement complet ou une déconnexion efface ce choix.
 
 La recherche de souvenirs conserve le contexte du contact courant, dans les échanges texte,
-les appels vocaux et les tâches qui leur sont associées. Les commandes de mémorisation et les
+les appels vocaux et les travaux qui leur sont associées. Les commandes de mémorisation et les
 recherches de l'agent utilisent ce même contexte.
 
 La mémoire récente d’une conversation est reconstruite automatiquement. Pour le contexte durable,
@@ -1092,7 +1098,7 @@ courant. **Préférences → Mémoire → Contexte temporel des agents** règle 
 maximal d’occurrences (10 jours et 10 événements par défaut, toutes sources confondues).
 Le brief Memory ordinaire ne les injecte plus séparément. L’agent peut consulter d’autres
 périodes avec les outils Agenda. `memory_upcoming` conserve sa lecture de compatibilité.
-Aucune tâche, notification, réservation de disponibilité ni expiration n’est déclenchée.
+Aucune travail, notification, réservation de disponibilité ni expiration n’est déclenchée.
 Les agents et Dream réservent ces valeurs aux rappels voulus à une date donnée (rendez-vous,
 anniversaire, habitude). Une date historique reste dans le texte : elle ne justifie pas à elle
 seule une temporalité. Ajouter un ancrage réserve sa présentation automatique à l’agenda
@@ -1218,12 +1224,12 @@ Dans **Mémoire**, les comptes autorisés peuvent :
 - consulter contenu, révisions, provenance, relations et usages ;
 - corriger ou archiver un souvenir ordinaire ;
 - partager un document en lecture ou édition depuis son éditeur ;
-- créer des documents HTML de travail qui évoluent sur plusieurs tâches ;
+- créer des documents HTML de travail qui évoluent sur plusieurs travaux ;
 - explorer le graphe sur une période donnée ;
 - oublier définitivement un élément, action irréversible réservée aux droits adéquats.
 
 Les agents sont invités à envisager un jeu de données lorsque des données structurées peuvent
-servir dans plusieurs documents, calculs ou tâches. Par exemple, une fiche d'entreprise peut
+servir dans plusieurs documents, calculs ou travaux. Par exemple, une fiche d'entreprise peut
 regrouper son capital et sa devise pour les réutiliser dans une présentation ou un budget.
 Ils privilégient un jeu de données existant, conservent les sources et incertitudes et relisent
 les données lors de la rédaction. Ce choix reste adapté au besoin : un fait isolé ou une
@@ -1235,7 +1241,7 @@ plutôt que leur copie mémoire. Les contacts issus des messageries conservent l
 et les coordonnées saisies ; ils restent privés à l’agent propriétaire.
 
 Les agents disposent de `contact_list`, `contact_get`, `contact_create` et `contact_update`
-dans le service MCP **Galaris**, en tâche comme en conversation, selon les permissions des fonctions.
+dans le service MCP **Galaris**, en travail comme en conversation, selon les permissions des fonctions.
 Ils peuvent rechercher et lire leurs fiches, créer un contact avec un e-mail, un téléphone ou une
 adresse postale, puis modifier son nom, ses téléphones et ses adresses postales. Une modification
 conserve les coordonnées omises ; des listes vides les effacent. Les identités mail et messagerie
@@ -1306,12 +1312,12 @@ Les fiches de fichiers restent vides tant qu'elles n'ont ni notes ni description
 Leurs métadonnées techniques (URI, taille, type, date, empreinte) ne remplissent pas la description.
 
 Les **Dossiers thématiques** regroupent les connaissances autour d’un sujet global, même si elles
-proviennent de salons, tâches ou appels différents. Dream effectue ce classement en arrière-plan ;
+proviennent de salons, travaux ou appels différents. Dream effectue ce classement en arrière-plan ;
 il peut aussi associer les documents et les datasets à ces sujets. Dans la fiche d'un sujet,
 l'onglet **Contenus liés**, affiché en premier et ouvert par défaut, permet d'ouvrir les conversations,
-documents et jeux de données associés auxquels vous avez accès. Les tâches disposent de leur onglet,
+documents et jeux de données associés auxquels vous avez accès. Les travaux disposent de leur onglet,
 et l'onglet **Mémoires** rassemble les souvenirs liés avec leur aperçu et leur détail.
-Les compteurs portent sur les conversations, tâches, mémoires, documents et jeux de données ;
+Les compteurs portent sur les conversations, travaux, mémoires, documents et jeux de données ;
 les rounds texte et tours audio ne sont plus présentés séparément.
 Une fusion conserve ces associations ; supprimer le sujet conserve les ressources.
 Dans l'éditeur d'un document ou d'un dataset, l'en-tête affiche l'UUID puis le badge du sujet,
@@ -1322,7 +1328,7 @@ Le bouton de référence du document conserve la copie de son adresse complète.
 La création automatique de sujets suit le réglage Dream existant ; en mode proposition,
 ces ressources sont uniquement rattachées aux sujets existants.
 Les comptes autorisés peuvent aussi corriger l’affectation d’un élément. Dream peut consolider des
-souvenirs et analyser séparément les résultats de tâches afin de renforcer des compétences propres à
+souvenirs et analyser séparément les résultats de travaux afin de renforcer des compétences propres à
 l'agent. Une compétence auto-apprise n'est ajoutée aux futures exécutions qu'après avoir atteint les
 seuils de preuves et de score configurés ; la page **Compétences → Compétences personnelles** permet
 d'en consulter les preuves, d'éditer son `SKILL.md` et de la désactiver.
@@ -1330,18 +1336,18 @@ d'en consulter les preuves, d'éditer son `SKILL.md` et de la désactiver.
 ## Organiser et suivre le travail
 
 Galaris distingue le niveau d’effort, la méthode de travail et la coordination. Une action
-simple peut être directe ; une mission longue conserve des jalons dans une seule tâche ;
+simple peut être directe ; une mission longue conserve des jalons dans une seule travail ;
 plusieurs résultats indépendants peuvent former un plan. Une ambiguïté sur le périmètre
 demande une précision avant l’exécution.
 
-Le [guide des tâches](tasks.md) explique les directives du Chat, les jalons, la progression,
+Le [guide des travaux](work.md) explique les directives du Chat, les jalons, la progression,
 les questions, les autorisations et la reprise après erreur.
 
 ## Mesurer la qualité avec le Lab IA
 
 Les comptes autorisés disposent d’un **Lab IA** séparant deux usages : l’analyse complète d’une
-Tâche réelle et les benchmarks reproductibles du Dispatcher, du Planner et des
-exécuteurs tâche/Conversation/Voice ainsi que des mécanismes Dream/Goal.
+Travail réelle et les benchmarks reproductibles du Dispatcher, du Planner et des
+exécuteurs travail/Conversation/Voice ainsi que des mécanismes Dream/Goal.
 
 Le [guide complet du Lab IA](lab-ai.md) explique comment importer un cas réel, construire une
 référence, lancer un modèle candidat, lire la pertinence et étalonner le juge automatique. Un
@@ -1352,8 +1358,8 @@ dimensions, la couverture, les erreurs et le dataset.
 
 Avec les droits de configuration des instructions, ouvrez **Administrer → Préférences →
 Instructions** et le champ **Connaissance opérationnelle de Galaris**. Ce prompt commun explique
-les outils, la gestion des Goals natifs, les tâches, processus, documents, données, mémoire,
-fichiers et collaborations. Il est fourni aux tâches, conversations textuelles et sessions
+les outils, la gestion des Goals natifs, les travaux, processus, documents, données, mémoire,
+fichiers et collaborations. Il est fourni aux travaux, conversations textuelles et sessions
 vocales, y compris realtime. Les instructions spécifiques de chaque exécuteur sont ajoutées
 ensuite. Modifier ce guide n'accorde aucun droit supplémentaire.
 
@@ -1375,7 +1381,7 @@ utilisateur et les commandes de vérification :
 Les URL restent communes à tous les profils ; le champ `model` porte le sélecteur complet.
 
 Le harnais **Claude Agent** est disponible dans la fiche de chaque agent. Il utilise le SDK
-embarqué pour exécuter les tâches avec les modèles, les compétences et les outils autorisés de
+embarqué pour exécuter les travaux avec les modèles, les compétences et les outils autorisés de
 l’agent. Voir le [guide Claude Agent](../components/claude-agent.md).
 
 - [Écrire et relier des contenus riches](rich-content.md) : éditeur, liens, images documentaires et historique.

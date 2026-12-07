@@ -108,15 +108,15 @@ async def test_reconcile_starts_and_stops_listener_with_connections(
         "_discover_voice_capable_talk_connections",
         discover,
     )
-    call_listener._listener_tasks.clear()
+    call_listener._listener_work_items.clear()
 
     await call_listener._reconcile_voice_call_listeners()
     await asyncio.sleep(0)
-    assert 12 in call_listener._listener_tasks
+    assert 12 in call_listener._listener_work_items
     started.assert_awaited_once_with(12, 7)
 
     await call_listener._reconcile_voice_call_listeners()
-    assert call_listener._listener_tasks == {}
+    assert call_listener._listener_work_items == {}
 
 
 @pytest.mark.asyncio

@@ -212,7 +212,7 @@ async def test_lexical_fallback_admits_only_current_readable_content(
     async def unavailable_model():
         nonlocal calls
         calls += 1
-        # A distinct task/session commits while recall retains its lexical page.
+        # A distinct work/session commits while recall retains its lexical page.
         if calls == (1 if surface == "search" else 2):
             await asyncio.wait_for(asyncio.create_task(mutate()), timeout=15)
         raise MemoryEmbeddingNotConfiguredError("not configured")
@@ -248,7 +248,7 @@ async def test_lexical_fallback_admits_only_current_readable_content(
         if surface == "frozen":
             register_context_provider("long_term_memory", bootstrap.memory_context_provider,
                                       refreshes_frozen_kinds=frozenset({"memory"}))
-            request = AgentContextRequest(task_id=None, objective="Deployment secret",
+            request = AgentContextRequest(work_id=None, objective="Deployment secret",
                 contact_memory_item_id=uuid4(), agent=AgentSnapshot(id=reader_id, code="reader",
                     first_name="Reader", last_name="Recall", driver_code="internal"))
             try:

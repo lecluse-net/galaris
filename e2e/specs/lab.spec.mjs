@@ -57,7 +57,7 @@ test('every lab exposes its single variable and result', async ({ page, request 
   await signIn(page, request)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
-  for (const slug of ['dispatcher', 'planner', 'topic-detection', 'memory-extraction', 'learning', 'goal-tracking', 'task-executor', 'conversation-executor', 'voice-executor']) {
+  for (const slug of ['dispatcher', 'planner', 'topic-detection', 'memory-extraction', 'learning', 'goal-tracking', 'work-executor', 'conversation-executor', 'voice-executor']) {
     await openLab(page, slug)
     await expect(page.locator('.contract-summary')).toContainText('Variable testée')
     await expect(page.locator('.contract-summary')).toContainText('Résultat à tester')
@@ -137,7 +137,7 @@ test('capture differences require explicit confirmation and cancellation adds no
   await page.getByRole('tab', { name: 'Items', exact: true }).click()
   const captures = []
   const token = 'a'.repeat(64)
-  await page.route('**/evaluation/planner/datasets/*/cases/from-task', async route => {
+  await page.route('**/evaluation/planner/datasets/*/cases/from-work', async route => {
     const body = route.request().postDataJSON()
     captures.push(body)
     if (body.confirmation_token !== token) {
@@ -156,8 +156,8 @@ test('capture differences require explicit confirmation and cancellation adds no
   })
   await page.getByRole('button', { name: 'Capturer une source', exact: true }).click()
   dialog = page.getByRole('dialog').last()
-  await dialog.getByLabel('URI de la tâche source', { exact: true }).fill('galaris://task/00000000-0000-0000-0000-000000000001')
-  await dialog.getByRole('button', { name: 'Capturer la tâche', exact: true }).click()
+  await dialog.getByLabel('URI de le travail source', { exact: true }).fill('galaris://work/00000000-0000-0000-0000-000000000001')
+  await dialog.getByRole('button', { name: 'Capturer le travail', exact: true }).click()
   let confirmation = page.getByRole('dialog').filter({ hasText: 'Les paramètres de la source diffèrent' })
   await expect(confirmation).toContainText('Shared parameters')
   await expect(confirmation).toContainText('Dans la source')
@@ -166,7 +166,7 @@ test('capture differences require explicit confirmation and cancellation adds no
   await confirmation.getByRole('button', { name: 'Annuler', exact: true }).click()
   await expect(confirmation).not.toBeVisible()
   expect(captures).toHaveLength(1)
-  await dialog.getByRole('button', { name: 'Capturer la tâche', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Capturer le travail', exact: true }).click()
   confirmation = page.getByRole('dialog').filter({ hasText: 'Les paramètres de la source diffèrent' })
   await confirmation.getByRole('button', { name: 'Ajouter avec les paramètres du jeu', exact: true }).click()
   await expect(page.getByRole('dialog').getByLabel('Variable : Objectif', { exact: true })).toHaveValue('Prepare a report')

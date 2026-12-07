@@ -21,7 +21,7 @@ from app.process.signal_dispatch import deliver_process_signals, deliver_process
 from app.process.values import Variable, unwrap
 from app.process.wait_events import ProcessSignal, scope_messages, signal_run
 from app.services import ServiceModel
-from app.task import TaskStatus, task_service
+from app.work import WorkStatus, work_service
 from core import settings
 from core.dbadmin import DbAdminRegistry, DbAdminVerdict, orchestrator
 from core.dbadmin._internal import atlas
@@ -131,16 +131,16 @@ async def test_complex_behavior_without_rules_round_trips_and_completes_without_
     assert await deliver_process_signals() == 0
 
 
-def complex_error_xml(*, sequential, attached, task):
-    definition = ('<eventDefinitionRef>SharedError</eventDefinitionRef>' if task else
+def complex_error_xml(*, sequential, attached, work):
+    definition = ('<eventDefinitionRef>SharedError</eventDefinitionRef>' if work else
         '<errorEventDefinition id="InlineError" errorRef="Failure"/>')
     marker = f'''<multiInstanceLoopCharacteristics behavior="Complex" isSequential="{str(sequential).lower()}">
       <loopCardinality>3</loopCardinality><complexBehaviorDefinition id="Rule">
         <condition>$numberOfCompletedInstances = 1</condition><event id="ReportFailure">{definition}</event>
       </complexBehaviorDefinition></multiInstanceLoopCharacteristics>'''
-    xml = task_xml(marker) if task else subprocess_xml(marker)
+    xml = work_xml(marker) if work else subprocess_xml(marker)
     declarations = '<error id="Failure" name="Batch threshold" errorCode="BATCH_FAILED"/>'
-    if task:
+    if work:
         declarations += '<errorEventDefinition id="SharedError" errorRef="Failure"/>'
     xml = xml.replace('<process id=', declarations + '<process id=', 1)
     if attached:
@@ -151,8 +151,8 @@ def complex_error_xml(*, sequential, attached, task):
 
 
 @pytest.mark.parametrize("task", [True, False])
-def test_complex_error_preserves_the_bpmn_declaration_and_the_throw_after_edit(task):
-    source = complex_error_xml(sequential=True, attached=True, task=task)
+def test_complex_error_preserves_the_bpmn_declaration_and_the_throw_after_edit(work):
+    source = complex_error_xml(sequential=True, attached=True, work=work)
     validate_bpmn_schema(source, "multi-instance.bpmn")
     graph = compile_bpmn(source)
     rule = graph.node("Repeat").multi_instance.notification.rules[0]
@@ -171,10 +171,10 @@ def test_complex_error_preserves_the_bpmn_declaration_and_the_throw_after_edit(t
     (True, "boundary", False), (False, "boundary", False), (False, None, False), (False, "boundary", True),
     (False, "event_subprocess", False),
 ])
-async def test_complex_error_fences_other_instances_and_reaches_its_handler_after_restart(db, native, sequential, handler, task):
+async def test_complex_error_fences_other_instances_and_reaches_its_handler_after_restart(db, native, sequential, handler, work):
     owner, _ = native
     owner_id = owner.id
-    xml = complex_error_xml(sequential=sequential, attached=handler == "boundary", task=task)
+    xml = complex_error_xml(sequential=sequential, attached=handler == "boundary", work=work)
     if handler == "event_subprocess":
         xml = xml.replace('<endEvent id="Exit"/>', '''<endEvent id="Exit"/>
           <subProcess id="Catch" triggeredByEvent="true">
@@ -185,23 +185,23 @@ async def test_complex_error_fences_other_instances_and_reaches_its_handler_afte
     started = await process_service.start_process(agent_id=owner_id, workflow_id=definition.code, input_data={})
     await process_service.process_start_jobs(engine_code="galaris")
     occurrences = select(ProcessNodeRun).where(ProcessNodeRun.run_id == started.run_id).order_by(ProcessNodeRun.admission_order)
-    held_task = None
-    if task:
+    held_work = None
+    if work:
         for _ in range(12):
             await process_service.refresh_run(started.run_id)
             instances = {node.context.get("foreach_index"): node.id for node in await db.scalars(occurrences)}
             if 1 in instances:
-                maintained = await db.scalar(select(ProcessNodeAttempt.task_id).where(ProcessNodeAttempt.node_run_id == instances[1]))
+                maintained = await db.scalar(select(ProcessNodeAttempt.work_id).where(ProcessNodeAttempt.node_run_id == instances[1]))
                 if maintained is not None:
-                    held_task = maintained
+                    held_work = maintained
                     break
-        assert held_task is not None
-        held = await task_service.get_by_id(held_task)
+        assert held_work is not None
+        held = await work_service.get_by_id(held_work)
         held.lease_token = uuid4()
         await db.commit()
     for _ in range(25):
         first = {node.id for node in await db.scalars(occurrences) if node.context.get("foreach_index") == 0}
-        await tick_run(db, started.run_id, result={} if task else None,
+        await tick_run(db, started.run_id, result={} if work else None,
             complete_attempt=lambda attempt: attempt.node_run_id in first)
         nodes = list(await db.scalars(occurrences))
         if any(node.status == "waiting" and node.context.get("propagating_error") for node in nodes):
@@ -213,14 +213,14 @@ async def test_complex_error_fences_other_instances_and_reaches_its_handler_afte
         assert any(node.status == "cancelling" and node.context.get("foreach_index", 0) > 0 for node in nodes)
     registry.register(native_engine.NativeProcessEngine())
     db.expire_all()
-    if held_task is not None:
+    if held_work is not None:
         for _ in range(3):
             await process_service.refresh_run(started.run_id)
         assert "Catch" not in {node.node_key for node in await db.scalars(occurrences)}
-        held = await task_service.get_by_id(held_task)
+        held = await work_service.get_by_id(held_work)
         held.lease_token = None
         await db.commit()
-    finished = await finish_run(db, started.run_id, result={} if task else None)
+    finished = await finish_run(db, started.run_id, result={} if work else None)
     nodes = list(await db.scalars(occurrences))
     assert all(node.node_key != "Exit" for node in nodes)
     if handler is not None:
@@ -519,8 +519,8 @@ def cardinality_xml(count, mode="true"):
         f'<loopCardinality>{count}</loopCardinality></multiInstanceLoopCharacteristics>')
 
 
-def early_completion_xml(*, task=False, count=5, threshold=2, mode="true"):
-    xml = task_xml if task else subprocess_xml
+def early_completion_xml(*, work=False, count=5, threshold=2, mode="true"):
+    xml = work_xml if work else subprocess_xml
     return xml(f'<multiInstanceLoopCharacteristics isSequential="{mode}">'
         f'<loopCardinality>{count}</loopCardinality>'
         f'<completionCondition>$numberOfCompletedInstances &gt;= {threshold}</completionCondition>'
@@ -528,8 +528,8 @@ def early_completion_xml(*, task=False, count=5, threshold=2, mode="true"):
 
 
 @pytest.mark.parametrize("task", [True, False])
-def test_bpmn_sequential_completion_condition_round_trips_on_the_activity(task):
-    graph = compile_bpmn(early_completion_xml(task=task))
+def test_bpmn_sequential_completion_condition_round_trips_on_the_activity(work):
+    graph = compile_bpmn(early_completion_xml(work=work))
     settings = graph.node("Repeat").multi_instance
     assert settings.model_dump() == {"cardinality": 5, "completion_after": 2}
     exported = to_bpmn(graph)
@@ -587,7 +587,7 @@ def integer(value):
     return {"type": "int", "value": value}
 
 
-def task_xml(characteristics):
+def work_xml(characteristics):
     xml = subprocess_xml(characteristics)
     return xml.replace('<subProcess id="Repeat">', f'<task id="Repeat"><extensionElements>'
         f'<g:config xmlns:g="{GALARIS}">{{"prompt":"Check a synthetic batch"}}</g:config></extensionElements>').replace(
@@ -596,15 +596,15 @@ def task_xml(characteristics):
 
 
 @pytest.mark.parametrize("mode", ["true", "false", None])
-def test_task_multi_instance_round_trips_without_a_subprocess(mode):
+def test_work_multi_instance_round_trips_without_a_subprocess(mode):
     attribute = f' isSequential="{mode}"' if mode is not None else ""
-    graph = compile_bpmn(task_xml(f'<multiInstanceLoopCharacteristics{attribute}>'
+    graph = compile_bpmn(work_xml(f'<multiInstanceLoopCharacteristics{attribute}>'
         '<loopCardinality>3</loopCardinality></multiInstanceLoopCharacteristics>'))
-    task = graph.node("Repeat")
-    assert task.kind == "task" and task.body is None
-    assert task.multi_instance == MultiInstanceCardinality(cardinality=3, is_sequential=mode == "true")
+    work = graph.node("Repeat")
+    assert work.kind == "task" and work.body is None
+    assert work.multi_instance == MultiInstanceCardinality(cardinality=3, is_sequential=mode == "true")
     process = ElementTree.fromstring(to_bpmn(graph)).find(f"{{{BPMN}}}process")
-    assert process.find(f"{{{BPMN}}}task/{{{BPMN}}}multiInstanceLoopCharacteristics") is not None
+    assert process.find(f"{{{BPMN}}}work/{{{BPMN}}}multiInstanceLoopCharacteristics") is not None
     assert compile_bpmn(to_bpmn(graph)).model_dump() == graph.model_dump()
 
 
@@ -627,22 +627,22 @@ def collection_workflow(items):
     ], flows=[Flow(id="enter", source="start", target="repeat"), Flow(id="done", source="repeat", target="end")])
 
 
-def task_collection_workflow(items, sequential):
+def work_collection_workflow(items, sequential):
     graph = collection_workflow(items)
     graph.nodes[1] = Node(id="repeat", kind="task", inputs=["current"], config={"prompt": "Check a synthetic batch"},
         multi_instance=MultiInstanceCollection(array_variable="batches", item_variable="current", is_sequential=sequential))
     return graph
 
 
-def task_result_workflow(items, sequential, source, threshold=None):
-    graph = task_collection_workflow(items, sequential)
+def work_result_workflow(items, sequential, source, threshold=None):
+    graph = work_collection_workflow(items, sequential)
     graph.variables.extend([Variable(name="item_result", type="int", nullable=False),
         Variable(name="batch_results", type="array", nullable=False)])
-    task = graph.node("repeat")
-    task.outputs = ["item_result"]
+    work = graph.node("repeat")
+    work.outputs = ["item_result"]
     graph.node("end").outputs = ["batch_results"]
-    settings = task.multi_instance.model_dump() if source == "collection" else {"cardinality": len(items)}
-    task.multi_instance = task.model_validate({**task.model_dump(), "multi_instance": {
+    settings = work.multi_instance.model_dump() if source == "collection" else {"cardinality": len(items)}
+    work.multi_instance = work.model_validate({**work.model_dump(), "multi_instance": {
         **settings, "is_sequential": sequential, "completion_after": threshold,
         "output": {"array_variable": "batch_results", "item_variable": "item_result"},
     }}).multi_instance
@@ -650,7 +650,7 @@ def task_result_workflow(items, sequential, source, threshold=None):
 
 
 def subprocess_result_workflow(items, sequential, threshold=None):
-    graph = task_result_workflow(items, sequential, "collection", threshold)
+    graph = work_result_workflow(items, sequential, "collection", threshold)
     repeat = graph.node("repeat")
     repeat.kind = "for"
     repeat.inputs = []
@@ -705,7 +705,7 @@ async def test_subprocess_multi_instance_keeps_outputs_local_until_each_instance
             await tick_run(db, run_id, result=result, complete_attempt=lambda attempt: "current" in attempt.input)
             updates = list(await db.scalars(select(ProcessNodeAttempt).join(ProcessNodeRun).where(ProcessNodeRun.run_id == run_id,
                 ProcessNodeRun.node_key == "update").order_by(ProcessNodeRun.admission_order)))
-            if len(updates) == len(items) and all(attempt.task_id for attempt in updates):
+            if len(updates) == len(items) and all(attempt.work_id for attempt in updates):
                 break
         else:
             pytest.fail("The subprocess instances did not reach the update step")
@@ -731,10 +731,10 @@ async def test_nested_subprocesses_can_bind_the_same_scalar_in_separate_scopes(d
     body = graph.node("repeat").body
     inner_graph = Workflow(schema_version="galaris.bpmn/v2", nodes=[
         Node(id="inner_start", kind="start"),
-        Node(id="inner_task", kind="task", inputs=["item_result"], outputs=["item_result"], config={"prompt": "Produce a nested value"}),
+        Node(id="inner_work", kind="task", inputs=["item_result"], outputs=["item_result"], config={"prompt": "Produce a nested value"}),
         Node(id="inner_end", kind="end"),
-    ], flows=[Flow(id="inner_work", source="inner_start", target="inner_task"),
-        Flow(id="inner_done", source="inner_task", target="inner_end")])
+    ], flows=[Flow(id="inner_work", source="inner_start", target="inner_work"),
+        Flow(id="inner_done", source="inner_work", target="inner_end")])
     body.nodes.append(Node(id="inner_repeat", kind="for", body=inner_graph, multi_instance=MultiInstanceCardinality(
         cardinality=1, output={"array_variable": "inner_results", "item_variable": "item_result"})))
     body.flows[1].target = "inner_repeat"
@@ -774,7 +774,7 @@ async def test_subprocess_must_finish_with_an_unambiguous_scoped_output(db, nati
     for _ in range(12):
         await process_service.refresh_run(launched.run_id)
         attempts = list(await db.scalars(select(ProcessNodeAttempt).join(ProcessNodeRun).where(ProcessNodeRun.run_id == launched.run_id)))
-        if len(attempts) == 2 and all(attempt.task_id for attempt in attempts):
+        if len(attempts) == 2 and all(attempt.work_id for attempt in attempts):
             break
     else:
         pytest.fail("Both branches must be admitted before they produce a result")
@@ -791,8 +791,8 @@ async def test_subprocess_must_finish_with_an_unambiguous_scoped_output(db, nati
 
 
 @pytest.mark.parametrize("source", ["collection", "cardinality"])
-def test_task_multi_instance_output_uses_a_bpmn_collection_association(source):
-    graph = task_result_workflow([2, 3], False, source)
+def test_work_multi_instance_output_uses_a_bpmn_collection_association(source):
+    graph = work_result_workflow([2, 3], False, source)
     xml = to_bpmn(graph)
     bpmn = f"{{{BPMN}}}"
     process = ElementTree.fromstring(xml).find(bpmn + "process")
@@ -814,10 +814,10 @@ def test_task_multi_instance_output_uses_a_bpmn_collection_association(source):
 @pytest.mark.parametrize(("sequential", "items", "threshold"), [
     (True, [3, 2, 3], None), (False, [3, 2, 4], None), (False, [3, 2, 4], 1), (False, [], None),
 ])
-async def test_task_multi_instance_publishes_only_completed_outputs_in_instance_order(db, native, sequential, items, threshold):
+async def test_work_multi_instance_publishes_only_completed_outputs_in_instance_order(db, native, sequential, items, threshold):
     agent, _ = native
     owner_id = agent.id
-    graph = task_result_workflow(items, sequential, "collection", threshold)
+    graph = work_result_workflow(items, sequential, "collection", threshold)
     definition = await create(actor_agent_id=owner_id, title="Synthetic result collection", xml=to_bpmn(graph))
     launched = await process_service.start_process(agent_id=owner_id, workflow_id=definition.code, input_data={})
     run_id = launched.run_id
@@ -831,10 +831,10 @@ async def test_task_multi_instance_publishes_only_completed_outputs_in_instance_
             await process_service.refresh_run(run_id)
             attempts = list(await db.scalars(select(ProcessNodeAttempt).join(ProcessNodeRun).where(ProcessNodeRun.run_id == run_id)
                 .order_by(ProcessNodeRun.admission_order)))
-            if len(attempts) == len(items) and all(attempt.task_id for attempt in attempts):
+            if len(attempts) == len(items) and all(attempt.work_id for attempt in attempts):
                 break
         else:
-            pytest.fail("The task instances were not admitted")
+            pytest.fail("The work item instances were not admitted")
         last = attempts[-1].id
         await tick_run(db, run_id, result=result, complete_attempt=lambda attempt: attempt.id == last)
         if threshold is None:
@@ -856,7 +856,7 @@ async def test_task_multi_instance_publishes_only_completed_outputs_in_instance_
 async def test_formal_completion_reads_current_items_counters_and_private_outputs_after_restart(db, native, sequential):
     owner, _ = native
     owner_id = owner.id
-    graph = task_result_workflow([3, 2, 4], sequential, "collection")
+    graph = work_result_workflow([3, 2, 4], sequential, "collection")
     graph.node("repeat").multi_instance.completion_condition = EventExpression(
         expression=f"""$loopCounter > 0 and $numberOfCompletedInstances >= 2
         and $numberOfTerminatedInstances = 0 and count($loopDataInput) = 3
@@ -921,7 +921,7 @@ async def test_formal_subprocess_completion_reads_the_final_scoped_output(db, na
 @pytest.mark.parametrize("repeated", [False, True], ids=["single-fields", "repeated-fields"])
 async def test_multi_instance_completion_reads_structured_fields_in_the_current_item_and_collections(db, native, repeated):
     owner, _ = native
-    graph = task_result_workflow([], True, "collection")
+    graph = work_result_workflow([], True, "collection")
 
     def item(status, amount, code):
         fields = {"status": {"type": "string", "value": status},
@@ -1004,7 +1004,7 @@ async def test_terminate_counts_only_the_affected_subprocess_instance(db, native
 @pytest.mark.asyncio
 async def test_completion_expression_that_returns_text_does_not_publish_a_collection(db, native):
     owner, _ = native
-    graph = task_result_workflow([3, 2], True, "collection")
+    graph = work_result_workflow([3, 2], True, "collection")
     graph.node("repeat").multi_instance.completion_condition = EventExpression(expression="'enough'")
     record = await create(actor_agent_id=owner.id, title="Synthetic invalid completion result", xml=to_bpmn(graph))
     launched = await process_service.start_process(agent_id=owner.id, workflow_id=record.code, input_data={})
@@ -1016,17 +1016,17 @@ async def test_completion_expression_that_returns_text_does_not_publish_a_collec
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("conflict", [True, False])
-async def test_task_multi_instance_does_not_publish_an_incomplete_or_conflicting_collection(db, native, conflict):
+async def test_work_multi_instance_does_not_publish_an_incomplete_or_conflicting_collection(db, native, conflict):
     agent, _ = native
     owner_id = agent.id
-    graph = task_result_workflow([1, 2], True, "collection")
+    graph = work_result_workflow([1, 2], True, "collection")
     definition = await create(actor_agent_id=owner_id, title="Synthetic rejected collection", xml=to_bpmn(graph))
     launched = await process_service.start_process(agent_id=owner_id, workflow_id=definition.code, input_data={})
     run_id = launched.run_id
     await process_service.process_start_jobs(engine_code="galaris")
     for _ in range(8):
         await process_service.refresh_run(run_id)
-        if await db.scalar(select(ProcessNodeAttempt.task_id).join(ProcessNodeRun).where(ProcessNodeRun.run_id == run_id)):
+        if await db.scalar(select(ProcessNodeAttempt.work_id).join(ProcessNodeRun).where(ProcessNodeRun.run_id == run_id)):
             break
     else:
         pytest.fail("The first instance was not admitted")
@@ -1048,8 +1048,8 @@ async def test_task_multi_instance_does_not_publish_an_incomplete_or_conflicting
     assert "end" not in (await inspect_run(run_id, owner_id))["node_statuses"]
 
 
-def test_task_collection_uses_an_activity_input_and_a_data_association():
-    graph = task_collection_workflow([1, 2], False)
+def test_work_collection_uses_an_activity_input_and_a_data_association():
+    graph = work_collection_workflow([1, 2], False)
     xml = to_bpmn(graph)
     bpmn = f"{{{BPMN}}}"
     process = ElementTree.fromstring(xml).find(bpmn + "process")
@@ -1068,16 +1068,16 @@ def test_task_collection_uses_an_activity_input_and_a_data_association():
         validate_graph(graph)
 
 
-def variable_cardinality_xml(*, task=False, sequential=False, expression="$instance_count", count_type="int"):
-    graph = task_collection_workflow([], sequential) if task else collection_workflow([])
+def variable_cardinality_xml(*, work=False, sequential=False, expression="$instance_count", count_type="int"):
+    graph = work_collection_workflow([], sequential) if work else collection_workflow([])
     graph.node("repeat").multi_instance = MultiInstanceCardinality(cardinality=3, is_sequential=sequential)
     graph.variables.append(Variable(name="instance_count", type=count_type, nullable=True))
     return to_bpmn(graph).replace(">3</bpmn:loopCardinality>", f">{expression}</bpmn:loopCardinality>")
 
 
 @pytest.mark.parametrize("task", [True, False])
-def test_bpmn_variable_cardinality_round_trips_for_both_activity_shapes(task):
-    graph = compile_bpmn(variable_cardinality_xml(task=task))
+def test_bpmn_variable_cardinality_round_trips_for_both_activity_shapes(work):
+    graph = compile_bpmn(variable_cardinality_xml(work=work))
     assert graph.node("repeat").multi_instance.model_dump() == {"count_variable": "instance_count", "is_sequential": False}
     exported = to_bpmn(graph)
     expression = next(ElementTree.fromstring(exported).iter(f"{{{BPMN}}}loopCardinality"))
@@ -1269,7 +1269,7 @@ async def test_parallel_collection_keeps_instance_joins_local_and_waits_for_all_
     assert {(node.context["foreach_index"], node.node_key, attempt.input["current"]["value"])
         for node, attempt in attempts} == {(index, name, value) for index, value in enumerate([2, 4, 2])
             for name in ["work", "audit"]}
-    assert all(attempt.task_id is not None for _, attempt in attempts)
+    assert all(attempt.work_id is not None for _, attempt in attempts)
 
     if cancel:
         await process_service.cancel_run(launched.run_id)
@@ -1297,16 +1297,16 @@ async def test_parallel_collection_keeps_instance_joins_local_and_waits_for_all_
 @pytest.mark.parametrize(("sequential", "items", "cancel"), [
     (True, [4, 2, 4], False), (False, [4, 2, 4], False), (False, [4, 2, 4], True), (False, [], False),
 ])
-async def test_direct_multi_instance_task_executes_and_continues_once(db, native, sequential, items, cancel):
+async def test_direct_multi_instance_work_executes_and_continues_once(db, native, sequential, items, cancel):
     owner, _ = native
     owner_id = owner.id
-    graph = task_collection_workflow(items, sequential)
-    definition = await create(actor_agent_id=owner_id, title="Synthetic repeated task", xml=to_bpmn(graph))
+    graph = work_collection_workflow(items, sequential)
+    definition = await create(actor_agent_id=owner_id, title="Synthetic repeated work", xml=to_bpmn(graph))
     launched = await process_service.start_process(agent_id=owner_id, workflow_id=definition.code, input_data={})
     run_id = launched.run_id
     await process_service.process_start_jobs(engine_code="galaris")
 
-    async def task_attempts():
+    async def work_attempts():
         return list((await db.execute(select(ProcessNodeRun, ProcessNodeAttempt).join(ProcessNodeAttempt)
             .where(ProcessNodeRun.run_id == run_id).order_by(ProcessNodeRun.admission_order))).all())
 
@@ -1314,11 +1314,11 @@ async def test_direct_multi_instance_task_executes_and_continues_once(db, native
         expected_active = 1 if sequential else len(items)
         for _ in range(9):
             await process_service.refresh_run(run_id)
-            active = await task_attempts()
-            if len(active) == expected_active and all(attempt.task_id is not None for _, attempt in active):
+            active = await work_attempts()
+            if len(active) == expected_active and all(attempt.work_id is not None for _, attempt in active):
                 break
         else:
-            pytest.fail("The expected task instances were not admitted")
+            pytest.fail("The expected work instances were not admitted")
         assert (await inspect_run(run_id, owner_id))["node_statuses"]["repeat"] == "waiting"
         if not sequential and not cancel:
             # Completing the last admitted instance leaves the activity waiting.
@@ -1332,10 +1332,10 @@ async def test_direct_multi_instance_task_executes_and_continues_once(db, native
 
     result = await finish_run(db, run_id, result={})
     assert result.status == ("cancelled" if cancel else "success"), result.error_message
-    attempts = await task_attempts()
+    attempts = await work_attempts()
     assert [attempt.input["current"] for _, attempt in attempts] == [integer(item) for item in items]
     assert [occurrence.context["foreach_index"] for occurrence, _ in attempts] == list(range(len(items)))
-    assert len({attempt.task_id for _, attempt in attempts}) == len(items)
+    assert len({attempt.work_id for _, attempt in attempts}) == len(items)
     inspection = await inspect_run(run_id, owner_id)
     assert inspection["node_statuses"]["repeat"] == result.status
     if cancel:
@@ -1347,11 +1347,11 @@ async def test_direct_multi_instance_task_executes_and_continues_once(db, native
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("sequential", "count"), [(True, 2), (False, 2), (False, 0)])
-async def test_direct_multi_instance_task_runs_the_imported_cardinality(db, native, sequential, count):
+async def test_direct_multi_instance_work_runs_the_imported_cardinality(db, native, sequential, count):
     owner, _ = native
-    xml = task_xml(f'<multiInstanceLoopCharacteristics isSequential="{str(sequential).lower()}">'
+    xml = work_xml(f'<multiInstanceLoopCharacteristics isSequential="{str(sequential).lower()}">'
         f'<loopCardinality>{count}</loopCardinality></multiInstanceLoopCharacteristics>')
-    definition = await create(actor_agent_id=owner.id, title="Synthetic task count", xml=xml)
+    definition = await create(actor_agent_id=owner.id, title="Synthetic work count", xml=xml)
     launched = await process_service.start_process(agent_id=owner.id, workflow_id=definition.code, input_data={})
     await process_service.process_start_jobs(engine_code="galaris")
     result = await finish_run(db, launched.run_id, result={})
@@ -1360,17 +1360,17 @@ async def test_direct_multi_instance_task_runs_the_imported_cardinality(db, nati
     assert [node["node_key"] for node in inspection["nodes"]] == ["Entry", *(["Repeat"] * (1 + count)), "Exit"]
     attempts = await db.scalars(select(ProcessNodeAttempt).join(ProcessNodeRun)
         .where(ProcessNodeRun.run_id == launched.run_id))
-    assert len({attempt.task_id for attempt in attempts}) == count
+    assert len({attempt.work_id for attempt in attempts}) == count
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("task", "sequential", "count"), [(True, True, 3), (False, False, 53)])
 @pytest.mark.parametrize("computed", [False, True])
-async def test_dynamic_cardinality_is_fixed_before_the_first_instance_and_survives_restart(db, native, task, sequential, count, computed):
+async def test_dynamic_cardinality_is_fixed_before_the_first_instance_and_survives_restart(db, native, work, sequential, count, computed):
     owner, _ = native
     owner_id = owner.id
     formula = "$instance_count + 1" if computed else "$instance_count"
-    graph = compile_bpmn(variable_cardinality_xml(task=task, sequential=sequential, expression=formula))
+    graph = compile_bpmn(variable_cardinality_xml(work=work, sequential=sequential, expression=formula))
     graph.node("start").inputs.append("instance_count")
     graph.node("end").outputs = ["instance_count"]
     activity = graph.node("repeat")
@@ -1385,7 +1385,7 @@ async def test_dynamic_cardinality_is_fixed_before_the_first_instance_and_surviv
 
     async def instances():
         occurrences = await db.scalars(select(ProcessNodeRun).where(ProcessNodeRun.run_id == run_id,
-            ProcessNodeRun.node_key == ("repeat" if task else "body_start")).order_by(ProcessNodeRun.admission_order))
+            ProcessNodeRun.node_key == ("repeat" if work else "body_start")).order_by(ProcessNodeRun.admission_order))
         return [item.context["foreach_index"] for item in occurrences if "foreach_index" in item.context]
 
     for _ in range(9):
@@ -1468,7 +1468,7 @@ async def test_invalid_computed_cardinality_stops_before_creating_any_instance(d
 @pytest.mark.parametrize("source", ["missing", None, -1, 0])
 async def test_dynamic_cardinality_checks_the_value_before_admitting_children(db, native, source):
     owner, _ = native
-    graph = compile_bpmn(variable_cardinality_xml(task=True))
+    graph = compile_bpmn(variable_cardinality_xml(work=True))
     if source != "missing":
         graph.node("start").inputs.append("instance_count")
     definition = await create(actor_agent_id=owner.id, title="Synthetic cardinality edge case", graph=graph)
@@ -1489,10 +1489,10 @@ async def test_dynamic_cardinality_checks_the_value_before_admitting_children(db
 @pytest.mark.parametrize(("task", "count", "threshold", "expected"), [
     (True, 5, 2, 2), (False, 5, 2, 2), (False, 1, 4, 1), (True, 0, 2, 0),
 ])
-async def test_sequential_completion_condition_stops_admission_and_continues_once(db, native, task, count, threshold, expected):
+async def test_sequential_completion_condition_stops_admission_and_continues_once(db, native, work, count, threshold, expected):
     owner, _ = native
     owner_id = owner.id
-    xml = early_completion_xml(task=task, count=count, threshold=threshold)
+    xml = early_completion_xml(work=work, count=count, threshold=threshold)
     definition = await create(actor_agent_id=owner_id, title="Synthetic early completion", xml=xml)
     launched = await process_service.start_process(agent_id=owner_id, workflow_id=definition.code, input_data={})
     run_id = launched.run_id
@@ -1502,7 +1502,7 @@ async def test_sequential_completion_condition_stops_admission_and_continues_onc
         for _ in range(12):
             await tick_run(db, run_id, result={})
             completed = list(await db.scalars(select(ProcessNodeRun).where(ProcessNodeRun.run_id == run_id,
-                ProcessNodeRun.node_key == ("Repeat" if task else "BodyEnd"), ProcessNodeRun.status == "success")))
+                ProcessNodeRun.node_key == ("Repeat" if work else "BodyEnd"), ProcessNodeRun.status == "success")))
             if sum("foreach_index" in occurrence.context for occurrence in completed) == 1:
                 break
         else:
@@ -1513,8 +1513,8 @@ async def test_sequential_completion_condition_stops_admission_and_continues_onc
     result = await finish_run(db, run_id, result={})
     assert result.status == "success", result.error_message
     inspection = await inspect_run(run_id, owner_id)
-    instances = [node for node in inspection["nodes"] if node["node_key"] == ("Repeat" if task else "BodyEnd")]
-    assert len(instances) == expected + int(task)
+    instances = [node for node in inspection["nodes"] if node["node_key"] == ("Repeat" if work else "BodyEnd")]
+    assert len(instances) == expected + int(work)
     assert len([node for node in inspection["nodes"] if node["node_key"] == "Exit"]) == 1
 
 
@@ -1522,7 +1522,7 @@ async def test_sequential_completion_condition_stops_admission_and_continues_onc
 async def test_parallel_completion_waits_for_scoped_stop_and_leaves_other_work_running(db, native):
     owner, _ = native
     owner_id = owner.id
-    graph = task_collection_workflow([1, 2, 3], False)
+    graph = work_collection_workflow([1, 2, 3], False)
     graph.node("repeat").multi_instance.completion_after = 1
     graph.nodes.extend([Node(id="unrelated", kind="task", config={"prompt": "Independent synthetic work"}),
         Node(id="other_end", kind="end")])
@@ -1541,15 +1541,15 @@ async def test_parallel_completion_waits_for_scoped_stop_and_leaves_other_work_r
     for _ in range(12):
         await process_service.refresh_run(run_id)
         rows = await admitted()
-        if len(rows) == 4 and all(attempt.task_id is not None for _, attempt in rows):
+        if len(rows) == 4 and all(attempt.work_id is not None for _, attempt in rows):
             break
     else:
-        pytest.fail("The parallel branch tasks were not admitted")
+        pytest.fail("The parallel branch work_items were not admitted")
     repeated = [attempt for node, attempt in rows if node.node_key == "repeat"]
-    first_attempt, held_task_id = repeated[0].id, repeated[1].task_id
-    first_task_id, queued_task_id = repeated[0].task_id, repeated[2].task_id
-    other_task_id = next(attempt.task_id for node, attempt in rows if node.node_key == "unrelated")
-    held = await task_service.get_by_id(held_task_id)
+    first_attempt, held_work_id = repeated[0].id, repeated[1].work_id
+    first_work_id, queued_work_id = repeated[0].work_id, repeated[2].work_id
+    other_work_id = next(attempt.work_id for node, attempt in rows if node.node_key == "unrelated")
+    held = await work_service.get_by_id(held_work_id)
     held.lease_token = uuid4()
     await db.commit()
 
@@ -1560,14 +1560,14 @@ async def test_parallel_completion_waits_for_scoped_stop_and_leaves_other_work_r
         await process_service.refresh_run(run_id)
     inspection = await inspect_run(run_id, owner_id)
     assert "end" not in inspection["node_statuses"]
-    assert (await task_service.get_by_id(first_task_id)).status == TaskStatus.SUCCESS
-    assert (await task_service.get_by_id(queued_task_id)).status == TaskStatus.ERROR
-    assert (await task_service.get_by_id(other_task_id)).status == TaskStatus.DISPATCH
+    assert (await work_service.get_by_id(first_work_id)).status == WorkStatus.SUCCESS
+    assert (await work_service.get_by_id(queued_work_id)).status == WorkStatus.ERROR
+    assert (await work_service.get_by_id(other_work_id)).status == WorkStatus.DISPATCH
     with pytest.raises(PermissionError, match="calling activity has stopped"):
-        await process_service.start_process(agent_id=owner_id, workflow_id=definition_code, input_data={}, task_id=held_task_id)
+        await process_service.start_process(agent_id=owner_id, workflow_id=definition_code, input_data={}, work_id=held_work_id)
     await db.rollback()
 
-    held = await task_service.get_by_id(held_task_id)
+    held = await work_service.get_by_id(held_work_id)
     held.lease_token = None
     await db.commit()
     result = await finish_run(db, run_id, result={})
@@ -1577,7 +1577,7 @@ async def test_parallel_completion_waits_for_scoped_stop_and_leaves_other_work_r
         "success", "success", "cancelled", "cancelled",
     ]
     assert [node["node_key"] for node in inspection["nodes"]].count("end") == 1
-    assert (await task_service.get_by_id(other_task_id)).status == TaskStatus.SUCCESS
+    assert (await work_service.get_by_id(other_work_id)).status == WorkStatus.SUCCESS
 
 
 @pytest.mark.asyncio
@@ -1640,7 +1640,7 @@ async def test_parallel_completion_counts_a_subprocess_only_after_all_its_branch
 @pytest.mark.asyncio
 async def test_parallel_completion_waits_for_linked_processes_in_the_remaining_instances(db, native):
     owner, _ = native
-    graph = task_result_workflow([1, 2], False, "collection", threshold=1)
+    graph = work_result_workflow([1, 2], False, "collection", threshold=1)
     repeated = graph.node("repeat")
     child_graph = Workflow(schema_version="galaris.bpmn/v2", variables=[Variable(name="item_result", type="int", nullable=False)], nodes=[
         Node(id="start", kind="start"), Node(id="work", kind="task", outputs=["item_result"], config={"prompt": "Check the synthetic item"}),

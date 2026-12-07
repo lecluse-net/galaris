@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import func, select
 
-from app.agent.contracts import TaskMessage
+from app.agent.contracts import WorkMessage
 from app.chat.tests.test_native_facade import _scope
 from app.file_share import ResourceContext, resource_create, resource_delete
 from app.harness.media import prepare_native_inputs
@@ -171,7 +171,7 @@ async def test_uploaded_document_rag_rechecks_access_and_purges_on_delete(commit
 
     monkeypatch.setattr(document_rag, 'require_configured_embedding_model', AsyncMock(return_value=model))
     monkeypatch.setattr(ConfiguredEmbeddingModel, 'embed', embed)
-    message = TaskMessage(text='What is the QUARTZ cancellation deadline?', resource_uris=[uri])
+    message = WorkMessage(text='What is the QUARTZ cancellation deadline?', resource_uris=[uri])
     llm = LLM(context_length=4096, input_file=True, input_image=False)
 
     async def read(agent_id=owner_id, selected_llm=llm):

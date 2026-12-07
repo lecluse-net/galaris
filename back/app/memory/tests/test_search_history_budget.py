@@ -19,7 +19,7 @@ from tests.sql_reads import measured_reads
 async def test_shared_document_search_bounds_permissions_and_does_not_load_history(db, agents, memory_storage):
     owner, reader = agents
     documents = [await document_service.create_document(owner_agent_id=owner.id,
-        title=f"Synthetic searchable corpus {index}", content="<p>Synthetic searchable evidence.</p>", task_id=None)
+        title=f"Synthetic searchable corpus {index}", content="<p>Synthetic searchable evidence.</p>", work_id=None)
         for index in range(12)]
     db.add_all([ShareGrant(share_id=Document.share_for(item.id), agent_id=reader.id, can_write=index % 2 == 0)
                 for index, item in enumerate(documents)])

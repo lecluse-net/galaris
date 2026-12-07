@@ -74,7 +74,7 @@ async def test_embedded_subprocess_waits_for_all_paths_and_continues_once_after_
     for _ in range(12):
         await process_service.refresh_run(run_id)
         attempts = dict((await db.execute(select(ProcessNodeRun.node_key, ProcessNodeAttempt.id).join(ProcessNodeAttempt)
-            .where(ProcessNodeRun.run_id == run_id, ProcessNodeAttempt.task_id.is_not(None)))).all())
+            .where(ProcessNodeRun.run_id == run_id, ProcessNodeAttempt.work_id.is_not(None)))).all())
         if set(attempts) == {"left", "right"}:
             break
     else:

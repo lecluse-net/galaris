@@ -80,7 +80,7 @@ function toggle(): void {
   }
 }
 
-type ToolTone = 'web' | 'file' | 'task' | 'message' | 'media' | 'code' | 'calendar' | 'data' | 'default'
+type ToolTone = 'web' | 'file' | 'work' | 'message' | 'media' | 'code' | 'calendar' | 'data' | 'default'
 interface ToolSummary { name: string; icon: string; tone: ToolTone }
 
 const compact = computed(() => props.recentTools !== undefined && !expanded.value)
@@ -112,7 +112,7 @@ function toolPresentation(name: string): Pick<ToolSummary, 'icon' | 'tone'> {
   const normalized = name.toLowerCase()
   if (/(search|web|browser|url|http)/.test(normalized)) return { icon: 'travel_explore', tone: 'web' }
   if (/(file|document|memory|workspace)/.test(normalized)) return { icon: 'description', tone: 'file' }
-  if (/(task|process|workflow|goal)/.test(normalized)) return { icon: 'account_tree', tone: 'task' }
+  if (/(work|process|workflow|goal)/.test(normalized)) return { icon: 'account_tree', tone: 'work' }
   if (/(message|messenger|chat|mail|telegram|whatsapp|matrix)/.test(normalized)) return { icon: 'forum', tone: 'message' }
   if (/(image|photo|video|audio|voice|speech)/.test(normalized)) return { icon: 'perm_media', tone: 'media' }
   if (/(code|shell|exec|command|terminal)/.test(normalized)) return { icon: 'terminal', tone: 'code' }
@@ -155,7 +155,7 @@ button.trace-summary { cursor: pointer; }
 .tool-summary { display: inline-flex; min-width: 0; align-items: center; gap: 4px; padding: 3px 7px; border-radius: 999px; font-size: .67rem; }
 .tool-summary--web { color: #0d5f9f; background: #e3f2fd; }
 .tool-summary--file { color: #6741a5; background: #eee7fb; }
-.tool-summary--task { color: #00796b; background: #dff3ef; }
+.tool-summary--work { color: #00796b; background: #dff3ef; }
 .tool-summary--message { color: #3f51a5; background: #e7eafb; }
 .tool-summary--media { color: #a64b00; background: #fff0df; }
 .tool-summary--code { color: #37474f; background: #e4ecef; }

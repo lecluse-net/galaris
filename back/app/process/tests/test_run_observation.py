@@ -242,16 +242,16 @@ async def test_operational_progress_explains_human_wait_pause_resume_and_complet
         await process_service.refresh_run(run_id)
     occurrence = await db.scalar(select(ProcessNodeRun).where(ProcessNodeRun.run_id == run_id, ProcessNodeRun.node_key == "work"))
     attempt = await db.scalar(select(ProcessNodeAttempt).where(ProcessNodeAttempt.node_run_id == occurrence.id))
-    from app.task import task_service
-    task = await task_service.get_by_id(attempt.task_id)
-    task_service.suspend(task, task_service.PAUSE_APPROVAL)
+    from app.work import work_service
+    work = await work_service.get_by_id(attempt.work_id)
+    work_service.suspend(work, work_service.PAUSE_APPROVAL)
     await db.commit()
     async def read_progress():
         return await read_process_run_resource(run_id, actor_agent_id=owner.id)
 
     authorized_view = await read_progress()
     assert authorized_view["operational"]["activities"][0]["kind"] == "authorization"
-    task_service.release(task, task_service.PAUSE_APPROVAL)
+    work_service.release(work, work_service.PAUSE_APPROVAL)
     occurrence.context = {**occurrence.context, "activity_question": {"status": "pending", "question": "Which invented value?", "user_id": 17}}
     await db.commit()
     snapshot = await read_progress()

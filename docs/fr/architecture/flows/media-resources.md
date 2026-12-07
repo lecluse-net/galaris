@@ -156,7 +156,7 @@ permettent. Les autres formats suivent les voies de préparation ou d’analyse 
 Les blocs préparés sont retirés du transcript SDK conservé. Deep repart des références des
 messages canoniques et vérifie à nouveau les droits avant de transmettre leur contenu.
 Les appels aux modèles d’analyse d’image, de transcription et d’analyse vidéo conservent
-le modèle spécialisé et leur finalité. Leur `LLMCall` est rattaché à la tentative de tâche,
+le modèle spécialisé et leur finalité. Leur `LLMCall` est rattaché à la tentative de travail,
 au round ou à la soumission Deep qui a demandé la préparation. Galaris vérifie de nouveau
 le bail après l’attente de capacité chez le fournisseur, avant l’envoi.
 
@@ -179,9 +179,9 @@ supportent de gros fichiers surchargent l’upload/download afin de streamer les
 Pour une demande conversationnelle de renvoi, le modèle choisit la pièce jointe et la destination,
 puis appelle l'outil autorisé avec sa référence canonique. Le transport contrôle l'accès et la
 taille avant de copier les octets existants, sans régénération. Aucun raccourci lexical ne
-déclenche l'envoi ni ne bloque la création d'une tâche pour une demande plus large.
+déclenche l'envoi ni ne bloque la création d'un travail pour une demande plus large.
 
-Dans une tâche, chaque fichier produit est inscrit avec l'URI exacte du provider qui le possède.
+Dans un travail, chaque fichier produit est inscrit avec l'URI exacte du provider qui le possède.
 Une livraison réussie conserve la source, l'artefact final chez le provider de destination et un
 reçu (outil, destination et source). L'envoi Messenger est une copie sortante et ne supprime jamais
 la source. Les labels et noms de fichiers
@@ -202,7 +202,7 @@ la source et continuer. Après le début de l'upload, ou pendant un transfert di
 une erreur conserve un résultat incertain et interdit un rejeu aveugle. Le temporaire de staging
 est supprimé dans les deux cas.
 
-La référence échangée entre tools, tâches et providers est canonique : `console://path`,
+La référence échangée entre tools, travaux et providers est canonique : `console://path`,
 `galaris://processes/runs/<uuid>` pour l'instantané JSON en lecture seule d'une exécution,
 `galaris://processes/runs/<uuid>/data` pour ses variables et
 `galaris://processes/runs/<uuid>/attachments/<file-uuid>` pour ses fichiers gérés,
@@ -264,11 +264,11 @@ borné (temps, mémoire, taille de sortie), puis crée l’image via `resource_c
 destination explicite. Le rendu conserve la page entière à 144 dpi au plus, avec 3000 pixels
 sur le plus grand côté. Le résultat expose URI source et dérivée, page, nombre de pages,
 dimensions et MIME. L’original reste inchangé et aucune destination existante n’est remplacée.
-L’annulation tue et attend le worker avant de supprimer les temporaires. L’outil s’exécute en tâche
+L’annulation tue et attend le worker avant de supprimer les temporaires. L’outil s’exécute en travail
 avec les autorisations du service Multimédia et les droits des deux ressources. Un processus
 exigeant `image/*` reçoit l’URI PNG, jamais le PDF renommé.
 
-En tâche, le service Partage de fichiers expose aussi `file_to_pdf` pour les images matricielles
+En travail, le service Partage de fichiers expose aussi `file_to_pdf` pour les images matricielles
 (toutes les frames, au plus 100), Office/OpenDocument et RTF, HTML/SVG/Markdown ou texte UTF-8/UTF-16,
 CSV/TSV, JSON/XML/YAML. Un PDF existant est validé puis copié sans réencodage. Les conversions
 natives s’exécutent dans un groupe de sous-processus borné ; les exports Office réutilisent le
@@ -310,7 +310,7 @@ spécialisés qui matérialisent une URI exigent le droit de lecture du document
 documentaire est immuable : la remplacer consiste à en créer une nouvelle puis, si nécessaire, à
 supprimer l'ancienne. Ces mutations ne créent aucune révision de contenu du document.
 
-Le chat et les tâches internes partagent la préparation native des pièces jointes : messages
+Le chat et les travaux internes partagent la préparation native des pièces jointes : messages
 courants puis historique récent, avec déduplication par URI. Chaque média reste associé à son
 message d'origine ; les médias d'une ancienne réponse IA sont présentés immédiatement après
 celle-ci avec leur provenance. Les droits et métadonnées sont relus via `app.file_share` à chaque
@@ -436,22 +436,22 @@ Dans l'historique, une pièce jointe reste imbriquée dans le message qui l'a tr
 son URI construite avec le code exact du Service, le locator provider de la room et l'UUID local du
 fichier. La projection remise aux runtimes préfixe le message avec son horodatage de post, son
 émetteur et sa nature humaine ou IA ; cette règle vaut pour les exécutions conversationnelles,
-les tâches et l'historique des tours audio. Messenger et file-share sont des capabilities et ne
+les travaux et l'historique des tours audio. Messenger et file-share sont des capabilities et ne
 créent aucun schéma. Les messages fichier seul ne sont pas éliminés par les projections de session
 ou de runtime.
 
 Les ressources internes jointes depuis un composeur Chat sont conservées dans les
 métadonnées `resource_uris` du message et exposées séparément de son texte. La publication
 vérifie les privilèges humains et l’accès de l’agent destinataire à chaque URI canonique,
-sans copier les octets. Les snapshots `TaskMessage` conservent ces références structurées
+sans copier les octets. Les snapshots `WorkMessage` conservent ces références structurées
 pour la préparation des médias, en plus de leur présence dans `conversation_text`.
 Les aperçus autorisent ces références explicites,
 y compris entrantes, sans ouvrir l’accès aux liens privés simplement saisis dans le texte.
 
-Les instructions communes aux exécuteurs tâche, texte et voix expliquent l'utilisation directe
+Les instructions communes aux exécuteurs travail, texte et voix expliquent l'utilisation directe
 des URI par les outils compatibles, sans attendre le chargement d'une compétence. Une URI
 `console://` désigne le home SSH connecté, pas le disque du harnais. Une route d'interface
-`/files` ne devient pas une URL de téléchargement publique. La préparation d'un objectif Task
+`/files` ne devient pas une URL de téléchargement publique. La préparation d'un objectif Work
 ne transforme pas « ouvrir/lire ce fichier » en une obligation de rendu navigateur, capture
 ou copie locale, sauf demande explicite de cette méthode ou de ce livrable.
 

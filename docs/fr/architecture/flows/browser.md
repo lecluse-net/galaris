@@ -8,9 +8,9 @@ activation, puis les éventuelles désactivations fonction par fonction, déterm
 que le harnais interne et Hermès voient dans leur catalogue.
 
 ```text
-Agent / Tâche
+Agent / Travail
    → fonctions MCP app.browser
-   → validation et propriétaire {agent_id, task_id}
+   → validation et propriétaire {agent_id, work_id}
    → API authentifiée sur executor_net
    → browser-executor
       ├── un processus Chromium partagé
@@ -28,7 +28,7 @@ Agent / Tâche
 borné à 320–3840 px de large et 240–2160 px de haut, afin de choisir dès le chargement la mise en
 page responsive (par exemple 1440 × 900 en desktop ou 390 × 844 en mobile). Chaque opération
 suivante doit fournir le même
-`agent_id` et le même `task_id`; une autre tâche, même portée par le même agent, ne peut donc pas
+`agent_id` et le même `work_id`; une autre travail, même portée par le même agent, ne peut donc pas
 reprendre cette session. Les contextes Chromium ne partagent ni cookies, ni cache, ni stockage
 local. Ils expirent après une durée d’inactivité bornée et `browser_close` libère immédiatement
 leurs ressources.
@@ -69,7 +69,7 @@ lorsqu’une console est active, des fichiers durables sous `console://browser/<
 console, aucune destination locale implicite n’existe.
 
 Le contrat remis au modèle prescrit la séquence robuste : ouvrir avec `output="content"`, conserver
-le `session_id`, effectuer les interactions dans la même tâche, relire `browser_content` pour
+le `session_id`, effectuer les interactions dans le même travail, relire `browser_content` pour
 contrôler l’URL et l’état final, puis capturer immédiatement. Il conseille `1440 × 900` pour le
 desktop, `390 × 844` pour le mobile, JPEG par défaut et PNG pour les détails fins. Une session
 expirée n’est jamais réessayée : le modèle ouvre une nouvelle session et emploie son nouvel ID.

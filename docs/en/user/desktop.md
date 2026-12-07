@@ -149,7 +149,7 @@ guarantee notifications when closed. Calls and notifications require
 qualification on your system; automated tests do not verify physical devices or Web Push
 delivery.
 
-Conversations, Tasks and Documents remain on the server. Uninstallation does not guarantee
+Conversations, work items and Documents remain on the server. Uninstallation does not guarantee
 logout: on a shared or transferred device, sign out in Galaris before uninstalling.
 Changing servers retains the previous server's local session for a later return.
 

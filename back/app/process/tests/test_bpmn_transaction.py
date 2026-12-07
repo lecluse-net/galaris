@@ -13,7 +13,7 @@ from app.process.message_dispatch import deliver_process_messages
 from app.process.models import ProcessDefinition, ProcessMessageDispatch, ProcessNodeAttempt, ProcessNodeRun, ProcessRunEvent
 from app.process.native_definitions import create
 from app.process.native_runs import inspect_run
-from app.task import task_service
+from app.work import work_service
 
 from .test_native_bpmn import finish_run, native as native, tick_run
 
@@ -149,10 +149,10 @@ async def test_transaction_waits_for_stops_and_distinguishes_compensation_from_h
             break
     else:
         pytest.fail('Both transaction activities must start')
-    active_task = active['Active'].task_id
+    active_work = active['Active'].work_id
     trigger = active['Trigger'].id
-    task = await task_service.get_by_id(active_task)
-    task.lease_token = uuid4()
+    work = await work_service.get_by_id(active_work)
+    work.lease_token = uuid4()
     await db.commit()
     expected_wait = 'waiting' if outcome == 'success' else 'cancelling'
     for _ in range(12):
@@ -168,8 +168,8 @@ async def test_transaction_waits_for_stops_and_distinguishes_compensation_from_h
     assert [item.payload for item in await db.scalars(messages)] == ([notice] if notify else [])
     if notify:
         assert await deliver_process_messages() == 1
-    task = await task_service.get_by_id(active_task)
-    task.lease_token = None
+    work = await work_service.get_by_id(active_work)
+    work.lease_token = None
     await db.commit()
     if outcome == 'cancel':
         for _ in range(20):

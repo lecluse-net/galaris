@@ -55,7 +55,7 @@ async def main() -> None:
         )
 
         session = VoiceSession(transport, ROOM_TOKEN)
-        task = asyncio.create_task(session.run_pulseaudio(devices=devices))
+        work = asyncio.create_task(session.run_pulseaudio(devices=devices))
         try:
             logger.info(
                 "PulseAudio loopback POC: call '{}' for {}s...",
@@ -66,9 +66,9 @@ async def main() -> None:
         except asyncio.CancelledError:
             pass
         finally:
-            task.cancel()
+            work.cancel()
             try:
-                await task
+                await work
             except asyncio.CancelledError:
                 pass
 

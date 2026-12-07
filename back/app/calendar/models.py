@@ -208,7 +208,7 @@ class CalendarTrigger(Base):
     event_uid: Mapped[str] = mapped_column(String(255))
     occurrence_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     max_lateness_minutes: Mapped[int] = mapped_column(Integer, default=60, server_default="60")
-    task_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL"))
+    work_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("work.id", ondelete="SET NULL"))
     process_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("process_runs.id", ondelete="SET NULL"), index=True)
     status: Mapped[str] = mapped_column(String(16), default="scheduled", server_default="scheduled")
     error_message: Mapped[str | None] = mapped_column(String(500))

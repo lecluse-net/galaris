@@ -43,7 +43,7 @@ def actor_uses(graph: Workflow, inherited: dict[str, Actor] | None = None) -> li
                 keys.add(key)
     # A standard BPMN performer may select a human role through a process input.
     if any(node.human_performer is not None or
-           (task := node.global_user_task) is not None and task.performer is not None and not node.config.get("actor")
+           (work := node.global_user_task) is not None and work.performer is not None and not node.config.get("actor")
            for node in graph.nodes):
         keys.update(actor.id for actor in visible.values() if actor.kind == "human"
             and (actor.id != CONVERSATION_ACTOR or actor.user_id is not None))
@@ -165,16 +165,16 @@ def execution_agent(graph: Workflow, node: Node, fallback: int) -> int:
 
 async def human_assignee(graph: Workflow, node: Node, inputs: dict[str, Any]) -> int:
     key = node.config.get("actor")
-    if (task := node.global_user_task) is not None:
+    if (work := node.global_user_task) is not None:
         if node.human_performer is not None:
             spec = node.call_data.called_specification if node.call_data is not None else None
             key = node.human_performer.select_actor(spec, inputs)
-        elif key is None and task.performer is not None:
-            key = task.performer.select_actor(task.specification, inputs)
+        elif key is None and work.performer is not None:
+            key = work.performer.select_actor(work.specification, inputs)
     actor = next((actor for actor in graph.actors if actor.id == key and actor.kind == "human"), None)
     if actor is None or actor.user_id is None:
         raise ValueError(f"{node.id}: the BPMN Human Performer must select a declared human actor")
-    if task is not None:
+    if work is not None:
         user = await get_user_record(actor.user_id)
         if user is None or not user.is_active:
             raise ValueError(f"{node.id}: the assigned human actor is inactive")
@@ -238,8 +238,8 @@ async def complete_human_work(identity: UUID, scope: AgentManagementScope, outpu
     graph = local_graph(run, occurrence)
     node = decision_activity(graph.node(occurrence.node_key))
     digest = None
-    if (task := node.global_user_task) is not None:
-        output = task.output_values(output)
+    if (work := node.global_user_task) is not None:
+        output = work.output_values(output)
         digest = sha256(json.dumps(output, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     elif graph.typed:
         output = normalize_activity_result(graph, node, output)

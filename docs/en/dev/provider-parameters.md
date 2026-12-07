@@ -151,7 +151,7 @@ These tests require no paid requests.
 The composition matrix lets the installed SDK construct requests: Chat and Responses,
 automatic/none/high/max effort, and tool/prompted JSON/text output. It requires correction of
 invalid structured output and preservation of resource URIs. The database admission workflow
-checks persisted Tasks, redelivery without duplication, and no Task on failure.
+checks persisted work items, redelivery without duplication, and no Work on failure.
 `make tests-providers` writes `artifacts/provider-contracts.xml`; CI and `make validate`
 require it to pass. A mutation indexed in `project/regressions.json` verifies that removing
 SDK adaptation actually makes the suite fail.

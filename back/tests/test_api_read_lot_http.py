@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from app.agent.models import Agent, Title
 from app.incident.models import FailureIncident, FailurePattern
-from app.lab.models import LabTask
+from app.lab.models import LabWork
 from app.lab.process_evaluation_models import LabProcessCampaign, LabProcessCase
 from app.llm.provider_models import LLM, LLMProvider
 from app.dataset.facade import create_dataset
@@ -16,7 +16,7 @@ from app.process.models import ProcessDefinition, ProcessDefinitionRevision
 from app.process.tests.test_native_bpmn import graph
 from app.skill.models import Skill, AgentSkill
 from app.skill import storage
-from app.task import Task
+from app.work import Work
 from app.services.models import Service
 from core.authorize.models import Assignment, Privilege, Role
 from core.database import get_db_session
@@ -52,18 +52,18 @@ async def test_read_lot_http_rights_scope_and_reopening(client, memory_storage, 
         learned = [Skill(owner_agent_id=agent.id, code=f"synthetic-http-learned-{index}", label="Synthetic procedure",
                          learning_key=uuid4())
                    for index, agent in enumerate(agents)]
-        tasks = [Task(agent_id=agent.id, label=f"Synthetic HTTP Task {index}", data={"synthetic": "private payload"})
+        work_items = [Work(agent_id=agent.id, label=f"Synthetic HTTP Work {index}", data={"synthetic": "private payload"})
                  for index, agent in enumerate(agents)]
-        selected = Task(agent_id=owner_id, label="Synthetic HTTP selected Task")
+        selected = Work(agent_id=owner_id, label="Synthetic HTTP selected Work")
         provider = LLMProvider(name="Synthetic HTTP models", base_url="https://models.example.com")
-        db.add_all([*learned, *tasks, selected, provider])
+        db.add_all([*learned, *work_items, selected, provider])
         await db.flush()
         for package in learned:
             db.add(AgentSkill(skill_id=package.id, agent_id=package.owner_agent_id, active=True))
             await storage.install_markdown(package.code, package.label,
                 f"---\nname: {package.code}\ndescription: Synthetic description\n---\nSynthetic complete procedure\n",
                 owner_agent_id=package.owner_agent_id)
-        db.add(LabTask(task_id=selected.id))
+        db.add(LabWork(work_id=selected.id))
         db.add_all([LLM(llm_provider_id=provider.id, code=f"synthetic-http-{capability}", llm_name=f"synthetic/{capability}",
                         label=f"Synthetic {capability}", service_capabilities=[capability]) for capability in ("chat", "speech")])
         service_id = await db.scalar(select(Service.id).where(Service.code == "galaris"))
@@ -92,13 +92,13 @@ async def test_read_lot_http_rights_scope_and_reopening(client, memory_storage, 
                                 phase="execute", severity="error", error_type="SyntheticError", error_message="Synthetic failure",
                                 occurred_at=now))
         await db.flush()
-        own_task_id, selected_id = str(tasks[0].id), str(selected.id)
+        own_work_id, selected_id = str(work_items[0].id), str(selected.id)
         learned_id, campaign_id = learned[0].id, str(campaign.id)
 
     process_path = "/api/processes/internal/definitions/synthetic_http_read/history"
     campaign_path = f"/api/evaluation/process-campaigns/{campaign_id}"
     paths = ["/api/skills", "/api/skills/personal", "/api/incidents", "/api/evaluation/candidates",
-             "/api/evaluation/tasks", "/api/evaluation/config", "/api/llm/openai/models",
+             "/api/evaluation/work", "/api/evaluation/config", "/api/llm/openai/models",
              "/api/llm/anthropic/v1/models", process_path, campaign_path]
     for path in paths:
         assert (await client.get(path)).status_code == 401, path
@@ -124,8 +124,8 @@ async def test_read_lot_http_rights_scope_and_reopening(client, memory_storage, 
     detail = await client.get(f"/api/skills/personal/{learned_id}", headers=headers[0])
     assert detail.status_code == 200 and detail.json()["skill"]["learning"] is not None
     assert (await client.get(f"/api/skills/personal/{learned_id}", headers=headers[1])).status_code == 404
-    assert [item["task_id"] for item in responses["/api/evaluation/candidates"]] == [own_task_id]
-    assert responses["/api/evaluation/tasks"][0]["task_id"] == selected_id
+    assert [item["work_id"] for item in responses["/api/evaluation/candidates"]] == [own_work_id]
+    assert responses["/api/evaluation/work"][0]["work_id"] == selected_id
     for path in ("/api/llm/openai/models", "/api/llm/anthropic/v1/models"):
         model_codes = {item["id"] for item in responses[path]["data"]}
         assert "synthetic-http-chat" in model_codes and "synthetic-http-speech" not in model_codes

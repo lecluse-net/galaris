@@ -215,7 +215,7 @@ async def test_old_dataset_schema_upgrades_and_resumes_without_losing_sources(co
 async def test_binary_historical_reference_preserves_exact_bytes(db, agents, memory_storage):
     owner, _ = agents
     document = await document_service.create_document(owner_agent_id=owner.id,
-        title="Synthetic storage lifetime", content="<p>Initial</p>", task_id=None)
+        title="Synthetic storage lifetime", content="<p>Initial</p>", work_id=None)
     identity = uuid4()
     path = file_path(identity)
     path.parent.mkdir(parents=True, exist_ok=True)

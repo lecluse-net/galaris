@@ -383,7 +383,7 @@ async def _resolve_semantic_duplicate(
                   "separate": "Different, contradictory, partial, or insufficient evidence of equivalence."},
     ) for index, candidate in enumerate(candidates)}
     inference = await run_profile_decision(
-        text_llm=None, task_id=None, agent_id=record.agent_id,
+        text_llm=None, work_id=None, agent_id=record.agent_id,
         purpose=LLMCallPurpose.MEMORY_DUPLICATE_DECISION, model_field=model_usages.DREAM,
         system_prompt=(
             "Check whether an existing memory contains a COMPLETE proposed durable fact. "

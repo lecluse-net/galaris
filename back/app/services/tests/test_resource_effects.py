@@ -15,12 +15,12 @@ async def test_analysis_failure_snapshots_remain_readable_without_artifact_evide
     from app.services import resource_effects
 
     recorded = AsyncMock()
-    monkeypatch.setattr(resource_effects.task_port, "upsert_working_resource", recorded)
+    monkeypatch.setattr(resource_effects.work_port, "upsert_working_resource", recorded)
     payload = {"analysis_id": str(uuid4()), "status": "error", "output": {"complete": False},
                "error": {"code": "document_inference_empty", "message": "No usable evidence returned."}}
 
     await record_tool_resources(
-        McpToolContext(agent_id=1, runtime="internal", task_id=uuid4()),
+        McpToolContext(agent_id=1, runtime="internal", work_id=uuid4()),
         tool_name, {}, payload,
     )
 
@@ -32,8 +32,8 @@ async def test_analysis_failure_snapshots_remain_readable_without_artifact_evide
 async def test_multimedia_generation_promotes_only_completed_canonical_outputs(monkeypatch):
     from app.services import resource_effects
     recorded = AsyncMock()
-    monkeypatch.setattr(resource_effects.task_port, "upsert_working_resource", recorded)
-    ctx = McpToolContext(agent_id=1, runtime="internal", task_id=uuid4())
+    monkeypatch.setattr(resource_effects.work_port, "upsert_working_resource", recorded)
+    ctx = McpToolContext(agent_id=1, runtime="internal", work_id=uuid4())
     payload = {"generation_id": str(uuid4()), "status": "running",
                "output": {"files": [{"uri": "console:///tmp/music.wav", "media_type": "audio/wav"}]}}
     await record_tool_resources(ctx, "multimedia_get_run", {}, payload)
@@ -49,22 +49,22 @@ async def test_document_result_records_exact_role_and_revision(
 ) -> None:
     from app.services import resource_effects
 
-    task_id = uuid4()
+    work_id = uuid4()
     document_id = uuid4()
     recorded = AsyncMock()
     monkeypatch.setattr(
-        resource_effects.task_port,
+        resource_effects.work_port,
         "get_working_set",
         AsyncMock(return_value=WorkingSet()),
     )
     monkeypatch.setattr(
-        resource_effects.task_port,
+        resource_effects.work_port,
         "upsert_working_resource",
         recorded,
     )
 
     await record_tool_resources(
-        McpToolContext(agent_id=1, runtime="internal", task_id=task_id),
+        McpToolContext(agent_id=1, runtime="internal", work_id=work_id),
         "file_create",
         {"path": "document://", "name": "Draft"},
         (
@@ -92,10 +92,10 @@ async def test_rename_updates_working_label_and_only_retires_changed_uris(monkey
     recorded = AsyncMock()
     existing = WorkingResource(resource_type="memory_document", role="primary_working_document",
         reference=source, label="Before")
-    monkeypatch.setattr(resource_effects.task_port, "get_working_set",
+    monkeypatch.setattr(resource_effects.work_port, "get_working_set",
         AsyncMock(return_value=WorkingSet(resources=[existing])))
-    monkeypatch.setattr(resource_effects.task_port, "upsert_working_resource", recorded)
-    await record_tool_resources(McpToolContext(agent_id=1, runtime="internal", task_id=uuid4()),
+    monkeypatch.setattr(resource_effects.work_port, "upsert_working_resource", recorded)
+    await record_tool_resources(McpToolContext(agent_id=1, runtime="internal", work_id=uuid4()),
         "file_rename", {"uri": source, "name": "New label"},
         {"uri": target, "source_uri": source, "name": "New label", "revision": 3})
 
@@ -122,14 +122,14 @@ async def test_file_delivery_records_artifact_and_receipt(
 
     recorded = AsyncMock()
     monkeypatch.setattr(
-        resource_effects.task_port,
+        resource_effects.work_port,
         "upsert_working_resource",
         recorded,
     )
     context = McpToolContext(
         agent_id=1,
         runtime="internal",
-        task_id=uuid4(),
+        work_id=uuid4(),
     )
 
     await record_tool_resources(
@@ -159,16 +159,16 @@ async def test_audio_delivery_records_artifact_and_receipt(
 ) -> None:
     from app.services import resource_effects
 
-    task_id = uuid4()
+    work_id = uuid4()
     recorded = AsyncMock()
     monkeypatch.setattr(
-        resource_effects.task_port,
+        resource_effects.work_port,
         "upsert_working_resource",
         recorded,
     )
 
     await record_tool_resources(
-        McpToolContext(agent_id=1, runtime="internal", task_id=task_id),
+        McpToolContext(agent_id=1, runtime="internal", work_id=work_id),
         "messenger_send_audio_message",
         {"user": "Nicolas", "message": "Salut"},
         {
@@ -184,7 +184,7 @@ async def test_audio_delivery_records_artifact_and_receipt(
         "artifact",
         "delivery_receipt",
     ]
-    assert all(resource.producer_task_id == task_id for resource in resources)
+    assert all(resource.producer_work_id == work_id for resource in resources)
     assert resources[0].role == "final_artifact"
     assert resources[0].metadata["delivered"] is True
     assert resources[1].metadata["destination"] == "latest-room"
@@ -199,13 +199,13 @@ async def test_cross_provider_delivery_records_exact_source_and_destination_uris
 
     recorded = AsyncMock()
     monkeypatch.setattr(
-        resource_effects.task_port,
+        resource_effects.work_port,
         "upsert_working_resource",
         recorded,
     )
 
     await record_tool_resources(
-        McpToolContext(agent_id=1, runtime="internal", task_id=uuid4()),
+        McpToolContext(agent_id=1, runtime="internal", work_id=uuid4()),
         "messenger_room_send_file",
         {"room_id": "room-1", "filename": "console://reports/report.pdf"},
         {
@@ -234,13 +234,13 @@ async def test_complete_binary_write_records_a_produced_console_artifact(
 
     recorded = AsyncMock()
     monkeypatch.setattr(
-        resource_effects.task_port,
+        resource_effects.work_port,
         "upsert_working_resource",
         recorded,
     )
 
     await record_tool_resources(
-        McpToolContext(agent_id=1, runtime="internal", task_id=uuid4()),
+        McpToolContext(agent_id=1, runtime="internal", work_id=uuid4()),
         "file_write",
         {
             "uri": "console://artifacts/payload.bin",
@@ -270,13 +270,13 @@ async def test_retired_file_tools_cannot_create_delivery_evidence(
 
     recorded = AsyncMock()
     monkeypatch.setattr(
-        resource_effects.task_port,
+        resource_effects.work_port,
         "upsert_working_resource",
         recorded,
     )
 
     await record_tool_resources(
-        McpToolContext(agent_id=1, runtime="internal", task_id=uuid4()),
+        McpToolContext(agent_id=1, runtime="internal", work_id=uuid4()),
         retired_tool,
         {
             "service_code": "nextcloud",
@@ -295,9 +295,9 @@ async def test_provider_transfer_has_correlated_delivery_evidence(monkeypatch, t
     from app.services import resource_effects
 
     recorded = AsyncMock()
-    monkeypatch.setattr(resource_effects.task_port, "upsert_working_resource", recorded)
+    monkeypatch.setattr(resource_effects.work_port, "upsert_working_resource", recorded)
     await record_tool_resources(
-        McpToolContext(agent_id=1, runtime="internal", task_id=uuid4()),
+        McpToolContext(agent_id=1, runtime="internal", work_id=uuid4()),
         tool_name,
         {"source": "console://final/report.pdf", "destination": "nextcloud://Shared/report.pdf"},
         {"uri": "nextcloud://Shared/report.pdf", "source_uri": "console://final/report.pdf"},
@@ -323,13 +323,13 @@ async def test_shell_success_is_not_a_verified_git_delivery(
 
     recorded = AsyncMock()
     monkeypatch.setattr(
-        resource_effects.task_port,
+        resource_effects.work_port,
         "upsert_working_resource",
         recorded,
     )
 
     await record_tool_resources(
-        McpToolContext(agent_id=1, runtime="internal", task_id=uuid4()),
+        McpToolContext(agent_id=1, runtime="internal", work_id=uuid4()),
         "console_exec",
         {
             "command": command,
@@ -349,13 +349,13 @@ async def test_console_command_without_push_records_no_delivery_receipt(
 
     recorded = AsyncMock()
     monkeypatch.setattr(
-        resource_effects.task_port,
+        resource_effects.work_port,
         "upsert_working_resource",
         recorded,
     )
 
     await record_tool_resources(
-        McpToolContext(agent_id=1, runtime="internal", task_id=uuid4()),
+        McpToolContext(agent_id=1, runtime="internal", work_id=uuid4()),
         "console_exec",
         {"command": "npm run build", "cwd": "work/www-lecluse-net"},
         {"status": "completed", "exit_code": 0},

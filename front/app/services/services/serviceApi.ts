@@ -164,7 +164,7 @@ export interface ServiceGlobalParamsResponse {
     params: Record<string, ServiceGlobalParam>
 }
 
-export interface TaskConfig {
+export interface WorkConfig {
     label?: string
     objective?: string
 }
@@ -217,7 +217,7 @@ export interface Service {
     calendar_config?: ProtocolConfig | null
     connection_schema: ConnectionSchema
     global_params: Record<string, ServiceGlobalParam>
-    task_config?: TaskConfig | null
+    work_config?: WorkConfig | null
     created_at: string
     updated_at: string
 }
@@ -237,7 +237,7 @@ export interface ServiceCreate {
     mail_config?: ProtocolConfig | null
     calendar_config?: ProtocolConfig | null
     connection_schema?: ConnectionSchema
-    task_config?: TaskConfig | null
+    work_config?: WorkConfig | null
 }
 
 export interface ServiceUpdate {
@@ -255,7 +255,7 @@ export interface ServiceUpdate {
     mail_config?: ProtocolConfig | null
     calendar_config?: ProtocolConfig | null
     connection_schema?: ConnectionSchema
-    task_config?: TaskConfig | null
+    work_config?: WorkConfig | null
 }
 
 export interface ServiceMcpTestRequest {
@@ -408,8 +408,8 @@ export default {
     },
 
     async generateSkill(id: number, operationId: string): Promise<string> {
-        const { data } = await api.post<{ task_id: string }>(`/services/${id}/generate-skill`, { operation_id: operationId })
-        return data.task_id
+        const { data } = await api.post<{ work_id: string }>(`/services/${id}/generate-skill`, { operation_id: operationId })
+        return data.work_id
     },
 
     createService(data: ServiceCreate): Promise<AxiosResponse<Service>> {

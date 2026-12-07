@@ -42,16 +42,16 @@ def test_reply_filter_streams_plain_text_and_bounds_an_unclosed_header():
     assert reply.finish() == ""
 
 
-def test_live_work_renderer_excludes_inactive_items_and_deduplicates_tasks() -> None:
-    active = {"task_id": "live", "operational_state": "WAITING", "label": "Outstanding",
+def test_live_work_renderer_excludes_inactive_items_and_deduplicates_work_items() -> None:
+    active = {"work_id": "live", "operational_state": "WAITING", "label": "Outstanding",
         "waits": [{"kind": "HUMAN_REPLY", "question": "Which synthetic option?"}]}
     items = [active, active, *[
-        {"task_id": state, "operational_state": state, "label": f"Excluded {state}"}
+        {"work_id": state, "operational_state": state, "label": f"Excluded {state}"}
         for state in ("TERMINAL", "PAUSED", "SUCCESS", "ERROR", "CANCELLED", "CANCELLING")],
-        {"task_id": "cancel", "operational_state": "RUNNING", "cancel_requested": True, "label": "Excluded cancellation"},
-        {"task_id": "hold", "operational_state": "WAITING", "pause_reasons": ["user", "await"], "label": "Excluded hold"}]
+        {"work_id": "cancel", "operational_state": "RUNNING", "cancel_requested": True, "label": "Excluded cancellation"},
+        {"work_id": "hold", "operational_state": "WAITING", "pause_reasons": ["user", "await"], "label": "Excluded hold"}]
     prompt = linked_work_context(items)
-    assert prompt.count("task=galaris://task/live") == 1
+    assert prompt.count("work=galaris://work/live") == 1
     assert "Which synthetic option?" in prompt
     assert "Excluded" not in prompt
 
@@ -155,7 +155,7 @@ def test_message_prompt_sanitizes_untrusted_author_envelope_delimiters() -> None
 @pytest.mark.parametrize("canonical", [False, True])
 def test_current_message_line_uses_flattened_sender_name(canonical: bool) -> None:
     contact_id = "93f22299-c2b5-42f7-ab85-f70ed499e659"
-    task = SimpleNamespace(
+    work = SimpleNamespace(
         data={
             "text": "Bonjour",
             "sender_display_name": "Nicolas",
@@ -164,6 +164,6 @@ def test_current_message_line_uses_flattened_sender_name(canonical: bool) -> Non
         },
     )
 
-    assert current_message_line(task, [], max_chars=500) == (
+    assert current_message_line(work, [], max_chars=500) == (
         f"Canonical Nicolas (contact:{contact_id}): Bonjour" if canonical else "Nicolas: Bonjour"
     )

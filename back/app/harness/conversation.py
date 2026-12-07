@@ -53,13 +53,13 @@ from app.conversation import (
     ConversationOutcome,
     ConversationSuspended,
     ConversationTurn,
-    parse_direct_task_directive,
+    parse_direct_work_directive,
     run_preparation,
 )
 from app.llm import llm_correlation_scope, llm_service
 from app.llm.facade import EmbeddedRoundInference, embedded_media_inference
 from app.messenger import build_conversation_session
-from app.agent.contracts import TaskMessage as Message
+from app.agent.contracts import WorkMessage as Message
 from app.agent.contracts import AgentRunControl, ResolvedModel, ConversationWorkAnalysis
 from app.process import build_agent_process_advertisement, agent_process_dispatch_candidates
 from app.services.agent_registry import AgentToolAdvertisement
@@ -81,7 +81,7 @@ from .tool_results import decode_tool_result, reported_tool_failure
 
 
 _PENDING_INTERACTION_PROMPT_LIMIT = 6
-_ACTIVE_TASK_PHASES = frozenset({"CREATE", "DISPATCH", "EXEC", "PLAN"})
+_ACTIVE_WORK_PHASES = frozenset({"CREATE", "DISPATCH", "EXEC", "PLAN"})
 _LIVE_TEXT_FLUSH_SECONDS = 0.12
 _LIVE_TEXT_FLUSH_CHARS = 512
 _LIVE_TEXT_EVENT_CHARS = 8_000
@@ -233,7 +233,7 @@ class _LiveTextProgressBuffer:
             self._buffer = ""
 
     async def _flush_after(self, delay: float) -> None:
-        current_task = asyncio.current_task()
+        current_work = asyncio.current_task()
         try:
             with suppress(TimeoutError):
                 async with asyncio.timeout(delay):
@@ -242,10 +242,10 @@ class _LiveTextProgressBuffer:
                 await self._flush_locked(time.monotonic())
         except Exception as exc:
             # Deliver the timer's failure to the owning stream at its next
-            # append or final flush, including after this task has finished.
+            # append or final flush, including after this work item has finished.
             self._publish_error = exc
         finally:
-            if self._scheduled_flush is current_task:
+            if self._scheduled_flush is current_work:
                 self._scheduled_flush = None
 
     async def _flush_locked(self, now: float) -> None:
@@ -285,7 +285,7 @@ def _current_turn_prompt(turn: ConversationTurn, context: AgentRunContext | None
     data = dict(context.turn_data)
     linked_work = linked_work_context(turn.linked_work if turn.active_work is None else turn.active_work, data_only=True)
     for key, value in (
-        ("active_tasks_and_processes", linked_work),
+        ("active_work_items_and_processes", linked_work),
         ("long_term_memory", context.memory_context),
         ("continuity", _continuity_context(context)),
     ):
@@ -314,11 +314,11 @@ def _dispatch_request(turn: ConversationTurn) -> str:
     return "\n\n".join(part for part in (turn.source_request, turn.display_context) if part)
 
 
-def _task_resource_uri(value: object) -> str:
+def _work_resource_uri(value: object) -> str:
     raw = str(value or "").strip()
-    if raw.startswith("galaris://task/"):
+    if raw.startswith("galaris://work/"):
         return raw
-    return f"galaris://task/{raw}"
+    return f"galaris://work/{raw}"
 
 
 def _stop_target(turn: ConversationTurn) -> str | None:
@@ -331,15 +331,15 @@ def _stop_target(turn: ConversationTurn) -> str | None:
     if re.fullmatch(
         r"\s*(?:stop|annule|annuler|arrête|arrete|cancel)"
         r"(?:\s+(?:(?:la|cette)\s+t[âa]che(?:\s+en\s+cours)?|"
-        r"(?:the\s+)?(?:current\s+)?task))?\s*[.!]?\s*",
+        r"(?:the\s+)?(?:current\s+)?work))?\s*[.!]?\s*",
         turn.objective.casefold(),
     ) is None:
         return None
     targets = {
-        _task_resource_uri(item.get("resource_uri") or item["task_id"])
+        _work_resource_uri(item.get("resource_uri") or item["work_id"])
         for item in turn.linked_work
-        if str(item.get("status") or "").upper() in _ACTIVE_TASK_PHASES
-        and str(item.get("task_id") or "").strip()
+        if str(item.get("status") or "").upper() in _ACTIVE_WORK_PHASES
+        and str(item.get("work_id") or "").strip()
     }
     return next(iter(targets)) if len(targets) == 1 else None
 
@@ -424,13 +424,13 @@ def _pending_interaction_lines(turn: ConversationTurn) -> list[str]:
                 rendered_options.append(
                     f"{option.get('id')}={option.get('label')}"
                 )
-        task_id = str(item.get("task_id") or "").strip()
+        work_id = str(item.get("work_id") or "").strip()
         line = (
             f"- reference=#{reference} kind={item.get('kind')} "
             f"title={item.get('title')}"
         )
-        if task_id:
-            line += f" task={_task_resource_uri(task_id)}"
+        if work_id:
+            line += f" work={_work_resource_uri(work_id)}"
         body = str(item.get("body") or "").strip()
         if body:
             line += f"\n  request: {body}"
@@ -449,17 +449,17 @@ def _pending_interaction_policy(turn: ConversationTurn, tool_names: Collection[s
         "message and attachments to the exact pending interaction. A file-only message can be "
         "the requested answer. If the match is ambiguous or data is insufficient, ask one concise "
         "question. If the required operation is unavailable or refused, explain the limit and "
-        "leave the interaction pending. Never create a new Task or Process to record a response.",
+        "leave the interaction pending. Never create a new work item or Process to record a response.",
     ]
     if "chat_choice_resolve" in tool_names:
         rules.append(
             "For a clear choice, call `chat_choice_resolve` with the exact reference and "
             "option ID. Never infer consent from an ambiguous message."
         )
-        if "task_run" in tool_names:
+        if "work_run" in tool_names:
             rules.append(
-                "When the user redirects the Task behind an approval, deny the obsolete approval before "
-                "amending that same Task with `task_run`."
+                "When the user redirects the work item behind an approval, deny the obsolete approval before "
+                "amending that same Work with `work_run`."
             )
     if "process_respond" in tool_names:
         rules.append(
@@ -550,7 +550,7 @@ def _system_prompt(
     latest_message = (
         current_message_data(turn.messages[-1]) if turn.messages else {}
     )
-    task_admission_available = "task_run" in tool_names
+    work_admission_available = "work_run" in tool_names
     runtime_rules = ""
     if text_round:
         runtime_rules = (
@@ -567,10 +567,10 @@ def _system_prompt(
                 "tools, start background work or repeat completed actions. A useful partial "
                 "answer is preferred to silence."
             )
-        elif not task_admission_available:
+        elif not work_admission_available:
             runtime_rules += (
-                "\nThis turn cannot admit new background work or amend a Task. Give any answer you can "
-                "provide now. If Task admission is required, state that it is unavailable in this turn."
+                "\nThis turn cannot admit new background work or amend a work item. Give any answer you can "
+                "provide now. If Work admission is required, state that it is unavailable in this turn."
             )
     prompt_context = ExecutorPromptContext(
         agent_name=name,
@@ -607,7 +607,7 @@ def _system_prompt(
         runtime_rules=runtime_rules,
         conversation_action_policy=action_policy,
         dispatch_analysis=conversation_work_analysis_context(dispatch_analysis),
-        task_admission_available=task_admission_available,
+        work_admission_available=work_admission_available,
     )
     rendered = render_prompt_tree(
         harness_system_prompt_tree(
@@ -631,7 +631,7 @@ def _system_prompt(
     return rendered
 
 
-def _context_task_data(turn: ConversationTurn) -> dict[str, object]:
+def _context_work_data(turn: ConversationTurn) -> dict[str, object]:
     data: dict[str, object] = {
         "connection_id": turn.messaging_context.get("connection_id"),
         "messenger_connection_id": turn.messaging_context.get("connection_id"),
@@ -655,27 +655,27 @@ class HarnessConversationController:
 
     async def run(self, turn: ConversationTurn) -> ConversationOutcome:
         async with get_db_session():
-            stop_task_id = None if turn.force_response else _stop_target(turn)
-            if stop_task_id is not None:
-                from app.conversation.mcp import task_cancel
+            stop_work_id = None if turn.force_response else _stop_target(turn)
+            if stop_work_id is not None:
+                from app.conversation.mcp import work_cancel
 
                 started_at = time.monotonic()
-                receipt = await task_cancel(
+                receipt = await work_cancel(
                     McpToolContext(
                         agent_id=turn.agent_id,
                         runtime="internal",
                         conversation_only=True,
                         resources={"conversation_turn": turn},
                     ),
-                    task_id=stop_task_id,
+                    work_id=stop_work_id,
                 )
-                text = t("conversation.task_stopped", turn.language)
+                text = t("conversation.work_stopped", turn.language)
                 return _deterministic_effect_outcome(
                     turn,
                     text=text,
-                    tool_name="task_cancel",
-                    arguments={"task_id": stop_task_id},
-                    content=f"Task stopped with status={receipt.get('status')}",
+                    tool_name="work_cancel",
+                    arguments={"work_id": stop_work_id},
+                    content=f"Work stopped with status={receipt.get('status')}",
                     started_at=started_at,
                 )
 
@@ -686,54 +686,54 @@ class HarnessConversationController:
             directive_text = (
                 current_text if isinstance(current_text, str) else turn.objective
             )
-            direct_task = parse_direct_task_directive(
+            direct_work = parse_direct_work_directive(
                 directive_text,
-                task_requested=turn.direct_task_requested,
+                work_requested=turn.direct_work_requested,
             )
-            if direct_task is not None and not turn.force_response:
-                if direct_task.error is not None:
+            if direct_work is not None and not turn.force_response:
+                if direct_work.error is not None:
                     return _deterministic_text_outcome(
                         turn,
                         text=t(
-                            f"conversation.task_directive_{direct_task.error}",
+                            f"conversation.work_directive_{direct_work.error}",
                             turn.language,
                         ),
                     )
-                admission = turn.admit_background_task
+                admission = turn.admit_background_work
                 if admission is None:
                     raise RuntimeError(
-                        "Direct Task admission is unavailable for this conversation turn."
+                        "Direct Work admission is unavailable for this conversation turn."
                     )
                 started_at = time.monotonic()
                 receipt = await admission(
-                    direct_task.objective,
-                    forced_route=direct_task.forced_route,
-                    forced_effort=direct_task.forced_effort,
-                    auto_approve=direct_task.auto_approve,
+                    direct_work.objective,
+                    forced_route=direct_work.forced_route,
+                    forced_effort=direct_work.forced_effort,
+                    auto_approve=direct_work.auto_approve,
                 )
-                admitted_label = str(receipt.get("label") or direct_task.objective)
-                text = t("conversation.direct_task_started", turn.language).replace(
+                admitted_label = str(receipt.get("label") or direct_work.objective)
+                text = t("conversation.direct_work_started", turn.language).replace(
                     "${objective}", admitted_label
                 )
                 arguments: dict[str, object] = {
-                    "objective": direct_task.objective,
-                    "auto_approve": direct_task.auto_approve,
+                    "objective": direct_work.objective,
+                    "auto_approve": direct_work.auto_approve,
                 }
-                if direct_task.forced_route is not None:
-                    arguments["forced_route"] = direct_task.forced_route
-                if direct_task.forced_effort is not None:
-                    arguments["forced_effort"] = direct_task.forced_effort
-                task_uri = _task_resource_uri(
+                if direct_work.forced_route is not None:
+                    arguments["forced_route"] = direct_work.forced_route
+                if direct_work.forced_effort is not None:
+                    arguments["forced_effort"] = direct_work.forced_effort
+                work_uri = _work_resource_uri(
                     receipt.get("resource_uri") or receipt.get("id")
                 )
                 return _deterministic_effect_outcome(
                     turn,
                     text=text,
-                    tool_name="task_run",
+                    tool_name="work_run",
                     arguments=arguments,
                     content=(
-                        f"Task admission completed: created={receipt.get('created')}, "
-                        f"task={task_uri}"
+                        f"Work admission completed: created={receipt.get('created')}, "
+                        f"work={work_uri}"
                     ),
                     started_at=started_at,
                 )
@@ -815,17 +815,17 @@ class HarnessConversationController:
                 )
 
             if dispatch_result is not None and dispatch_result.conversation_route_directive is not None:
-                admission = turn.admit_background_task
+                admission = turn.admit_background_work
                 if admission is None:
                     raise RuntimeError(
-                        "Explicit Task routing is unavailable for this conversation turn."
+                        "Explicit Work routing is unavailable for this conversation turn."
                     )
                 started_at = time.monotonic()
                 receipt = await admission(
                     turn.objective,
                     forced_route=dispatch_result.conversation_route_directive,
                 )
-                text = t("conversation.explicit_task_started", turn.language)
+                text = t("conversation.explicit_work_started", turn.language)
                 execution_result = ExecutionResult(
                     prompt=turn.objective,
                     system_prompt=dispatch_result.system_prompt,
@@ -843,17 +843,17 @@ class HarnessConversationController:
                         "dispatch_result": dispatch_trace,
                     },
                 )
-                task_uri = _task_resource_uri(
+                work_uri = _work_resource_uri(
                     receipt.get("resource_uri") or receipt.get("id")
                 )
                 execution_result.add_message(
                     AIMessage(
                         type="tool",
-                        tool_name="task_run",
+                        tool_name="work_run",
                         tool_arguments={"objective": turn.objective},
                         content=(
-                            f"Task admission completed: created={receipt.get('created')}, "
-                            f"task={task_uri}"
+                            f"Work admission completed: created={receipt.get('created')}, "
+                            f"work={work_uri}"
                         ),
                         success=True,
                     )
@@ -900,7 +900,7 @@ class HarnessConversationController:
             topic_id, contact_memory_item_id = await current_turn_scope(turn)
             context = await build_agent_run_context(
                 AgentContextRequest(
-                    task_id=None,
+                    work_id=None,
                     agent=AgentSnapshot(
                         id=turn.agent_id,
                         code=str(getattr(agent, "code", "") or ""),
@@ -928,12 +928,12 @@ class HarnessConversationController:
                     message_group_id=str(turn.messaging_context.get("room_id") or ""),
                     topic_id=topic_id,
                     contact_memory_item_id=contact_memory_item_id,
-                    task_data=_context_task_data(turn),
+                    work_data=_context_work_data(turn),
                     conversation_round_id=turn.round_id,
                 )
             )
             checkpoint = HarnessRunCheckpoint(AgentRunRequest(
-                run_id=turn.round_id, task_id=None, driver_code="internal", effort="standard", objective=turn.objective,
+                run_id=turn.round_id, work_id=None, driver_code="internal", effort="standard", objective=turn.objective,
                 agent=AgentSnapshot(id=turn.agent_id, code=str(getattr(agent, "code", "")),
                     first_name=str(getattr(agent, "first_name", "")), last_name=str(getattr(agent, "last_name", "")), driver_code="internal"),
                 model=ResolvedModel(id=llm.id, code=llm.code, model_name=llm.llm_name, label=llm.label, requested_effort="standard"),
@@ -1021,7 +1021,7 @@ class HarnessConversationController:
                     [*capabilities, interruption.hooks]
                     if interruption is not None else capabilities
                 ),
-                task_id=None,
+                work_id=None,
                 agent_run_id=turn.round_id,
                 conversation_round_id=turn.round_id,
                 agent_id=turn.agent_id,
@@ -1034,7 +1034,7 @@ class HarnessConversationController:
             if interruption is not None:
                 interruption.cancel = runtime.request_cancel
             # Context retrieval records memory usage and may update the same MemoryItem
-            # rows that Task objective generation will consult from a native tool's own
+            # rows that work item objective generation will consult from a native tool's own
             # session. Release those locks before Pydantic AI starts tool execution, or
             # the controller waits on its tool while the tool waits on the controller's
             # still-open transaction.
@@ -1232,11 +1232,11 @@ def _voice_turn_messaging_context(request: AgentRunRequest) -> dict[str, object]
         if str(key).strip() and value not in (None, "")
     }
     messaging_context["platform"] = request.message_platform or "voice"
-    if request.task_data.get("voice_session_id"):
-        messaging_context["voice_session_id"] = request.task_data["voice_session_id"]
+    if request.work_data.get("voice_session_id"):
+        messaging_context["voice_session_id"] = request.work_data["voice_session_id"]
     messaging_context["room_id"] = request.message_group_id or ""
     room_locator = str(
-        request.task_data.get("room_locator")
+        request.work_data.get("room_locator")
         or request.messaging_context.get("room_locator")
         or ""
     ).strip()
@@ -1252,7 +1252,7 @@ async def stream_voice_conversation(
 ) -> AsyncGenerator[AgentEvent, None]:
     """Run a voice turn through the selected conversational engine and governed tools."""
 
-    raw_conversation_round_id = request.task_data.get("conversation_round_id")
+    raw_conversation_round_id = request.work_data.get("conversation_round_id")
     conversation_round_id = (
         UUID(str(raw_conversation_round_id))
         if raw_conversation_round_id is not None
@@ -1281,14 +1281,14 @@ async def stream_voice_conversation(
         room_id=room_id,
         round_id=correlation_id,
         agent_id=request.agent_id,
-        language=str(request.task_data.get("language") or "en"),
+        language=str(request.work_data.get("language") or "en"),
         objective=request.objective,
         messages=tuple(serialized_history),
         active_work=await active_work_snapshot(request.agent_id),
         messaging_context=_voice_turn_messaging_context(request),
         linked_work=tuple(
             cast(Mapping[str, object], item)
-            for item in cast(Sequence[object], request.task_data.get("linked_work") or ())
+            for item in cast(Sequence[object], request.work_data.get("linked_work") or ())
             if isinstance(item, Mapping)
         ),
         origin="voice",
@@ -1345,7 +1345,7 @@ async def stream_voice_conversation(
         system_prompt=system_prompt,
         mcp_servers=[toolset],
         capabilities=capabilities,
-        task_id=None,
+        work_id=None,
         agent_run_id=request.run_id,
         conversation_round_id=conversation_round_id,
         agent_id=request.agent_id,

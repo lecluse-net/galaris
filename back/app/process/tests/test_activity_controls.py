@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import select, func
 
 from app.agent import ExecutionResult
-from app.agent.executor_service import _update_task_after_execution
+from app.agent.executor_service import _update_work_after_execution
 from app.connection import Connection
 from app.conversation import ProcessHumanMessenger, ConversationTurn
 from app.conversation.models import ConversationRound, ConversationRoundMessage, ConversationProcessLink
@@ -23,8 +23,8 @@ from app.process.mcp import process_activity_complete, process_activity_question
 from app.process.models import ProcessRun, ProcessNodeRun, ProcessNodeAttempt
 from app.process.native_definitions import create
 from app.process.values import Variable
-from app.task import TaskCreate, TaskStatus, task_service
-from app.task.workflow import transition, TaskEvent
+from app.work import WorkCreate, WorkStatus, work_service
+from app.work.workflow import transition, WorkEvent
 from app.services import McpToolContext
 from app.services.models import Service
 from app.services import RecoverableToolError
@@ -79,7 +79,7 @@ async def setup_activity(db, native, monkeypatch, *, delegated=False, human_mana
             "connection_id": connection.id, "requester_user_id": user.id})
     launch_ctx = McpToolContext(agent_id=owner.id, runtime="internal", resources={"conversation_turn": turn})
     # Only this admission's provider is replaced. The remaining workflow keeps
-    # its real profile, MCP, messaging and Task implementations.
+    # its real profile, MCP, messaging and Work implementations.
     from app.conversation.tests.test_process_admission import provider
     with monkeypatch.context() as launch_patch:
         provider(launch_patch, [{"workflow_id": definition.code, "input": {}}])
@@ -96,50 +96,50 @@ async def setup_activity(db, native, monkeypatch, *, delegated=False, human_mana
     await process_service.process_start_jobs(engine_code="galaris")
     for _ in range(4): await process_service.refresh_run(run_id)
     attempt = await db.scalar(select(ProcessNodeAttempt).join(ProcessNodeRun).where(ProcessNodeRun.run_id == run_id))
-    task = await task_service.get_by_id(attempt.task_id)
-    transition(task, TaskEvent.START_EXECUTION)
-    await task_service.save(task)
-    return owner, other, user, run_id, room, task, attempt
+    work = await work_service.get_by_id(attempt.work_id)
+    transition(work, WorkEvent.START_EXECUTION)
+    await work_service.save(work)
+    return owner, other, user, run_id, room, work, attempt
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reply_timing,held,legacy,human_manager", [("after", False, False, True), ("before", False, False, True), ("after", True, False, True), ("after", False, True, True), ("after", False, False, False)])
-async def test_ai_activity_asks_in_origin_room_resumes_and_passes_data_to_next_task(db, native, monkeypatch, reply_timing, held, legacy, human_manager):
-    owner, _, user, run_id, room, task, attempt = await setup_activity(db, native, monkeypatch, human_manager=human_manager)
+async def test_ai_activity_asks_in_origin_room_resumes_and_passes_data_to_next_work(db, native, monkeypatch, reply_timing, held, legacy, human_manager):
+    owner, _, user, run_id, room, work, attempt = await setup_activity(db, native, monkeypatch, human_manager=human_manager)
     if not human_manager:
         # Admission also serves ordinary participants on external messengers.
         # Internal Chat delivery itself requires Agent-management access.
         assert (await db.get(ProcessRun, run_id)).status == "running"
-        assert task.status == TaskStatus.EXEC
+        assert work.status == WorkStatus.EXEC
         return
-    ctx = McpToolContext(agent_id=owner.id, runtime="openai_messages", task_id=task.id)
+    ctx = McpToolContext(agent_id=owner.id, runtime="openai_messages", work_id=work.id)
     assert (await process_activity_question(ctx, "What is your age?", ["age"]))["waiting_for_human"]
     assert (await process_activity_question(ctx, "What is your age?", ["age"]))["waiting_for_human"]
-    assert await task_service.get_children(task.id) == []
+    assert await work_service.get_children(work.id) == []
     if legacy:
-        wait = await task_service.create(TaskCreate(label="Synthetic historical wait", agent_id=owner.id,
-            parent_id=task.id, source_task_id=task.id, ai=False, paused=True, status=TaskStatus.DISPATCH,
+        wait = await work_service.create(WorkCreate(label="Synthetic historical wait", agent_id=owner.id,
+            parent_id=work.id, source_work_id=work.id, ai=False, paused=True, status=WorkStatus.DISPATCH,
             data={"pause_reasons": ["await"], "awaiting_reply": {"kind": "human_input", "deadline": None}}))
         occurrence = await db.get(ProcessNodeRun, attempt.node_run_id)
         occurrence.context = {**occurrence.context, "activity_question": {
-            **occurrence.context["activity_question"], "wait_task_id": str(wait.id)}}
-        task.data = {key: value for key, value in task.data.items() if key != "input_request"}
-        task_service.release(task, task_service.PAUSE_INPUT)
-        await task_service.save(task)
+            **occurrence.context["activity_question"], "wait_work_id": str(wait.id)}}
+        work.data = {key: value for key, value in work.data.items() if key != "input_request"}
+        work_service.release(work, work_service.PAUSE_INPUT)
+        await work_service.save(work)
     with pytest.raises(ValueError, match="Wait for"):
         await process_activity_complete(ctx, {"age": 37})
     if reply_timing == "after":
-        await _update_task_after_execution(task, ExecutionResult(prompt="Synthetic driver", result="What is your age?"), base_cost=0)
-        assert task.paused and task.status == TaskStatus.DISPATCH
+        await _update_work_after_execution(work, ExecutionResult(prompt="Synthetic driver", result="What is your age?"), base_cost=0)
+        assert work.paused and work.status == WorkStatus.DISPATCH
     if held:
-        task_service.suspend(task, task_service.PAUSE_USER)
-        await task_service.save(task)
+        work_service.suspend(work, work_service.PAUSE_USER)
+        await work_service.save(work)
     await process_service.refresh_run(run_id)
     assert (await db.get(ProcessRun, run_id)).status == "running"
     if legacy:
         await db.refresh(wait)
-        assert wait.deleted_at is not None and wait.status == TaskStatus.ERROR
-        assert await task_service.get_children(task.id, refresh=True) == []
+        assert wait.deleted_at is not None and wait.status == WorkStatus.ERROR
+        assert await work_service.get_children(work.id, refresh=True) == []
     assert await deliver_human_requests() == 1
     assert await deliver_human_requests() == 0
     choice = await db.scalar(select(Interaction).where(Interaction.kind == "process_human_activity"))
@@ -159,16 +159,16 @@ async def test_ai_activity_asks_in_origin_room_resumes_and_passes_data_to_next_t
     await process_respond(reply_ctx, reference=choice.reference, output={"age": 37})
     assert not (await process_respond(reply_ctx, reference=choice.reference, output=output))["applied"]
     if reply_timing == "before":
-        await _update_task_after_execution(task, ExecutionResult(prompt="Synthetic driver", result="What is your age?"), base_cost=0)
-    await db.refresh(task)
+        await _update_work_after_execution(work, ExecutionResult(prompt="Synthetic driver", result="What is your age?"), base_cost=0)
+    await db.refresh(work)
     if held:
-        assert task.paused and task_service.is_held_by_user(task)
-        task_service.release(task, task_service.PAUSE_USER)
-        await task_service.save(task)
-    assert not task.paused and task.status != TaskStatus.SUCCESS
-    assert "37" in task.data["input_context"]
-    transition(task, TaskEvent.START_EXECUTION)
-    await task_service.save(task)
+        assert work.paused and work_service.is_held_by_user(work)
+        work_service.release(work, work_service.PAUSE_USER)
+        await work_service.save(work)
+    assert not work.paused and work.status != WorkStatus.SUCCESS
+    assert "37" in work.data["input_context"]
+    transition(work, WorkEvent.START_EXECUTION)
+    await work_service.save(work)
     assert (await process_activity_question(ctx, "What is your age?", ["age"]))["response"] == output
     # A resumed model may rephrase its question. Its received answer must survive
     # that retry instead of opening a second human wait.
@@ -176,27 +176,27 @@ async def test_ai_activity_asks_in_origin_room_resumes_and_passes_data_to_next_t
     repeated = await process_activity_question(ctx, "Please tell me your age in years.", ["age"])
     assert repeated["answered"] and repeated["response"] == output
     assert (await db.get(ProcessNodeRun, attempt.node_run_id)).context["activity_question"] == question
-    assert not task.paused
+    assert not work.paused
     assert await deliver_human_requests() == 0
-    assert await task_service.get_children(task.id) == []
+    assert await work_service.get_children(work.id) == []
     with pytest.raises(RecoverableToolError):
         await process_activity_complete(ctx, {"age": "bad"})
     assert await process_activity_complete(ctx, {"age": 37}) == {"accepted": True}
     assert await process_activity_complete(ctx, {"age": 37}) == {"accepted": True}
     with pytest.raises(ValueError, match="different result"):
         await process_activity_complete(ctx, {"age": 38})
-    await _update_task_after_execution(task, ExecutionResult(prompt="Synthetic driver", result="Collected the answer."), base_cost=0)
+    await _update_work_after_execution(work, ExecutionResult(prompt="Synthetic driver", result="Collected the answer."), base_cost=0)
     for _ in range(6): await process_service.refresh_run(run_id)
     second = await db.scalar(select(ProcessNodeAttempt).join(ProcessNodeRun).where(
         ProcessNodeRun.run_id == run_id, ProcessNodeRun.node_key == "describe"))
-    assert second.task_id != task.id
+    assert second.work_id != work.id
     assert "age" in second.prompt and "37" in second.prompt
-    second_task = await task_service.get_by_id(second.task_id)
-    transition(second_task, TaskEvent.START_EXECUTION)
-    await task_service.save(second_task)
+    second_work = await work_service.get_by_id(second.work_id)
+    transition(second_work, WorkEvent.START_EXECUTION)
+    await work_service.save(second_work)
     # An activity can submit an empty patch and retain its natural completion summary.
-    await process_activity_complete(McpToolContext(agent_id=owner.id, runtime="internal", task_id=second_task.id), {})
-    await _update_task_after_execution(second_task, ExecutionResult(prompt="Synthetic driver", result="The synthetic person is 37."), base_cost=0)
+    await process_activity_complete(McpToolContext(agent_id=owner.id, runtime="internal", work_id=second_work.id), {})
+    await _update_work_after_execution(second_work, ExecutionResult(prompt="Synthetic driver", result="The synthetic person is 37."), base_cost=0)
     for _ in range(8): await process_service.refresh_run(run_id)
     run = await db.get(ProcessRun, run_id)
     assert run.status == "success", run.error_message
@@ -215,11 +215,11 @@ async def test_delegated_activity_asks_and_receives_input_in_the_launch_conversa
         assert not await db.scalar(select(ProcessRun.id).where(ProcessRun.launcher_agent_id == native[0].id))
         assert not await db.scalar(select(ConversationProcessLink.id))
         return
-    owner, performer, user, run_id, room, task, _ = await setup_activity(db, native, monkeypatch, delegated=True)
-    assert task.agent_id == performer.id
-    ctx = McpToolContext(agent_id=performer.id, runtime="openai_messages", task_id=task.id)
+    owner, performer, user, run_id, room, work, _ = await setup_activity(db, native, monkeypatch, delegated=True)
+    assert work.agent_id == performer.id
+    ctx = McpToolContext(agent_id=performer.id, runtime="openai_messages", work_id=work.id)
     await process_activity_question(ctx, "What is your age?", ["age"])
-    await _update_task_after_execution(task, ExecutionResult(prompt="Synthetic", result="Waiting"), base_cost=0)
+    await _update_work_after_execution(work, ExecutionResult(prompt="Synthetic", result="Waiting"), base_cost=0)
     await deliver_human_requests()
     choice = await db.scalar(select(Interaction).where(Interaction.kind == "process_human_activity"))
     assert choice is not None and choice.agent_id == owner.id and choice.room_id == str(room.id)
@@ -228,9 +228,9 @@ async def test_delegated_activity_asks_and_receives_input_in_the_launch_conversa
             "service_id": choice.service_id, "participant_id": choice.user_id, "requester_user_id": user.id})
     reply = McpToolContext(agent_id=owner.id, runtime="internal", resources={"conversation_turn": turn})
     await process_respond(reply, reference=choice.reference, output={"age": 37})
-    await db.refresh(task)
-    assert task.agent_id == performer.id and not task.paused
-    assert "37" in task.data["input_context"]
+    await db.refresh(work)
+    assert work.agent_id == performer.id and not work.paused
+    assert "37" in work.data["input_context"]
     assert (await db.get(ProcessRun, run_id)).status == "running"
 
 
@@ -238,8 +238,8 @@ async def test_delegated_activity_asks_and_receives_input_in_the_launch_conversa
 async def test_question_keys_keep_their_answer_when_later_questions_are_pending(db, native, monkeypatch):
     from app.process.activity_controls import answer_input
 
-    owner, _, user, run_id, _, task, attempt = await setup_activity(db, native, monkeypatch)
-    ctx = McpToolContext(agent_id=owner.id, runtime="openai_messages", task_id=task.id)
+    owner, _, user, run_id, _, work, attempt = await setup_activity(db, native, monkeypatch)
+    ctx = McpToolContext(agent_id=owner.id, runtime="openai_messages", work_id=work.id)
     await process_activity_question(ctx, "What is your age?", ["age"], question_key="age-request")
     occurrence = await db.get(ProcessNodeRun, attempt.node_run_id)
     first_id = UUID(occurrence.context["activity_question"]["id"])
@@ -255,7 +255,7 @@ async def test_question_keys_keep_their_answer_when_later_questions_are_pending(
     await db.commit()
     assert occurrence.context["activity_question"]["id"] == next_id
     assert occurrence.context["activity_question"]["status"] == "pending"
-    assert task.data["input_request"]["key"] == next_id
+    assert work.data["input_request"]["key"] == next_id
     with pytest.raises(ValueError, match="variables"):
         await process_activity_question(ctx, "Changed request", occupation, question_key="age-request")
 
@@ -266,8 +266,8 @@ async def test_old_question_snapshot_is_not_offered_after_a_followup_opens(db, n
     from app.conversation.process_interactions import live_process_choices
     from app.messenger import list_pending_choices
 
-    owner, _, user, run_id, _, task, attempt = await setup_activity(db, native, monkeypatch)
-    ctx = McpToolContext(agent_id=owner.id, runtime="openai_messages", task_id=task.id)
+    owner, _, user, run_id, _, work, attempt = await setup_activity(db, native, monkeypatch)
+    ctx = McpToolContext(agent_id=owner.id, runtime="openai_messages", work_id=work.id)
     await process_activity_question(ctx, "What is your age?", ["age"])
     await deliver_human_requests()
     choice = await db.scalar(select(Interaction).where(Interaction.kind == "process_human_activity"))
@@ -288,8 +288,8 @@ async def test_withdrawal_of_an_old_question_cannot_close_a_new_question(db, nat
     from app.process.activity_controls import answer_input
     from app.process.human_requests import withdraw_finished_requests
 
-    owner, _, user, run_id, _, task, attempt = await setup_activity(db, native, monkeypatch)
-    ctx = McpToolContext(agent_id=owner.id, runtime="openai_messages", task_id=task.id)
+    owner, _, user, run_id, _, work, attempt = await setup_activity(db, native, monkeypatch)
+    ctx = McpToolContext(agent_id=owner.id, runtime="openai_messages", work_id=work.id)
     await process_activity_question(ctx, "What is your age?", ["age"])
     await deliver_human_requests()
     occurrence = await db.get(ProcessNodeRun, attempt.node_run_id)
@@ -331,8 +331,8 @@ async def test_withdrawal_of_an_old_question_cannot_close_a_new_question(db, nat
 async def test_activity_can_request_new_information_without_losing_received_answers(db, native, monkeypatch, ask_again):
     from app.process.activity_controls import answer_input
 
-    owner, _, user, run_id, _, task, attempt = await setup_activity(db, native, monkeypatch)
-    ctx = McpToolContext(agent_id=owner.id, runtime="openai_messages", task_id=task.id)
+    owner, _, user, run_id, _, work, attempt = await setup_activity(db, native, monkeypatch)
+    ctx = McpToolContext(agent_id=owner.id, runtime="openai_messages", work_id=work.id)
     await process_activity_question(ctx, "What is your age?", ["age"])
     occurrence = await db.get(ProcessNodeRun, attempt.node_run_id)
     first_id = UUID(occurrence.context["activity_question"]["id"])
@@ -345,9 +345,9 @@ async def test_activity_can_request_new_information_without_losing_received_answ
     assert (await process_activity_question(ctx, question, variables, question_key=key))["waiting_for_human"]
     current = occurrence.context["activity_question"]
     assert current["id"] != str(first_id) and current["status"] == "pending"
-    assert "What is your age?" in task.data["input_context"]
-    assert '"value": 37' in task.data["input_context"]
-    assert await task_service.get_children(task.id) == []
+    assert "What is your age?" in work.data["input_context"]
+    assert '"value": 37' in work.data["input_context"]
+    assert await work_service.get_children(work.id) == []
     answer = {"age": {"type": "int", "value": 38}} if ask_again else {"occupation": {"type": "string", "value": "Synthetic occupation"}}
     await answer_input(await db.get(ProcessRun, run_id), occurrence, question_id=UUID(current["id"]),
         user_id=user.id, output=answer)
@@ -357,13 +357,13 @@ async def test_activity_can_request_new_information_without_losing_received_answ
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stop", ["process", "activity"])
-async def test_activity_controls_reject_foreign_tasks_and_cancelled_questions(db, native, monkeypatch, stop):
-    owner, other, user, run_id, _, task, attempt = await setup_activity(db, native, monkeypatch)
+async def test_activity_controls_reject_foreign_work_items_and_cancelled_questions(db, native, monkeypatch, stop):
+    owner, other, user, run_id, _, work, attempt = await setup_activity(db, native, monkeypatch)
     with pytest.raises(PermissionError):
-        await process_activity_complete(McpToolContext(agent_id=other.id, runtime="internal", task_id=task.id), {"age": 37})
+        await process_activity_complete(McpToolContext(agent_id=other.id, runtime="internal", work_id=work.id), {"age": 37})
     with pytest.raises(PermissionError):
         await process_activity_question(McpToolContext(agent_id=owner.id, runtime="internal"), "What is your age?")
-    ctx = McpToolContext(agent_id=owner.id, runtime="internal", task_id=task.id)
+    ctx = McpToolContext(agent_id=owner.id, runtime="internal", work_id=work.id)
     for names in (["unknown"], ["age", "age"]):
         with pytest.raises(ValueError, match="declared process variables"):
             await process_activity_question(ctx, "Synthetic invalid question", names)
@@ -373,7 +373,7 @@ async def test_activity_controls_reject_foreign_tasks_and_cancelled_questions(db
     if stop == "process":
         await process_service.cancel_run(run_id)
     else:
-        await task_service.cancel(task.id, task.revision)
+        await work_service.cancel(work.id, work.revision)
         for _ in range(4): await process_service.refresh_run(run_id)
         assert (await db.get(ProcessRun, run_id)).error_code == "human_input_cancelled"
     from app.process.facade import complete_human_activity
@@ -389,10 +389,10 @@ async def test_activity_tools_are_available_and_callable_through_the_real_mcp_bo
     from app.services.mandatory_services import sync_integrated_service_connections
 
     db = inference_db
-    owner, _, _, _, _, task, _ = await setup_activity(db, committed_native, monkeypatch)
+    owner, _, _, _, _, work, _ = await setup_activity(db, committed_native, monkeypatch)
     await sync_integrated_service_connections(owner.id)
     await db.commit()
-    server = await build_agent_galaris_fastmcp(owner.id, runtime="internal", task_id=task.id)
+    server = await build_agent_galaris_fastmcp(owner.id, runtime="internal", work_id=work.id)
     async with Client(server) as client:
         names = {tool.name for tool in await client.list_tools()}
         assert {"process_activity_complete", "process_activity_question"} <= names
@@ -400,13 +400,13 @@ async def test_activity_tools_are_available_and_callable_through_the_real_mcp_bo
         assert invalid.is_error and "int" in str(invalid.content)
         result = await client.call_tool("process_activity_question", {"question": "What is your age?", "variables": ["age"]})
         assert not result.is_error
-    assert await task_service.get_children(task.id, refresh=True) == []
-    await _update_task_after_execution(task, ExecutionResult(prompt="Synthetic MCP driver", result="Waiting for the reply."), base_cost=0)
-    assert task.paused and task.status == TaskStatus.DISPATCH
+    assert await work_service.get_children(work.id, refresh=True) == []
+    await _update_work_after_execution(work, ExecutionResult(prompt="Synthetic MCP driver", result="Waiting for the reply."), base_cost=0)
+    assert work.paused and work.status == WorkStatus.DISPATCH
 
 
 @pytest.mark.asyncio
-async def test_managed_deepseek_http_mcp_uses_its_driver_and_keeps_activity_task_scope(inference_db, committed_native, monkeypatch):
+async def test_managed_deepseek_http_mcp_uses_its_driver_and_keeps_activity_work_scope(inference_db, committed_native, monkeypatch):
     from dataclasses import replace
     from datetime import datetime, timedelta, timezone
     from httpx import ASGITransport, AsyncClient
@@ -416,16 +416,16 @@ async def test_managed_deepseek_http_mcp_uses_its_driver_and_keeps_activity_task
     from app.mcp.service import rotate_system_token
     from app.services.facade import issue_runtime_run_grant
     from app.services.mandatory_services import sync_integrated_service_connections
-    from app.task import scheduler
-    from app.task.models import TaskAttempt
+    from app.work import scheduler
+    from app.work.models import WorkAttempt
     from main import app
 
     db = inference_db
-    owner, _, _, _, _, task, _ = await setup_activity(db, committed_native, monkeypatch)
+    owner, _, _, _, _, work, _ = await setup_activity(db, committed_native, monkeypatch)
     lease = uuid4()
-    task.lease_token = lease
-    task.lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=2)
-    db.add(TaskAttempt(task_id=task.id, attempt_number=1, phase="DISPATCH",
+    work.lease_token = lease
+    work.lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=2)
+    db.add(WorkAttempt(work_id=work.id, attempt_number=1, phase="DISPATCH",
         status="CLAIMED", worker_id="synthetic-http-runtime", lease_token=lease))
     assignment = AgentHarness(agent_id=owner.id, provider_code="deepseek_harness",
         lifecycle_status="ready", runtime_base_url="http://synthetic-harness.invalid/v1",
@@ -436,7 +436,7 @@ async def test_managed_deepseek_http_mcp_uses_its_driver_and_keeps_activity_task
     bearer = await rotate_system_token(owner.id)
     await sync_integrated_service_connections(owner.id)
     await db.commit()
-    request = replace(_request(), task_id=task.id, driver_code="openai_messages",
+    request = replace(_request(), work_id=work.id, driver_code="openai_messages",
         agent=AgentSnapshot(id=owner.id, code=owner.code, first_name="Synthetic", last_name="Runtime", driver_code="openai_messages"),
         target=ResolvedExecutionTarget(provider_code="deepseek_harness", target_ref=f"harness:{assignment_id}", revision="1"))
     credential = await issue_runtime_run_grant(request)
@@ -457,15 +457,15 @@ async def test_managed_deepseek_http_mcp_uses_its_driver_and_keeps_activity_task
         asked = await invoke("tools/call", {"name": "process_activity_question",
             "arguments": {"question": "What is your age?", "variables": ["age"]}})
         assert not asked.get("isError"), asked
-    await db.refresh(task)
-    assert not task.paused and await scheduler._renew_lease(task.id, lease)
+    await db.refresh(work)
+    assert not work.paused and await scheduler._renew_lease(work.id, lease)
     await db.commit()
-    assert await task_service.get_children(task.id, refresh=True) == []
-    await _update_task_after_execution(task, ExecutionResult(prompt="Synthetic HTTP driver", result="Waiting for the reply."), base_cost=0)
-    assert task.paused and task.status == TaskStatus.DISPATCH
-    await scheduler._complete_claim(task.id, TaskStatus.DISPATCH, lease)
-    await db.refresh(task)
-    assert task.lease_token is None and task.paused and task.status == TaskStatus.DISPATCH
+    assert await work_service.get_children(work.id, refresh=True) == []
+    await _update_work_after_execution(work, ExecutionResult(prompt="Synthetic HTTP driver", result="Waiting for the reply."), base_cost=0)
+    assert work.paused and work.status == WorkStatus.DISPATCH
+    await scheduler._complete_claim(work.id, WorkStatus.DISPATCH, lease)
+    await db.refresh(work)
+    assert work.lease_token is None and work.paused and work.status == WorkStatus.DISPATCH
 
 
 @pytest.mark.asyncio
@@ -481,13 +481,13 @@ async def test_managed_activity_continues_after_human_reply_with_a_new_runtime_r
     from app.llm.profile_models import LlmProfile
     from app.llm.provider_models import LLM, LLMProvider
     from app.mcp.service import rotate_system_token
-    from app.task import scheduler
+    from app.work import scheduler
     from app.conversation.service import claim_next_process_notification, deliver_process_notification
     from app.services.mandatory_services import sync_integrated_service_connections
     from main import app
 
     db = inference_db
-    owner, _, user, run_id, room, task, _ = await setup_activity(db, committed_native, monkeypatch)
+    owner, _, user, run_id, room, work, _ = await setup_activity(db, committed_native, monkeypatch)
     provider = LLMProvider(name="Synthetic managed model", base_url="https://model.example.invalid")
     db.add(provider); await db.flush()
     model = LLM(llm_provider_id=provider.id, code="synthetic-managed", llm_name="synthetic", label="Synthetic")
@@ -502,8 +502,8 @@ async def test_managed_activity_continues_after_human_reply_with_a_new_runtime_r
         lifecycle_status="ready", runtime_base_url="http://synthetic-harness.invalid/v1", runtime_model="synthetic",
         capabilities=["execute", "streaming", "checkpoints"],
         provider_metadata={"authorization_enabled": True, "skill_revision": await agent_skill_revision(owner.id)}))
-    transition(task, TaskEvent.INTERRUPT_EXECUTION)
-    await task_service.save(task)
+    transition(work, WorkEvent.INTERRUPT_EXECUTION)
+    await work_service.save(work)
     started = []
     results = {}
     lost_reply = False
@@ -582,13 +582,13 @@ async def test_managed_activity_continues_after_human_reply_with_a_new_runtime_r
         await db.refresh(current)
         return current.get_execution_result()
 
-    first_result = await execute(task)
+    first_result = await execute(work)
     if not transport_loss:
         assert first_result.success
-    await db.refresh(task)
-    assert task.status == TaskStatus.DISPATCH
-    assert task.paused == (not transport_loss)
-    assert await task_service.get_children(task.id) == []
+    await db.refresh(work)
+    assert work.status == WorkStatus.DISPATCH
+    assert work.paused == (not transport_loss)
+    assert await work_service.get_children(work.id) == []
     await process_service.refresh_run(run_id)
     await deliver_human_requests()
     if followup:
@@ -606,13 +606,13 @@ async def test_managed_activity_continues_after_human_reply_with_a_new_runtime_r
     if transport_loss:
         # Expediting the persisted timer replaces only the clock boundary. The
         # scheduler must reconcile the existing remote turn before a fresh turn.
-        await db.refresh(task)
-        task.next_attempt_at = None
-        await task_service.save(task)
-        assert (await execute(task)).success
-        assert task.status == TaskStatus.DISPATCH and not task.paused
+        await db.refresh(work)
+        work.next_attempt_at = None
+        await work_service.save(work)
+        assert (await execute(work)).success
+        assert work.status == WorkStatus.DISPATCH and not work.paused
         assert len(started) == 1
-    assert (await execute(task)).success
+    assert (await execute(work)).success
     for _ in range(6): await process_service.refresh_run(run_id)
     if followup:
         assert await db.scalar(select(ProcessNodeAttempt).join(ProcessNodeRun).where(ProcessNodeRun.run_id == run_id,
@@ -621,19 +621,19 @@ async def test_managed_activity_continues_after_human_reply_with_a_new_runtime_r
         for _ in range(6): await process_service.refresh_run(run_id)
     second = await db.scalar(select(ProcessNodeAttempt).join(ProcessNodeRun).where(ProcessNodeRun.run_id == run_id,
         ProcessNodeRun.node_key == "describe"))
-    second_task = await task_service.get_by_id(second.task_id)
-    assert (await execute(second_task)).success
+    second_work = await work_service.get_by_id(second.work_id)
+    assert (await execute(second_work)).success
     if followup:
-        assert second_task.paused and second_task.status == TaskStatus.DISPATCH
+        assert second_work.paused and second_work.status == WorkStatus.DISPATCH
         await deliver_human_requests()
         pending = await db.scalar(select(Interaction).where(Interaction.kind == "process_human_activity", Interaction.status == "PENDING"))
         assert pending.id != choice.id
-        # A repeated reply to the first question cannot wake the second Task.
+        # A repeated reply to the first question cannot wake the second Work.
         assert not (await process_respond(reply, reference=choice.reference, output={"age": 37}))["applied"]
-        await db.refresh(second_task)
-        assert second_task.paused
+        await db.refresh(second_work)
+        assert second_work.paused
         await process_respond(reply, reference=pending.reference, output={"occupation": "Synthetic occupation"})
-        assert (await execute(second_task)).success
+        assert (await execute(second_work)).success
     for _ in range(8): await process_service.refresh_run(run_id)
     run = await db.get(ProcessRun, run_id)
     assert run.status == "success", run.error_message
@@ -641,7 +641,7 @@ async def test_managed_activity_continues_after_human_reply_with_a_new_runtime_r
     assert run.output == {"age": {"type": "int", "value": 37}}
     assert (await read_run_data(run.id, owner.id))["data"] == {"age": {"type": "int", "value": 37}}
     assert len(set(started)) == len(started) == (4 if followup else 3)
-    assert "_agent_run_checkpoint" not in task.data
+    assert "_agent_run_checkpoint" not in work.data
     assert not await scheduler.run_once()
     notification_id = await claim_next_process_notification()
     assert notification_id is not None

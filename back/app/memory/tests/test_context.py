@@ -36,13 +36,13 @@ def _request(
     *,
     label: str = "",
     objective: str = "Use prior deployment knowledge",
-    task_data: dict[str, object] | None = None,
+    work_data: dict[str, object] | None = None,
     topic_id: UUID | None = None,
     contact_memory_item_id: UUID | None = None,
     include_historical_context: bool = True,
 ) -> AgentContextRequest:
     return AgentContextRequest(
-        task_id=uuid4(),
+        work_id=uuid4(),
         agent=AgentSnapshot(
             id=7,
             code="tester",
@@ -52,7 +52,7 @@ def _request(
         ),
         objective=objective,
         label=label,
-        task_data=task_data or {},
+        work_data=work_data or {},
         message_platform="matrix",
         message_group_id="room-1",
         topic_id=topic_id,
@@ -134,7 +134,7 @@ async def test_standalone_objective_drops_historical_context_but_keeps_live_cont
             system_instructions="current policy",
             shared_context="current working set",
             memory_context="obsolete recalled memory",
-            continuity_context="obsolete prior task",
+            continuity_context="obsolete prior work",
             conversation_history=({"role": "user", "text": "obsolete message"},),
             candidates=(
                 AgentContextCandidate(
@@ -285,10 +285,10 @@ async def test_context_capsule_deduplicates_resources_by_canonical_uri() -> None
                     kind="resource",
                     reference=reference,
                     title="Deployment runbook",
-                    excerpt="Primary document from the deployment Task.",
+                    excerpt="Primary document from the deployment Work.",
                     revision=1,
                     base_score=0.9,
-                    provenance=("galaris://task/task-1",),
+                    provenance=("galaris://work/work-1",),
                 ),
             )
         ),
@@ -313,7 +313,7 @@ async def test_context_capsule_deduplicates_resources_by_canonical_uri() -> None
     assert resources[0].revision == 1
     assert resources[0].provenance == (
         "galaris://text/round-1",
-        "galaris://task/task-1",
+        "galaris://work/work-1",
     )
     assert built.continuity_context.count(reference) == 1
 
@@ -355,7 +355,7 @@ async def test_memory_brief_has_a_strict_character_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     item_id = uuid4()
-    source_task_id = uuid4()
+    source_work_id = uuid4()
 
     async def fake_search(_request: object) -> SimpleNamespace:
         hit = SimpleNamespace(
@@ -363,7 +363,7 @@ async def test_memory_brief_has_a_strict_character_budget(
                 id=item_id,
                 title="A long deployment procedure",
             ),
-            source_refs=[f"task:{source_task_id}"],
+            source_refs=[f"work:{source_work_id}"],
             excerpt="x" * 3_000,
             score=0.9,
         )
@@ -387,12 +387,12 @@ async def test_memory_brief_has_a_strict_character_budget(
         agent_id: int,
         item_scores: Sequence[tuple[UUID, float]],
         query: str,
-        task_id: UUID | None,
+        work_id: UUID | None,
         access_kind: str,
     ) -> None:
         assert agent_id == 7
         assert query == "deployment"
-        assert task_id is None
+        assert work_id is None
         assert access_kind == "context"
         recorded.extend(item_scores)
 
@@ -411,8 +411,8 @@ async def test_memory_brief_has_a_strict_character_budget(
     assert len(brief.rendered) <= 1_000
     assert brief.truncated
     assert brief.items[0].memory_id == str(item_id)
-    assert f"source=galaris://task/{source_task_id}" in brief.rendered
-    assert brief.items[0].source_refs == (f"galaris://task/{source_task_id}",)
+    assert f"source=galaris://work/{source_work_id}" in brief.rendered
+    assert brief.items[0].source_refs == (f"galaris://work/{source_work_id}",)
     assert recorded == [(item_id, 0.9)]
 
 
@@ -476,12 +476,12 @@ async def test_memory_brief_ranks_relevance_and_contact_scope(
         agent_id: int,
         item_scores: Sequence[tuple[UUID, float]],
         query: str,
-        task_id: UUID | None,
+        work_id: UUID | None,
         access_kind: str,
     ) -> None:
         assert agent_id == 7
         assert query == "deployment"
-        assert task_id is None
+        assert work_id is None
         assert access_kind == "context"
         recorded.extend(item_scores)
 
@@ -562,7 +562,7 @@ async def test_active_context_reserves_experience_slots_and_usage_kind(
                     "evidence_count": 3,
                 },
             ),
-            source_refs=["task:1"],
+            source_refs=["work:1"],
             excerpt="Apply the verified procedure.",
             score=score,
         )
@@ -613,7 +613,7 @@ async def test_active_context_reserves_experience_slots_and_usage_kind(
     brief = await context.build_memory_brief(
         agent_id=7,
         query="deployment",
-        task_id=uuid4(),
+        work_id=uuid4(),
         include_experience=True,
         stage="planning",
     )
@@ -652,7 +652,7 @@ DURABLE GOAL TRACKING:
 
 def test_memory_context_query_falls_back_to_a_short_objective() -> None:
     query = context.memory_context_query(
-        label="Task",
+        label="Work",
         objective=" ".join(f"word{index}" for index in range(100)),
     )
 
@@ -699,7 +699,7 @@ def test_conversation_memory_queries_drop_speaker_markup_and_use_recent_history(
     assert "nova-code" not in semantic
 
 
-def test_memory_context_query_removes_a_task_cycle_suffix() -> None:
+def test_memory_context_query_removes_a_work_cycle_suffix() -> None:
     query = context.memory_context_query(
         label="Déployer la nouvelle mémoire — cycle 42",
         objective="A self-contained objective without a structured Goal title.",
@@ -751,7 +751,7 @@ async def test_memory_context_provider_injects_policy_and_bounded_query(
         agent_id: int,
         query: str,
         semantic_query: str | None,
-        task_id: UUID | None,
+        work_id: UUID | None,
         topic_item_id: UUID | None,
         contact_item_id: UUID | None,
         strict_contact_scope: bool,
@@ -761,7 +761,7 @@ async def test_memory_context_provider_injects_policy_and_bounded_query(
         stage: str,
     ) -> MemoryBrief:
         assert agent_id == 7
-        assert task_id is not None
+        assert work_id is not None
         assert include_experience is False
         # Human rounds keep global unscoped memory while excluding memories
         # explicitly owned by another contact in the retrieval service.
@@ -799,7 +799,7 @@ async def test_memory_context_provider_injects_policy_and_bounded_query(
         replace(
             _request(
                 label="Déployer la nouvelle mémoire — cycle 42",
-                task_data={
+                work_data={
                     "sender.user_id": "@alice:example.org",
                     "sender.display_name": "Alice Martin",
                     "sender_is_ai": False,

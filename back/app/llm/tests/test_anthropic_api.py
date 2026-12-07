@@ -487,18 +487,18 @@ async def test_messages_route_returns_anthropic_message(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["/api/llm/anthropic/v1/messages", "/api/profile/anthropic/v1/messages"])
-async def test_managed_anthropic_runtime_uses_shared_task_correlation(
+async def test_managed_anthropic_runtime_uses_shared_work_correlation(
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
     path: str,
 ) -> None:
-    task_id = uuid4()
+    work_id = uuid4()
     auth = AsyncMock(return_value=42)
-    correlate = AsyncMock(return_value=task_id)
+    correlate = AsyncMock(return_value=work_id)
     monkeypatch.setattr(anthropic_router_module, "_anthropic_api_auth", auth)
     monkeypatch.setattr(
         anthropic_router_module,
-        "resolve_runtime_task_id",
+        "resolve_runtime_work_id",
         correlate,
     )
     upstream = JSONResponse(
@@ -522,7 +522,7 @@ async def test_managed_anthropic_runtime_uses_shared_task_correlation(
     assert correlate.await_args.kwargs["messages"] == translate_to_openai(
         MessageRequest.model_validate(BASIC_REQUEST)
     )["messages"]
-    assert proxy.await_args.kwargs["task_id"] == task_id
+    assert proxy.await_args.kwargs["work_id"] == work_id
 
 
 @pytest.mark.asyncio

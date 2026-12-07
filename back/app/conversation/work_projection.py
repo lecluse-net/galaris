@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from app.messenger import Message, extract_preview_references
 from app.process import list_run_summaries_page_for_scope
-from app.task import Task, parse_working_set
+from app.work import Work, parse_working_set
 from core.database import get_db
 
 from .context import conversation_document_references
@@ -25,8 +25,8 @@ from .contracts import (
     ConversationProcessList,
 )
 from .models import ConversationProcessLink, ConversationRound
-from .task_projection import (
-    list_room_task_ids_for_rounds,
+from .work_link_projection import (
+    list_room_work_ids_for_rounds,
     visible_room_message_ids,
     visible_room_round_ids,
 )
@@ -65,7 +65,7 @@ async def list_room_documents(
         *,
         label: str = "",
         revision: int | None = None,
-        source_task_id: UUID | None = None,
+        source_work_id: UUID | None = None,
         updated_at: datetime | None = None,
     ) -> None:
         document_id = _document_id(reference)
@@ -78,7 +78,7 @@ async def list_room_documents(
                 uri=f"document://{document_id}",
                 label=label,
                 revision=revision,
-                source_task_id=source_task_id,
+                source_work_id=source_work_id,
                 updated_at=updated_at,
             )
             return
@@ -86,7 +86,7 @@ async def list_room_documents(
             update={
                 "label": label or current.label,
                 "revision": revision or current.revision,
-                "source_task_id": source_task_id or current.source_task_id,
+                "source_work_id": source_work_id or current.source_work_id,
                 "updated_at": (
                     updated_at
                     if _timestamp(updated_at) >= _timestamp(current.updated_at)
@@ -142,22 +142,22 @@ async def list_room_documents(
                     updated_at=round_.finished_at or round_.created_at,
                 )
 
-        task_ids = await list_room_task_ids_for_rounds(room_id, round_ids)
-        if task_ids:
-            tasks = list(
+        work_ids = await list_room_work_ids_for_rounds(room_id, round_ids)
+        if work_ids:
+            work_items = list(
                 (
                     await get_db().scalars(
-                        Task.histo_filter(
-                            select(Task)
-                            .where(Task.id.in_(task_ids))
-                            .order_by(Task.created_at, Task.id)
+                        Work.histo_filter(
+                            select(Work)
+                            .where(Work.id.in_(work_ids))
+                            .order_by(Work.created_at, Work.id)
                         )
                     )
                 ).all()
             )
-            for task in tasks:
+            for work in work_items:
                 try:
-                    resources = parse_working_set(task).active()
+                    resources = parse_working_set(work).active()
                 except (TypeError, ValueError):
                     continue
                 for resource in resources:
@@ -171,7 +171,7 @@ async def list_room_documents(
                         reference,
                         label=resource.label,
                         revision=resource.revision,
-                        source_task_id=resource.producer_task_id or task.id,
+                        source_work_id=resource.producer_work_id or work.id,
                         updated_at=resource.updated_at,
                     )
 
@@ -213,12 +213,12 @@ async def list_room_processes(
     page: int = 1,
     page_size: int = 50,
 ) -> ConversationProcessList:
-    """List process runs launched by visible rounds or their Task trees."""
+    """List process runs launched by visible rounds or their Work trees."""
 
     round_ids = await visible_room_round_ids(room_id, from_message_id)
     if not round_ids:
         return ConversationProcessList(total=0, page=page, page_size=page_size)
-    task_ids = await list_room_task_ids_for_rounds(room_id, round_ids)
+    work_ids = await list_room_work_ids_for_rounds(room_id, round_ids)
     direct_run_ids = tuple(
         (
             await get_db().scalars(
@@ -230,7 +230,7 @@ async def list_room_processes(
     )
     runs, total = await list_run_summaries_page_for_scope(
         direct_run_ids,
-        task_ids,
+        work_ids,
         page=page,
         page_size=page_size,
     )

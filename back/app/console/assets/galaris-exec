@@ -177,7 +177,7 @@ def start(args: argparse.Namespace) -> dict[str, Any]:
     session = _session(run_id)
     session.mkdir(mode=0o700, exist_ok=True)
     fingerprint = hashlib.sha256(
-        json.dumps([command, str(cwd), args.task_id], separators=(",", ":")).encode()
+        json.dumps([command, str(cwd), args.work_id], separators=(",", ":")).encode()
     ).hexdigest()
     with (session / "intent.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -186,7 +186,7 @@ def start(args: argparse.Namespace) -> dict[str, Any]:
             metadata = _read_json(path)
             if metadata.get("fingerprint") != fingerprint:
                 raise ValueError(
-                    "Operation id already belongs to a different command, directory or task"
+                    "Operation id already belongs to a different command, directory or work"
                 )
         else:
             metadata = {
@@ -198,7 +198,7 @@ def start(args: argparse.Namespace) -> dict[str, Any]:
                 "cwd": str(cwd),
                 "cwd_relative": cwd.relative_to(home).as_posix() or ".",
                 "started_at": time.time(),
-                "task_id": args.task_id,
+                "work_id": args.work_id,
             }
             _write_json(path, metadata)
         if metadata.get("state") == "prepared":
@@ -342,7 +342,7 @@ def parser() -> argparse.ArgumentParser:
     commands = root.add_subparsers(dest="operation", required=True)
     start_parser = commands.add_parser("start")
     start_parser.add_argument("--cwd", required=True)
-    start_parser.add_argument("--task-id")
+    start_parser.add_argument("--work-id")
     start_parser.add_argument("--run-id")
     start_parser.add_argument("command")
     poll_parser = commands.add_parser("poll")

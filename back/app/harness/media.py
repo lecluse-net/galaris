@@ -15,7 +15,7 @@ from pydantic_ai import BinaryContent
 from pydantic_ai.messages import UserContent
 
 from app.agent import input_image_instruction
-from app.agent.contracts import TaskMessage
+from app.agent.contracts import WorkMessage
 from app.file_share import MaterializedResource, ResourceContext
 from app.llm import LLM, normalized_media_type, supports_native_input
 from app.llm.facade import document_input_budget, document_tokens, retrieve_prepared_document, text_tokens
@@ -42,7 +42,7 @@ class AgentInputFile:
 class NativeInput:
     content: BinaryContent | None = None
     reason: str = ""
-    owner: TaskMessage | None = None
+    owner: WorkMessage | None = None
     prepared_parts: tuple[UserContent, ...] = ()
 
     def parts(self, uri: str) -> list[UserContent]:
@@ -58,8 +58,8 @@ class NativeInput:
 async def prepare_native_inputs(
     llm: LLM,
     ctx: ResourceContext,
-    current: Sequence[TaskMessage],
-    history: Sequence[TaskMessage],
+    current: Sequence[WorkMessage],
+    history: Sequence[WorkMessage],
     *, prompt: str = '', system_prompt: str = '', tools: Sequence[dict[str, Any]] = (),
     transport_accepts: Callable[[str], bool] | None = None,
 ) -> dict[str, NativeInput]:
@@ -178,7 +178,7 @@ async def prepare_native_inputs(
 
 
 async def _prepare_document_input(
-    llm: LLM, ctx: ResourceContext, message: TaskMessage, uri: str, mime: str, query: str,
+    llm: LLM, ctx: ResourceContext, message: WorkMessage, uri: str, mime: str, query: str,
     *, token_budget: int, byte_budget: int, native: bool,
 ) -> tuple[NativeInput | None, int, int]:
     from app.file_share import document_rag_cache, prepared_resource, resource_analysis, resource_info
@@ -230,7 +230,7 @@ async def _prepare_document_input(
                         description = await analysis.read()
                         if description is None:
                             description = await describe_input_image(await anyio.Path(image).read_bytes(), 'image/png',
-                                agent_id=ctx.agent_id, task_id=ctx.task_id, language=language)
+                                agent_id=ctx.agent_id, work_id=ctx.work_id, language=language)
                             await analysis.save(description)
                 except Exception:
                     parts.append(f'[Page {page.number}: visual analysis unavailable; use the extracted text only]')
@@ -248,7 +248,7 @@ async def _prepare_document_input(
         return NativeInput(owner=message, prepared_parts=tuple(parts), reason=reason), used_tokens, used_bytes
 
 
-def message_native_parts(message: TaskMessage, inputs: dict[str, NativeInput]) -> list[UserContent]:
+def message_native_parts(message: WorkMessage, inputs: dict[str, NativeInput]) -> list[UserContent]:
     return [part for uri in message.resource_references if uri in inputs
             if inputs[uri].owner is None or inputs[uri].owner is message
             for part in inputs[uri].parts(uri)]
@@ -258,12 +258,12 @@ async def _analyze_input(path: Path, mime: str, name: str, ctx: ResourceContext,
     if mime.startswith("image/"):
         from app.agent import describe_input_image
         return await describe_input_image(await anyio.Path(path).read_bytes(), mime,
-            agent_id=ctx.agent_id, task_id=ctx.task_id, language=ctx.language)
+            agent_id=ctx.agent_id, work_id=ctx.work_id, language=ctx.language)
     if mime.startswith("audio/"):
         from app.llm import transcription_service
         encoded = path.with_suffix(".mp3")
         await encode_audio_mp3(path, encoded, max_bytes=max_bytes)
         return await transcription_service.transcribe_audio_file(encoded, filename=f"{Path(name).stem or 'audio'}.mp3",
-            mime_type="audio/mpeg", agent_id=ctx.agent_id, language=ctx.language or "", task_id=ctx.task_id)
+            mime_type="audio/mpeg", agent_id=ctx.agent_id, language=ctx.language or "", work_id=ctx.work_id)
     from app.llm.facade import analyze_input_video
-    return await analyze_input_video(path, mime, agent_id=ctx.agent_id, task_id=ctx.task_id)
+    return await analyze_input_video(path, mime, agent_id=ctx.agent_id, work_id=ctx.work_id)

@@ -160,7 +160,7 @@ async def test_cached_scope_observes_reassignment_and_transaction_boundaries(db,
 
 
 @pytest.mark.asyncio
-async def test_scope_context_expires_for_detached_tasks(db, scoped_manager):
+async def test_scope_context_expires_for_detached_work_items(db, scoped_manager):
     owner, other, agent, local_id, _ = scoped_manager
     agent_id = agent.id
     proceed = asyncio.Event()
@@ -173,11 +173,11 @@ async def test_scope_context_expires_for_detached_tasks(db, scoped_manager):
     try:
         with request_privilege_cache():
             assert (await scope_service.management_scope_for(owner, db)).allows(agent_id)
-            task = asyncio.create_task(later())
+            work = asyncio.create_task(later())
         await db.execute(update(Agent).where(Agent.id == agent_id).values(user_id=other.id))
         await db.commit()
         proceed.set()
-        assert not (await task).allows(agent_id)
+        assert not (await work).allows(agent_id)
         assert not (await scope_service.management_scope_for(owner, db)).allows(agent_id)
     finally:
         role_id_ctx.reset(token)

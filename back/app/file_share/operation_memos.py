@@ -18,7 +18,7 @@ from .resource_service import resource_info, resource_search
 
 
 def memo_key(ctx: ResourceContext, operation: str, parameters: object) -> str:
-    return hashlib.sha256(json.dumps([ctx.runtime, str(ctx.task_id), operation, parameters],
+    return hashlib.sha256(json.dumps([ctx.runtime, str(ctx.work_id), operation, parameters],
         ensure_ascii=False, sort_keys=True, default=str, allow_nan=False).encode()).hexdigest()
 
 

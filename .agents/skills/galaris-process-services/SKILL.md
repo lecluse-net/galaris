@@ -42,7 +42,7 @@ par défaut dans `back/app/services/mandatory_services.py`. Le
 [guide des Services](../../../docs/fr/admin/service-administration.md#services-intégrés-et-portées)
 décrit les connexions et leurs portées. Un préfixe MCP historique ou le module Python
 ne détermine ni le Service ni la connexion à autoriser. Agenda, Contact, Documents et
-Tâches appliquent leur propre portée, en plus des permissions de fonction et des ACL.
+Travaux appliquent leur propre portée, en plus des permissions de fonction et des ACL.
 
 Le catalogue sous `back/app/services/service_catalog/` distribue une fiche YAML autonome
 par service, avec ses métadonnées et son icône embarquée. Lire
@@ -70,7 +70,7 @@ besoin de suivi durable ne changent pas leur nature : leur domaine possède cet 
 ### Agendas et objectifs
 
 `app.calendar` possède les agendas, événements iCalendar historisés, projections locales,
-actions et références aux exécutions de Tasks ou de processus. `bridge.calendar` traduit CalDAV (protocole de référence)
+actions et références aux exécutions de travaux ou de processus. `bridge.calendar` traduit CalDAV (protocole de référence)
 et les abonnements iCalendar HTTPS en lecture seule. Les consultations et commandes restent
 locales ; la synchronisation bidirectionnelle utilise un outbox transactionnel, les jetons
 CalDAV, les ETag et des écritures conditionnelles, sans écrasement des conflits.
@@ -81,11 +81,11 @@ l’agenda personnel par défaut. Un identifiant de calendrier lie l’appel à 
 Publier le code natif exact dans le catalogue assigné et utiliser `metadata.native_code` dans
 `file_list("galaris://processes/")`. Résoudre le code côté serveur sous les droits de l’agent.
 Refuser les paramètres d’identifiant de processus avant toute mutation de l’événement, car les
-ignorer reviendrait à programmer une tâche par défaut. Les processus externes sans code métier
+ignorer reviendrait à programmer un travail par défaut. Les processus externes sans code métier
 restent sélectionnables dans l’IHM par les utilisateurs habilités.
-Les actions admettent le processus configuré ou une Task de manière idempotente, indépendamment des périodes consultées. Les
+Les actions admettent le processus configuré ou une Work de manière idempotente, indépendamment des périodes consultées. Les
 modifications contrôlent les révisions et l'identité d'origine des occurrences. Une admission
-dont le reçu a été perdu est réconciliée avant modification ou relance ; une création de Task
+dont le reçu a été perdu est réconciliée avant modification ou relance ; une création de Work
 ne vaut pas traitement réussi. `pending` ne vaut jamais confirmation d'une écriture externe.
 L’agenda porte les engagements datés et rappels ponctuels. Goal conserve le suivi d’un résultat
 durable et ses cycles : ne pas créer un rappel qui duplique un cycle Goal déjà planifié.
@@ -120,7 +120,7 @@ télécharge. Ne limiter ni le planner ni le process à un stockage local.
 
 Lorsque les capacités nécessaires sont autorisées,
 les documents `document://` sont le support canonique des contenus rédigés durables requis par
-le résultat. Une Task ne nécessite pas à elle seule un document ; privilégier le document
+le résultat. Une Work ne nécessite pas à elle seule un document ; privilégier le document
 pertinent existant et ne pas remplacer une ressource métier par un document.
 Créer avec `file_create(path="document://", name=..., content=...)` où
 `content` est un fragment HTML éditorial UTF-8. Réutiliser l'URI et les révisions plutôt que créer
@@ -207,7 +207,7 @@ répertoire temporaire borné et automatiquement nettoyé. L'appelant passe donc
 `file_copy` reste réservé à la création intentionnelle d'une copie persistante dans un
 autre provider.
 
-Le provider natif `galaris://` projette en lecture seule les collections `task/`, `text/`, `voice/`,
+Le provider natif `galaris://` projette en lecture seule les collections `work/`, `text/`, `voice/`,
 `goal/` et `goal_cycle/`, entre autres projections. Sa couche provider route l'URI et chaque domaine
 possède la requête, les ACL et la sérialisation. Consulter le contrat des URI pour les exceptions
 d'écriture de `contact/` et `skill/`. `file_copy` peut exporter un snapshot JSON.
@@ -222,9 +222,9 @@ l’isolation entre agents, la connexion active, les ACL du domaine et l'overwri
 chaque nouveau transport. Un nouveau provider expose ses capacités par protocoles optionnels ; il
 ne prétend pas supporter list, move ou delete sans implémentation réelle.
 
-Les commandes `task_*` et `process_*` relèvent de Tâches et de Processus.
+Les commandes `work_*` et `process_*` relèvent de Travaux et de Processus.
 `chat_choice_resolve` et `chat_repository_show` relèvent de Chat. `chat_repository_show` accepte aussi
-les Tasks explicitement liées au Chat interne. `document_show` relève de Documents et exige un tour
+les travaux explicitement liées au Chat interne. `document_show` relève de Documents et exige un tour
 textuel du Chat interne. Les inspections `chat_round_get` et `voice_turn_get` relèvent de
 Chat. Les appels LLM et incidents relèvent de Galaris. Leurs permissions de fonction sont relues
 sur leur connexion d'origine, et la portée d'inspection sur la connexion `service`.

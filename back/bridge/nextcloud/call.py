@@ -281,7 +281,7 @@ def _install_turn_failure_logging() -> None:
     """Expose TURN allocation failures which aioice otherwise discards.
 
     ``aioice.Connection.get_component_candidates`` deliberately ignores failed
-    STUN/TURN tasks.  That makes a missing relay candidate indistinguishable
+    STUN/TURN work_items.  That makes a missing relay candidate indistinguishable
     from an allocation quota, authentication failure or network timeout.  Wrap
     only the relay factory and keep credentials out of the diagnostic.
     """
@@ -450,7 +450,7 @@ class _CallHandle:
         self.ws_ready = asyncio.Event()
         self.ws_send_lock = asyncio.Lock()
         self.pending_signaling_messages: List[Dict[str, Any]] = []
-        self.tasks: List["asyncio.Task[None]"] = []
+        self.work_items: List["asyncio.Task[None]"] = []
         self.ice_servers: List[Any] = []
         self.out_track: Any = None                           # Outbound publisher audio track.
         self.out_status_channel: Any = None                  # MCU status broadcast channel.
@@ -472,7 +472,7 @@ class _CallHandle:
         self.pending_remote_candidates: Dict[
             tuple[str, str], List[Dict[str, Any] | None]
         ] = {}
-        self.media_state_tasks: Dict[str, "asyncio.Task[None]"] = {}
+        self.media_state_work_items: Dict[str, "asyncio.Task[None]"] = {}
 
 
 class TalkCall(CallTransport):
@@ -658,8 +658,8 @@ class TalkCall(CallTransport):
         # 4. From this point regular messages can be queued while an HPB
         # session is being resumed, just like Android's WebSocketInstance.
         handle.ws_ready.set()
-        handle.tasks.append(asyncio.create_task(self._signaling_loop(handle), name="talk_call_sig"))
-        handle.tasks.append(asyncio.create_task(self._keep_alive(handle), name="talk_call_ping"))
+        handle.work_items.append(asyncio.create_task(self._signaling_loop(handle), name="talk_call_sig"))
+        handle.work_items.append(asyncio.create_task(self._keep_alive(handle), name="talk_call_ping"))
 
         # 5. Create the Janus feed before becoming visible in the Talk call,
         # then join once with WITH_AUDIO already set. Android only creates an
@@ -673,16 +673,16 @@ class TalkCall(CallTransport):
             visible_prejoined=visible_prejoined,
             silent=not self._start_call,
         )
-        handle.tasks.append(asyncio.create_task(
+        handle.work_items.append(asyncio.create_task(
             self._broadcast_nick(handle),
             name="talk_call_nick",
         ))
         if self._start_call:
-            handle.tasks.append(asyncio.create_task(
+            handle.work_items.append(asyncio.create_task(
                 self._ring_room_participants(room_id, only_if_visible=visible),
                 name="talk_call_ring",
             ))
-        handle.tasks.append(asyncio.create_task(
+        handle.work_items.append(asyncio.create_task(
             self._monitor_remote_participants(handle, room_id),
             name="talk_call_participants_monitor",
         ))
@@ -762,10 +762,10 @@ class TalkCall(CallTransport):
                 await self._send_direct(handle, {"type": "bye", "bye": {}})
             except Exception as exc:
                 logger.debug("Talk call: bye send failed during cleanup: {}", type(exc).__name__)
-        for task in handle.tasks:
-            task.cancel()
-        if handle.tasks:
-            await asyncio.gather(*handle.tasks, return_exceptions=True)
+        for work in handle.work_items:
+            work.cancel()
+        if handle.work_items:
+            await asyncio.gather(*handle.work_items, return_exceptions=True)
         for pc in [handle.pc_pub, *handle.subs.values()]:
             if pc is not None:
                 try:
@@ -1060,15 +1060,15 @@ class TalkCall(CallTransport):
         if (
             not participant_session
             or participant_session == handle.sig_session
-            or participant_session in handle.media_state_tasks
+            or participant_session in handle.media_state_work_items
         ):
             return
-        task = asyncio.create_task(
+        work = asyncio.create_task(
             self._broadcast_media_state(handle, participant_session),
             name="talk_call_media_state",
         )
-        handle.media_state_tasks[participant_session] = task
-        handle.tasks.append(task)
+        handle.media_state_work_items[participant_session] = work
+        handle.work_items.append(work)
 
     async def _broadcast_media_state(
         self,
@@ -1112,7 +1112,7 @@ class TalkCall(CallTransport):
         ):
             return
         handle.pending_offers.add(publisher_session)
-        handle.tasks.append(asyncio.create_task(
+        handle.work_items.append(asyncio.create_task(
             self._request_offer_retries(
                 handle,
                 publisher_session,
@@ -1291,7 +1291,7 @@ class TalkCall(CallTransport):
                     "Talk call: received remote audio track from {}",
                     _session_fp(frm),
                 )
-                handle.tasks.append(asyncio.create_task(self._drain_inbound(track, handle)))
+                handle.work_items.append(asyncio.create_task(self._drain_inbound(track, handle)))
 
         @pc.on("connectionstatechange")
         async def _on_connection_state() -> None:  # pyright: ignore[reportUnusedFunction]
@@ -1603,9 +1603,9 @@ class TalkCall(CallTransport):
                             if call_flags:
                                 self._ensure_media_state_broadcast(handle, sess)
                             else:
-                                state_task = handle.media_state_tasks.pop(sess, None)
-                                if state_task is not None:
-                                    state_task.cancel()
+                                state_work = handle.media_state_work_items.pop(sess, None)
+                                if state_work is not None:
+                                    state_work.cancel()
                                 await self._remove_subscriber(handle, sess)
                             if _participant_has_media_stream(u):
                                 self._ensure_subscriber_offer(handle, sess)

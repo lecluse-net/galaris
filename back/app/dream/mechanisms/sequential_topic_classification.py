@@ -15,10 +15,10 @@ from app.connection import Connection
 from app.conversation import (
     ConversationRound,
     ConversationRoundMessage,
-    ConversationTaskLink,
+    ConversationWorkLink,
 )
 from app.messenger import Interaction, Message, Room
-from app.task import Task, TaskMessage
+from app.work import Work, WorkMessage
 from app.topic import TopicClassification, runtime_topic_detection_dependencies
 from app.topic.sequential_detection import detect_topic_with_diagnostics
 from core.database import get_db, get_db_session
@@ -51,8 +51,8 @@ def _decision(run_topic_id: UUID, classification: TopicClassification | None) ->
     return classification
 
 
-def _journal_message(row: Message, *, agent_id: int) -> TaskMessage:
-    return TaskMessage(
+def _journal_message(row: Message, *, agent_id: int) -> WorkMessage:
+    return WorkMessage(
         messenger_message_id=row.id,
         external_message_id=row.remote_message_id,
         platform=row.platform,
@@ -99,7 +99,7 @@ def _room_has_default_topic(room_id: object) -> Any:
 
 async def _message_window(
     row: Message, *, agent_id: int
-) -> tuple[list[TaskMessage], UUID | None]:
+) -> tuple[list[WorkMessage], UUID | None]:
     ordering = Message.created_at
     current_order = row.created_at
     records = list(
@@ -129,7 +129,7 @@ async def _message_window(
 async def propagate_classified_subject(
     subject: Message,
 ) -> None:
-    """Project a classified message to its rounds and directly derived Tasks."""
+    """Project a classified message to its rounds and directly derived WorkItems."""
 
     db = get_db()
     await db.scalar(select(Room.id).where(Room.id == subject.messenger_room_id).with_for_update())
@@ -172,19 +172,19 @@ async def propagate_classified_subject(
             )))
             .values(contact_memory_item_id=subject.contact_memory_item_id)
         )
-        task_ids = select(ConversationTaskLink.task_id).where(
-            ConversationTaskLink.round_id.in_(round_ids)
+        work_ids = select(ConversationWorkLink.work_id).where(
+            ConversationWorkLink.round_id.in_(round_ids)
         )
         await db.execute(
-            update(Task)
-            .where(Task.id.in_(task_ids), Task.topic_id.is_(None))
+            update(Work)
+            .where(Work.id.in_(work_ids), Work.topic_id.is_(None))
             .values(
                 topic_id=subject.topic_id,
                 contact_memory_item_id=subject.contact_memory_item_id,
             )
         )
-    await db.execute(update(Task).where(
-        Task.messenger_message_id == subject.id, Task.topic_id.is_(None),
+    await db.execute(update(Work).where(
+        Work.messenger_message_id == subject.id, Work.topic_id.is_(None),
     ).values(topic_id=subject.topic_id, contact_memory_item_id=subject.contact_memory_item_id))
     await db.commit()
 
@@ -364,7 +364,7 @@ class MessageTopicClassificationMechanism:
                 row, agent_id=connection.agent_id
             )
             dependencies = await runtime_topic_detection_dependencies(
-                task_id=None, agent_id=connection.agent_id
+                work_id=None, agent_id=connection.agent_id
             )
             run = await detect_topic_with_diagnostics(
                 messages,

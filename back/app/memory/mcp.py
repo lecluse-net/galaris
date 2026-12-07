@@ -9,7 +9,7 @@ from uuid import UUID
 
 from loguru import logger
 from app.agent.contracts import DeepMemoryScope
-from app.task.facade import memory_scope_for_task
+from app.work.facade import memory_scope_for_work
 from app.services.mcp_loader import McpToolContext, context_language, mcp_tool
 from core.i18n import t
 
@@ -90,13 +90,13 @@ async def _recall_scope(
 
     deep = ctx.resource("deep_memory_scope")
     await require_deep_memory_scope(ctx.agent_id, deep)
-    return await resolve_recall_scope(agent_id=ctx.agent_id, task_id=ctx.task_id,
+    return await resolve_recall_scope(agent_id=ctx.agent_id, work_id=ctx.work_id,
                                       conversation_turn=deep or ctx.resource("conversation_turn"))
 
 
 def _current_source(ctx: McpToolContext) -> _CurrentSource:
-    if ctx.task_id is not None:
-        return _CurrentSource("task", f"task:{ctx.task_id}")
+    if ctx.work_id is not None:
+        return _CurrentSource("work", f"work:{ctx.work_id}")
     deep = ctx.resource("deep_memory_scope")
     if isinstance(deep, DeepMemoryScope) and deep.agent_id == ctx.agent_id:
         return _CurrentSource("deep_submission", f"deep_submission:{deep.submission_id}")
@@ -121,9 +121,9 @@ async def _associate_with_current_source(
     source = _current_source(ctx)
     if source.source_kind == "agent":
         return _SourceAssociation(associated=False)
-    if source.source_kind == "task":
-        assert ctx.task_id is not None
-        if await memory_scope_for_task(ctx.task_id, agent_id=ctx.agent_id) is None:
+    if source.source_kind == "work":
+        assert ctx.work_id is not None
+        if await memory_scope_for_work(ctx.work_id, agent_id=ctx.agent_id) is None:
             return _SourceAssociation(associated=False)
     topic_item_id, contact_item_id = await _recall_scope(ctx)
     await service.add_item_source(
@@ -163,20 +163,20 @@ async def _associate_with_current_source(
         associated=True,
         source_kind=source.source_kind,
         topic_projection_pending=(
-            source.source_kind in {"task", "voice_turn"}
+            source.source_kind in {"work", "voice_turn"}
             and topic_item_id is None
         ),
     )
 
 
-def _task_association_payload(
+def _work_association_payload(
     association: _SourceAssociation,
 ) -> dict[str, object]:
     return {
         "source_associated": association.associated,
         "source_kind": association.source_kind,
-        "task_associated": (
-            association.associated and association.source_kind == "task"
+        "work_associated": (
+            association.associated and association.source_kind == "work"
         ),
         "links_created": 0,
         "topic_projection_pending": association.topic_projection_pending,
@@ -290,7 +290,7 @@ async def memory_remember(
                 **({"rejection_reason": acquisition.rejection_reason, "message": CONTACT_COORDINATE_MESSAGE}
                    if acquisition.rejection_reason == "contact_coordinates" else {}),
                 **({"contradiction_linked": contradiction_linked} if target_id is not None else {}),
-                **_task_association_payload(association),
+                **_work_association_payload(association),
             }
         )
     except Exception as exc:
@@ -390,7 +390,7 @@ async def memory_summarize(
 
         truncated = len(transcript) > 32_000
         facts = await summarize_transcript(
-            transcript[-32_000:], agent_id=ctx.agent_id, task_id=ctx.task_id, language=language,
+            transcript[-32_000:], agent_id=ctx.agent_id, work_id=ctx.work_id, language=language,
         )
         acquisitions: list[MemoryAcquisitionResult] = []
         association = _SourceAssociation(associated=False)
@@ -424,7 +424,7 @@ async def memory_summarize(
                 "memory_id": memory_ids[0] if memory_ids else None,
                 "memory_ids": memory_ids,
                 "facts": [item.model_dump(mode="json") for item in acquisitions],
-                **_task_association_payload(association),
+                **_work_association_payload(association),
             }
         )
     except Exception as exc:

@@ -13,13 +13,14 @@ from zoneinfo import ZoneInfo
 from loguru import logger
 from sqlalchemy import or_, select
 
-from core.database import get_db
+from core.database import get_db, release_db_transaction
 from core.util import local_timezone_name
 from .capabilities import AICapability
 from .llm_provider_service import decrypt_api_key
 from .provider_facade import ProviderConnection, model_catalog_metadata
 from .provider_models import LLM, LLMProvider
 from .resource_discovery import list_resources, provider_connection
+from .subscription_policy import CHATGPT_CATALOG_CODE
 
 
 RATE_FIELDS = {
@@ -42,7 +43,6 @@ class _Provider:
     connection: ProviderConnection
     revision: datetime | None
     models: tuple[_Model, ...]
-    subscription_acknowledged: bool
 
 
 def nightly_boundary(now: datetime) -> datetime:
@@ -92,7 +92,6 @@ async def _claim(now: datetime) -> list[_Provider]:
     snapshots = [_Provider(
         provider_connection(provider, decrypt_api_key(provider.api_key)),
         provider.updated_at, tuple(grouped[identifier]),
-        subscription_acknowledged=provider.subscription_acknowledged,
     ) for identifier, provider in providers.items()]
     # No row lock or transaction is kept across external HTTP calls.
     await db.commit()
@@ -114,15 +113,24 @@ async def _fetch(provider: _Provider) -> tuple[dict[str, dict[str, float]], dict
             logger.warning("LLM pricing catalog unavailable for provider {}", provider.connection.id)
 
     # Discover from detached configuration after committing the database claim.
-    # This may initialize the global subscription guard before the first inference:
-    # preserve the persisted confirmation instead of seeding it from an unset default.
     connection = provider.connection
     detached = LLMProvider(
         id=connection.id, name=connection.name, catalog_code=connection.catalog_code,
         provider_type=connection.provider_type, base_url=connection.base_url,
         configuration=connection.configuration, is_active=True,
-        subscription_acknowledged=provider.subscription_acknowledged,
     )
+    if connection.catalog_code == CHATGPT_CATALOG_CODE:
+        # A detached pricing claim is not permission to use a revoked connection.
+        current = await get_db().scalar(select(LLMProvider).where(
+            LLMProvider.id == connection.id, LLMProvider.updated_at == provider.revision,
+            LLMProvider.is_active.is_(True), LLMProvider.subscription_acknowledged.is_(True),
+        ).execution_options(populate_existing=True))
+        if current is not None:
+            detached.user_id = current.user_id
+            detached.subscription_acknowledged = current.subscription_acknowledged
+        await release_db_transaction()
+        if current is None:
+            return prices, sources
     capabilities: set[AICapability] = {model.capability for model in provider.models}
     for capability in sorted(capabilities):
         try:

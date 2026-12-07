@@ -40,15 +40,15 @@ test('archive and external filters are independent and archiving sends the reque
   }
 })
 
-test('text and attachment messages preserve task intent, effort and idempotency identity', async () => {
+test('text and attachment messages preserve work intent, effort and idempotency identity', async () => {
   const { service, requests } = setup()
   await service.send('room-a', '@effort Solve', 'reply-a', 'topic-a', 'client-a', 'max', true, null, 'fr')
-  assert.deepEqual(requests.pop(), { method: 'post', args: ['/chat/rooms/room-a/messages', { client_message_id: 'client-a', text: '@effort Solve', language: 'fr', topic_id: 'topic-a', reply_to_message_id: 'reply-a', reasoning_effort_override: 'max', task_requested: true }] })
+  assert.deepEqual(requests.pop(), { method: 'post', args: ['/chat/rooms/room-a/messages', { client_message_id: 'client-a', text: '@effort Solve', language: 'fr', topic_id: 'topic-a', reply_to_message_id: 'reply-a', reasoning_effort_override: 'max', work_requested: true }] })
   await service.upload('room-a', [new File(['example'], 'example.txt')], 'Solve', 'reply-a', 'topic-a', 'client-b', 'high', true, null, 'fr')
   const { args: [url, form] } = requests.pop()
   assert.equal(url, '/chat/rooms/room-a/attachments')
   assert.deepEqual(Object.fromEntries([...form.entries()].filter(([key]) => key !== 'files')), {
-    client_message_id: 'client-b', text: 'Solve', language: 'fr', topic_id: 'topic-a', reply_to_message_id: 'reply-a', reasoning_effort_override: 'high', task_requested: 'true',
+    client_message_id: 'client-b', text: 'Solve', language: 'fr', topic_id: 'topic-a', reply_to_message_id: 'reply-a', reasoning_effort_override: 'high', work_requested: 'true',
   })
   assert.equal(form.get('files').name, 'example.txt')
   assert.equal(await form.get('files').text(), 'example')

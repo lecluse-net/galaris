@@ -65,7 +65,7 @@ async def get_agent_fallback_model(
             "agent.synthesis": model_usages.PLANNER,
             "agent.planning_recovery": model_usages.PLANNER,
             "agent.dispatch": model_usages.DISPATCHER,
-            "conversation.task_objective": model_usages.EXECUTOR,
+            "conversation.work_objective": model_usages.EXECUTOR,
             "goal.tracking": model_usages.GOAL,
             "process.exec": model_usages.EXECUTOR,
         }.get(purpose or "")
@@ -360,10 +360,10 @@ async def get_executor_llm_for_effort(agent: Any, effort: str = "standard") -> O
     return await get_llm_for_agent(agent)
 
 
-async def get_executor_llm_for_task(task: Any) -> Optional[LLM]:
-    """Return the executor LLM for a Galaris task."""
-    effort = str(getattr(task, "effort", "standard") or "standard").strip().lower()
-    return await get_executor_llm_for_effort(getattr(task, "agent", None), effort)
+async def get_executor_llm_for_work(work: Any) -> Optional[LLM]:
+    """Return the executor LLM for a Galaris work."""
+    effort = str(getattr(work, "effort", "standard") or "standard").strip().lower()
+    return await get_executor_llm_for_effort(getattr(work, "agent", None), effort)
 
 
 async def get_vision_llm(

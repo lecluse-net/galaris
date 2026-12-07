@@ -21,7 +21,7 @@ CORPORA = {
     "latency-fr": CORPUS.with_name("latency_corpus_fr.json"),
     "latency-en": CORPUS.with_name("latency_corpus_en.json"),
     "dispatcher-boundaries": CORPUS.with_name("dispatcher_boundaries_corpus.json"),
-    "task-organization": CORPUS.with_name("task_organization_corpus.json"),
+    "work-organization": CORPUS.with_name("work_organization_corpus.json"),
     "planner-boundaries": CORPUS.with_name("planner_boundaries_corpus.json"),
     "outcomes-fr": CORPUS.with_name("outcome_capabilities_corpus_fr.json"),
     "outcomes-en": CORPUS.with_name("outcome_capabilities_corpus_en.json"),

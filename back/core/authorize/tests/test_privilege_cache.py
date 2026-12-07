@@ -127,10 +127,10 @@ async def test_cache_ends_with_request_even_for_inherited_background_context(db,
     with select_count() as statements:
         with pytest.raises(ValueError), request_privilege_cache():
             assert await check_privilege(user, "CACHE_READ", db, role.id)
-            task = asyncio.create_task(inherited_check())
+            work = asyncio.create_task(inherited_check())
             raise ValueError("request failed")
         proceed.set()
-        assert await task
+        assert await work
         assert await check_privilege(user, "CACHE_READ", db, role.id)
         with request_privilege_cache():
             assert await check_privilege(user, "CACHE_READ", db, role.id)

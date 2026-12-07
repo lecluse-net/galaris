@@ -14,13 +14,13 @@ from core.params import runtime_settings
 from core.util import source_code_media_type
 
 
-_tasks: dict[str, asyncio.Task[None]] = {}
+_work_items: dict[str, asyncio.Task[None]] = {}
 
 
 async def _generate_html_thumbnail(*, agent_id: int, uri: str) -> None:
-    # Background tasks must never reuse the request-scoped SQLAlchemy session.
+    # Background work_items must never reuse the request-scoped SQLAlchemy session.
     # Resource resolution may query connection settings, so give the detached
-    # task its own short-lived database context.
+    # work its own short-lived database context.
     async with get_db_session():
         resource = await materialize_preview_resource(
             uri,
@@ -52,20 +52,20 @@ async def _generate_html_thumbnail(*, agent_id: int, uri: str) -> None:
 def schedule_html_thumbnail(*, agent_id: int, uri: str) -> None:
     """Start at most one private HTML capture per URI without blocking Chat."""
 
-    if uri in _tasks:
+    if uri in _work_items:
         return
-    task = asyncio.create_task(
+    work = asyncio.create_task(
         _generate_html_thumbnail(agent_id=agent_id, uri=uri),
         name="chat-private-html-thumbnail",
         context=Context(),
     )
-    _tasks[uri] = task
+    _work_items[uri] = work
 
     def forget(completed: asyncio.Task[None]) -> None:
-        if _tasks.get(uri) is completed:
-            _tasks.pop(uri, None)
+        if _work_items.get(uri) is completed:
+            _work_items.pop(uri, None)
 
-    task.add_done_callback(forget)
+    work.add_done_callback(forget)
 
 
 __all__ = ["schedule_html_thumbnail"]

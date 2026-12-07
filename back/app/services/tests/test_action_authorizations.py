@@ -51,36 +51,36 @@ async def pending(action):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("readable", [True, False])
-async def test_task_approval_resolves_only_targets_the_reviewer_can_read(action, readable):
+async def test_work_approval_resolves_only_targets_the_reviewer_can_read(action, readable):
     from app.connection import facade as connections
     from app.messenger import read_internal_interaction
     from app.messenger.models import Interaction
     from app.services.authorization_notifications import deliver_authorization_notifications
     from app.services.authorization_router import get_request
     from app.services.models import Service
-    from app.task import Task
+    from app.work import Work
     from core.authorize import Assignment, Privilege, Role
     from core.user import user_identity_context
 
-    title = "Synthetic task <2026>"
+    title = "Synthetic work <2026>"
     async with get_db_session() as db:
         agent = await db.get(Agent, action.agent_id)
         if readable:
-            privilege = await db.scalar(select(Privilege).where(Privilege.code == "TASK_ACCESS"))
-            role = Role(code=f"synthetic-task-reader-{uuid4().hex}", privileges=[privilege])
+            privilege = await db.scalar(select(Privilege).where(Privilege.code == "WORK_ACCESS"))
+            role = Role(code=f"synthetic-work-reader-{uuid4().hex}", privileges=[privilege])
             db.add(role)
             await db.flush()
             db.add(Assignment(user_id=agent.user_id, role_id=role.id))
-        target = Task(agent_id=agent.id, label=title, objective="<p>Synthetic work</p>")
+        target = Work(agent_id=agent.id, label=title, objective="<p>Synthetic work</p>")
         db.add(target)
         await db.flush()
-        task_id = str(target.id)
+        work_id = str(target.id)
         chat = await db.scalar(select(Service).where(Service.code == "chat"))
-        service = await db.scalar(select(Service).where(Service.code == "task"))
+        service = await db.scalar(select(Service).where(Service.code == "work"))
         await connections.get_or_create_connection(chat.id, agent.id)
         connection = await connections.get_or_create_connection(service.id, agent.id)
-        await connections.set_connection_function_state(connection.id, "task_cancel", "ask")
-        request = replace(action, source="mcp", name="task_cancel", arguments={"task_id": task_id},
+        await connections.set_connection_function_state(connection.id, "work_cancel", "ask")
+        request = replace(action, source="mcp", name="work_cancel", arguments={"work_id": work_id},
                           service_id=service.id, connection_id=connection.id)
 
     identifier = await pending(request)
@@ -92,17 +92,17 @@ async def test_task_approval_resolves_only_targets_the_reviewer_can_read(action,
         with user_identity_context(await db.get(UserModel, row.approver_user_id)):
             review = await get_request(identifier)
         field, = review["presentation"]["fields"]
-        assert review["arguments"]["task_id"] == task_id
-        assert task_id not in choice_view.body
+        assert review["arguments"]["work_id"] == work_id
+        assert work_id not in choice_view.body
         assert choice_view.body_html is not None
         if readable:
             assert field["value"] == title
-            assert field["resource_uri"] == f"galaris://task/{task_id}"
-            assert f'href="galaris://task/{task_id}">Synthetic task &lt;2026&gt;</a>' in choice_view.body_html
+            assert field["resource_uri"] == f"galaris://work/{work_id}"
+            assert f'href="galaris://work/{work_id}">Synthetic work &lt;2026&gt;</a>' in choice_view.body_html
         else:
-            assert field["value"] != task_id
+            assert field["value"] != work_id
             assert "resource_uri" not in field
-            assert task_id not in choice_view.body_html and "Synthetic task" not in choice_view.body_html
+            assert work_id not in choice_view.body_html and "Synthetic work" not in choice_view.body_html
 
 
 @pytest.mark.asyncio
@@ -191,13 +191,13 @@ async def test_streamable_http_mcp_app_captures_and_filters_only_an_enabled_read
             await mcp_loader.request_mcp_presentation(presentation, **params, arguments={"site": "Lille"})
         async with get_db_session():
             await services.set_conversation_tool(service_id, "sample_inventory", source="external", enabled=False)
-            task_server = await mcp_loader.build_agent_mcp(action.agent_id)
+            work_server = await mcp_loader.build_agent_mcp(action.agent_id)
         async with Client(server) as client:
             assert "test_inventory_sample_inventory" not in {tool.name for tool in await client.list_tools()}
             assert (await client.call_tool("test_inventory_sample_inventory", raise_on_error=False)).is_error
         with pytest.raises(PermissionError):
             await mcp_loader.request_mcp_presentation(presentation, **params)
-        async with Client(task_server) as client:
+        async with Client(work_server) as client:
             assert {"test_inventory_sample_inventory", "test_inventory_sample_value"} <= {
                 tool.name for tool in await client.list_tools()
             }
@@ -208,7 +208,7 @@ async def test_streamable_http_mcp_app_captures_and_filters_only_an_enabled_read
     ("goal_create", "goal", "description", "Description"),
     ("goal_update", "goal", "description", "Description"),
     ("goal_update_suivi", "goal", "tracking_content", "Tracking"),
-    ("task_run", "task", "objective", "Task objective"),
+    ("work_run", "work", "objective", "Work objective"),
     ("agent_create", "agent", "job_description", "Job description"),
     ("agent_update", "agent", "personality", "Personality"),
 ])
@@ -238,7 +238,7 @@ async def test_approval_projects_editorial_fields_to_the_recipient_chat(action, 
         await connections.set_connection_function_state(connection.id, name, "ask")
         definition = next(item for item in load_mcp_tools() if item.name == name)
         native_action = await bind_native_action(
-            McpToolContext(agent_id=action.agent_id, runtime="internal", conversation_only=name == "task_run"),
+            McpToolContext(agent_id=action.agent_id, runtime="internal", conversation_only=name == "work_run"),
             definition, arguments,
         )
     identifier = await pending(native_action)
@@ -269,10 +269,10 @@ async def test_approval_projects_editorial_fields_to_the_recipient_chat(action, 
 async def test_authorization_policy_lock_does_not_wait_for_unrelated_agent_foreign_keys(action):
     from sqlalchemy import text
     from app.agent import authorization_policy
-    from app.task import Task
+    from app.work import Work
 
     async with get_db_session() as caller:
-        caller.add(Task(label="Synthetic admitted work", agent_id=action.agent_id))
+        caller.add(Work(label="Synthetic admitted work", agent_id=action.agent_id))
         await caller.flush()
         # The outer admission owns a KEY SHARE FK lock on Agent until commit.
         # Authorization must serialize policy changes without waiting on that FK.
@@ -375,7 +375,7 @@ async def test_goal_message_authorizes_and_delivers_on_its_internal_connection(a
     from app.connection import Connection, facade as connections
     from app.messenger import create_internal_room
     from app.messenger.models import Message
-    from app.task.models import Task, TaskStatus
+    from app.work.models import Work, WorkStatus
     from app.services import ServiceModel, build_agent_galaris_fastmcp
 
     async with get_db_session() as db:
@@ -389,20 +389,20 @@ async def test_goal_message_authorizes_and_delivers_on_its_internal_connection(a
         db.add_all([connection, Connection(agent_id=agent.id, service_id=talk.id, active=True)])
         await db.flush()
         assert await create_internal_room(actor_user_id=agent.user_id, agent_id=agent.id) is not None
-        task = Task(label="Synthetic goal cycle", objective="<p>Send a progress update.</p>",
-                    agent_id=agent.id, status=TaskStatus.EXEC,
+        work = Work(label="Synthetic goal cycle", objective="<p>Send a progress update.</p>",
+                    agent_id=agent.id, status=WorkStatus.EXEC,
                     messenger_connection_id=connection.id if pin_storage == "column" else None,
                     data={"goal_referrer_type": "MESSENGER", "goal_referrer_platform": "internal",
                           "goal_referrer_user_id": f"user:{agent.user_id}",
                           "messenger_connection_id": connection.id})
-        db.add(task)
+        db.add(work)
         await db.flush()
-        task_id, chat_connection_id, user_id = task.id, connection.id, agent.user_id
+        work_id, chat_connection_id, user_id = work.id, connection.id, agent.user_id
         await connections.set_connection_function_state(connection.id, "messenger_send_message_to_user", state)
 
     async with get_db_session():
         server = await build_agent_galaris_fastmcp(action.agent_id, runtime=runtime,
-            task_id=None if pin_storage == "default" else task_id,
+            work_id=None if pin_storage == "default" else work_id,
             allowed_tool_names={"messenger_send_message_to_user", "messenger_list_rooms"})
     async with Client(server) as client:
         rooms = await client.call_tool("messenger_list_rooms", {}, raise_on_error=False)
@@ -535,34 +535,34 @@ async def test_refused_arguments_cannot_create_a_new_question_under_a_new_callba
 @pytest.mark.asyncio
 @pytest.mark.parametrize("runtime_action", ["openai_messages", "codex", "claude_agent", "deepseek_harness"], indirect=True)
 @pytest.mark.parametrize("approved", [True, False])
-async def test_managed_approval_waits_for_the_resumed_task_attempt(action, runtime_action, approved):
+async def test_managed_approval_waits_for_the_resumed_work_attempt(action, runtime_action, approved):
     from datetime import datetime, timedelta, timezone
     from httpx import ASGITransport, AsyncClient
     from app.agent import AgentSnapshot, ResolvedExecutionTarget
     from app.agent.tests.test_driver_testkit import _request
     from app.harnesses.models import AgentHarness
     from app.mcp.service import ensure_system_token
-    from app.task import task_service
-    from app.task.agent_adapter import SqlAlchemyAgentTaskAdapter, _wake_authorization_context
-    from app.task.models import Task, TaskAttempt, TaskStatus
+    from app.work import work_service
+    from app.work.agent_adapter import SqlAlchemyAgentWorkAdapter, _wake_authorization_context
+    from app.work.models import Work, WorkAttempt, WorkStatus
     from app.services.runtime_authorization import issue_runtime_run_grant, renew_runtime_run_grant, runtime_authorizations_ready
     from main import app
 
     lease = uuid4()
     async with get_db_session() as db:
         assignment = await db.scalar(select(AgentHarness).where(AgentHarness.agent_id == action.agent_id))
-        task = Task(agent_id=action.agent_id, label="Synthetic approved effect", objective="<p>Write once.</p>",
-                    status=TaskStatus.EXEC, lease_token=lease,
+        work = Work(agent_id=action.agent_id, label="Synthetic approved effect", objective="<p>Write once.</p>",
+                    status=WorkStatus.EXEC, lease_token=lease,
                     lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5))
-        db.add(task)
+        db.add(work)
         await db.flush()
-        attempt = TaskAttempt(task_id=task.id, attempt_number=1, phase="DISPATCH", status="CLAIMED",
+        attempt = WorkAttempt(work_id=work.id, attempt_number=1, phase="DISPATCH", status="CLAIMED",
                               worker_id="synthetic-first-worker", lease_token=lease)
         db.add(attempt)
         await db.flush()
-        task_id, attempt_id, assignment_id = task.id, attempt.id, assignment.id
+        work_id, attempt_id, assignment_id = work.id, attempt.id, assignment.id
         bearer = await ensure_system_token(action.agent_id)
-    request = replace(_request(), task_id=task_id, attempt_id=attempt_id, driver_code="openai_messages",
+    request = replace(_request(), work_id=work_id, attempt_id=attempt_id, driver_code="openai_messages",
         agent=AgentSnapshot(id=action.agent_id, code="synthetic", first_name="Synthetic", last_name="Runtime", driver_code="openai_messages"),
         target=ResolvedExecutionTarget(provider_code=runtime_action.runtime, target_ref=f"harness:{assignment_id}", revision="1"))
     credential = await issue_runtime_run_grant(request)
@@ -588,27 +588,27 @@ async def test_managed_approval_waits_for_the_resumed_task_attempt(action, runti
         assert (await client.post(endpoint, headers=headers, json=payload)).json()["status"] == "pending"
         assert not await runtime_authorizations_ready(credential, agent_id=action.agent_id, identifiers=[identifier])
         async with get_db_session() as db:
-            task = await db.get(Task, task_id)
-            SqlAlchemyAgentTaskAdapter().suspend(task, task_service.PAUSE_APPROVAL)
-            task.data = {**(task.data or {}), "authorization_requests": [str(identifier)]}
-            task.lease_token = task.lease_expires_at = None
-            (await db.get(TaskAttempt, attempt_id)).status = "WAITING_APPROVAL"
+            work = await db.get(Work, work_id)
+            SqlAlchemyAgentWorkAdapter().suspend(work, work_service.PAUSE_APPROVAL)
+            work.data = {**(work.data or {}), "authorization_requests": [str(identifier)]}
+            work.lease_token = work.lease_expires_at = None
+            (await db.get(WorkAttempt, attempt_id)).status = "WAITING_APPROVAL"
         assert (await client.get(f"{endpoint}/{identifier}", headers=headers)).json()["status"] == "pending"
         assert (await client.post(endpoint, headers=headers, json=payload)).json()["status"] == "pending"
         async with get_db_session() as db:
             assert (await db.get(ActionAuthorization, identifier)).status == ("approved" if approved else "denied")
-        assert await _wake_authorization_context(action.agent_id, f"task:{task_id}")
+        assert await _wake_authorization_context(action.agent_id, f"work:{work_id}")
         async with get_db_session() as db:
-            task = await db.get(Task, task_id)
-            assert task.status == TaskStatus.DISPATCH and not task.paused
+            work = await db.get(Work, work_id)
+            assert work.status == WorkStatus.DISPATCH and not work.paused
         assert (await client.get(f"{endpoint}/{identifier}", headers=headers)).json()["status"] == "pending"
 
         resumed_lease = uuid4()
         async with get_db_session() as db:
-            task = await db.get(Task, task_id)
-            task.status = TaskStatus.EXEC
-            task.lease_token, task.lease_expires_at = resumed_lease, datetime.now(timezone.utc) + timedelta(minutes=5)
-            attempt = TaskAttempt(task_id=task_id, attempt_number=2, phase="DISPATCH", status="CLAIMED",
+            work = await db.get(Work, work_id)
+            work.status = WorkStatus.EXEC
+            work.lease_token, work.lease_expires_at = resumed_lease, datetime.now(timezone.utc) + timedelta(minutes=5)
+            attempt = WorkAttempt(work_id=work_id, attempt_number=2, phase="DISPATCH", status="CLAIMED",
                                   worker_id="synthetic-resumed-worker", lease_token=resumed_lease)
             db.add(attempt)
             await db.flush()
@@ -620,16 +620,16 @@ async def test_managed_approval_waits_for_the_resumed_task_attempt(action, runti
         assert not await runtime_authorizations_ready(credential, agent_id=action.agent_id + 100000, identifiers=[identifier])
         assert not await runtime_authorizations_ready(credential, agent_id=action.agent_id, identifiers=[identifier, uuid4()])
         async with get_db_session() as db:
-            (await db.get(Task, task_id)).lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            (await db.get(Work, work_id)).lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
         assert (await client.get(f"{endpoint}/{identifier}", headers=headers)).json()["status"] == "pending"
         assert not await runtime_authorizations_ready(credential, agent_id=action.agent_id, identifiers=[identifier])
         async with get_db_session() as db:
-            task = await db.get(Task, task_id)
-            task.lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
-            task_service.suspend(task, task_service.PAUSE_USER)
+            work = await db.get(Work, work_id)
+            work.lease_expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+            work_service.suspend(work, work_service.PAUSE_USER)
         assert (await client.get(f"{endpoint}/{identifier}", headers=headers)).json()["status"] == "pending"
         async with get_db_session() as db:
-            task_service.release(await db.get(Task, task_id), task_service.PAUSE_USER)
+            work_service.release(await db.get(Work, work_id), work_service.PAUSE_USER)
         # The driver observes the old waiting snapshot before the actor's next
         # authorization poll. Returning WAITING here would release the lease again
         # and strand the already answered request after its wake was consumed.
@@ -657,7 +657,7 @@ async def test_managed_approval_waits_for_the_resumed_task_attempt(action, runti
             assert resumed.is_set() is parked
             assert (await client.get(f"{endpoint}/{identifier}", headers=headers)).json()["status"] == ("approved" if approved else "denied")
             async with get_db_session():
-                scope = await SqlAlchemyAgentTaskAdapter().record_scope_preflight(task_id, agent_id=action.agent_id,
+                scope = await SqlAlchemyAgentWorkAdapter().record_scope_preflight(work_id, agent_id=action.agent_id,
                     descriptor=None, tool_name="synthetic_write", arguments={})
                 assert scope.decision == "allow_and_record"
             assert (await client.post(endpoint, headers=headers, json=payload)).json()["claimed"] is approved
@@ -677,7 +677,7 @@ async def test_managed_approval_waits_for_the_resumed_task_attempt(action, runti
             if not approved:
                 assert (await db.get(ActionAuthorization, identifier)).claimed_at is None
                 return
-            task_service.suspend(await db.get(Task, task_id), task_service.PAUSE_USER)
+            work_service.suspend(await db.get(Work, work_id), work_service.PAUSE_USER)
         assert (await client.get(f"{endpoint}/{identifier}", headers=headers)).json()["status"] == "completed"
 
 
@@ -703,7 +703,7 @@ async def test_runtime_run_grant_is_scoped_renewable_and_revoked_by_assignment_c
         bearer = await rotate_system_token(agent_id)
         _, visible_bearer = await create_token_for_agent(agent_id, AgentMcpTokenCreate(label="Synthetic external client"))
         principal = await runtime_principal_port().for_agent(agent_id)
-    request = replace(_request(), task_id=None, driver_code="openai_messages",
+    request = replace(_request(), work_id=None, driver_code="openai_messages",
         agent=AgentSnapshot(id=agent_id, code="synthetic", first_name="Synthetic", last_name="Runtime", driver_code="openai_messages"),
         target=ResolvedExecutionTarget(provider_code=provider, target_ref=f"harness:{assignment_id}", revision="1"))
     credential = await issue_runtime_run_grant(request)
@@ -812,26 +812,26 @@ async def test_runtime_run_grant_is_scoped_renewable_and_revoked_by_assignment_c
 
 @pytest.mark.asyncio
 async def test_user_pause_preserves_agreement_until_resume_but_amendment_invalidates_it(action):
-    from app.task.models import Task, TaskStatus
-    from app.task import task_service
+    from app.work.models import Work, WorkStatus
+    from app.work import work_service
     async with get_db_session() as db:
-        task = Task(agent_id=action.agent_id, label="Synthetic authorization", objective="<p>Synthetic objective</p>", status=TaskStatus.EXEC)
-        db.add(task)
+        work = Work(agent_id=action.agent_id, label="Synthetic authorization", objective="<p>Synthetic objective</p>", status=WorkStatus.EXEC)
+        db.add(work)
         await db.flush()
-        identifier = task.id
-    scoped = replace(action, context_key=f"task:{identifier}")
+        identifier = work.id
+    scoped = replace(action, context_key=f"work:{identifier}")
     request_id = await pending(scoped)
     async with get_db_session() as db:
         row = await db.get(ActionAuthorization, request_id)
         assert await answer_action(request_id, user_id=row.approver_user_id, approved=True)
-        task = await db.get(Task, identifier)
-        task_service.suspend(task, task_service.PAUSE_USER)
+        work = await db.get(Work, identifier)
+        work_service.suspend(work, work_service.PAUSE_USER)
     assert await pending(scoped) == request_id
     async with get_db_session() as db:
         assert (await db.get(ActionAuthorization, request_id)).status == "approved"
-        task = await db.get(Task, identifier)
-        task_service.release(task, task_service.PAUSE_USER)
-        task.objective = "<p>Changed synthetic objective</p>"
+        work = await db.get(Work, identifier)
+        work_service.release(work, work_service.PAUSE_USER)
+        work.objective = "<p>Changed synthetic objective</p>"
     with pytest.raises(AuthorizationClosed, match="invalidated"):
         await claim_action(scoped)
 
@@ -855,28 +855,28 @@ async def test_reconciler_invalidates_a_revoked_approver_and_wakes_without_dispa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("expiry_path", ["answer", "claim", "reconciler"])
-async def test_expired_approval_releases_waiting_task_without_dispatch(action, monkeypatch, expiry_path):
+async def test_expired_approval_releases_waiting_work_without_dispatch(action, monkeypatch, expiry_path):
     from datetime import datetime, timedelta, timezone
     from unittest.mock import Mock
-    from app.task import runner, task_service
-    from app.task.models import Task, TaskStatus
+    from app.work import runner, work_service
+    from app.work.models import Work, WorkStatus
     from app.services.authorization_notifications import reconcile_authorizations
 
     async with get_db_session() as db:
-        task = Task(agent_id=action.agent_id, label="Synthetic expired approval",
-                    objective="<p>Review the synthetic action.</p>", status=TaskStatus.EXEC)
-        db.add(task)
+        work = Work(agent_id=action.agent_id, label="Synthetic expired approval",
+                    objective="<p>Review the synthetic action.</p>", status=WorkStatus.EXEC)
+        db.add(work)
         await db.flush()
-        task_id = task.id
-    scoped = replace(action, context_key=f"task:{task_id}")
+        work_id = work.id
+    scoped = replace(action, context_key=f"work:{work_id}")
     identifier = await pending(scoped)
     async with get_db_session() as db:
         row = await db.get(ActionAuthorization, identifier)
         row.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
         approver = row.approver_user_id
-        task = await db.get(Task, task_id)
-        task.data = {"authorization_requests": [str(identifier)]}
-        task_service.suspend(task, task_service.PAUSE_APPROVAL)
+        work = await db.get(Work, work_id)
+        work.data = {"authorization_requests": [str(identifier)]}
+        work_service.suspend(work, work_service.PAUSE_APPROVAL)
     schedule = Mock()
     monkeypatch.setattr(runner, "go_next", schedule)
     if expiry_path == "answer":
@@ -891,11 +891,11 @@ async def test_expired_approval_releases_waiting_task_without_dispatch(action, m
         assert row.status == "expired"
         assert row.claimed_at is None and row.encrypted_arguments is None
         assert row.finished_at is not None and row.wake_due_at is None
-        task = await db.get(Task, task_id)
-        assert not task_service.is_paused_for(task, task_service.PAUSE_APPROVAL)
+        work = await db.get(Work, work_id)
+        assert not work_service.is_paused_for(work, work_service.PAUSE_APPROVAL)
         # The continuation must be schedulable without orphan recovery.
-        assert task.status == TaskStatus.DISPATCH
-    schedule.assert_called_once_with(task_id, fast=True)
+        assert work.status == WorkStatus.DISPATCH
+    schedule.assert_called_once_with(work_id, fast=True)
 
 
 @pytest.mark.asyncio
@@ -1101,7 +1101,7 @@ async def test_remembered_approval_enables_only_this_connection_function_and_pre
     else:
         from app.services.contracts import ToolCallRejectedError
         with pytest.raises(ToolCallRejectedError, match="disabled"):
-            await claim_action(replace(action, callback_key=str(uuid4()), context_key="principal:new-task"))
+            await claim_action(replace(action, callback_key=str(uuid4()), context_key="principal:new-work"))
     async with get_db_session():
         await connections.set_connection_function_state(connection.id, "topic_create", "ask")
     await pending(replace(action, callback_key=str(uuid4())))
@@ -1225,7 +1225,7 @@ async def runtime_action(action, request, monkeypatch):
             db.add(harness)
             await db.flush()
             harness_id = harness.id
-            (await db.get(Agent, action.agent_id)).task_harness_id = harness_id
+            (await db.get(Agent, action.agent_id)).work_harness_id = harness_id
         db.add(AgentHarness(agent_id=action.agent_id, provider_code=runtime, harness_id=harness_id, lifecycle_status="ready",
             runtime_base_url="http://synthetic-harness.example.test/v1", runtime_model="synthetic"))
     return replace(action, runtime=runtime, name="write_file")
@@ -1237,7 +1237,7 @@ async def runtime_action(action, request, monkeypatch):
     ("claude_agent", ("/api/llm/anthropic/v1/messages", "/api/llm/openai/chat/completions")),
     ("deepseek_harness", ("/api/llm/openai/chat/completions", "/api/llm/openai/chat/completions")),
 ], indirect=["runtime_action"])
-async def test_parallel_runtime_llm_calls_keep_their_task_and_attempt(
+async def test_parallel_runtime_llm_calls_keep_their_work_and_attempt(
     runtime_action, paths, committed_database, monkeypatch,
 ):
     from datetime import datetime, timedelta, timezone
@@ -1245,13 +1245,13 @@ async def test_parallel_runtime_llm_calls_keep_their_task_and_attempt(
     from fastapi.responses import JSONResponse
     from httpx import ASGITransport, AsyncClient
 
-    from app.agent import AgentSnapshot, ResolvedExecutionTarget, max_parallel_tasks_for_agent
+    from app.agent import AgentSnapshot, ResolvedExecutionTarget, max_parallel_work_items_for_agent
     from app.agent.tests.test_driver_testkit import _request
     from app.harnesses.models import AgentHarness
     from app.llm import anthropic_router, call_router
     from app.mcp.service import rotate_system_token
     from app.services.facade import issue_runtime_run_grant, revoke_runtime_run_grant
-    from app.task.models import Task, TaskAttempt, TaskStatus
+    from app.work.models import Work, WorkAttempt, WorkStatus
     from core.database import middleware as database_middleware
     from main import app
 
@@ -1260,7 +1260,7 @@ async def test_parallel_runtime_llm_calls_keep_their_task_and_attempt(
     async with get_db_session() as db:
         assignment = await db.scalar(select(AgentHarness).where(AgentHarness.agent_id == agent_id))
         assert assignment is not None
-        assert await max_parallel_tasks_for_agent(agent_id) == 1
+        assert await max_parallel_work_items_for_agent(agent_id) == 1
         assignment.provider_metadata = {"run_scoped_llm": True}
         target = ResolvedExecutionTarget(provider_code=runtime_action.runtime,
             target_ref=f"harness:{assignment.id}", revision=str(assignment.revision))
@@ -1269,26 +1269,26 @@ async def test_parallel_runtime_llm_calls_keep_their_task_and_attempt(
             last_name="Agent", driver_code="openai_messages")
         requests = []
         for index in range(5):
-            label = f"Concurrent task {index}"
-            task = Task(agent_id=agent_id, label=label, objective=f"<p>{label}</p>",
-                status=TaskStatus.EXEC, lease_token=uuid4(),
+            label = f"Concurrent work {index}"
+            work = Work(agent_id=agent_id, label=label, objective=f"<p>{label}</p>",
+                status=WorkStatus.EXEC, lease_token=uuid4(),
                 lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5))
-            db.add(task)
+            db.add(work)
             await db.flush()
-            attempt = TaskAttempt(task_id=task.id, attempt_number=1, phase="EXEC",
-                worker_id="synthetic", lease_token=task.lease_token)
+            attempt = WorkAttempt(work_id=work.id, attempt_number=1, phase="EXEC",
+                worker_id="synthetic", lease_token=work.lease_token)
             db.add(attempt)
             await db.flush()
-            requests.append(replace(_request(), task_id=task.id, attempt_id=attempt.id, run_id=uuid4(),
+            requests.append(replace(_request(), work_id=work.id, attempt_id=attempt.id, run_id=uuid4(),
                 agent=snapshot, target=target, driver_code="openai_messages"))
-        assert await max_parallel_tasks_for_agent(agent_id) is None
+        assert await max_parallel_work_items_for_agent(agent_id) is None
 
     credentials = [await issue_runtime_run_grant(item) for item in requests]
     arrived = asyncio.Event()
     observed = []
 
     async def provider(_payload, **options):
-        observed.append((options["task_id"], options["agent_run_id"], options["task_attempt_id"]))
+        observed.append((options["work_id"], options["agent_run_id"], options["work_attempt_id"]))
         if len(observed) >= len(requests):
             arrived.set()
         await asyncio.wait_for(arrived.wait(), timeout=5)
@@ -1309,12 +1309,12 @@ async def test_parallel_runtime_llm_calls_keep_their_task_and_attempt(
 
         missing = await client.post(paths[0], json=body, headers=headers)
         assert missing.status_code == 401, missing.text
-        conflict = await run(0, **{"X-Galaris-Task-Id": str(requests[1].task_id)})
+        conflict = await run(0, **{"X-Galaris-Work-Id": str(requests[1].work_id)})
         assert conflict.status_code == 403, conflict.text
         assert not observed
         responses = await asyncio.gather(*(run(index) for index in range(len(requests))))
         assert all(response.status_code == 200 for response in responses)
-        assert set(observed) == {(item.task_id, item.run_id, item.attempt_id) for item in requests}
+        assert set(observed) == {(item.work_id, item.run_id, item.attempt_id) for item in requests}
 
         await revoke_runtime_run_grant(requests[0].run_id)
         assert (await run(0)).status_code == 403
@@ -1337,7 +1337,7 @@ async def test_internal_runtime_is_excluded_from_external_action_type_consent(ru
 
 
 @pytest.mark.asyncio
-async def test_runtime_type_consent_survives_new_tasks_and_is_revocable(runtime_action):
+async def test_runtime_type_consent_survives_new_work_items_and_is_revocable(runtime_action):
     from app.services.authorization import can_remember_action
     from app.services.authorization_notifications import deliver_authorization_notifications
     from app.services.authorization_presentation import runtime_label
@@ -1369,7 +1369,7 @@ async def test_runtime_type_consent_survives_new_tasks_and_is_revocable(runtime_
     with pytest.raises(AuthorizationClosed, match="completed"):
         await claim_action(runtime_action)
     # New callbacks, arguments, sessions and execution contexts still produce distinct one-use claims.
-    later = replace(runtime_action, callback_key=str(uuid4()), context_key="principal:another-synthetic-task",
+    later = replace(runtime_action, callback_key=str(uuid4()), context_key="principal:another-synthetic-work",
         arguments={"path": "another.txt", "content": "different synthetic content"},
         configuration={"session": "another-session"})
     auto = await claim_action(later)
@@ -1421,7 +1421,7 @@ async def test_runtime_permanent_denial_blocks_new_and_pending_actions_until_rem
         permission_id = row.runtime_permission_id
         assert permission_id is not None and row.status == "denied" and row.encrypted_arguments is None
     for call in [older, approved_call, replace(runtime_action, callback_key=str(uuid4()),
-            context_key="principal:another-synthetic-task", arguments={"path": "later.txt"})]:
+            context_key="principal:another-synthetic-work", arguments={"path": "later.txt"})]:
         with pytest.raises(ToolCallRejectedError, match="disabled"):
             await claim_action(call)
     async with get_db_session() as db:
@@ -1491,8 +1491,8 @@ async def test_runtime_consent_rejects_changes_before_review_and_before_reuse(ru
         assert not await answer_action(second, user_id=row.approver_user_id, approved=True, remember=True)
     with pytest.raises(AuthorizationClosed, match="invalidated" if approved else "denied"):
         await claim_action(runtime_action)
-    # A new task asks again; the exact denied operation in the old task stays closed.
-    await pending(replace(runtime_action, callback_key=str(uuid4()), context_key="principal:changed-harness-task"))
+    # A new work item asks again; the exact denied operation in the old work stays closed.
+    await pending(replace(runtime_action, callback_key=str(uuid4()), context_key="principal:changed-harness-work"))
 
 
 @pytest.mark.asyncio
@@ -1748,11 +1748,11 @@ def test_native_function_software_defaults():
         "voice_call_start", "voice_call_stop", "contact_create", "documentation_catalog",
         "documentation_search", "memory_forget", "memory_remember", "memory_summarize",
         "audio_listen", "audio_transcribe", "image_read", "video_read", "file_to_pdf",
-        "topic_create", "task_pause", "task_resume", "task_update", "task_cancel",
+        "topic_create", "work_pause", "work_resume", "work_update", "work_cancel",
     }
-    ask = {"chat_round_get", "chat_screenshot", "voice_turn_get", "browser_navigate", "browser_open", "task_run"}
+    ask = {"chat_round_get", "chat_screenshot", "voice_turn_get", "browser_navigate", "browser_open", "work_run"}
     assert {name: defaults[name] for name in enabled | ask} == dict.fromkeys(enabled, "enabled") | dict.fromkeys(ask, "ask")
-    assert canonical_service_call("task_stop", {})[0] == "task_cancel"
+    assert canonical_service_call("work_stop", {})[0] == "work_cancel"
 
 
 @pytest.mark.asyncio
@@ -1789,7 +1789,7 @@ async def test_file_copy_approval_is_bound_to_the_observed_source_bytes(action, 
         from app.harness.mcp_toolset import ExecutionEvidenceClient
 
         save = AsyncMock()
-        request = AgentRunRequest(run_id=uuid4(), task_id=None,
+        request = AgentRunRequest(run_id=uuid4(), work_id=None,
             agent=AgentSnapshot(id=action.agent_id, code="synthetic", first_name="Synthetic",
                 last_name="Agent", driver_code="internal"),
             driver_code="internal", effort="standard", objective="Copy an approved resource",

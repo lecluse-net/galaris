@@ -3,7 +3,7 @@
     <div class="llm-call-header row no-wrap">
       <div class="agent-avatar-section flex flex-center">
         <img v-if="agentAvatarUrl" class="agent-photo" :src="agentAvatarUrl" :alt="agentName" />
-        <q-icon v-else name="support_agent" :color="taskColor.name" size="42px" />
+        <q-icon v-else name="support_agent" :color="workColor.name" size="42px" />
       </div>
 
       <div class="llm-call-content col q-px-sm q-py-xs">
@@ -17,9 +17,9 @@
             v-if="call.status !== 'running'"
             :tone="call.status === 'completed' ? 'success' : 'error'"
             :icon="call.status === 'completed' ? 'check_circle' : 'error'"
-            :label="call.status === 'completed' ? $t('task.dispatch.success') : $t('task.dispatch.failure')"
+            :label="call.status === 'completed' ? $t('work.dispatch.success') : $t('work.dispatch.failure')"
           />
-          <q-spinner-dots v-else :color="taskColor.name" size="20px" />
+          <q-spinner-dots v-else :color="workColor.name" size="20px" />
           <q-badge v-if="call.duration" color="solaire-blue">
             <q-icon name="timer" size="xs" class="q-mr-xs" />
             {{ formatDuration(call.duration) }}
@@ -42,9 +42,9 @@
             :to="{ path: '/chat', query: { room: call.deep_room_id } }" />
           <q-btn v-if="filterable && call.deep_room_id" flat round dense icon="filter_alt"
             :aria-label="t('llmCalls.deepFilter')" @click="emit('filterDeep', call.deep_room_id)" />
-          <template v-if="call.task_id">
-            <span class="task-uuid-link" :title="$t('llmCalls.task')" @click="taskDialog = true">
-              {{ `galaris://task/${call.task_id}` }}
+          <template v-if="call.work_id">
+            <span class="work-uuid-link" :title="$t('llmCalls.work')" @click="workDialog = true">
+              {{ `galaris://work/${call.work_id}` }}
             </span>
             <span class="text-grey-7">/</span>
           </template>
@@ -61,13 +61,13 @@
 
         <div class="call-meta row items-center q-gutter-xs text-caption text-grey-7 no-wrap">
           <span>{{ formatDate(call.started_at) }}</span>
-          <q-badge v-if="apiTokenDisplayName && agentDisplayName !== apiTokenDisplayName" outline :color="taskColor.name">
+          <q-badge v-if="apiTokenDisplayName && agentDisplayName !== apiTokenDisplayName" outline :color="workColor.name">
             {{ apiTokenDisplayName }}
           </q-badge>
-          <q-badge class="llm-purpose-badge" outline :color="taskColor.name">
+          <q-badge class="llm-purpose-badge" outline :color="workColor.name">
             {{ callPurposeLabel }}
           </q-badge>
-          <q-badge class="llm-model-badge" outline :color="taskColor.name">{{ modelLabel }}</q-badge>
+          <q-badge class="llm-model-badge" outline :color="workColor.name">{{ modelLabel }}</q-badge>
           <q-badge
             v-if="reasoningEffortLabel"
             class="llm-outline-badge reasoning-effort-badge"
@@ -111,7 +111,7 @@
       </div>
     </q-slide-transition>
 
-    <ResourceDetailDialog v-if="taskTarget" :target="taskTarget" @close="taskDialog = false" />
+    <ResourceDetailDialog v-if="workTarget" :target="workTarget" @close="workDialog = false" />
   </div>
 </template>
 
@@ -127,14 +127,14 @@ import LlmCallTokenBadge from './LlmCallTokenBadge.vue'
 import LlmCallStopButton from './LlmCallStopButton.vue'
 import { formatApiCost, formatBilledCost } from '../presentation'
 import { useCallPresentation } from '../useCallPresentation'
-import type { LlmTaskColor } from '../taskColors'
+import type { LlmWorkColor } from '../workColors'
 import type { LLMCall } from '../types'
 
 const props = withDefaults(defineProps<{
   call: LLMCall
   agentName?: string
   agentAvatarUrl?: string
-  taskColor: LlmTaskColor
+  workColor: LlmWorkColor
   deletable?: boolean
   filterable?: boolean
 }>(), {
@@ -152,15 +152,15 @@ const { t, locale } = useI18n()
 const $q = useQuasar()
 const agentStore = useAgentStore()
 const detailsExpanded = ref(false)
-const taskDialog = ref(false)
-const taskTarget = computed<ResourceDetailTarget | null>(() => taskDialog.value && props.call.task_id
-  ? { kind: 'task', id: props.call.task_id, title: t('llmCalls.task') } : null)
+const workDialog = ref(false)
+const workTarget = computed<ResourceDetailTarget | null>(() => workDialog.value && props.call.work_id
+  ? { kind: 'work', id: props.call.work_id, title: t('llmCalls.work') } : null)
 
 const { modelLabel, providerName, reasoningEffortLabel, reasoningEffortBadgeColor, callPurposeLabel } = useCallPresentation(() => props.call)
 const showApiCost = computed(() => props.call.inference_cost !== props.call.cost)
 
 const callTitle = computed(() => (
-  props.call.task_label
+  props.call.work_label
   || props.call.process_label
   || callPurposeLabel.value
 ))
@@ -181,8 +181,8 @@ const agentDisplayName = computed(() => {
   return `${agent.first_name} ${agent.last_name}`.trim()
 })
 const callStyle = computed(() => ({
-  '--task-color': props.taskColor.hex,
-  '--task-color-soft': `${props.taskColor.hex}12`,
+  '--work-color': props.workColor.hex,
+  '--work-color-soft': `${props.workColor.hex}12`,
 }))
 
 function formatDuration(seconds: number): string {
@@ -207,11 +207,11 @@ async function copyCallId(): Promise<void> {
 
 <style scoped>
 .llm-call {
-  border: 1px solid color-mix(in srgb, var(--task-color) 38%, transparent);
-  border-left: 5px solid var(--task-color);
+  border: 1px solid color-mix(in srgb, var(--work-color) 38%, transparent);
+  border-left: 5px solid var(--work-color);
   border-radius: 8px;
   overflow: hidden;
-  background: linear-gradient(135deg, var(--task-color-soft), transparent 42%);
+  background: linear-gradient(135deg, var(--work-color-soft), transparent 42%);
 }
 
 .llm-call-header {
@@ -222,8 +222,8 @@ async function copyCallId(): Promise<void> {
   width: 92px;
   flex: 0 0 92px;
   overflow: hidden;
-  background: color-mix(in srgb, var(--task-color) 12%, transparent);
-  border-right: 1px solid color-mix(in srgb, var(--task-color) 22%, transparent);
+  background: color-mix(in srgb, var(--work-color) 12%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--work-color) 22%, transparent);
 }
 
 .agent-photo {
@@ -269,7 +269,7 @@ async function copyCallId(): Promise<void> {
 }
 
 .agent-name {
-  color: var(--task-color);
+  color: var(--work-color);
 }
 
 .call-identifiers {
@@ -277,7 +277,7 @@ async function copyCallId(): Promise<void> {
   align-items: baseline;
   gap: 6px;
   min-width: 0;
-  color: var(--task-color);
+  color: var(--work-color);
   font-family: monospace;
   font-size: 0.78rem;
   overflow-wrap: anywhere;
@@ -298,13 +298,13 @@ async function copyCallId(): Promise<void> {
   text-decoration: underline;
 }
 
-.task-uuid-link {
-  color: var(--task-color);
+.work-uuid-link {
+  color: var(--work-color);
   text-decoration: none;
   cursor: pointer;
 }
 
-.task-uuid-link:hover {
+.work-uuid-link:hover {
   text-decoration: underline;
 }
 

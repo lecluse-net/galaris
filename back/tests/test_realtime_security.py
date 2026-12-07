@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 
 from app.agent.models import Agent, Title
-from app.task.models import Task, TaskStatus
+from app.work.models import Work, WorkStatus
 from core import websocket
 from core.authorize.models import Assignment, Role, Privilege
 from core.user import auth_service, refresh_session_service, token_service
@@ -18,14 +18,14 @@ from core.user.models import User
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("subscribed", [False, True])
-async def test_task_events_and_run_rooms_obey_manager_scope(db, monkeypatch, subscribed):
+async def test_work_events_and_run_rooms_obey_manager_scope(db, monkeypatch, subscribed):
     suffix = uuid4().hex
     users = [User(email=f"{i}-{suffix}@example.test", hashed_password="unused") for i in range(2)]
     title = Title(label=suffix, gender="X")
-    role = Role(code=suffix, display_name="Scoped task reader")
+    role = Role(code=suffix, display_name="Scoped work reader")
     from sqlalchemy import select
     role.privileges = list((await db.scalars(select(Privilege).where(Privilege.code.in_(
-        ["TASK_ACCESS", "GOAL_ACCESS", "DOCUMENT_ACCESS", "LLM_CALL_ACCESS", "VOICE_HISTORY_ACCESS", "PROCESS_READ"],
+        ["WORK_ACCESS", "GOAL_ACCESS", "DOCUMENT_ACCESS", "LLM_CALL_ACCESS", "VOICE_HISTORY_ACCESS", "PROCESS_READ"],
     )))).all())
     db.add_all([*users, title, role])
     await db.flush()
@@ -33,8 +33,8 @@ async def test_task_events_and_run_rooms_obey_manager_scope(db, monkeypatch, sub
     db.add_all(agents)
     db.add_all([Assignment(user_id=u.id, role_id=role.id) for u in users])
     await db.flush()
-    task = Task(agent_id=agents[0].id, label="private", objective="Private objective", status=TaskStatus.DISPATCH)
-    db.add(task)
+    work = Work(agent_id=agents[0].id, label="private", objective="Private objective", status=WorkStatus.DISPATCH)
+    db.add(work)
     await db.commit()
     identities = {str(i): websocket._SocketIdentity(u.id, role.id, auth_service.create_access_token(
         {"sub": u.email, "user_id": u.id, "role_id": role.id}
@@ -44,16 +44,16 @@ async def test_task_events_and_run_rooms_obey_manager_scope(db, monkeypatch, sub
     monkeypatch.setattr(websocket, "_connected_identities", identities)
     monkeypatch.setattr(websocket, "_event_subscriptions", {
         sid: frozenset(f"{subject}.{action}" for subject in (
-            "task", "llm_call", "goal", "document", "process_run", "voice_conversation",
+            "work", "llm_call", "goal", "document", "process_run", "voice_conversation",
         ) for action in ("update", "delete"))
         for sid in identities
     } if subscribed else {})
-    await websocket.emit("task", "update", {"id": str(task.id), "agent_id": agents[0].id, "objective": task.objective})
+    await websocket.emit("work", "update", {"id": str(work.id), "agent_id": agents[0].id, "objective": work.objective})
     assert [call.kwargs["room"] for call in server.emit.await_args_list] == ["0"]
-    assert await websocket._handle_room_join("0", {"room": f"TaskRunRoom:{task.id}"})
-    assert not await websocket._handle_room_join("1", {"room": f"TaskRunRoom:{task.id}"})
+    assert await websocket._handle_room_join("0", {"room": f"WorkRunRoom:{work.id}"})
+    assert not await websocket._handle_room_join("1", {"room": f"WorkRunRoom:{work.id}"})
     # The publishing worker's role cannot grant a recipient global management.
-    assert await websocket._resource_room_is_authorized("1", f"TaskRunRoom:{task.id}") is False
+    assert await websocket._resource_room_is_authorized("1", f"WorkRunRoom:{work.id}") is False
 
     from datetime import datetime, timezone
     from app.connection.models import Connection
@@ -69,7 +69,7 @@ async def test_task_events_and_run_rooms_obey_manager_scope(db, monkeypatch, sub
 
     documents = [Document(owner_agent_id=agents[0].id, provider_code="native", resource_id=f"test/{suffix}/{i}", content_hash="0" * 64, title=f"Private {i}", node_kind="document") for i in range(2)]
     tool = Service(code=suffix, label="Private tool")
-    call = LLMCall(task_id=task.id, prompt="Private prompt")  # Visibility inherited from the Task.
+    call = LLMCall(work_id=work.id, prompt="Private prompt")  # Visibility inherited from the work item.
     db.add_all([*documents, tool, call])
     await db.flush()
     tracking = Document(owner_agent_id=agents[0].id, provider_code="native", resource_id=f"test/{suffix}/tracking",
@@ -103,7 +103,7 @@ async def test_task_events_and_run_rooms_obey_manager_scope(db, monkeypatch, sub
         user_service.set_current_user(None)
 
     # Archiving refreshes the owner's screen and retains the physical call.
-    task.status = TaskStatus.SUCCESS
+    work.status = WorkStatus.SUCCESS
     call.status = "completed"
     call.completed_at = datetime.now(timezone.utc)
     await db.commit()

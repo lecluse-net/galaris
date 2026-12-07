@@ -29,7 +29,7 @@ class DispatchEvalInput:
 @pytest.mark.asyncio
 async def test_dispatcher_validates_structured_output(runtime) -> None:
     db, llm, requests, mode = runtime
-    context, options, _, _ = await dispatch_context(db, "task")
+    context, options, _, _ = await dispatch_context(db, "work")
     mode.update(
         structured=True,
         outputs=[json.dumps({"route": "EXEC", "effort": "standard", "language": "fr"})],
@@ -76,7 +76,7 @@ async def test_dispatcher_behavior_dataset(runtime) -> None:
     )
 
     async def run_case(inputs: DispatchEvalInput) -> str:
-        context, options, _, _ = await dispatch_context(db, "task")
+        context, options, _, _ = await dispatch_context(db, "work")
         output = json.dumps(
             {
                 "reasoning": "Decision controlled by the harness.",

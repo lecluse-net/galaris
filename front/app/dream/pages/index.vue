@@ -411,13 +411,13 @@
               </div>
 
               <q-btn
-                v-if="selectedTaskId && canViewTasks"
+                v-if="selectedWorkId && canViewWorkItems"
                 class="q-mt-md"
                 outline
                 color="primary"
                 icon="task_alt"
-                :label="t('dream.detail.task')"
-                @click="detailTaskId = selectedTaskId"
+                :label="t('dream.detail.work')"
+                @click="detailWorkId = selectedWorkId"
               />
             </q-card-section>
 
@@ -545,8 +545,8 @@
         </div>
       </q-card>
     </q-dialog>
-    <ResourceDetailDialog v-if="detailTaskTarget && detailOpen && canViewTasks"
-      :target="detailTaskTarget" @close="detailTaskId = null" />
+    <ResourceDetailDialog v-if="detailWorkTarget && detailOpen && canViewWorkItems"
+      :target="detailWorkTarget" @close="detailWorkId = null" />
   </q-page>
 </template>
 
@@ -586,14 +586,14 @@ const { t, locale } = useI18n()
 const $q = useQuasar()
 const route = useRoute()
 const privilegeStore = usePrivilegeStore()
-const canViewTasks = computed(() => privilegeStore.hasAnyPrivilege([privileges.TASK_ACCESS, privileges.TASK_EDIT]))
+const canViewWorkItems = computed(() => privilegeStore.hasAnyPrivilege([privileges.WORK_ACCESS, privileges.WORK_EDIT]))
 const activeTab = ref<'tracking' | 'history'>('tracking')
 const overview = ref<DreamOverview | null>(null)
 const overviewRequests = ref(0)
 const receipts = ref<DreamReceiptSummary[]>([])
 const selectedReceipt = ref<DreamReceiptDetail | null>(null)
-const { id: detailTaskId, target: detailTaskTarget } = useResourceDetail('task')
-watch(() => selectedReceipt.value?.id, () => { detailTaskId.value = null })
+const { id: detailWorkId, target: detailWorkTarget } = useResourceDetail('work')
+watch(() => selectedReceipt.value?.id, () => { detailWorkId.value = null })
 const loading = ref(false)
 const detailLoading = ref(false)
 const detailOpen = ref(false)
@@ -624,14 +624,14 @@ const mechanismTranslationKeys = {
   'memory.attachment_video': 'dream.mechanisms.attachmentVideo',
   'topic.classify_message': 'dream.mechanisms.messageTopicClassification',
   'topic.classify_voice_turn': 'dream.mechanisms.voiceTurnTopicClassification',
-  'topic.classify_task': 'dream.mechanisms.taskTopicClassification',
+  'topic.classify_work': 'dream.mechanisms.workTopicClassification',
   'topic.classify_document': 'dream.mechanisms.documentTopicClassification',
   'topic.classify_dataset': 'dream.mechanisms.datasetTopicClassification',
   'topic.classify_voice_session': 'dream.mechanisms.voiceTopicClassification',
-  'memory.extract_task': 'dream.mechanisms.taskMemory',
+  'memory.extract_work': 'dream.mechanisms.workMemory',
   'memory.extract_conversation_round': 'dream.mechanisms.conversationMemory',
-  'memory.reflect_task_outcome': 'dream.mechanisms.taskOutcomeReflection',
-  'skill.learn_task_outcome': 'dream.mechanisms.learnedSkills',
+  'memory.reflect_work_outcome': 'dream.mechanisms.workOutcomeReflection',
+  'skill.learn_work_outcome': 'dream.mechanisms.learnedSkills',
   'memory.extract_voice_turn': 'dream.mechanisms.voiceMemory',
   'memory.link_topic_source': 'dream.mechanisms.topicMemoryLinks',
   'memory.project_process': 'dream.mechanisms.processMemory',
@@ -724,7 +724,7 @@ const runtimeVisual = computed(() => {
     starting: { icon: 'pending', color: 'info' },
     running: { icon: 'psychology', color: 'primary' },
     paused_voice: { icon: 'record_voice_over', color: 'solaire-orange' },
-    paused_tasks: { icon: 'monitor_heart', color: 'warning' },
+    paused_work_items: { icon: 'monitor_heart', color: 'warning' },
     idle: { icon: 'bedtime', color: 'positive' },
     unavailable: { icon: 'model_training', color: 'negative' },
     faulted: { icon: 'error', color: 'negative' },
@@ -750,11 +750,11 @@ const extractionOperations = computed<MemoryExtractionOperation[]>(() => {
   }))
 })
 
-const selectedTaskId = computed<string | null>(() => {
+const selectedWorkId = computed<string | null>(() => {
   const receipt = selectedReceipt.value
   if (!receipt) return null
-  if (receipt.subject_kind === 'task') return receipt.subject_id
-  if (receipt.subject_kind === 'task_outcome') return receipt.subject_id.split(':', 1)[0] ?? null
+  if (receipt.subject_kind === 'work') return receipt.subject_id
+  if (receipt.subject_kind === 'work_outcome') return receipt.subject_id.split(':', 1)[0] ?? null
   return null
 })
 
@@ -888,7 +888,7 @@ async function openReceiptId(receiptId: string): Promise<void> {
 
 function receiptSubjectPreview(receipt: DreamReceiptSummary): string {
   return receipt.subject_preview?.trim()
-    || receipt.task_label?.trim()
+    || receipt.work_label?.trim()
     || t('dream.history.subjectUnavailable')
 }
 
@@ -939,7 +939,7 @@ function isMemoryExtractionOperation(value: unknown): value is MemoryExtractionO
 }
 
 function isMemoryExtractionMechanism(mechanismKey: string): boolean {
-  return mechanismKey === 'memory.extract_task'
+  return mechanismKey === 'memory.extract_work'
     || mechanismKey === 'memory.extract_conversation_round'
     || mechanismKey === 'memory.extract_voice_turn'
 }
@@ -1002,7 +1002,7 @@ onUnmounted(() => {
 }
 
 .dream-runtime--paused_voice,
-.dream-runtime--paused_tasks {
+.dream-runtime--paused_work_items {
   border-color: color-mix(in srgb, var(--q-warning) 40%, transparent);
   background: color-mix(in srgb, var(--q-warning) 10%, transparent);
 }

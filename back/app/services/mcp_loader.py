@@ -56,7 +56,7 @@ from .contracts import (EditorToolSurface, MANAGEMENT_SCOPE_OPTIONS, McpDispatch
 from .management_scope import EXECUTION_INSPECTION_SCOPE_SERVICE
 from .execution_evidence import ExecutionEvidenceMiddleware
 from .mandatory_services import (
-    AGENT_DISCOVERY_TOOLS, CONVERSATION_PROCESS_TOOLS, CONVERSATION_TASK_TOOLS, EDITOR_FILE_WRITE_TOOLS, PROCESS_EDITOR_TOOLS,
+    AGENT_DISCOVERY_TOOLS, CONVERSATION_PROCESS_TOOLS, CONVERSATION_WORK_TOOLS, EDITOR_FILE_WRITE_TOOLS, PROCESS_EDITOR_TOOLS,
     SERVICE_DISCOVERY_TOOLS, SPECIALIST_MEDIA_TOOLS, VOICE_TOOLS,
 )
 from .mcp_presentation import MCP_APP_EXTENSION, McpPresentation, McpPresentationSink, McpTable, app_tool_visible_to
@@ -160,12 +160,12 @@ async def native_service_codes_for_agent_connection(tool: Any, connection_id: in
 class McpToolContext:
     """Context injected by the loader into each native MCP tool.
 
-    ``task_id`` is frozen when building the toolset and remains exact in both runtimes.
+    ``work_id`` is frozen when building the toolset and remains exact in both runtimes.
     """
 
     agent_id: int
     runtime: RuntimeName
-    task_id: UUID | None = None
+    work_id: UUID | None = None
     resources: dict[str, Any] = field(default_factory=dict[str, Any])
     conversation_only: bool = False
 
@@ -181,21 +181,21 @@ class McpToolContext:
 
 
 async def context_language(ctx: McpToolContext) -> str:
-    """Prefer the user language, preserving Task and conversation context."""
+    """Prefer the user language, preserving Work and conversation context."""
     from core.i18n import current_language
 
     conversation_language = getattr(ctx.resource("conversation_turn"), "language", None)
-    if ctx.task_id is None:
+    if ctx.work_id is None:
         return await current_language(conversation_language)
     try:
-        from app.task import task_service
+        from app.work import work_service
 
-        task = await task_service.get_by_id(ctx.task_id)
-        raw_data = getattr(task, "data", None) if task is not None else None
+        work = await work_service.get_by_id(ctx.work_id)
+        raw_data = getattr(work, "data", None) if work is not None else None
         data = cast(dict[str, Any], raw_data) if isinstance(raw_data, dict) else {}
         return await current_language(
             data.get("language") or conversation_language,
-            user_id=task.requester_user_id if task is not None else None,
+            user_id=work.requester_user_id if work is not None else None,
         )
     except RuntimeError:
         return await current_language(conversation_language)
@@ -211,7 +211,7 @@ class McpToolDefinition:
     required_capabilities: frozenset[str]
     function: Callable[..., Any]
     conversation_policy: Literal["short", "deferred", "forbidden"] | None = None
-    task_enabled: bool = True
+    work_enabled: bool = True
     timeout_seconds: float | None = None
     effect_policy: ToolEffectPolicy = "non_idempotent"
     concurrency_policy: ToolConcurrencyPolicy = "exclusive"
@@ -245,7 +245,7 @@ class McpToolDefinition:
 
 # Execution classification is independent of Service eligibility.
 _CONVERSATION_TOOL_POLICIES: dict[str, Literal["short", "deferred"]] = {
-    # Read-only colleague discovery does not require a background Task.
+    # Read-only colleague discovery does not require a background Work.
     "agent_list": "short",
     "agent_get": "short",
     "team_list": "short",
@@ -274,9 +274,9 @@ _CONVERSATION_TOOL_POLICIES: dict[str, Literal["short", "deferred"]] = {
     "messenger_search_users": "short",
     # Dedicated conversation control-plane functions.
     "chat_choice_resolve": "deferred",
-    "task_list": "short",
-    "task_pause": "deferred",
-    "task_resume": "deferred",
+    "work_list": "short",
+    "work_pause": "deferred",
+    "work_resume": "deferred",
 }
 
 
@@ -287,7 +287,7 @@ BUILTIN_CONVERSATION_TOOLS: dict[str, frozenset[str]] = {
     }),
     "agent": frozenset((*AGENT_DISCOVERY_TOOLS, "agent_team_list")),
     "contact": frozenset({"contact_list", "contact_get"}),
-    "task": frozenset(CONVERSATION_TASK_TOOLS),
+    "work": frozenset(CONVERSATION_WORK_TOOLS),
     "process": frozenset(CONVERSATION_PROCESS_TOOLS),
     "service": frozenset({"services_list", "service_connection_list"}),
     "topic": frozenset({"topic_list", "topic_items_list"}),
@@ -338,7 +338,7 @@ def mcp_tool(
         Literal["voice_calling", "file_tools", "console_execution"], ...
     ] = (),
     conversation_policy: Literal["short", "deferred", "forbidden"] | None = None,
-    task_enabled: bool = True,
+    work_enabled: bool = True,
     timeout_seconds: float | None = None,
     effect_policy: ToolEffectPolicy = "non_idempotent",
     concurrency_policy: ToolConcurrencyPolicy = "exclusive",
@@ -368,7 +368,7 @@ def mcp_tool(
                 conversation_policy
                 or _CONVERSATION_TOOL_POLICIES.get(name or func.__name__)
             ),
-            task_enabled=task_enabled,
+            work_enabled=work_enabled,
             timeout_seconds=timeout_seconds,
             effect_policy=effect_policy,
             concurrency_policy=concurrency_policy,
@@ -396,7 +396,7 @@ def execution_policy_for_tool(
     """Return explicit native metadata, denying concurrency for unknown tools."""
 
     normalized = name.strip()
-    if normalized == "task_work_update":
+    if normalized == "work_progress_update":
         from .legacy_names import canonical_service_call
 
         normalized, _ = canonical_service_call(normalized, {})
@@ -601,7 +601,7 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
         from dataclasses import replace
         from .protocols import bind_protocol_connection, reset_protocol_connection, resolve_protocol_connection
         protocol_token = None
-        # ``ctx.task_id`` is frozen when the toolset is built and needs no call-time lookup.
+        # ``ctx.work_id`` is frozen when the toolset is built and needs no call-time lookup.
         language: str | None = None
         execution = current_tool_execution()
         authorization_id: UUID | None = None
@@ -615,9 +615,9 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
             timeout_seconds = (
                 definition.timeout_seconds
                 if definition.timeout_seconds is not None
-                else runtime_settings.TASK_TOOL_TIMEOUT_SECONDS
+                else runtime_settings.WORK_TOOL_TIMEOUT_SECONDS
             )
-            # Each parallel native call owns its transaction. The asyncio task must not
+            # Each parallel native call owns its transaction. The asyncio work must not
             # inherit and concurrently use the scheduler or another tool's AsyncSession.
             async with get_db_session():
                 from app.agent import effective_capabilities
@@ -627,12 +627,12 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
                     raise ToolPermissionRejectedError("The Harness policy no longer permits this tool call.")
                 language = await context_language(ctx)
                 async with asyncio.timeout(None) as timeout:
-                    # A cancelled timer can stay queued. Its callback only needs this task,
+                    # A cancelled timer can stay queued. Its callback only needs this work item,
                     # so the timer must not retain the request's MCP or database context.
                     Context().run(timeout.reschedule, asyncio.get_running_loop().time() + timeout_seconds)
                     visible = await list_enabled_native_mcp_definitions(
                         ctx.agent_id, runtime=ctx.runtime, conversation_only=ctx.conversation_only,
-                        allowed_tool_names={definition.name}, resources=ctx.resources, task_id=ctx.task_id,
+                        allowed_tool_names={definition.name}, resources=ctx.resources, work_id=ctx.work_id,
                     )
                     if not visible:
                         raise ToolPermissionRejectedError("This tool is no longer authorized or available in this execution.")
@@ -657,11 +657,11 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
                     if definition.service_code in {"mail", "calendar", "rest"}:
                         protocol = cast(Literal["mail", "calendar", "rest"], definition.service_code)
                         requested = ctx.resource("source_connection_id")
-                        if requested is None and arguments.get("service_code") is None and protocol == "mail" and ctx.task_id is not None:
-                            from app.messenger import inbound_task_connection
+                        if requested is None and arguments.get("service_code") is None and protocol == "mail" and ctx.work_id is not None:
+                            from app.messenger import inbound_work_connection
 
-                            requested = await inbound_task_connection(
-                                ctx.task_id, agent_id=ctx.agent_id, platform=protocol,
+                            requested = await inbound_work_connection(
+                                ctx.work_id, agent_id=ctx.agent_id, platform=protocol,
                             )
                         selected = await resolve_protocol_connection(ctx.agent_id, protocol, requested,
                             service_code=arguments.get("service_code"), account_email=arguments.get("account_email"),
@@ -672,9 +672,9 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
                         from app.messenger import bind_messenger_tool_context
 
                         call_ctx = await bind_messenger_tool_context(ctx, arguments)
-                    if ctx.task_id is not None:
+                    if ctx.work_id is not None:
                         from app.agent import record_scope_preflight
-                        decision = await record_scope_preflight(ctx.task_id,
+                        decision = await record_scope_preflight(ctx.work_id,
                             agent_id=ctx.agent_id, descriptor=definition.effect_descriptor,
                             tool_name=definition.name, arguments=arguments,
                             operation_id=execution.operation_id if execution is not None else None)
@@ -684,10 +684,10 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
                         decision = None
 
                     async def recheck_scope() -> None:
-                        if ctx.task_id is None or decision is None:
+                        if ctx.work_id is None or decision is None:
                             return
                         from app.agent import record_scope_preflight
-                        final = await record_scope_preflight(ctx.task_id, agent_id=ctx.agent_id,
+                        final = await record_scope_preflight(ctx.work_id, agent_id=ctx.agent_id,
                             descriptor=definition.effect_descriptor, tool_name=definition.name, arguments=arguments,
                             operation_id=decision.operation_id, expected_scope_revision=decision.scope_revision)
                         if final.decision in ("deny", "clarify"):
@@ -738,12 +738,12 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
                     from .resource_effects import record_tool_resources
 
                     await record_tool_resources(call_ctx, definition.name, arguments, result)
-                if (ctx.task_id is not None and ctx.resources.get("runtime_grant_id") is None
+                if (ctx.work_id is not None and ctx.resources.get("runtime_grant_id") is None
                         and execution is not None and execution.durable_mcp_receipt and not execution.wait_for_children
                         and not (isinstance(result, ToolResult) and result.is_error)):
-                    from .task_mcp_receipts import record_task_mcp_receipt
+                    from .work_mcp_receipts import record_work_mcp_receipt
 
-                    await record_task_mcp_receipt(ctx.agent_id, ctx.task_id, definition.name, execution.operation_id)
+                    await record_work_mcp_receipt(ctx.agent_id, ctx.work_id, definition.name, execution.operation_id)
                 await get_db().commit()
             from .authorization import finish_action
             await finish_action(authorization_id, receipt=result)
@@ -830,7 +830,7 @@ def _wrap_tool(definition: McpToolDefinition, ctx: McpToolContext | None) -> Cal
                 error_type=failure.error_type,
                 error_code=failure.kind,
                 error_message=message,
-                task_id=ctx.task_id,
+                work_id=ctx.work_id,
                 agent_id=ctx.agent_id,
                 driver_code=ctx.runtime,
                 tool_name=definition.name,
@@ -884,7 +884,7 @@ class _NativeFunctionTool(FunctionTool):
     def bind(self, context: McpToolContext) -> "_NativeFunctionTool":
         tool = self.model_copy(deep=True)
         tool._run_context = context
-        if tool.name == "task_run" and context.conversation_only:
+        if tool.name == "work_run" and context.conversation_only:
             # Conversation admissions use a durable action key. Delegations create children.
             tool.annotations = ToolAnnotations.model_validate({"idempotentHint": True})
         return tool
@@ -911,7 +911,7 @@ def add_galaris_tools(
     *,
     runtime: RuntimeName = "internal",
     enabled_service_codes: set[str] | None = None,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     resources: dict[str, Any] | None = None,
 ) -> None:
     """Register discovered native tools on a FastMCP server."""
@@ -921,7 +921,7 @@ def add_galaris_tools(
     ctx = McpToolContext(
         agent_id=agent_id,
         runtime=runtime,
-        task_id=task_id,
+        work_id=work_id,
         resources=dict(resources or {}),
     )
     for definition in load_mcp_tools():
@@ -946,7 +946,7 @@ def build_galaris_fastmcp(
     *,
     runtime: RuntimeName = "internal",
     enabled_service_codes: set[str] | None = None,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     resources: dict[str, Any] | None = None,
 ) -> FastMCP:
     """Build a complete or filtered native Galaris FastMCP server."""
@@ -956,7 +956,7 @@ def build_galaris_fastmcp(
         agent_id,
         runtime=runtime,
         enabled_service_codes=enabled_service_codes,
-        task_id=task_id,
+        work_id=work_id,
         resources=resources,
     )
     return mcp
@@ -1022,7 +1022,7 @@ def _native_catalog(definitions: tuple[McpToolDefinition, ...], policies: frozen
         for code in policy.codes:
             policies_by_code.setdefault(code, []).append(policy)
     candidates = (item for item in definitions if item.conversation_policy != "forbidden") if conversation_only else (
-        item for item in definitions if item.task_enabled)
+        item for item in definitions if item.work_enabled)
     return tuple(item for item in candidates if any(
         item.name not in policy.blocked and (policy.allowed is None or item.name in policy.allowed)
         for policy in policies_by_code.get(item.service_code, ())
@@ -1051,14 +1051,14 @@ async def list_enabled_native_mcp_definitions(
     allowed_tool_names: Collection[str] | None = None,
     conversation_only: bool = False,
     resources: dict[str, Any] | None = None,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     _bindings: ActiveServiceBindings | None = None,
 ) -> tuple[McpToolDefinition, ...]:
     """Return the exact native function definitions visible to an agent.
 
     This is the shared authorization projection used by both the MCP server and agent-facing
     capability advertising. Keeping it here prevents prompts from naming an inactive,
-    runtime-incompatible, connection-disabled, or task-scoped function.
+    runtime-incompatible, connection-disabled, or work-scoped function.
     """
     from app.agent import effective_tool_profile
 
@@ -1074,7 +1074,7 @@ async def list_enabled_native_mcp_definitions(
     if not bindings:
         return ()
     ctx = McpToolContext(
-        agent_id=agent_id, runtime=runtime, resources=dict(resources or {}), task_id=task_id,
+        agent_id=agent_id, runtime=runtime, resources=dict(resources or {}), work_id=work_id,
         conversation_only=conversation_only,
     )
     policies = await _native_policies(
@@ -1098,10 +1098,10 @@ async def list_enabled_native_mcp_definitions(
 
         if not await transcription_service.transcription_available_for_agent(agent_id):
             definitions = [item for item in definitions if item.name != "audio_transcribe"]
-    if task_id is not None and any(definition.service_code == "messenger" for definition in definitions):
-        from app.messenger import inbound_task_connection
+    if work_id is not None and any(definition.service_code == "messenger" for definition in definitions):
+        from app.messenger import inbound_work_connection
 
-        if await inbound_task_connection(task_id, agent_id=agent_id, platform="mail") is not None:
+        if await inbound_work_connection(work_id, agent_id=agent_id, platform="mail") is not None:
             definitions = [definition for definition in definitions if definition.service_code != "messenger"]
     from app.agent.facade import admin_available
     from .management_scope import administration_scope
@@ -1134,7 +1134,7 @@ async def list_enabled_native_mcp_definitions(
         if name.startswith("agent_group_") and name != "agent_group_list":
             privileges.append("TEAM_EDIT")
         if name == "agent_harness_blockers":
-            privileges.append("TASK_EDIT")
+            privileges.append("WORK_EDIT")
         global_scope = name in {f"agent_{kind}_{op}" for kind in ("group", "title") for op in ("create", "update", "delete")}
         permission = (tuple(privileges), global_scope)
         if permission not in admin_permissions:
@@ -1153,7 +1153,7 @@ async def execute_native_mcp_tool(
     agent_id: int,
     *,
     runtime: RuntimeName,
-    task_id: UUID,
+    work_id: UUID,
     tool_name: str,
     arguments: dict[str, Any],
     resources: dict[str, Any] | None = None,
@@ -1168,7 +1168,7 @@ async def execute_native_mcp_tool(
         agent_id,
         runtime=runtime,
         allowed_tool_names={tool_name},
-        task_id=task_id,
+        work_id=work_id,
         resources=resources,
     )
     definition = next(
@@ -1180,7 +1180,7 @@ async def execute_native_mcp_tool(
     ctx = McpToolContext(
         agent_id=agent_id,
         runtime=runtime,
-        task_id=task_id,
+        work_id=work_id,
         resources=dict(resources or {}),
     )
     from pydantic import ConfigDict, validate_call
@@ -1195,7 +1195,7 @@ async def build_agent_galaris_fastmcp(
     agent_id: int,
     *,
     runtime: RuntimeName = "internal",
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     resources: dict[str, Any] | None = None,
     allowed_tool_names: Collection[str] | None = None,
     conversation_only: bool = False,
@@ -1209,7 +1209,7 @@ async def build_agent_galaris_fastmcp(
         allowed_tool_names=allowed_tool_names,
         conversation_only=conversation_only,
         resources=resolved_resources,
-        task_id=task_id,
+        work_id=work_id,
         _bindings=_bindings,
     )
     if (
@@ -1222,7 +1222,7 @@ async def build_agent_galaris_fastmcp(
     ctx = McpToolContext(
         agent_id=agent_id,
         runtime=runtime,
-        task_id=task_id,
+        work_id=work_id,
         resources=resolved_resources,
         conversation_only=conversation_only,
     )
@@ -1234,7 +1234,7 @@ async def build_agent_galaris_fastmcp(
             tool.description = f"{definition.description}\n{await _rest_connection_choices(ctx, _bindings)}"
         mcp.add_tool(tool)
         mcp.native_execution_names.add(definition.name)
-    # An already mounted task can acquire one of these functions later.
+    # An already mounted work can acquire one of these functions later.
     # Keep the definition until the first visible listing or explicit lookup.
     from app.agent import resolve_tool_profile
     present = {definition.name for definition in definitions}
@@ -1365,7 +1365,7 @@ class MountedAgentMcp(FastMCP):
 
     native_server: FastMCP
     initial_conversation_names: frozenset[str] | None = None
-    initial_task_context: str | None = None
+    initial_work_context: str | None = None
     claim_dispatch: McpDispatchClaim | None = None
 
     def tracks_dispatch(self, name: str) -> bool:
@@ -1449,13 +1449,13 @@ async def build_agent_mcp(
     agent_id: int,
     *,
     runtime: RuntimeName = "internal",
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     resources: dict[str, Any] | None = None,
     discovery_failures: set[str] | None = None,
     conversation_only: bool = False,
     allowed_tool_names: Collection[str] | None = None,
     allow_stdio: bool = True,
-    include_task_context: bool = False,
+    include_work_context: bool = False,
     include_external: bool = True,
 ) -> MountedAgentMcp:
     """Build an agent's aggregate native and external MCP server."""
@@ -1476,13 +1476,13 @@ async def build_agent_mcp(
         return frozenset(tool.name for tool in await server.list_tools())
 
     bindings = await active_service_bindings(agent_id)
-    if include_task_context:
-        from .agent_registry import task_context_from_bindings
-        mcp.initial_task_context = await task_context_from_bindings(bindings)
+    if include_work_context:
+        from .agent_registry import work_context_from_bindings
+        mcp.initial_work_context = await work_context_from_bindings(bindings)
     mcp.native_server = await build_agent_galaris_fastmcp(
         agent_id,
         runtime=runtime,
-        task_id=task_id,
+        work_id=work_id,
         resources={"run_tool_names": run_tool_names, **(resources or {})},
         allowed_tool_names=allowed_tool_names,
         conversation_only=conversation_only,
@@ -1513,14 +1513,14 @@ async def build_agent_mcp(
             from .mcp_authorization import authorization_context_key
             proxy.add_middleware(ExternalAuthorizationMiddleware(
                 agent_id, connection.id, connection.service_id, runtime=runtime,
-                context_key=authorization_context_key(task_id, resources or {}),
+                context_key=authorization_context_key(work_id, resources or {}),
                 runtime_grant_id=UUID(str(resources["runtime_grant_id"])) if resources and resources.get("runtime_grant_id") else None,
                 conversation_only=conversation_only,
                 presentation_sink=presentation_sink if tool.mcp.type == "http" else None,
                 source_label=tool.label,
                 before_tool_effect=before_tool_effect,
                 claim_dispatch=mcp.claim_dispatch,
-                task_id=task_id, namespace=tool.code,
+                work_id=work_id, namespace=tool.code,
             ))
             # Capture identities only. An old run must not capture old credentials.
             def live_factory(agent: int, connection_id: int, service_id: int, conversational: bool,

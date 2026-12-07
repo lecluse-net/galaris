@@ -23,15 +23,15 @@ interface HomeConversationPage {
   page_size: number
 }
 
-export interface HomeRecentTask {
+export interface HomeRecentWork {
   id: string
   label: string
   status: string
   created_at: string
 }
 
-interface HomeTaskPage {
-  items: HomeRecentTask[]
+interface HomeWorkPage {
+  items: HomeRecentWork[]
 }
 
 export interface HomeRecentProcess {
@@ -75,8 +75,8 @@ async function getRecentConversations(): Promise<HomeConversation[]> {
   return response.data.items.filter(room => room.messenger_active)
 }
 
-async function getRecentTasks(): Promise<HomeRecentTask[]> {
-  const response = await api.get<HomeTaskPage>('/tasks/recent', {
+async function getRecentWorkItems(): Promise<HomeRecentWork[]> {
+  const response = await api.get<HomeWorkPage>('/work/recent', {
     params: { skip: 0, limit: 8 },
   })
   return response.data.items
@@ -110,7 +110,7 @@ async function getRecentIncidents(): Promise<HomeIncidentPage> {
 
 export const homeService = {
   getRecentConversations,
-  getRecentTasks,
+  getRecentWorkItems,
   getRecentProcesses,
   getRecentMemories,
   getRecentIncidents,

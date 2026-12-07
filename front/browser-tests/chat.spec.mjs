@@ -294,9 +294,9 @@ test('room preferences emit archive and restore for the displayed room', async (
   await expect.poll(() => events(page, 'archive')).toEqual([[true], [false]])
 })
 
-test('composer sends task intent and the selected effort then resets', async ({ page }) => {
+test('composer sends work intent and the selected effort then resets', async ({ page }) => {
   await jsonRoute(page, '**/api/chat/emojis/frequent', { items: [] })
-  await mount(page, 'app/chat/components/Composer.vue', { props: { roomId: 'room-a', sending: false, commands: ['task', 'effort', 'plan'] } })
+  await mount(page, 'app/chat/components/Composer.vue', { props: { roomId: 'room-a', sending: false, commands: ['work', 'effort', 'plan'] } })
   const input = page.locator('textarea')
   await input.fill('@effort Analyse the report')
   const slider = page.getByRole('slider')
@@ -321,7 +321,7 @@ for (const width of [390, 1280]) {
   test(`composer Post button handles empty drafts, attachments and sending at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 })
     await jsonRoute(page, '**/api/chat/emojis/frequent', { items: [] })
-    await mount(page, 'app/chat/components/Composer.vue', { props: { roomId: 'room-a', sending: false, commands: ['task'] } })
+    await mount(page, 'app/chat/components/Composer.vue', { props: { roomId: 'room-a', sending: false, commands: ['work'] } })
     const input = page.locator('textarea')
     const post = page.getByRole('button', { name: 'Post', exact: true })
     await expect(post).toBeVisible()
@@ -411,7 +411,7 @@ test('composer attaches clipboard files and leaves plain-text paste to the brows
 test('conversation process states and opening details follow the loaded data', async ({ page }) => {
   const run = { id: 'process-a', service_code: 'n8n', process_label: 'Synthetic image export', summary: 'Synthetic image export',
     status: 'running', input: { format: 'png' }, output: null, engine_metadata: {},
-    error_message: null, created_at: '2026-09-01T12:00:00Z', task_ids: [],
+    error_message: null, created_at: '2026-09-01T12:00:00Z', work_ids: [],
     events: [{ id: 1, event_type: 'export.started', source: 'synthetic', created_at: '2026-09-01T12:00:00Z', payload: { format: 'png' } }], llm_calls: [] }
   await jsonRoute(page, '**/api/chat/rooms/room-a/processes?*', { items: [run], total: 1 })
   let reads = 0

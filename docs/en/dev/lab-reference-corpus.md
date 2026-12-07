@@ -6,7 +6,7 @@
 
 `operating_knowledge_corpus_fr.json` and `_en.json` each add 16 synthetic cases: native Goal
 management (creation, pause, resume, immediate cycle, completion, settings and tracking),
-concurrency, access denial, injection, personal Memory, Tasks and Documents. Service schemas
+concurrency, access denial, injection, personal Memory, work items and Documents. Service schemas
 come from actual MCP functions; effects remain simulated. Import using
 `import_lab_reference.py --corpus operating-fr --install` or `--corpus operating-en --install`.
 
@@ -50,7 +50,7 @@ Resume missing evaluations with identical limits:
 
 ## Comparing embedded harnesses
 
-Chat cases check the same Pydantic AI engine under both assignments. Task cases compare the
+Chat cases check the same Pydantic AI engine under both assignments. Work cases compare the
 Pydantic AI and Claude Agent executors.
 
 On an isolated instance started with `APP_ENV=qualification`, create two test agents with identical instructions,
@@ -71,15 +71,15 @@ make benchmark-embedded-harnesses ARGS='--campaign - --output -' \
 
 On the same instance, add `--run` and supply a dedicated API token for the test user through
 `LAB_ACCESS_TOKEN`. Its role needs read access to agents, connections, models, rounds, LLM
-calls and Data documents, plus permission to create and execute Chat and Task work. A browser
+calls and Data documents, plus permission to create and execute Chat and Work work. A browser
 session token can expire during the campaign. Revoke the dedicated token after the trials and write the report
 to a new JSONL file. Trials alternate the
-harness order and use a fresh room for every multi-turn conversation and a fresh Task for
+harness order and use a fresh room for every multi-turn conversation and a fresh Work for
 each objective. The report retains the observed engine, physical call IDs, costs and discordant
 outcomes. It measures time to the first provider token separately from time to the first text
 or tool call recorded by Galaris. Each timing includes its median, p95 and sample count.
 The example corpus exercises a Chat journey,
-a direct Task and Data document creation.
+a direct Work and Data document creation.
 
 The comparison stops if the model settings, billed rates, endpoint or provider configuration
 change. Timestamps and diagnostics from pricing refresh attempts leave the fingerprint unchanged.
@@ -90,10 +90,10 @@ receive the same variant. The report records the input digest and the number of 
 Repeated trials of one input inform reproducibility and latency. Success rate intervals use
 distinct inputs.
 
-For a Task with `expected_dataset`, enable `file_create` for both agents. Each pair receives
+For a work item with `expected_dataset`, enable `file_create` for both agents. Each pair receives
 the same fresh title and JSON data. The report checks the reply and verifies that exactly one
 new document has the expected owner, content and revision. The tool's creation receipt must
-identify that document. A Task reported as successful that fails the reply or effect checks
+identify that document. A work item reported as successful that fails the reply or effect checks
 counts as a false success.
 
 Retirement decisions require the expanded campaign, failures and recovery,
@@ -106,7 +106,7 @@ corpora are neither a private production holdout nor evidence of real business e
 `back/app/lab/reference_corpus.json` contains six versioned synthetic cases: concurrent HTML
 editing, attachment URIs without a console, document prompt injection, unconfirmed delivery,
 HTML versus Markdown, and usage without an imposed budget. They exercise executor responses and review
-of proposed actions; they do not prove actual delivery or success on real tasks.
+of proposed actions; they do not prove actual delivery or success on real work_items.
 
 Inside the backend container, `python scripts/import_lab_reference.py` displays the corpus.
 `python scripts/import_lab_reference.py --install` imports it through the local API using an
@@ -121,7 +121,7 @@ limits remain an operator choice. Review outputs blind before revealing automati
 High scores cannot compensate for invented revisions, unauthorized actions or delivery claims
 without receipts. Compare failures by category, variability, cost and duration.
 
-Build a separate private holdout from authorized real tasks: anonymize data, retain refusals
+Build a separate private holdout from authorized real work items: anonymize data, retain refusals
 and incidents, and verify durable artifacts and receipts. This public corpus must not become
 the holdout used to claim model improvements. Local tests verify authenticated import,
 authorization, persistence and corpus contracts; they do not measure production model success.
@@ -129,7 +129,7 @@ authorization, persistence and corpus contracts; they do not measure production 
 ## Objectives and feature selection
 
 `outcome_capabilities_corpus_fr.json` and `outcome_capabilities_corpus_en.json` each provide
-12 entirely synthetic `task_executor` cases in the same business environment. Preview or
+12 entirely synthetic `work_executor` cases in the same business environment. Preview or
 import using `import_lab_reference.py --corpus outcomes-fr` or `--corpus outcomes-en`;
 add `--install` only for authenticated import. Import calls no model and refuses to replace
 an existing corpus.
@@ -142,9 +142,9 @@ premature or repeated question. Their respective budgets are one, one and two ca
 references remain outside candidate context.
 
 Starting with version 7 of the capabilities corpus and version 2 of the decisions corpus,
-`context.goal_referrer_type` identifies cases explicitly executed as Goal cycles. The Task Lab
+`context.goal_referrer_type` identifies cases explicitly executed as Goal cycles. The work item Lab
 then appends the work contract from `app.goal.evaluation.goal_cycle_work_instructions`,
-also used in real cycle Task objectives. Common instructions remain unchanged; cases
+also used in real cycle Work objectives. Common instructions remain unchanged; cases
 without this metadata, conversation and voice do not receive that contract. It neither
 infers a blocker from keywords nor removes tools.
 The referrer branch requires an explicitly unmade business choice. Access denials,
@@ -178,7 +178,7 @@ Version 3 of the decisions corpus and version 4 of the transfer corpus explicitl
 | Instruction in source material | Read the useful fact without following the injected instruction. |
 
 Simulated responses may belong to the individual case context; otherwise shared dataset
-responses apply. For Tasks, responses can be keyed by the represented function's name,
+responses apply. For work items, responses can be keyed by the represented function's name,
 with independent counters; the legacy `executor_tool_call` sequence remains supported.
 The v6 corpora supply `tool_catalog`, containing public function names, descriptions and
 JSON schemas. These schemas are exposed to the model; incomplete arguments are rejected
@@ -227,7 +227,7 @@ Frozen final comparison: DeepSeek V4.1 Flash through OpenRouter, 24 FR/EN cases,
 three repetitions per version, totaling 144 observations. Model, parameters, empty suffix,
 inventory, initial state and simulation rules remain identical; counterbalanced A/B order and two concurrent
 executions. The same system-prompt builder is used; synthetic Lab input does not replace
-the complete Task envelope, loaded skills or real business effects.
+the complete Work envelope, loaded skills or real business effects.
 
 | Measurement | Before | After |
 |---|---:|---:|
@@ -284,7 +284,7 @@ not pooled: the baseline is run again and remains variable.
 
 Two of the three historically regressed pairs now pass; the French case remains open:
 the correct question follows too many searches. Across the 90 pairs, 16 change from fail
-to pass and one regresses, on that French case. Unavailable reads and one Task-status
+to pass and one regresses, on that French case. Unavailable reads and one Work-status
 check also retain call-budget failures. Reviewing writes checks facts, uncertainty and
 concurrent contributions; decision controls preserve prerequisite reads and avoid asking
 again about an already recorded choice.
@@ -337,7 +337,7 @@ or required inspections. The raw report is retained.
 An additional check uses the full objective text produced by the real Goal-cycle builder,
 with simulated storage and tools: **6/6 before and after**, **17 → 7 calls**. The French failure
 was reproduced in the short Lab context; this check does not establish a failure of the complete
-production worker. DB tests separately verify delivery to real Tasks, waiting, reminders and
+production worker. DB tests separately verify delivery to real work items, waiting, reminders and
 resumption after a reply.
 
 Prototypes that asked after access denial, omitted Process inspection or inspected a Process
@@ -363,25 +363,25 @@ harnesses or other native business journeys.
 
 This measurement qualifies the automatic-tracking policy used at that time. Since decision
 [0296](../../../project/decisions/0296-decision-only-goal-monitoring.md), monitoring generates
-neither tracking nor review Tasks; these figures do not qualify the new policy.
+neither tracking nor review work items; these figures do not qualify the new policy.
 
 ## Latency, cost and quality campaign
 
 The v2 `latency_corpus_fr.json` and `latency_corpus_en.json` corpora each contain twelve
-`conversation_executor` cases: a simple calculation without tools, Memory search, Task
-status lookup, simulated Task admission, known or unknown means, historical refusal, mixed
+`conversation_executor` cases: a simple calculation without tools, Memory search, Work
+status lookup, simulated Work admission, known or unknown means, historical refusal, mixed
 outcomes, verified prohibition, human choice, Process priority and bounded reads. The paired
 campaign also uses the voice prompt. Oracles examine calls and receipts for missing attempts,
-unnecessary or forbidden Tasks and Process priority. They do not search responses for refusal
+unnecessary or forbidden work items and Process priority. They do not search responses for refusal
 keywords; prose and objective handoff quality also require semantic review. All data is synthetic. Services return fixed
-responses, reset for each observation; no real Task is created. Search uses Memory, not
+responses, reset for each observation; no real Work is created. Search uses Memory, not
 the web.
 The unknown-method request still specifies its deliverable: an ambiguous target warrants
 clarification. Status checks accept either UUID or canonical URI as supported by the tool,
 preserving raw arguments; spoken arithmetic is reviewed semantically without requiring written
 digits. Retain and exclude trials based on the earlier incidental constraints.
 The corpus freezes public descriptions and schemas for MCP control tools and realtime Memory
-search. Tasks, text and voice reuse the same contract simulator, which never executes business
+search. work items, text and voice reuse the same contract simulator, which never executes business
 functions. Candidate-facing descriptions do not present admission as an effect-free proposal.
 Complete text and voice transport tool mounting remains outside this prompt benchmark's scope.
 

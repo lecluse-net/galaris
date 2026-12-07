@@ -119,7 +119,7 @@ def lab_call(*, mutation: bool = False, sources: bool = False) -> Callable[[F], 
                 get_db().add(
                     LabCommand(
                         agent_id=ctx.agent_id,
-                        task_id=ctx.task_id,
+                        work_id=ctx.work_id,
                         action=function.__name__,
                         invocation_key=key,
                         fingerprint=digest,

@@ -30,8 +30,8 @@ async def test_help_dismissals_persist_independently_across_logins(client: Async
     other_headers = await login(other)
     assert (await client.get(endpoint, headers=other_headers)).json() == []
     # An ordinary member can only acknowledge their own help, even with an extra query argument.
-    assert (await client.put(f"{endpoint}/tasks?user_id=1", headers=other_headers)).status_code == 204
-    assert (await client.get(endpoint, headers=other_headers)).json() == ["tasks"]
+    assert (await client.put(f"{endpoint}/work?user_id=1", headers=other_headers)).status_code == 204
+    assert (await client.get(endpoint, headers=other_headers)).json() == ["work_items"]
 
     fresh_headers = await login(credentials)
     restored = await client.get(endpoint, headers=fresh_headers)

@@ -1,7 +1,7 @@
-"""Small observer registries for agent-profile and terminal-task events.
+"""Small observer registries for agent-profile and terminal-work events.
 
 This module is deliberately not a runtime lifecycle manager. It only decouples short,
-idempotent projections from the services that publish profile or terminal-task changes.
+idempotent projections from the services that publish profile or terminal-work changes.
 """
 
 from __future__ import annotations
@@ -12,16 +12,16 @@ from typing import Literal
 
 from loguru import logger
 
-from .contracts import AgentTask
+from .contracts import AgentWork
 
 
-TerminalTaskObserver = Callable[[AgentTask], None | Awaitable[None]]
+TerminalWorkObserver = Callable[[AgentWork], None | Awaitable[None]]
 AgentProfileObserver = Callable[[int, str], None | Awaitable[None]]
 AgentCreationInitializer = Callable[[int], Awaitable[None]]
 type AgentAccessChange = Literal["create", "archive", "manager"]
 type AgentAccessProjection = Callable[[int, AgentAccessChange], Awaitable[None]]
 _access_projections: dict[str, AgentAccessProjection] = {}
-_terminal_observers: dict[str, TerminalTaskObserver] = {}
+_terminal_observers: dict[str, TerminalWorkObserver] = {}
 _profile_observers: dict[str, AgentProfileObserver] = {}
 _creation_initializers: dict[str, AgentCreationInitializer] = {}
 
@@ -46,30 +46,30 @@ async def initialize_agent_creation(agent_id: int) -> None:
         await initializer(agent_id)
 
 
-def register_terminal_task_observer(
-    name: str, observer: TerminalTaskObserver
+def register_terminal_work_observer(
+    name: str, observer: TerminalWorkObserver
 ) -> None:
     normalized = name.strip()
     if not normalized:
-        raise ValueError("A terminal-task observer requires a name.")
+        raise ValueError("A terminal-work observer requires a name.")
     _terminal_observers[normalized] = observer
 
 
-async def notify_terminal_task(task: AgentTask) -> None:
+async def notify_terminal_work(work: AgentWork) -> None:
     for name, observer in sorted(_terminal_observers.items()):
         try:
-            value = observer(task)
+            value = observer(work)
             if inspect.isawaitable(value):
                 await value
         except Exception:
-            logger.exception("Terminal-task observer {} failed for task {}", name, task.id)
+            logger.exception("Terminal-work observer {} failed for work {}", name, work.id)
 
 
-def unregister_terminal_task_observer(name: str) -> None:
+def unregister_terminal_work_observer(name: str) -> None:
     _terminal_observers.pop(name, None)
 
 
-def reset_terminal_task_observers() -> None:
+def reset_terminal_work_observers() -> None:
     _terminal_observers.clear()
 
 
@@ -108,9 +108,9 @@ __all__ = [
     "notify_agent_profile",
     "register_agent_profile_observer",
     "reset_agent_profile_observers",
-    "notify_terminal_task",
-    "register_terminal_task_observer",
-    "reset_terminal_task_observers",
-    "unregister_terminal_task_observer",
+    "notify_terminal_work",
+    "register_terminal_work_observer",
+    "reset_terminal_work_observers",
+    "unregister_terminal_work_observer",
     "unregister_agent_profile_observer",
 ]

@@ -175,7 +175,7 @@ async def test_configured_provider_relevance_campaign(request, db, agents, memor
                     monkeypatch.setattr(bootstrap, 'memory_context_query', build_query)
                     monkeypatch.setattr(bootstrap, 'memory_context_semantic_query', query_module.memory_context_semantic_query)
                     prepared = await agent_context.build_agent_run_context(AgentContextRequest(
-                        task_id=None, agent=snapshot, label="Conversation", objective=question, fallback_history=history))
+                        work_id=None, agent=snapshot, label="Conversation", objective=question, fallback_history=history))
                     latency_ms = (time.perf_counter() - started) * 1000
                 finally:
                     event.remove(engine.sync_engine, "before_cursor_execute", count)

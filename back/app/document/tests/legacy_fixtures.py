@@ -9,7 +9,7 @@ from core.storage import prepare_content
 
 
 async def legacy_dataset(*, owner_agent_id: int, title: str, content: str,
-    keywords: list[str] | None = None, task_id: object = None, document_format: str = "dataset") -> Document:
+    keywords: list[str] | None = None, work_id: object = None, document_format: str = "dataset") -> Document:
     pointer, inline = await prepare_content(content.encode())
     row = Document(id=uuid4(), owner_agent_id=owner_agent_id, title=title,
         provider_code="native", resource_id=pointer, content=inline,

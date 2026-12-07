@@ -27,7 +27,7 @@ class AdmissionClass(IntEnum):
 class AdmissionSource(StrEnum):
     VOICE_DIALOGUE = "voice_dialogue"
     TEXT_DIALOGUE = "text_dialogue"
-    TASK = "task"
+    WORK = "work"
     BACKGROUND = "background"
 
 
@@ -43,7 +43,7 @@ class AdmissionContext:
 def admission_context(
     purpose: str | None,
     *,
-    task_id: UUID | None = None,
+    work_id: UUID | None = None,
     conversation_round_id: UUID | None = None,
     agent_run_id: UUID | None = None,
     media_generation_id: UUID | None = None,
@@ -51,11 +51,11 @@ def admission_context(
     authority: LLMExecutionAuthority | None = None,
     agent_id: int | None = None,
     requester_user_id: int | None = None,
-    task_root: tuple[UUID, int | None] | None = None,
+    work_root: tuple[UUID, int | None] | None = None,
     round_is_voice: bool = False,
     voice_dialogue: bool = False,
 ) -> AdmissionContext:
-    """Keep Task ownership ahead of its conversation of origin.
+    """Keep Work ownership ahead of its conversation of origin.
 
     Live STT precedes round creation and supplies ``voice_dialogue`` internally.
     Background owners use durable work first, then trusted source provenance,
@@ -63,9 +63,9 @@ def admission_context(
     labels never promote an operation to dialogue capacity or grant rights.
     """
     requester = requester_user_id or (authority.requester_user_id if authority else None)
-    if task_id is not None:
-        mission, root_requester = task_root or (task_id, None)
-        return AdmissionContext(AdmissionSource.TASK, AdmissionClass.BACKGROUND, str(task_id), root_requester or requester, mission)
+    if work_id is not None:
+        mission, root_requester = work_root or (work_id, None)
+        return AdmissionContext(AdmissionSource.WORK, AdmissionClass.BACKGROUND, str(work_id), root_requester or requester, mission)
     owner = str(conversation_round_id or agent_run_id) if conversation_round_id or agent_run_id else None
     if owner is None:
         if media_generation_id is not None:
@@ -86,7 +86,7 @@ def admission_context(
         return AdmissionContext(AdmissionSource.VOICE_DIALOGUE, AdmissionClass.VOICE, owner, requester)
     if purpose in {
         LLMCallPurpose.CONVERSATION_TEXT,
-        LLMCallPurpose.CONVERSATION_TASK_OBJECTIVE,
+        LLMCallPurpose.CONVERSATION_WORK_OBJECTIVE,
         LLMCallPurpose.CONVERSATION_PROCESS_ADMISSION,
         LLMCallPurpose.CONVERSATION_PROCESS_INPUTS,
     }:
