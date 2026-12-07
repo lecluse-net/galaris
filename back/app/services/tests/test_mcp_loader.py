@@ -842,20 +842,26 @@ async def test_conversation_projection_intersects_builtin_allowlist_and_function
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("audio_model_available", [False, True])
+@pytest.mark.parametrize("transcription_model_available", [False, True])
 async def test_multimedia_conversation_exposes_readers_with_the_applicable_media_model(
-    monkeypatch: pytest.MonkeyPatch, audio_model_available: bool,
+    monkeypatch: pytest.MonkeyPatch, audio_model_available: bool, transcription_model_available: bool,
 ) -> None:
     from app.services import mcp_loader
 
     _catalog_connections(monkeypatch, {"multimedia": {}})
-    available = {"audio_read"} if audio_model_available else set()
+    available = {"audio_listen"} if audio_model_available else set()
     model_lookup = AsyncMock(return_value=frozenset(available))
     monkeypatch.setattr("app.llm.available_media_functions", model_lookup)
+    transcription_lookup = AsyncMock(return_value=transcription_model_available)
+    monkeypatch.setattr("app.llm.transcription_service.transcription_available_for_agent", transcription_lookup)
 
     definitions = await mcp_loader.list_enabled_native_mcp_definitions(42, runtime="internal", conversation_only=True)
 
-    assert {definition.name for definition in definitions} == {"image_read", "audio_transcribe"} | available
-    model_lookup.assert_awaited_once_with(42, candidates={"audio_read"})
+    assert {definition.name for definition in definitions} == {"image_read"} | available | (
+        {"audio_transcribe"} if transcription_model_available else set()
+    )
+    model_lookup.assert_awaited_once_with(42, candidates={"audio_listen"})
+    transcription_lookup.assert_awaited_once_with(42)
 
 
 @pytest.mark.asyncio

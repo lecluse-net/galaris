@@ -918,8 +918,10 @@ La confirmation conserve l'historique ; un arrêt encore en cours reste signalé
 Lors d'une suppression, le tour reste affiché tant que le nettoyage audio n'est pas
 achevé. Le suivi reprend après réouverture et traverse les indisponibilités temporaires.
 
-Si l’agent est autorisé à utiliser `audio_transcribe` sur Multimédia, joignez l’enregistrement puis demandez le
-livrable attendu, par exemple :
+En conversation, le profil LLM de l’agent doit disposer du modèle correspondant. Utilisez
+`audio_listen` pour les sons, la musique ou le ton de voix, et `audio_transcribe` pour les paroles.
+Si l’outil de transcription est disponible et autorisé, joignez l’enregistrement puis demandez
+le livrable attendu, par exemple :
 
 > Transcris `reunion-projet.mp4`, puis résume les sujets discutés, les décisions, les responsables
 > et les actions avec leurs échéances. Conserve aussi la transcription complète.

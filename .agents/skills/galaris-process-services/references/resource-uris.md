@@ -115,7 +115,7 @@ inter-provider est une copie suivie d'une suppression autorisée ; si la
 suppression échoue, l'erreur indique explicitement que seule la copie a réussi.
 
 Les consommateurs spécialisés de fichiers utilisent la même façade. `image_read`, les attachments
-de `image_generate`, `audio_transcribe` et les envois de fichiers Messenger acceptent directement
+de `image_generate`, `audio_listen`, `audio_transcribe` et les envois de fichiers Messenger acceptent directement
 toute URI lisible annoncée par `file_schemes`. Ils matérialisent les octets dans un temporaire borné,
 valident le type utile, puis suppriment toujours ce temporaire. Une copie locale préalable est
 donc une erreur de protocole sauf si une seconde ressource persistante est explicitement demandée.

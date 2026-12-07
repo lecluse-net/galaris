@@ -318,21 +318,23 @@ nouvelle exécution. Les temporaires disparaissent avant l'inférence, y compris
 annulation. Un checkpoint reprend son historique multimodal sans rajouter les mêmes fichiers.
 
 L'admission croise les drapeaux `input_*` du modèle et les formats du transport. Les images
-PNG/JPEG/WebP/GIF et PDF utilisent le SDK ; l'audio WAV/MP3 utilise Chat Completions. Le bridge
-OpenRouter déclare en plus AIFF/AAC/OGG/FLAC/M4A et les vidéos MP4/MPEG/MOV/WebM. La vidéo des autres
+PNG/JPEG/WebP/GIF et PDF utilisent le SDK ; l'audio utilise Chat Completions. Les pièces jointes
+audio WAV/MP3 et, via OpenRouter, AIFF/AAC/OGG/FLAC/M4A sont converties en MP3 à 96 kbit/s
+avant l'envoi natif. OpenRouter accepte également les vidéos MP4/MPEG/MOV/WebM. La vidéo des autres
 transports utilise un repli textuel spécialisé. Les formats inconnus et les fichiers
 inaccessibles restent des références explicites.
 Hermès conserve son transport texte/image et ses replis propres.
 
 Quand le modèle ou le transport ne prend pas en charge le média, la préparation fournit
 automatiquement une description d'image par le modèle de vision configuré, une transcription
-audio ou une analyse vidéo spécialisée. Le modèle de conversation reste inchangé. Pour un PDF
+audio à partir d'une copie MP3 à 96 kbit/s ou une analyse vidéo spécialisée. Le modèle de
+conversation reste inchangé. Pour un PDF
 ou un document bureautique sans entrée fichier compatible, elle fournit le texte extrait/OCR
 et au plus huit pages rendues : images si la vision est disponible, sinon descriptions
 textuelles par le spécialiste de vision. La couverture visuelle incomplète est signalée.
 L'analyse vidéo exige une piste vidéo et une durée maximale de vingt minutes.
 
-La préparation automatique et les outils `image_read`, `audio_transcribe`, `audio_read`
+La préparation automatique et les outils `image_read`, `audio_transcribe`, `audio_listen`
 et `video_read` consultent Memory avant une nouvelle inférence. Le résultat est privé
 à l'agent et lié à l'URI canonique, à l'empreinte des octets et aux paramètres de l'analyse.
 Le harnais et `image_read` partagent la description d'image par défaut pour une même langue.
@@ -375,7 +377,7 @@ capacités découvertes. Aucun changement de schéma ni migration automatique n'
 (20 000 000 par défaut), y compris les médias préparés pour un repli spécialisé. Les transcriptions
 des médias hors documents sont limitées à 120 000 caractères par run. La priorité va aux messages courants. Un dépassement,
 un repli indisponible ou une analyse vide produit un avis explicite dans le contexte ;
-l'agent peut appeler `image_read`, `audio_read`,
+l'agent peut appeler `image_read`, `audio_listen`,
 `video_read`, `audio_transcribe` ou un lecteur adapté. Ces outils restent disponibles et gardent
 leurs effets, notamment la description Memory de `image_read`. Une URI seule n'est jamais présentée
 comme du contenu déjà vu. La transcription automatique n'est évitée que pour un audio dont le

@@ -305,7 +305,7 @@ BUILTIN_CONVERSATION_TOOLS: dict[str, frozenset[str]] = {
         "messenger_room_send_file", "messenger_send_file_to_user",
     }),
     "browser": frozenset({"search_web"}),
-    "multimedia": frozenset({"image_read", "audio_read", "audio_transcribe"}),
+    "multimedia": frozenset({"image_read", "audio_listen", "audio_transcribe"}),
 }
 
 
@@ -1093,6 +1093,11 @@ async def list_enabled_native_mcp_definitions(
 
         media = await available_media_functions(agent_id, candidates=media_names)
         definitions = [item for item in definitions if item.name not in SPECIALIST_MEDIA_TOOLS or item.name in media]
+    if conversation_only and any(item.name == "audio_transcribe" for item in definitions):
+        from app.llm import transcription_service
+
+        if not await transcription_service.transcription_available_for_agent(agent_id):
+            definitions = [item for item in definitions if item.name != "audio_transcribe"]
     if task_id is not None and any(definition.service_code == "messenger" for definition in definitions):
         from app.messenger import inbound_task_connection
 

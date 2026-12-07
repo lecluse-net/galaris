@@ -4379,7 +4379,7 @@ de préparer un compte rendu et de livrer les fichiers.
 
 Le Service **Multimedia** complète la transcription :
 
-- `audio_read` analyse sons, musique, instruments, ambiance ou événements audibles à partir d’une
+- `audio_listen` analyse sons, musique, instruments, ambiance ou événements audibles à partir d’une
   URI et d’une question ;
 - `video_read` analyse une vidéo à partir de son URI et d’une consigne.
 
@@ -5968,7 +5968,7 @@ l’interface humaine et ne sont pas exposés comme fonctions MCP.
 | `image_read` | `multimedia` | Analyser une image par URI et persister sa description : compagnon Memory d’une pièce jointe documentaire active ou mémoire privée du couple agent/URI ; un échec de stockage interdit le succès. |
 | `audio_transcribe` | `multimedia` | Transcrire audio/vidéo ou récupérer les sous-titres YouTube, conserver le verbatim et synthétiser les contenus longs. |
 | `image_from_pdf` | `multimedia` | Rendre une page physique de PDF en PNG fidèle dans une destination autorisée, sans inférence ni OCR, en conservant l’original. |
-| `audio_read` | `multimedia` | Analyser sons, musique et événements audibles selon une question. |
+| `audio_listen` | `multimedia` | Analyser sons, musique et événements audibles selon une question. |
 | `video_read` | `multimedia` | Analyser une vidéo et compléter les images par des sous-titres fournis/intégrés ou une transcription, avec provenance et couverture explicites. |
 | `sound_generate` | `multimedia` | Lancer une génération de bruitages. |
 | `music_generate` | `multimedia` | Lancer une génération musicale. |

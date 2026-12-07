@@ -1747,7 +1747,7 @@ def test_native_function_software_defaults():
         "messenger_send_file_to_user", "messenger_send_message_to_user", "voice_call_list",
         "voice_call_start", "voice_call_stop", "contact_create", "documentation_catalog",
         "documentation_search", "memory_forget", "memory_remember", "memory_summarize",
-        "audio_read", "audio_transcribe", "image_read", "video_read", "file_to_pdf",
+        "audio_listen", "audio_transcribe", "image_read", "video_read", "file_to_pdf",
         "topic_create", "task_pause", "task_resume", "task_update", "task_cancel",
     }
     ask = {"chat_round_get", "chat_screenshot", "voice_turn_get", "browser_navigate", "browser_open", "task_run"}

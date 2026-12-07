@@ -806,7 +806,9 @@ journey below. The video specialist receives an excerpt bounded by its prompt bu
 returned to the Agent is limited to 120,000 characters, with an explicit truncation indicator.
 Speech-to-text calls are accounted separately from the video analysis cost.
 
-If the Agent has access to `audio_transcribe` on Multimedia, attach the recording and then directly request the expected deliverable, for example:
+In conversation, the agent's LLM profile needs the corresponding model. Use `audio_listen` for
+sounds, music or tone of voice and `audio_transcribe` for spoken words. If the transcription tool
+is available and authorized, attach the recording and request the expected deliverable. For example:
 
 > Transcribe `reunion-projet.mp4`, then summarize the topics discussed, decisions, owners, and actions with their deadlines. Also retain the complete transcription.
 

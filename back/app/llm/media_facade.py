@@ -16,7 +16,7 @@ from .resource_discovery import provider_connection
 from core.util import as_dict, as_list
 
 MEDIA_USAGES: dict[MediaOperation, tuple[str, str]] = {
-    "audio_read": (model_usages.AUDIO, "audio_understanding"),
+    "audio_listen": (model_usages.AUDIO, "audio_understanding"),
     "video_read": (model_usages.VIDEO, "video_understanding"),
     "sound_generate": (model_usages.SOUND_GENERATION, "sound_generation"),
     "music_generate": (model_usages.MUSIC_GENERATION, "music_generation"),
@@ -45,7 +45,7 @@ async def resolve_media_resource(
     capabilities = {resource.primary_capability, *resource.service_capabilities}
     # Existing Gemini selections predate the specialist taxonomy.
     legacy_understanding = resource.primary_capability == "chat" and resource.output_text and (
-        (operation == "audio_read" and resource.input_audio)
+        (operation == "audio_listen" and resource.input_audio)
         or (operation == "video_read" and resource.input_video)
     )
     if capability not in capabilities and not legacy_understanding:

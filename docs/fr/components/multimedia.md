@@ -14,9 +14,9 @@ et le texte restent configurés séparément.
    Un agent sans profil personnalisé suit le profil courant ; un champ vide dans un profil
    personnalisé ne reprend pas la valeur du profil courant.
 4. Vérifier la connexion **Multimedia** de l’agent. Elle est créée automatiquement et active
-   par défaut et conserve les désactivations enregistrées. Ses fonctions sont réservées aux tâches.
-   Sans ressource compatible, la fonction reste absente
-   du catalogue MCP.
+   par défaut et conserve les désactivations enregistrées. En conversation, `audio_listen`
+   est proposé si le modèle d’analyse sonore est utilisable et `audio_transcribe` si le modèle
+   de transcription est utilisable. Les permissions continuent de s’appliquer aux deux outils.
 
 Le catalogue MCP et chaque appel revérifient connexion, capacité, fournisseur et ressource
 sélectionnée. La génération durable appartient à `app.multimedia`, avec son worker et ses
@@ -24,7 +24,7 @@ checkpoints ; elle ne crée pas de run Process.
 
 | Fonction | Usage du profil | Fournisseurs intégrés |
 |---|---|---|
-| `audio_read` | Analyse des sons et musiques | OpenRouter et Mammouth AI, modèles avec entrée audio et sortie texte |
+| `audio_listen` | Analyse des sons et musiques | OpenRouter et Mammouth AI, modèles avec entrée audio et sortie texte |
 | `video_read` | Analyse vidéo | OpenRouter et Mammouth AI, modèles avec entrée vidéo et sortie texte |
 | `sound_generate` | Génération de sons | ElevenLabs, service `sound:V5` de SunoAPI.org |
 | `music_generate` | Génération musicale | Eleven Music, Lyria sur OpenRouter, SunoAPI.org |
@@ -45,7 +45,10 @@ La récupération d'un fichier via ce connecteur et sa livraison par Galaris res
 
 Les lectures prennent `uri` et une question `prompt`. Les fichiers restent dans leur Service
 d'origine ; l'analyse dispose d'un temporaire borné à 32 Mio et 20 minutes, validé par FFprobe,
-sans copie durable.
+sans copie durable. `audio_listen` envoie au modèle une copie MP3 à 96 kbit/s, en conservant
+la stéréo si elle est présente. Utiliser cet outil pour les sons, la musique ou le ton de voix.
+Pour obtenir les mots prononcés, utiliser `audio_transcribe` qui envoie du MP3 mono à 96 kbit/s
+au modèle de transcription. Pour YouTube, cet outil lit les sous-titres sans envoyer d’audio.
 
 `video_read` accepte aussi `subtitles_uri` et `language`. Il utilise d'abord le fichier
 SRT/WebVTT fourni, puis une piste textuelle intégrée, puis le modèle de transcription du

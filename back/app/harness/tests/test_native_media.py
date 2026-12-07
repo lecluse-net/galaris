@@ -1,11 +1,14 @@
 """Observable model inputs, with only the resource/provider boundaries replaced."""
 
+from io import BytesIO
 from pathlib import Path
+import wave
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from uuid import uuid4
 from unittest.mock import AsyncMock
 
+import av
 import pytest
 from pydantic_ai import BinaryContent
 from pydantic_ai.messages import ModelRequest, UserPromptPart
@@ -51,7 +54,7 @@ async def test_exhausted_context_reports_document_unseen_without_downloading_or_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mime", ["image/png", "audio/ogg", "video/mp4", "application/pdf"])
+@pytest.mark.parametrize("mime", ["image/png", "audio/wav", "video/mp4", "application/pdf"])
 @pytest.mark.parametrize("source", ["uploaded", "internal"])
 @pytest.mark.parametrize("native", [True, False])
 async def test_current_and_previous_media_reach_model_without_analysis_tool(db, monkeypatch, mime, source, native):
@@ -72,18 +75,36 @@ async def test_current_and_previous_media_reach_model_without_analysis_tool(db, 
     reads = []
     paths = []
     analyses = []
+    is_audio = mime.startswith("audio/")
+    input_bytes = b"test"
+    if is_audio:
+        with BytesIO() as data:
+            with wave.open(data, "wb") as recording:
+                recording.setparams((1, 2, 16_000, 0, "NONE", "not compressed"))
+                recording.writeframes(b"\x00\x00" * 16_000)
+            input_bytes = data.getvalue()
 
     async def info(ctx, uri):
         assert ctx.agent_id == owner.id
-        return ResourceDescriptor(uri=uri, name="sample", media_type=mime, size=4, capabilities=["read"])
+        return ResourceDescriptor(uri=uri, name="sample", media_type=mime, size=len(input_bytes), capabilities=["read"])
 
     async def materialize(ctx, uri, path: Path, **kwargs):
         reads.append(uri)
         paths.append(path)
-        path.write_bytes(b"test")
-        return MaterializedResource(uri, "sample", mime, 4)
+        path.write_bytes(input_bytes)
+        return MaterializedResource(uri, "sample", mime, len(input_bytes))
+
+    def check_mp3(data):
+        assert len(data) < len(input_bytes)
+        with av.open(BytesIO(data)) as container:
+            assert container.format.name == "mp3"
+            assert container.streams.audio[0].bit_rate == 96_000
 
     async def analyze(*args, **kwargs):
+        if is_audio:
+            assert kwargs["mime_type"] == "audio/mpeg"
+            assert kwargs["filename"] == "sample.mp3"
+            check_mp3(args[0].read_bytes())
         analyses.append(mime)
         return "Synthetic media transcript"
 
@@ -136,11 +157,18 @@ async def test_current_and_previous_media_reach_model_without_analysis_tool(db, 
     user_parts = [part for message in captured[0] if isinstance(message, ModelRequest)
                   for part in message.parts if isinstance(part, UserPromptPart)]
     assert len(user_parts) == 2
+    native_parts = []
     for part, uri in zip(user_parts, reversed(uris), strict=True):
         assert not isinstance(part.content, str)
         binary = [item for item in part.content if isinstance(item, BinaryContent)]
         if native:
-            assert len(binary) == 1 and binary[0].data == b"test"
+            [content] = binary
+            native_parts.append((content.data, content.media_type, content.identifier))
+            if is_audio:
+                assert content.media_type == "audio/mpeg"
+                check_mp3(content.data)
+            else:
+                assert content.data == input_bytes and content.media_type == mime
         else:
             assert not binary
             assert "Synthetic media transcript" in str(part.content)
@@ -166,8 +194,7 @@ async def test_current_and_previous_media_reach_model_without_analysis_tool(db, 
                     for part in message.parts if isinstance(part, UserPromptPart)
                     and not isinstance(part.content, str)
                     for item in part.content if isinstance(item, BinaryContent)]
-    assert len(binary_parts) == (2 if native else 0)
-    assert all(item.data == b"test" and item.media_type == mime for item in binary_parts)
+    assert [(item.data, item.media_type, item.identifier) for item in binary_parts] == native_parts
     assert len(reads) == 2
     assert analyses == ([] if native else [mime, mime])
 

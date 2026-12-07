@@ -10,9 +10,9 @@ from .service import analyze
 from .video_frames import FrameInput
 
 
-@mcp_tool("multimedia", approval="enabled", approval_reason="Analyzes readable audio through the configured model", name="audio_read", description="Analyze sounds or music from a canonical file URI: environments, instruments, birds, waves and audible events. Equivalent results are reused from Memory. Voice transcription uses audio_transcribe.", timeout_seconds=660)
-async def audio_read(ctx: McpToolContext, uri: str, prompt: str = "Describe the audible sounds and music, with timestamps and uncertainty.") -> dict[str, Any]:
-    return await analyze(ctx, "audio_read", uri, prompt)
+@mcp_tool("multimedia", approval="enabled", approval_reason="Analyzes readable audio through the configured model", name="audio_listen", description="Analyze the sound itself from a canonical audio file URI (up to 32 MB and 20 minutes): music, instruments, ambience, tone of voice and audible events. The audio is converted to MP3 at 96 kbit/s before analysis. Equivalent results are reused from Memory. For the words spoken, use audio_transcribe.", timeout_seconds=660)
+async def audio_listen(ctx: McpToolContext, uri: str, prompt: str = "Describe the audible sounds and music, with timestamps and uncertainty.") -> dict[str, Any]:
+    return await analyze(ctx, "audio_listen", uri, prompt)
 
 
 @mcp_tool("multimedia", approval="enabled", approval_reason="Analyzes readable video through the configured model", name="video_read", description="Analyze scenes, actions and spoken content from a canonical video file URI (up to 32 MB and 20 minutes). Uses supplied SRT/WebVTT subtitles_uri, then embedded text subtitles, otherwise the agent's configured speech-to-text model. Returns visual analysis and a separate transcript with provenance and coverage warnings. Equivalent analyses and available transcripts are reused from Memory. A bounded transcript excerpt also goes to the video specialist. language is optional; omit it for automatic speech detection. Use audio_transcribe for longer recordings or a full saved transcript. Public YouTube page URLs use audio_transcribe for captions; uri here must resolve to a media file.", timeout_seconds=660)

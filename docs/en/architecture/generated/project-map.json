@@ -2741,6 +2741,7 @@
           "back/app/harness/claude_mcp.py",
           "back/app/harness/claude_memory.py",
           "back/app/harness/claude_runtime.py",
+          "back/app/harness/media.py",
           "back/app/harness/tool_results.py"
         ],
         "source": "app.harness",
@@ -10118,10 +10119,10 @@
       },
       {
         "file": "back/app/multimedia/mcp.py",
-        "handler": "audio_read",
+        "handler": "audio_listen",
         "line": 14,
         "module": "app.multimedia",
-        "name": "audio_read",
+        "name": "audio_listen",
         "namespace": "multimedia"
       },
       {

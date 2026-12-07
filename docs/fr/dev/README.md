@@ -1269,8 +1269,10 @@ il délègue une sous-tâche depuis le contexte d'exécution.
 regroupe les réglages de fonction des anciens noms selon le droit effectif le plus restrictif.
 
 Navigateur (`browser`) et Multimédia (`multimedia`) sont actifs par défaut. La liste native
-admet `search_web`, `image_read`, `audio_read` et `audio_transcribe` en conversation, sous
-réserve des permissions et du runtime. `image_from_pdf` est accessible en tâche.
+admet `search_web`, `image_read`, `audio_listen` et `audio_transcribe` en conversation, sous
+réserve des permissions et du runtime. Chaque outil audio n’est monté que si le profil LLM
+effectif dispose d’un modèle utilisable pour cet usage.
+`image_from_pdf` est accessible en tâche.
 La Console interne est provisionnée pour le harnais interne et activée après
 vérification SSH/SFTP. Le provisionnement peut être relancé depuis les connexions.
 

@@ -184,7 +184,7 @@ async def test_conversation_policy_is_fixed_for_builtin_services(db: AsyncSessio
             "chat": native.keys() - {"chat_round_get", "voice_turn_get"},
             "document": {"document_show", "document_sharing", "document_share"},
             "skills": {"skills_list", "skill_read"},
-            "multimedia": {"image_read", "audio_read", "audio_transcribe"},
+            "multimedia": {"image_read", "audio_listen", "audio_transcribe"},
             "file_sharing": {"file_schemes", "file_list", "file_info", "file_search", "file_read", "dataset_query"},
         }
         if code in expected:

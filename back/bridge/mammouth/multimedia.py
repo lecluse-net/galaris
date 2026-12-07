@@ -14,7 +14,7 @@ from .protocol import MammouthProtocol
 
 class MammouthMedia(GenerationProvider):
     def supports(self, operation: MediaOperation, model: str) -> bool:
-        return operation in {"audio_read", "video_read"}
+        return operation in {"audio_listen", "video_read"}
 
     async def analyze(
         self, connection: ProviderConnection, request: MediaRequest,
@@ -24,7 +24,7 @@ class MammouthMedia(GenerationProvider):
         if not connection.api_key:
             raise ValueError("A Mammouth API key is required.")
         part: dict[str, object]
-        if request.operation == "audio_read":
+        if request.operation == "audio_listen":
             formats = {"audio/mpeg": "mp3", "audio/wav": "wav", "audio/x-wav": "wav"}
             if media_type not in formats:
                 raise ValueError("Mammouth audio analysis accepts WAV or MP3.")

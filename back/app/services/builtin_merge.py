@@ -182,6 +182,8 @@ async def rename_chat_tools(session: AsyncSession) -> None:
 async def rename_domain_tools(session: AsyncSession) -> None:
     for service_code, names in BUILTIN_TOOL_RENAMES.items():
         await _rename_builtin_tools(session, service_code, names)
+    # Transfer saved policies, but do not expose the retired tool as an alias.
+    await _rename_builtin_tools(session, "multimedia", {"audio_read": "audio_listen"})
     await _merge_task_tool_policies(session)
 
 

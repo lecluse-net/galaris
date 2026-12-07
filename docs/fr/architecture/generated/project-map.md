@@ -387,7 +387,7 @@ tests restent l’autorité sur le comportement.
 | `app.harness` | `core.failure_journal` | `back/app/harness/runtime.py` |
 | `app.harness` | `core.i18n` | `back/app/harness/claude_runtime.py`, `back/app/harness/conversation.py`, `back/app/harness/executor.py`, `back/app/harness/media.py`, `back/app/harness/runtime.py` |
 | `app.harness` | `core.params` | `back/app/harness/claude_driver.py`, `back/app/harness/conversation.py`, `back/app/harness/executor.py`, `back/app/harness/media.py`, `back/app/harness/runtime.py` |
-| `app.harness` | `core.util` | `back/app/harness/claude_checkpoint.py`, `back/app/harness/claude_mcp.py`, `back/app/harness/claude_memory.py`, `back/app/harness/claude_runtime.py`, `back/app/harness/tool_results.py` |
+| `app.harness` | `core.util` | `back/app/harness/claude_checkpoint.py`, `back/app/harness/claude_mcp.py`, `back/app/harness/claude_memory.py`, `back/app/harness/claude_runtime.py`, `back/app/harness/media.py`, `back/app/harness/tool_results.py` |
 | `app.harnesses` | `app.agent` | `back/app/harnesses/agent_adapter.py`, `back/app/harnesses/agent_driver.py`, `back/app/harnesses/checkpoint_policy.py`, `back/app/harnesses/configuration.py`, `back/app/harnesses/contracts.py`, `back/app/harnesses/dbadmin.py`, `back/app/harnesses/driver.py`, `back/app/harnesses/facade.py`, `back/app/harnesses/mcp.py`, `back/app/harnesses/models.py`, `back/app/harnesses/openai_client.py`, `back/app/harnesses/openai_provider.py`, `back/app/harnesses/router.py`, `back/app/harnesses/service.py`, `back/app/harnesses/skill_sync.py`, `back/app/harnesses/supervision.py` |
 | `app.harnesses` | `app.services` | `back/app/harnesses/driver.py`, `back/app/harnesses/mcp.py`, `back/app/harnesses/openai_client.py` |
 | `app.harnesses` | `core.authorize` | `back/app/harnesses/router.py` |
@@ -2589,7 +2589,7 @@ Aucune composante cyclique détectée.
 | `messenger_send_audio_message` | `messenger` | `app.messenger` | `mcp_send_audio_message` | `back/app/messenger/mcp.py:667` |
 | `messenger_send_file_to_user` | `messenger` | `app.messenger` | `mcp_send_file_to_user` | `back/app/messenger/mcp.py:985` |
 | `messenger_send_message_to_user` | `messenger` | `app.messenger` | `mcp_send_message_to_user` | `back/app/messenger/mcp.py:391` |
-| `audio_read` | `multimedia` | `app.multimedia` | `audio_read` | `back/app/multimedia/mcp.py:14` |
+| `audio_listen` | `multimedia` | `app.multimedia` | `audio_listen` | `back/app/multimedia/mcp.py:14` |
 | `audio_transcribe` | `multimedia` | `app.audio` | `transcribe_audio_file` | `back/app/audio/mcp.py:344` |
 | `image_from_pdf` | `multimedia` | `app.image` | `image_from_pdf` | `back/app/image/mcp.py:140` |
 | `image_generate` | `multimedia` | `app.image` | `generate_image` | `back/app/image/mcp.py:194` |

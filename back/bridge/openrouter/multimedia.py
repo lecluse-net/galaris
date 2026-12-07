@@ -17,7 +17,7 @@ from core.util import as_dict, as_list
 
 class OpenRouterMedia(GenerationProvider):
     def supports(self, operation: MediaOperation, model: str) -> bool:
-        return operation in {"audio_read", "video_read", "video_generate"} or (
+        return operation in {"audio_listen", "video_read", "video_generate"} or (
             operation == "music_generate" and model in {"google/lyria-3-pro-preview", "google/lyria-3-clip-preview"}
         )
 
@@ -35,7 +35,7 @@ class OpenRouterMedia(GenerationProvider):
         self.validate(request)
         encoded = await asyncio.to_thread(lambda: base64.b64encode(source.read_bytes()).decode("ascii"))
         part: dict[str, Any]
-        if request.operation == "audio_read":
+        if request.operation == "audio_listen":
             formats = {"audio/mpeg": "mp3", "audio/x-wav": "wav", "audio/wav": "wav",
                        "audio/flac": "flac", "audio/ogg": "ogg", "audio/mp4": "mp4", "audio/webm": "webm"}
             if media_type not in formats:

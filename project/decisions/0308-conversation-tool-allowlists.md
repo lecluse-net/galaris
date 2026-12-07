@@ -48,11 +48,14 @@ revérifie l'accès à l'outil d'origine et les droits de sa ressource.
 | Agenda | `calendar_list`, `calendar_events` |
 | Chat | `chat_screenshot`, `chat_repository_show`, `chat_choice_resolve`, `voice_call_start`, `voice_call_stop`, `voice_call_list`, `messenger_room_send_message`, `messenger_send_message_to_user`, `messenger_list_rooms`, `messenger_room_history`, `messenger_search_users`, `messenger_send_audio_message`, `messenger_room_send_file`, `messenger_send_file_to_user` |
 | Navigateur | `search_web` |
-| Multimédia | `image_read`, `audio_read`, `audio_transcribe` |
+| Multimédia | `image_read`, `audio_listen`, `audio_transcribe` |
 
 Les autres outils intégrés sont exclus du catalogue conversationnel. La voix native temps
 réel utilise son propre sous-ensemble d'opérations conversationnelles, avec la vérification
 d'autorisation à l'appel.
+
+En conversation, `audio_listen` et `audio_transcribe` exigent chacun un modèle utilisable pour
+leur usage dans le profil LLM effectif. Un modèle manquant n’affecte pas l’autre outil audio.
 
 `task_run`, `task_get` et `task_cancel` sont partagés avec le catalogue d'exécution. En
 conversation, `task_run` admet le travail de fond sans `agent_id`. En exécution,

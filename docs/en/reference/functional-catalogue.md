@@ -3479,7 +3479,7 @@ the cutoff remains complete. Any summary covers only the retained portion.
 
 ### Sound and video understanding
 
-Multimedia's `audio_read` analyses sound, music, instruments, ambience or audible events from an URI
+Multimedia's `audio_listen` analyses sound, music, instruments, ambience or audible events from an URI
 and question; `video_read` analyses video with an instruction. Dedicated profile models distinguish
 these from speech transcription. Current materialisation is bounded to 32 MB/20 minutes. The internal
 harness can also send current and retained-history attachments directly to compatible models, subject
@@ -4789,7 +4789,7 @@ application–Dataset consent is managed in the human UI, not exposed through MC
 | `image_read` | `multimedia` | Analyse URI and persist active-attachment Memory description or private agent/URI memory; storage failure prevents success. |
 | `image_from_pdf` | `multimedia` | Render a physical PDF page as PNG in an authorized destination, preserving the original, without inference or OCR. |
 | `audio_transcribe` | `multimedia` | Transcribe audio/video or fetch YouTube subtitles, retain verbatim and synthesise long content. |
-| `audio_read` | `multimedia` | Analyse sounds/music/audible events against a question. |
+| `audio_listen` | `multimedia` | Analyse sounds/music/audible events against a question. |
 | `video_read` | `multimedia` | Analyse video with supplied/embedded subtitles or transcription, retaining provenance and coverage. |
 | `sound_generate` | `multimedia` | Start sound-effect generation. |
 | `music_generate` | `multimedia` | Start music generation. |

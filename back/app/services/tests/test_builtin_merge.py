@@ -141,6 +141,7 @@ async def test_chat_tool_rename_keeps_global_and_local_policies(db):
     ("process", "conversation_process_start", "process_start_conversation"),
     ("task", "conversation_task_submit", "task_run"),
     ("task", "task_work_update", "task_update"),
+    ("multimedia", "audio_read", "audio_listen"),
 ])
 async def test_domain_tool_rename_preserves_policies_and_invalidates_pending_approval(db, code, old, new):
     agents, _ = await _legacy(db)
@@ -343,7 +344,7 @@ async def test_catalogue_merge_preserves_independent_media_and_search_access(db)
     for code, name, expected in (
         ("multimedia", "audio_transcribe", ["enabled", "disabled"]),
         ("multimedia", "image_read", ["disabled", "ask"]),
-        ("multimedia", "audio_read", ["disabled", "enabled"]),
+        ("multimedia", "audio_listen", ["disabled", "enabled"]),
         ("browser", "search_web", ["ask", "disabled"]),
         ("browser", "browser_open", ["disabled", "ask"]),
     ):

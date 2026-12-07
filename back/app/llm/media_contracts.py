@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .provider_facade import ProviderConnection
 
 MediaOperation = Literal[
-    "audio_read", "video_read", "sound_generate", "music_generate", "video_generate"
+    "audio_listen", "video_read", "sound_generate", "music_generate", "video_generate"
 ]
 
 

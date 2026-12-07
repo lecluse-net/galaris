@@ -46,7 +46,7 @@ EDITOR_FILE_WRITE_TOOLS = (
 IMAGE_TOOLS = ("image_generate", "image_read", "image_from_pdf")
 AUDIO_TOOLS = ("audio_transcribe",)
 SEARCH_TOOLS = ("search_web",)
-SPECIALIST_MEDIA_TOOLS = ("audio_read", "video_read", "sound_generate", "music_generate", "video_generate")
+SPECIALIST_MEDIA_TOOLS = ("audio_listen", "video_read", "sound_generate", "music_generate", "video_generate")
 
 GOAL_SELF_SERVICE_TOOLS = (
     "goal_update_suivi", "goal_run_now", "goal_ask_referrer",

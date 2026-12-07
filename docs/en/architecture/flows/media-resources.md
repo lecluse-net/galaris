@@ -264,20 +264,21 @@ metadata on each new run. Temporary files disappear before inference, including 
 cancellation. Checkpoint resume reuses its multimodal history without adding duplicate files.
 
 Admission intersects model `input_*` flags with transport formats. PNG/JPEG/WebP/GIF and PDF use
-the SDK; WAV/MP3 audio uses Chat Completions. OpenRouter additionally declares AIFF/AAC/OGG/FLAC/M4A
-audio and MP4/MPEG/MOV/WebM video. Other video transports use a specialist text fallback.
+the SDK. WAV/MP3 audio attachments, and AIFF/AAC/OGG/FLAC/M4A on OpenRouter, are converted to
+96 kbit/s MP3 before native delivery through Chat Completions. OpenRouter also accepts
+MP4/MPEG/MOV/WebM video. Other video transports use a specialist text fallback.
 Unknown formats and unavailable files remain explicit references. Hermes retains its
 text/image transport and existing fallbacks.
 
 When the model or transport cannot accept the media, preparation automatically supplies
-an image description from the configured vision model, an audio transcript or a specialist
+an image description from the configured vision model, a transcript from a 96 kbit/s MP3 copy, or a specialist
 video analysis. The conversation model stays unchanged. For PDFs and Office documents without
 compatible file input, it supplies extracted/OCR text and at most eight rendered pages:
 images when vision is available, otherwise textual descriptions from the vision specialist.
 Incomplete visual coverage is explicit. Video analysis requires a video track and a duration
 of at most twenty minutes.
 
-Automatic preparation and `image_read`, `audio_transcribe`, `audio_read`, and `video_read`
+Automatic preparation and `image_read`, `audio_transcribe`, `audio_listen`, and `video_read`
 check Memory before running inference. Results are private to the agent and tied to the
 canonical URI, the file's byte fingerprint, and the analysis parameters. The harness and
 `image_read` share the default image description for the same language. Document preparation
@@ -316,7 +317,7 @@ No schema change or automatic migration is required.
 default), including media staged for specialist fallback. Non-document media transcripts are limited to 120,000
 characters per run, prioritizing current messages. Oversized or inaccessible files,
 unavailable fallback and empty analysis carry an explicit notice.
-`image_read`, `audio_read`, `video_read`, `audio_transcribe` and appropriate file
+`image_read`, `audio_listen`, `video_read`, `audio_transcribe` and appropriate file
 readers remain available with their existing effects, including image descriptions in Memory.
 A URI alone is never treated as already observed content. Automatic STT is skipped only for
 audio whose format and declared size qualify for native input. Preflight counting reserves an

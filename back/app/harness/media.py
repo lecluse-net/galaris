@@ -22,6 +22,7 @@ from app.llm.facade import document_input_budget, document_tokens, retrieve_prep
 from core.document import OFFICE_EXTENSIONS
 from core.i18n import default_language, is_supported
 from core.params import runtime_settings
+from core.util import AudioEncodingError, encode_audio_mp3
 
 
 AgentFileKind = Literal["image", "audio", "video", "document", "other"]
@@ -50,7 +51,7 @@ class NativeInput:
         if self.content is not None:
             return [f"[Native media for {uri}]", self.content]
         return [f"[Media not supplied natively: {uri}; {self.reason}. "
-                "Use an available image_read, audio_transcribe, audio_read, video_read or "
+                "Use an available image_read, audio_transcribe, audio_listen, video_read or "
                 "file_read or document_analyze tool with this exact URI if needed. Do not infer unseen content.]"]
 
 
@@ -87,7 +88,10 @@ async def prepare_native_inputs(
                 # Resolve authoritative metadata and ACLs even for old/reopened messages.
                 info = await resource_info(ctx, uri)
                 mime = normalized_media_type(info.media_type, info.name)
-                native = supports_native_input(llm, mime) and (transport_accepts is None or transport_accepts(mime))
+                outgoing_mime = "audio/mpeg" if mime.startswith("audio/") else mime
+                native = (supports_native_input(llm, mime)
+                          and (outgoing_mime == mime or supports_native_input(llm, outgoing_mime))
+                          and (transport_accepts is None or transport_accepts(outgoing_mime)))
                 if (mime == 'application/pdf' or mime.startswith('text/') or Path(info.name).suffix.lower()
                     in OFFICE_EXTENSIONS | {'.pdf', '.md', '.html', '.htm', '.epub', '.txt', '.csv', '.tsv', '.json', '.xml'}):
                     document_input, used_tokens, used_bytes = await _prepare_document_input(
@@ -122,8 +126,9 @@ async def prepare_native_inputs(
                     if size > remaining:
                         result[uri] = NativeInput(reason="file exceeds the remaining native media byte budget")
                         continue
-                    remaining -= size
                     if not native:
+                        audio_output_limit = remaining
+                        remaining -= size
                         try:
                             if mime.startswith("image/"):
                                 operation = "image_read"
@@ -135,7 +140,7 @@ async def prepare_native_inputs(
                             async with resource_analysis(ctx, source, path, operation, *options) as analysis:
                                 text = await analysis.read()
                                 if text is None:
-                                    text = await _analyze_input(path, mime, source.name, ctx)
+                                    text = await _analyze_input(path, mime, source.name, ctx, max_bytes=audio_output_limit)
                                     await analysis.save(text)
                         except Exception:
                             result[uri] = NativeInput(reason="text analysis unavailable; no media content was supplied")
@@ -150,9 +155,18 @@ async def prepare_native_inputs(
                         result[uri] = NativeInput(owner=message, prepared_parts=(text,),
                             reason="analysis/transcription from a configured specialist; not native media")
                         continue
+                    if outgoing_mime == "audio/mpeg":
+                        encoded = path.with_suffix(".mp3")
+                        try:
+                            encoded_size = await encode_audio_mp3(path, encoded, max_bytes=remaining)
+                        except AudioEncodingError as exc:
+                            result[uri] = NativeInput(reason=str(exc))
+                            continue
+                        path, size = encoded, max(size, encoded_size)
+                    remaining -= size
                     data = await anyio.Path(path).read_bytes()
                     result[uri] = NativeInput(owner=message, content=BinaryContent(
-                        data=data, media_type=mime, identifier=uri,
+                        data=data, media_type=outgoing_mime, identifier=uri,
                     ))
             except Exception:
                 # Transport errors may contain signed URLs/credentials; keep the model notice generic.
@@ -240,14 +254,16 @@ def message_native_parts(message: TaskMessage, inputs: dict[str, NativeInput]) -
             for part in inputs[uri].parts(uri)]
 
 
-async def _analyze_input(path: Path, mime: str, name: str, ctx: ResourceContext) -> str:
+async def _analyze_input(path: Path, mime: str, name: str, ctx: ResourceContext, *, max_bytes: int) -> str:
     if mime.startswith("image/"):
         from app.agent import describe_input_image
         return await describe_input_image(await anyio.Path(path).read_bytes(), mime,
             agent_id=ctx.agent_id, task_id=ctx.task_id, language=ctx.language)
     if mime.startswith("audio/"):
         from app.llm import transcription_service
-        return await transcription_service.transcribe_audio_file(path, filename=name,
-            mime_type=mime, agent_id=ctx.agent_id, language=ctx.language or "", task_id=ctx.task_id)
+        encoded = path.with_suffix(".mp3")
+        await encode_audio_mp3(path, encoded, max_bytes=max_bytes)
+        return await transcription_service.transcribe_audio_file(encoded, filename=f"{Path(name).stem or 'audio'}.mp3",
+            mime_type="audio/mpeg", agent_id=ctx.agent_id, language=ctx.language or "", task_id=ctx.task_id)
     from app.llm.facade import analyze_input_video
     return await analyze_input_video(path, mime, agent_id=ctx.agent_id, task_id=ctx.task_id)

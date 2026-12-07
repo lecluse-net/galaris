@@ -2,7 +2,7 @@
 
 # Multimedia
 
-The optional Multimedia Service provides `audio_read`, `video_read`, `sound_generate`,
+The optional Multimedia Service provides `audio_listen`, `video_read`, `sound_generate`,
 `music_generate`, and `video_generate`. Speech transcription, Voice conversations,
 text and images retain their existing configuration and Services.
 
@@ -12,8 +12,9 @@ text and images retain their existing configuration and Services.
 2. Add resources from the provider's capability catalog.
 3. Select resources in the **Multimedia** section of the agent's effective LLM profile.
 4. Check the agent's **Multimedia** connection, created automatically and active by default.
-   Saved deactivations are preserved. Its functions are reserved for Tasks.
-   Functions without a compatible resource remain absent from the MCP catalog.
+   Saved deactivations are preserved. In conversation, `audio_listen` is listed when the
+   sound analysis model is usable, and `audio_transcribe` when the transcription model is
+   usable. Both tools still require the appropriate permissions.
 
 An agent with a custom profile uses that profile exclusively. Empty fields do not fall back
 to the global profile. MCP catalogs and execution check the current connection, capability,
@@ -44,6 +45,10 @@ Retrieving a file through this connector and delivering it through Galaris still
 
 Analysis accepts a canonical file `uri` and a `prompt`. Files remain in their original Service;
 temporary materialization is limited to 32 MiB and 20 minutes, validated by FFprobe.
+`audio_listen` sends a temporary 96 kbit/s MP3 to the model, preserving stereo when present.
+Use it for sounds, music or tone of voice. For the words spoken, use `audio_transcribe`, which
+sends mono 96 kbit/s MP3 to the transcription model. For YouTube, it reads captions without
+sending audio.
 
 `video_read` also accepts `subtitles_uri` and `language`. It first uses the supplied SRT/WebVTT
 file, then embedded text subtitles, then the agent profile's transcription model. Its result

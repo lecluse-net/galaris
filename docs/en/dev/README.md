@@ -1235,8 +1235,9 @@ execution to delegate a child Task.
 the function settings for the former names using the most restrictive effective permission.
 
 Browser (`browser`) and Multimedia (`multimedia`) connections start active. The native list
-admits `search_web`, `image_read`, `audio_read` and `audio_transcribe` in conversation
-subject to function permissions and runtime support. Tasks can use `image_from_pdf`.
+admits `search_web`, `image_read`, `audio_listen` and `audio_transcribe` in conversation
+subject to function permissions and runtime support. Each audio tool also needs a usable model
+for its own purpose in the effective LLM profile. Tasks can use `image_from_pdf`.
 The embedded Console is provisioned for the internal harness and becomes
 active after SSH/SFTP verification. Provisioning can be retried from Connections.
 

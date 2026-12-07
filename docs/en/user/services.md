@@ -63,7 +63,9 @@ channel, calls and pending choices. In Chat, **Calendar** exposes `calendar_list
 `calendar_events`. **Agent** exposes `agent_list`, `agent_get`, `team_list`, `team_members` and `agent_team_list`.
 The **Chat** list excludes `chat_round_get` and `voice_turn_get`. **Documents** exposes
 `document_show`, `document_sharing` and `document_share`. **Skills** exposes `skills_list` and
-`skill_read`. **Multimedia** exposes `image_read`, `audio_read` and `audio_transcribe`.
+`skill_read`. **Multimedia** exposes `image_read`, `audio_listen` for sounds and music,
+and `audio_transcribe` for spoken words. In conversation, each audio tool is shown only when
+the agent's effective LLM profile has a usable model for that purpose.
 **File Sharing** exposes `file_schemes`, `file_list`, `file_info`, `file_search`, `file_read` and
 `dataset_query`. Each tool's permissions and execution context still apply. **Services**
 exposes `services_list` and, with a management scope, `service_connection_list`. **Topics** exposes `topic_list`

@@ -14,6 +14,7 @@ import anyio
 from core.util import as_dict, post_multipart_file
 
 from . import llm_call_service, llm_provider_service, llm_service
+from .provider_catalog import resolve_provider_profile
 from .purposes import LLMCallPurpose
 from .provider_facade import (
     ProviderTranscriptionError,
@@ -123,6 +124,11 @@ async def transcription_available_for_agent(agent_id: int) -> bool:
     try:
         _resource, connection = await _selected_resource(agent_id)
     except (TranscriptionNotConfigured, ValueError):
+        return False
+    profile = resolve_provider_profile(catalog_code=connection.catalog_code, base_url=connection.base_url)
+    if profile is not None and (
+        "transcription" not in profile.capabilities or (profile.api_key_required and not connection.api_key)
+    ):
         return False
     return (
         transcription_provider_for(connection) is not None

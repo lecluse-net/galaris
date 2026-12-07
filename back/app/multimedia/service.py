@@ -14,10 +14,11 @@ from app.file_share import MaterializedResource, ResourceContext, materialize_re
 from app.llm import MediaOperation, MediaRequest, MediaResult, resolve_media_resource
 from app.llm.facade import start_media_call, finish_media_call
 from app.services import McpToolContext, list_enabled_native_mcp_definitions
-from core.util import buffered_io_budget
+from core.util import buffered_io_budget, encode_audio_mp3
 from .transcripts import MAX_SUBTITLE_BYTES, SubtitleTrack, VideoTranscript, prepare_video_transcript
 
 _VIDEO_TRANSCRIPT = TypeAdapter(VideoTranscript)
+_MAX_ANALYSIS_BYTES = 32_000_000
 
 
 async def authorize(agent_id: int, operation: MediaOperation | Literal["multimedia_get_run"]) -> None:
@@ -53,7 +54,7 @@ async def _analyze(ctx: McpToolContext, operation: MediaOperation, uri: str, pro
     resource_ctx = ResourceContext(ctx.agent_id, ctx.runtime, ctx.task_id, ctx.resource("console"))
     with TemporaryDirectory(prefix="galaris-media-") as directory:
         path = Path(directory) / "source"
-        materialized = await materialize_resource(resource_ctx, uri, path, max_bytes=32_000_000)
+        materialized = await materialize_resource(resource_ctx, uri, path, max_bytes=_MAX_ANALYSIS_BYTES)
         # Probe the actual container and bound duration before encoding or inference.
         process = await asyncio.create_subprocess_exec(
             "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
@@ -122,9 +123,14 @@ async def _analyze(ctx: McpToolContext, operation: MediaOperation, uri: str, pro
             if cached is not None:
                 result = MediaResult("success", text=cached, cost=0)
             else:
+                provider_path = path
+                if operation == "audio_listen":
+                    provider_path = path.with_suffix(".mp3")
+                    await encode_audio_mp3(path, provider_path, max_bytes=_MAX_ANALYSIS_BYTES)
+                    media_type = "audio/mpeg"
                 call_id = await start_media_call(selected, request, agent_id=ctx.agent_id, task_id=ctx.task_id)
                 try:
-                    result = await selected.provider.analyze(selected.connection, request, path, media_type)
+                    result = await selected.provider.analyze(selected.connection, request, provider_path, media_type)
                 except Exception:
                     await finish_media_call(call_id, MediaResult("error", error="Media analysis failed."))
                     raise

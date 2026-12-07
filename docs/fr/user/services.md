@@ -65,7 +65,9 @@ Dans le Chat, **Agenda** expose `calendar_list` et `calendar_events`. **Agent** 
 `agent_list`, `agent_get`, `team_list`, `team_members` et `agent_team_list`. La liste de **Chat** exclut
 `chat_round_get` et `voice_turn_get`. **Documents** expose `document_show`, `document_sharing`
 et `document_share`. **Compétences** expose `skills_list` et `skill_read`. **Multimédia** expose
-`image_read`, `audio_read` et `audio_transcribe`. **Partage de fichiers** expose `file_schemes`,
+`image_read`, `audio_listen` pour les sons et la musique, et `audio_transcribe` pour les mots
+prononcés. En conversation, chaque outil audio n’est proposé que si le profil LLM effectif
+de l’agent dispose d’un modèle utilisable pour cet usage. **Partage de fichiers** expose `file_schemes`,
 `file_list`, `file_info`, `file_search`, `file_read` et `dataset_query`. Les permissions et le
 contexte d’exécution de chaque outil continuent de s’appliquer. **Services** expose
 `services_list` et, selon la portée de gestion, `service_connection_list`. **Sujets** expose `topic_list` et

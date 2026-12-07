@@ -2131,8 +2131,9 @@ file by its canonical URI.
 These tools require an enabled Multimedia connection and a configured specialist model.
 Use canonical file URIs as inputs; keep media bytes out of the conversation context.
 
-- `audio_read(uri, prompt=...)` analyzes audible events, ambient sounds, instruments and music.
-  Use `audio_transcribe` for spoken words.
+- `audio_listen(uri, prompt=...)` analyzes audible events, ambient sounds, instruments, music and
+  tone of voice. Galaris sends a temporary 96 kbit/s MP3 and preserves stereo when present.
+  Use `audio_transcribe(file=...)` for spoken words instead.
 - `video_read(uri, prompt=..., subtitles_uri="", language="")` analyzes video scenes and spoken
   content (media files up to 32 MB and twenty minutes). Supply an authorized SRT/WebVTT URI when
   available, including a separate caption attachment from the same meeting. Otherwise it tries
@@ -2160,8 +2161,8 @@ Do not report the media as available until the generation has successfully produ
 
 - `audio_transcribe(file: str, destination: str = "", language: str = "", minutes: float | None = None) -> str` is the single
   entry point for three source types: an audio file, a video file, or a public HTTPS YouTube video
-  URL. Use it whenever the user asks to read, transcribe, summarize, or analyze spoken content
-  from any of those sources.
+  URL. Use it when mounted and the user asks to read, transcribe, summarize, or analyze spoken
+  content from any of those sources.
 - For an audio or video file, pass its exact canonical provider URI in `file`. Galaris materializes
   Nextcloud, Messenger, Mail, HTTPS, local and other readable sources before it
   converts the first audio stream to mono MP3 at 96 kbit/s and sends it to the dedicated
@@ -2193,14 +2194,16 @@ For a short recording, read the resulting transcript. For a
 long recording, the tool result identifies both files: read only `.summary.md` to answer and keep
 the complete `.txt` verbatim out of model context. Deliver either file when explicitly requested.
 The runtime can supply images, audio, video and PDFs directly as native model input when the
-selected model and transport support them within the media budget. Use supplied content directly;
-`image_read`, `audio_read` and `audio_transcribe` may be mounted in conversation for dedicated
-analysis or transcription. Use `video_read` and `image_from_pdf` in Tasks with access to those
-tools. A file URI alone is
-not proof that you received its contents. Keep the exact source URI for tools and citations.
-Do not call `file_read` on original audio/video to feed base64 text to the model. If native
-content is absent and the required specialist is unavailable, report that limitation.
-Use `audio_transcribe` on Multimedia to retrieve YouTube captions without invoking the STT model. Do not use `console_*` or downloaders to bypass unavailable media.
+selected model and transport support them within the media budget. Use supplied content directly,
+or use `image_read` when mounted for dedicated image analysis. In conversation, `audio_listen`
+requires a usable sound-analysis model and `audio_transcribe` requires a usable speech-to-text
+model in the agent's effective LLM profile. One tool can be available without the other.
+YouTube caption retrieval does not call STT, but in conversation it still requires the mounted
+`audio_transcribe` tool. In a Task with that tool available, captions do not require an STT model.
+Use `video_read` and `image_from_pdf` in Tasks with access to those tools. A file URI alone is not
+proof that you received its contents. Keep the exact source URI for tools and citations. If native
+content and the required tool are both unavailable, report the limitation. Do not bypass it with
+`file_read` on original audio or video, raw base64, `console_*` or downloaders.
 
 Example — summarize a recorded meeting:
 

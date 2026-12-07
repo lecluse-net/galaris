@@ -74,7 +74,9 @@ async def test_specialist_media_keeps_the_origin_even_with_a_different_model(
     provider_calls = []
 
     async def check_admission(path):
-        assert path.is_file() and path.read_bytes() == data
+        assert path.is_file()
+        if kind != "audio":
+            assert path.read_bytes() == data
         async with get_db_session() as reader:
             call = await reader.scalar(select(LLMCall).where(LLMCall.agent_id == agent_id, LLMCall.purpose == purpose))
             assert call is not None and call.status == "running" and call.llm_id == specialist.id
@@ -87,8 +89,13 @@ async def test_specialist_media_keeps_the_origin_even_with_a_different_model(
     elif kind == "audio":
         data, name = _wav(), "specialist-audio.wav"
 
-        async def transcribe(_connection, *, model, source, **_kwargs):
+        async def transcribe(_connection, *, model, source, filename, mime_type, **_kwargs):
+            import av
+
             assert model == specialist.llm_name
+            assert filename == "specialist-audio.mp3" and mime_type == "audio/mpeg"
+            with av.open(str(source)) as audio:
+                assert audio.format.name == "mp3" and audio.streams.audio[0].bit_rate == 96_000
             await check_admission(source)
             return TranscriptionResult(text=sentinel)
 

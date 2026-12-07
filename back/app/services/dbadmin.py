@@ -425,7 +425,7 @@ def register_dbadmin(registry: DbAdminRegistry) -> None:
     ))
     registry.register_reconciler(DbAdminReconciler(
         key="app.services.merge_media_and_search", handler=merge_media_and_search_services,
-        depends_on=("app.services.mandatory.connections",),
+        depends_on=("app.services.mandatory.connections", "app.services.rename_domain_tools"),
     ))
     registry.register_reconciler(DbAdminReconciler(
         key="app.services.standard_params", handler=_reconcile_standard_params,
