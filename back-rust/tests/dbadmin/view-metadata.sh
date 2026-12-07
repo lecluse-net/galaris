@@ -113,5 +113,7 @@ test "$(database -c "$view_acl")" = 'view_metadata_owner|t|f|t'
 test "$(database -c "SELECT reloptions FROM pg_class WHERE oid = 'view_metadata_fixture.totals'::regclass")" = '{security_invoker=false}'
 test "$(database -c 'SELECT label FROM view_metadata_fixture.downstream')" = 'sample two'
 test "$(database -c 'SELECT count(*) FROM view_metadata_fixture.items')" = 2
+database -c 'DROP SCHEMA view_metadata_fixture CASCADE;
+    DROP ROLE view_metadata_owner, view_metadata_reader, view_metadata_writer' >/dev/null 2>&1
 echo 'PostgreSQL view metadata retained access checks, identity, comments and grants; reset, rollback and backup passed.'
 )

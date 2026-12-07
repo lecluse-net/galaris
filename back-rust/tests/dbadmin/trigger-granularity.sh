@@ -57,7 +57,10 @@ if error=$(dbadmin ddl apply - --prune <<<"$forward" 2>&1); then
     echo 'Statement-to-row trigger replacement adopted an independent local trigger.' >&2
     exit 1
 fi
-[[ "$error" == *'forward_low'*'already exists'* ]]
+if [[ "$error" != *'forward_low'*'already exists'* ]]; then
+    printf 'Unexpected independent trigger conflict response:\n%s\n' "$error" >&2
+    exit 1
+fi
 test "$(database -c "$forward_sql")" = "$forward_identity"
 test "$(database -c "$local_sql")" = "$local_identity"
 database -c 'DROP TRIGGER forward_mark ON protocol_trigger_level_leaf.forward_low' >/dev/null

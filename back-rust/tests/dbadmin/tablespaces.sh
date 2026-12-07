@@ -245,6 +245,9 @@ SQL
 [[ "$(dbadmin tablespaces apply - <<<"$space_resume")" == *'"applied": 1'* ]]
 test "$(database -c "SELECT oid FROM pg_tablespace WHERE spcname='Fixture resume a'")" = "$space_first_oid"
 dbadmin tablespaces apply - --prune <<<'{"tablespaces":{},"remove_tablespaces":["Fixture resume a","Fixture resume b"]}' >/dev/null
+# PostgreSQL can retain dropped relation files until the next checkpoint. Let
+# it unlink them before the guarded cleanup checks for files in other databases.
+database -c 'CHECKPOINT' >/dev/null
 dbadmin tablespaces apply - --prune <<<"$space_removals" >/dev/null
 database <<'SQL' >/dev/null
 DROP ROLE tablespace_fixture_reader, tablespace_fixture_delegate, tablespace_fixture_alternate, tablespace_fixture_owner;

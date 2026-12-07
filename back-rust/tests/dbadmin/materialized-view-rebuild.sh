@@ -53,7 +53,10 @@ if failure=$(dbadmin ddl apply - --prune <<<"$filtered" 2>&1); then
     echo 'DbAdmin unexpectedly removed indexes outside the materialized view scope.' >&2
     exit 1
 fi
-[[ "$failure" == *'indexes outside the DDL scope'* ]]
+if [[ "$failure" != *'protocol_materialized_rebuild.report'*'SQLSTATE 2BP01'* ]]; then
+    printf 'Unexpected materialized-view index scope response:\n%s\n' "$failure" >&2
+    exit 1
+fi
 test "$(database -c "$ids_sql")" = "$ids"
 test "$(database -c "$rows_sql")" = "$rows"
 

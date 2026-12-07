@@ -11,7 +11,7 @@ BEGIN
         SELECT FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
         WHERE i.indrelid = old_oid AND NOT (c.relname::text = ANY({indexes}))
     ) THEN
-        RAISE EXCEPTION 'Materialized view has indexes outside the DDL scope';
+        RAISE EXCEPTION 'Materialized view has indexes outside the DDL scope' USING ERRCODE = '2BP01';
     END IF;
     ALTER MATERIALIZED VIEW {relation} RENAME TO {staged_ident};
     IF pg_catalog.to_regclass({staged_literal}) IS DISTINCT FROM old_oid THEN
@@ -21,7 +21,7 @@ BEGIN
         SELECT FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
         WHERE i.indrelid = old_oid AND NOT (c.relname::text = ANY({indexes}))
     ) THEN
-        RAISE EXCEPTION 'Materialized view has indexes outside the DDL scope';
+        RAISE EXCEPTION 'Materialized view has indexes outside the DDL scope' USING ERRCODE = '2BP01';
     END IF;
     IF EXISTS (SELECT FROM pg_catalog.pg_statistic_ext WHERE stxrelid = old_oid)
        OR EXISTS (

@@ -1467,7 +1467,7 @@ la reprise des actions historiques de Galaris et des API Rust suit le plan de
 [migration progressive](../../../project/plans/migration-progressive-rust.md).
 
 `make tests-rust-dbadmin` lance les tests du moteur DbAdmin et ses scénarios
-d’intégration sur une base jetable. Avec
+d’intégration sur le backend Rust et un PostgreSQL jetable, sans frontend. Avec
 `RUST_DBADMIN_LEGACY_IMAGE` défini sur une image Python locale, la suite crée aussi
 une base avec cette image, prévisualise la montée si elle retrouve le catalogue
 historique des Services, puis synchronise deux fois avec Rust. Elle contrôle le

@@ -1325,8 +1325,9 @@ existing PostgreSQL backup path. Qualification of Galaris’s existing upgrade
 actions and the Rust APIs follows the
 [progressive migration plan](../../../project/plans/migration-progressive-rust.md).
 
-`make tests-rust-dbadmin` runs DbAdmin unit and integration tests against a
-disposable database. Set `RUST_DBADMIN_LEGACY_IMAGE` to a local Python image to
+`make tests-rust-dbadmin` runs DbAdmin unit and integration tests against the
+Rust backend and disposable PostgreSQL, without a frontend. Set
+`RUST_DBADMIN_LEGACY_IMAGE` to a local Python image to
 also initialize a database using that image, preview the upgrade when the
 historical Services catalogue is present, and synchronize twice with Rust.
 The test checks catalogue preservation after preview as well as settings and

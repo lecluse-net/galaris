@@ -719,6 +719,8 @@ impl Object {
                 && check_definition(&self.definition) == check_definition(&other.definition))
             || (self.kind == Kind::Policy && other.kind == Kind::Policy
                 && policy::same_definition(&self.definition, &other.definition))
+            || (self.kind == Kind::Trigger && other.kind == Kind::Trigger
+                && sql_tokens::same_top_level(&self.definition, &other.definition))
     }
 
     fn valid(&self) -> bool {
@@ -786,7 +788,9 @@ impl Object {
         {
             return false;
         }
-        if (self.owner.is_some() || self.comment.is_some() && self.kind != Kind::Policy) && self.kind_sql().is_none()
+        if self.kind_sql().is_none()
+            && (self.owner.is_some()
+                || self.comment.is_some() && !matches!(self.kind, Kind::Policy | Kind::Trigger))
             || self.owner.as_ref().is_some_and(String::is_empty)
             || self.statistics_target.is_some_and(|target| {
                 self.kind != Kind::ExtendedStatistics || !(0..=10000).contains(&target)

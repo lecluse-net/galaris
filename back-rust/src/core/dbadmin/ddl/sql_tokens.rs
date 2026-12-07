@@ -14,6 +14,18 @@ fn word_part(byte: u8) -> bool {
     word_start(byte) || byte.is_ascii_digit() || byte == b'$'
 }
 
+// PostgreSQL removes comments outside expressions when deparsing trigger DDL.
+// Keep literals, identifiers and nested expressions intact when comparing it.
+pub(super) fn same_top_level(left: &str, right: &str) -> bool {
+    match (top_level(left), top_level(right)) {
+        (Some(left), Some(right)) => left
+            .into_iter()
+            .map(|(_, token)| token)
+            .eq(right.into_iter().map(|(_, token)| token)),
+        _ => false,
+    }
+}
+
 // Keep groups and quoted SQL intact, exposing only token boundaries at
 // the outer level. PostgreSQL still parses the types and expressions.
 pub(super) fn top_level(sql: &str) -> Option<Vec<(usize, &str)>> {

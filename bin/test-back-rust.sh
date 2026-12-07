@@ -1567,6 +1567,7 @@ source back-rust/tests/dbadmin/trigger-modes.sh
 source back-rust/tests/dbadmin/trigger-replacement.sh
 source back-rust/tests/dbadmin/partition-trigger-replacement.sh
 source back-rust/tests/dbadmin/trigger-clone-archive.sh
+source back-rust/tests/dbadmin/trigger-granularity.sh
 source back-rust/tests/dbadmin/ddl-directory.sh
 source back-rust/tests/dbadmin/ddl-script.sh
 source back-rust/tests/dbadmin/ddl-clear.sh
@@ -2900,6 +2901,9 @@ test "$(database -c 'SELECT total FROM "DbAdmin fixture".a_total')" = 2
 echo 'PostgreSQL sequence repair and dependency-ordered materialized view refresh passed.'
 
 source back-rust/tests/dbadmin/maintenance-filters.sh
+source back-rust/tests/dbadmin/view-metadata.sh
+source back-rust/tests/dbadmin/materialized-view-rebuild.sh
+source back-rust/tests/dbadmin/materialized-backup-owner.sh
 
 database <<'SQL' >/dev/null
 CREATE TABLE "DbAdmin fixture".inventory (

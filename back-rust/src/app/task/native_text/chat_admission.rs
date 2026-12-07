@@ -4,7 +4,7 @@ use sqlx::{Acquire, FromRow};
 
 use super::{
     ChatLink, DispatchSelection, DispatchStart, DriverPolicy, Effort, ExplicitStart,
-    InferenceStore, Language, LaunchError, TaskConstraints, TaskDriver, Tx, Uuid, WORKER,
+    InferenceError, InferenceStore, Language, LaunchError, TaskConstraints, TaskDriver, Tx, Uuid, WORKER,
     authorize, catalog, check_capacity, deterministic_dispatch, effort_code, execution, json,
     persist_claim, plain_objective, reserve_dispatch_in, task_dispatch, text_turn,
 };

@@ -652,6 +652,16 @@ impl Condition {
                             baseline.text_search = None;
                         }
                         baseline.type_access.clone_from(&next.1.type_access);
+                        if baseline.kind == Kind::Trigger {
+                            // Match reconciliation: omitted comments are kept, and
+                            // PostgreSQL may discard comments from the SQL definition.
+                            if next.1.comment.is_none() {
+                                baseline.comment = None;
+                            }
+                            if baseline.same_definition(&next.1) {
+                                baseline.definition.clone_from(&next.1.definition);
+                            }
+                        }
                         baseline != next.1
                     })
                 })
