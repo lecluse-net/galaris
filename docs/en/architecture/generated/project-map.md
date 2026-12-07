@@ -340,7 +340,7 @@ tests remain authoritative for behavior.
 | `app.file_share` | `app.memory` | `back/app/file_share/__init__.py`, `back/app/file_share/browser_router.py`, `back/app/file_share/catalogue.py`, `back/app/file_share/catalogue_resources.py`, `back/app/file_share/enrichment.py`, `back/app/file_share/fingerprinting.py`, `back/app/file_share/galaris_provider.py`, `back/app/file_share/indexing.py`, `back/app/file_share/managed_files.py`, `back/app/file_share/models.py`, `back/app/file_share/operation_memos.py`, `back/app/file_share/resource_analysis.py`, `back/app/file_share/resource_contracts.py`, `back/app/file_share/resource_description.py`, `back/app/file_share/resource_index_content.py`, `back/app/file_share/resource_index_query.py`, `back/app/file_share/resource_observation.py`, `back/app/file_share/resource_service.py` |
 | `app.file_share` | `app.messenger` | `back/app/file_share/browser_policy.py`, `back/app/file_share/catalogue.py`, `back/app/file_share/file_share_service.py` |
 | `app.file_share` | `app.process` | `back/app/file_share/galaris_provider.py`, `back/app/file_share/process_provider.py` |
-| `app.file_share` | `app.services` | `back/app/file_share/__init__.py`, `back/app/file_share/bridges.py`, `back/app/file_share/catalogue.py`, `back/app/file_share/catalogue_resources.py`, `back/app/file_share/connection_diagnostics.py`, `back/app/file_share/documentation_provider.py`, `back/app/file_share/file_share_service.py`, `back/app/file_share/galaris_provider.py`, `back/app/file_share/indexing.py`, `back/app/file_share/mcp.py`, `back/app/file_share/resource_contracts.py`, `back/app/file_share/resource_observation.py`, `back/app/file_share/thumbnail_service.py`, `back/app/file_share/transport.py` |
+| `app.file_share` | `app.services` | `back/app/file_share/__init__.py`, `back/app/file_share/bridges.py`, `back/app/file_share/catalogue.py`, `back/app/file_share/catalogue_resources.py`, `back/app/file_share/connection_diagnostics.py`, `back/app/file_share/documentation_provider.py`, `back/app/file_share/file_share_service.py`, `back/app/file_share/galaris_provider.py`, `back/app/file_share/indexing.py`, `back/app/file_share/mcp.py`, `back/app/file_share/resource_contracts.py`, `back/app/file_share/resource_observation.py`, `back/app/file_share/resource_service.py`, `back/app/file_share/thumbnail_service.py`, `back/app/file_share/transport.py` |
 | `app.file_share` | `app.skill` | `back/app/file_share/browser.py`, `back/app/file_share/galaris_provider.py`, `back/app/file_share/mcp.py`, `back/app/file_share/skill_provider.py` |
 | `app.file_share` | `app.task` | `back/app/file_share/galaris_provider.py`, `back/app/file_share/messenger_transport.py`, `back/app/file_share/resource_index.py`, `back/app/file_share/resource_index_query.py` |
 | `app.file_share` | `bridge.affine` | `back/app/file_share/bridges.py` |
@@ -361,7 +361,7 @@ tests remain authoritative for behavior.
 | `app.goal` | `app.llm` | `back/app/goal/evaluation.py`, `back/app/goal/goal_service.py`, `back/app/goal/models.py`, `back/app/goal/runner.py` |
 | `app.goal` | `app.messenger` | `back/app/goal/goal_service.py`, `back/app/goal/referrer_wait.py` |
 | `app.goal` | `app.process` | `back/app/goal/goal_service.py`, `back/app/goal/mcp.py`, `back/app/goal/router.py`, `back/app/goal/runner.py` |
-| `app.goal` | `app.services` | `back/app/goal/access.py`, `back/app/goal/mcp.py` |
+| `app.goal` | `app.services` | `back/app/goal/access.py`, `back/app/goal/goal_service.py`, `back/app/goal/mcp.py`, `back/app/goal/retrospective.py` |
 | `app.goal` | `app.task` | `back/app/goal/calendar.py`, `back/app/goal/goal_service.py`, `back/app/goal/models.py`, `back/app/goal/referrer_wait.py`, `back/app/goal/resource_facade.py`, `back/app/goal/retrospective.py`, `back/app/goal/runner.py` |
 | `app.goal` | `core.authorize` | `back/app/goal/router.py` |
 | `app.goal` | `core.database` | `back/app/goal/calendar.py`, `back/app/goal/category_service.py`, `back/app/goal/context.py`, `back/app/goal/events.py`, `back/app/goal/facade.py`, `back/app/goal/goal_service.py`, `back/app/goal/models.py`, `back/app/goal/referrer_wait.py`, `back/app/goal/resource_facade.py`, `back/app/goal/retrospective.py`, `back/app/goal/router.py`, `back/app/goal/runner.py` |
@@ -2480,15 +2480,15 @@ No cyclic component detected.
 | `document_show` | `document` | `app.conversation` | `document_show` | `back/app/conversation/mcp.py:114` |
 | `dataset_query` | `file_sharing` | `app.document` | `dataset_query` | `back/app/document/data/mcp.py:23` |
 | `file_append` | `file_sharing` | `app.file_share` | `append_file` | `back/app/file_share/mcp.py:545` |
-| `file_copy` | `file_sharing` | `app.file_share` | `copy_file` | `back/app/file_share/mcp.py:640` |
+| `file_copy` | `file_sharing` | `app.file_share` | `copy_file` | `back/app/file_share/mcp.py:649` |
 | `file_create` | `file_sharing` | `app.file_share` | `create_file` | `back/app/file_share/mcp.py:455` |
-| `file_delete` | `file_sharing` | `app.file_share` | `delete_file` | `back/app/file_share/mcp.py:722` |
+| `file_delete` | `file_sharing` | `app.file_share` | `delete_file` | `back/app/file_share/mcp.py:731` |
 | `file_edit` | `file_sharing` | `app.file_share` | `edit_file` | `back/app/file_share/mcp.py:583` |
 | `file_info` | `file_sharing` | `app.file_share` | `file_info` | `back/app/file_share/mcp.py:191` |
 | `file_list` | `file_sharing` | `app.file_share` | `list_files` | `back/app/file_share/mcp.py:163` |
-| `file_move` | `file_sharing` | `app.file_share` | `move_file` | `back/app/file_share/mcp.py:692` |
+| `file_move` | `file_sharing` | `app.file_share` | `move_file` | `back/app/file_share/mcp.py:701` |
 | `file_read` | `file_sharing` | `app.file_share` | `read_file` | `back/app/file_share/mcp.py:310` |
-| `file_rename` | `file_sharing` | `app.file_share` | `rename_file` | `back/app/file_share/mcp.py:671` |
+| `file_rename` | `file_sharing` | `app.file_share` | `rename_file` | `back/app/file_share/mcp.py:680` |
 | `file_schemes` | `file_sharing` | `app.file_share` | `file_schemes` | `back/app/file_share/mcp.py:138` |
 | `file_search` | `file_sharing` | `app.file_share` | `search_files` | `back/app/file_share/mcp.py:239` |
 | `file_to_pdf` | `file_sharing` | `app.file_share` | `file_to_pdf` | `back/app/file_share/mcp.py:344` |
@@ -2499,18 +2499,18 @@ No cyclic component detected.
 | `incidents_list` | `galaris` | `app.incident` | `incidents_list` | `back/app/incident/mcp.py:31` |
 | `llm_call` | `galaris` | `app.llm` | `mcp_llm_call` | `back/app/llm/mcp.py:72` |
 | `llm_calls` | `galaris` | `app.llm` | `mcp_llm_calls` | `back/app/llm/mcp.py:90` |
-| `goal_ask_referrer` | `goal` | `app.goal` | `mcp_goal_ask_referrer` | `back/app/goal/mcp.py:168` |
-| `goal_complete` | `goal` | `app.goal` | `mcp_goal_complete` | `back/app/goal/mcp.py:505` |
-| `goal_create` | `goal` | `app.goal` | `mcp_goal_create` | `back/app/goal/mcp.py:221` |
-| `goal_delete` | `goal` | `app.goal` | `mcp_goal_delete` | `back/app/goal/mcp.py:559` |
-| `goal_pause` | `goal` | `app.goal` | `mcp_goal_pause` | `back/app/goal/mcp.py:457` |
-| `goal_resume` | `goal` | `app.goal` | `mcp_goal_resume` | `back/app/goal/mcp.py:481` |
+| `goal_ask_referrer` | `goal` | `app.goal` | `mcp_goal_ask_referrer` | `back/app/goal/mcp.py:169` |
+| `goal_complete` | `goal` | `app.goal` | `mcp_goal_complete` | `back/app/goal/mcp.py:506` |
+| `goal_create` | `goal` | `app.goal` | `mcp_goal_create` | `back/app/goal/mcp.py:222` |
+| `goal_delete` | `goal` | `app.goal` | `mcp_goal_delete` | `back/app/goal/mcp.py:560` |
+| `goal_pause` | `goal` | `app.goal` | `mcp_goal_pause` | `back/app/goal/mcp.py:458` |
+| `goal_resume` | `goal` | `app.goal` | `mcp_goal_resume` | `back/app/goal/mcp.py:482` |
 | `goal_retrospective_evidence` | `goal` | `app.goal` | `goal_retrospective_evidence` | `back/app/goal/mcp.py:41` |
-| `goal_retrospective_learn` | `goal` | `app.goal` | `goal_retrospective_learn` | `back/app/goal/mcp.py:57` |
-| `goal_retrospective_record` | `goal` | `app.goal` | `goal_retrospective_record` | `back/app/goal/mcp.py:68` |
-| `goal_run_now` | `goal` | `app.goal` | `mcp_goal_run_now` | `back/app/goal/mcp.py:531` |
-| `goal_update` | `goal` | `app.goal` | `mcp_goal_update` | `back/app/goal/mcp.py:378` |
-| `goal_update_suivi` | `goal` | `app.goal` | `mcp_goal_update_suivi` | `back/app/goal/mcp.py:340` |
+| `goal_retrospective_learn` | `goal` | `app.goal` | `goal_retrospective_learn` | `back/app/goal/mcp.py:58` |
+| `goal_retrospective_record` | `goal` | `app.goal` | `goal_retrospective_record` | `back/app/goal/mcp.py:69` |
+| `goal_run_now` | `goal` | `app.goal` | `mcp_goal_run_now` | `back/app/goal/mcp.py:532` |
+| `goal_update` | `goal` | `app.goal` | `mcp_goal_update` | `back/app/goal/mcp.py:379` |
+| `goal_update_suivi` | `goal` | `app.goal` | `mcp_goal_update_suivi` | `back/app/goal/mcp.py:341` |
 | `lab_campaign_get` | `lab` | `app.lab` | `lab_campaign_get` | `back/app/lab/mcp.py:611` |
 | `lab_campaign_list` | `lab` | `app.lab` | `lab_campaign_list` | `back/app/lab/mcp.py:598` |
 | `lab_case_create` | `lab` | `app.lab` | `lab_case_create` | `back/app/lab/mcp.py:290` |
@@ -2637,7 +2637,7 @@ No cyclic component detected.
 | `process_update` | `process` | `app.process` | `process_update` | `back/app/process/mcp.py:124` |
 | `process_validate` | `process` | `app.process` | `process_validate` | `back/app/process/mcp.py:134` |
 | `rest_request` | `rest` | `app.services` | `rest_request` | `back/app/services/mcp.py:43` |
-| `service_catalog_refresh` | `service` | `app.services` | `service_catalog_refresh` | `back/app/services/mcp.py:420` |
+| `service_catalog_refresh` | `service` | `app.services` | `service_catalog_refresh` | `back/app/services/mcp.py:421` |
 | `service_connection_create` | `service` | `app.connection` | `service_connection_create` | `back/app/connection/mcp.py:20` |
 | `service_connection_delete` | `service` | `app.connection` | `service_connection_delete` | `back/app/connection/mcp.py:30` |
 | `service_connection_function_list` | `service` | `app.connection` | `service_connection_function_list` | `back/app/connection/mcp.py:50` |
@@ -2648,26 +2648,26 @@ No cyclic component detected.
 | `service_connection_params_set` | `service` | `app.connection` | `service_connection_params_set` | `back/app/connection/mcp.py:35` |
 | `service_connection_test` | `service` | `app.connection` | `service_connection_test` | `back/app/connection/mcp.py:45` |
 | `service_connection_update` | `service` | `app.connection` | `service_connection_update` | `back/app/connection/mcp.py:25` |
-| `service_create` | `service` | `app.services` | `service_create` | `back/app/services/mcp.py:366` |
-| `service_delete` | `service` | `app.services` | `service_delete` | `back/app/services/mcp.py:384` |
-| `service_function_get` | `service` | `app.services` | `service_function_get` | `back/app/services/mcp.py:408` |
-| `service_function_list` | `service` | `app.services` | `service_function_list` | `back/app/services/mcp.py:402` |
-| `service_function_set` | `service` | `app.services` | `service_function_set` | `back/app/services/mcp.py:414` |
-| `service_get` | `service` | `app.services` | `service_get` | `back/app/services/mcp.py:360` |
-| `service_global_params_set` | `service` | `app.services` | `service_global_params_set` | `back/app/services/mcp.py:390` |
-| `service_impact` | `service` | `app.services` | `service_impact` | `back/app/services/mcp.py:378` |
-| `service_list` | `service` | `app.services` | `service_list` | `back/app/services/mcp.py:354` |
-| `service_mcp_test` | `service` | `app.services` | `service_mcp_test` | `back/app/services/mcp.py:396` |
-| `service_update` | `service` | `app.services` | `service_update` | `back/app/services/mcp.py:372` |
-| `services_list` | `service` | `app.services` | `list_mcp_tools` | `back/app/services/mcp.py:116` |
-| `skill_delete` | `skills` | `app.skill` | `mcp_skill_delete` | `back/app/skill/mcp.py:62` |
-| `skill_read` | `skills` | `app.skill` | `mcp_skill_read` | `back/app/skill/mcp.py:29` |
-| `skill_release_ownership` | `skills` | `app.skill` | `mcp_skill_release_ownership` | `back/app/skill/mcp.py:88` |
-| `skill_set_authorization` | `skills` | `app.skill` | `mcp_skill_set_authorization` | `back/app/skill/mcp.py:70` |
-| `skill_set_category_authorization` | `skills` | `app.skill` | `mcp_skill_set_category_authorization` | `back/app/skill/mcp.py:79` |
-| `skill_set_enabled` | `skills` | `app.skill` | `mcp_skill_set_enabled` | `back/app/skill/mcp.py:54` |
-| `skill_update` | `skills` | `app.skill` | `mcp_skill_update` | `back/app/skill/mcp.py:46` |
-| `skills_list` | `skills` | `app.skill` | `mcp_skills_list` | `back/app/skill/mcp.py:13` |
+| `service_create` | `service` | `app.services` | `service_create` | `back/app/services/mcp.py:367` |
+| `service_delete` | `service` | `app.services` | `service_delete` | `back/app/services/mcp.py:385` |
+| `service_function_get` | `service` | `app.services` | `service_function_get` | `back/app/services/mcp.py:409` |
+| `service_function_list` | `service` | `app.services` | `service_function_list` | `back/app/services/mcp.py:403` |
+| `service_function_set` | `service` | `app.services` | `service_function_set` | `back/app/services/mcp.py:415` |
+| `service_get` | `service` | `app.services` | `service_get` | `back/app/services/mcp.py:361` |
+| `service_global_params_set` | `service` | `app.services` | `service_global_params_set` | `back/app/services/mcp.py:391` |
+| `service_impact` | `service` | `app.services` | `service_impact` | `back/app/services/mcp.py:379` |
+| `service_list` | `service` | `app.services` | `service_list` | `back/app/services/mcp.py:355` |
+| `service_mcp_test` | `service` | `app.services` | `service_mcp_test` | `back/app/services/mcp.py:397` |
+| `service_update` | `service` | `app.services` | `service_update` | `back/app/services/mcp.py:373` |
+| `services_list` | `service` | `app.services` | `list_mcp_tools` | `back/app/services/mcp.py:117` |
+| `skill_delete` | `skills` | `app.skill` | `mcp_skill_delete` | `back/app/skill/mcp.py:64` |
+| `skill_read` | `skills` | `app.skill` | `mcp_skill_read` | `back/app/skill/mcp.py:31` |
+| `skill_release_ownership` | `skills` | `app.skill` | `mcp_skill_release_ownership` | `back/app/skill/mcp.py:90` |
+| `skill_set_authorization` | `skills` | `app.skill` | `mcp_skill_set_authorization` | `back/app/skill/mcp.py:72` |
+| `skill_set_category_authorization` | `skills` | `app.skill` | `mcp_skill_set_category_authorization` | `back/app/skill/mcp.py:81` |
+| `skill_set_enabled` | `skills` | `app.skill` | `mcp_skill_set_enabled` | `back/app/skill/mcp.py:56` |
+| `skill_update` | `skills` | `app.skill` | `mcp_skill_update` | `back/app/skill/mcp.py:48` |
+| `skills_list` | `skills` | `app.skill` | `mcp_skills_list` | `back/app/skill/mcp.py:14` |
 | `task_cancel` | `task` | `app.conversation` | `task_cancel` | `back/app/conversation/mcp.py:1070` |
 | `task_get` | `task` | `app.conversation` | `task_get` | `back/app/conversation/mcp.py:916` |
 | `task_list` | `task` | `app.conversation` | `task_list` | `back/app/conversation/mcp.py:871` |

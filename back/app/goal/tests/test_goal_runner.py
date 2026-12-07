@@ -1693,10 +1693,13 @@ async def test_goal_pause_resume_uses_optimistic_revision(
     assert paused is not None
     assert paused.status == GoalStatus.PAUSED
 
-    with pytest.raises(goal_service.GoalRevisionConflict):
+    from app.services.contracts import ToolArgumentsRejectedError
+
+    with pytest.raises(goal_service.GoalRevisionConflict) as stale:
         await goal_service.resume(
             created.id, GoalCommand(expected_revision=created.revision)
         )
+    assert isinstance(stale.value, ToolArgumentsRejectedError)
 
     resumed = await goal_service.resume(
         created.id, GoalCommand(expected_revision=paused.revision)

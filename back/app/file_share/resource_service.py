@@ -18,6 +18,7 @@ from urllib.parse import quote, unquote, urlsplit
 from uuid import UUID
 
 from fastapi.encoders import jsonable_encoder
+from app.services.contracts import ToolArgumentsRejectedError
 from core.util import complete_io
 
 if TYPE_CHECKING:
@@ -87,6 +88,10 @@ class IncompleteResourceContent(ResourceValidationError):
 
 class ResourceCreateConflict(FileExistsError):
     """A creation target already existed before the upload was attempted."""
+
+
+class ResourceRenameRejected(ResourceValidationError, ToolArgumentsRejectedError):
+    """The rename arguments were refused before any mutation."""
 
 
 class _NativeCreationOptions(TypedDict, total=False):
@@ -2617,9 +2622,9 @@ async def resource_rename(
             raise PermissionError("Rename requires a Document or Dataset resource URI, not a collection or attachment")
         name = name.strip()
         if not name or len(name) > 500 or any(ord(char) < 32 for char in name):
-            raise ResourceValidationError("A title must contain 1 to 500 characters without control characters")
+            raise ResourceRenameRejected("A title must contain 1 to 500 characters without control characters")
         if expected_lock_version is None or isinstance(expected_lock_version, bool) or expected_lock_version < 1:
-            raise ResourceValidationError("Read file_info first and pass its lock_version as expected_lock_version")
+            raise ResourceRenameRejected("Read file_info first and pass its lock_version as expected_lock_version")
         if provider := _resource_provider(reference):
             if not isinstance(provider, NativeResourceRenamer):
                 raise PermissionError("This provider does not support renaming")
@@ -2638,7 +2643,7 @@ async def resource_rename(
             state="renamed", name=item.title, size=item.size_bytes,
             revision=item.revision, lock_version=item.lock_version)
     if expected_lock_version is not None:
-        raise ResourceValidationError("expected_lock_version applies only to Document and Dataset titles")
+        raise ResourceRenameRejected("expected_lock_version applies only to Document and Dataset titles")
     from core.storage import validate_file_name
     from .resource_uri import NATIVE_RESOURCE_SCHEMES
 

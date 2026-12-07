@@ -280,9 +280,10 @@ class ClaudeMcp:
                 hint = " Use file_info on the exact file_create path without a checksum to inspect it." if target else ""
                 return _tool_error("Earlier effects or authorization must be reconciled before another tool can run." + hint)
             execution.reconciliation_read = True
-        if not execution.reconciliation_read and await self._recorded_before(execution.tool_name, arguments):
-            return _tool_error("This effective tool call is already recorded in an earlier Galaris attempt.")
         effect = policy != "read"
+        # A completed legacy read is not a write receipt. Read again using current permissions.
+        if effect and await self._recorded_before(execution.tool_name, arguments):
+            return _tool_error("This effective tool call is already recorded in an earlier Galaris attempt.")
         if effect and journal is None:
             return _tool_error("This tool requires a durable Galaris effect journal.")
         if self._reserve_tool is not None:

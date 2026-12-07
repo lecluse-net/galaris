@@ -72,6 +72,39 @@ async def test_claude_reports_confirmed_effect_separately_from_response_failure(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "arguments"), [
+    ("services_list", {}),
+    ("skills_list", {"include_unavailable": True}),
+    ("skill_read", {"skill_id": 42}),
+])
+async def test_task_retry_reads_current_catalog_instead_of_blocking_on_legacy_effect(name, arguments):
+    from app.services.mcp_loader import load_mcp_tools
+
+    policy = next(tool.effect_policy for tool in load_mcp_tools() if tool.name == name)
+    definition = Tool(name=name, inputSchema={"type": "object"})
+    save = AsyncMock()
+    original = ClaudeEffectJournal(driver_code="claude_embedded", run_id=uuid4(), save=save)
+    await original.start(operation_id=uuid4(), tool_id="previous", name=name,
+                         arguments=arguments, effect_policy="non_idempotent")
+    await original.finish("completed", receipt={"generation": "before"})
+    journal = ClaudeEffectJournal(driver_code=original.driver_code, run_id=original.run_id,
+                                  save=save, previous=save.await_args.args[0])
+    call = AsyncMock(return_value=SimpleNamespace(
+        content=[], structured_content={"generation": "current"}, is_error=False))
+    bridge = ClaudeMcp(SimpleNamespace(call_tool=call), {name: definition},
+                       authorize=AsyncMock(), tool_limit=3, policies={name: policy},
+                       journal=journal, durable_tool_budget=True)
+
+    result = await _invoke_task_tool(bridge, name, "current", arguments)
+
+    assert not result.is_error
+    assert result.structured_content == {"generation": "current"}
+    call.assert_awaited_once_with(name, arguments)
+    assert journal.tool_calls_used == 2
+    assert len(save.await_args.args[0].data["effects"]) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["completed", "rejected"])
 async def test_replay_compares_effective_arguments_and_allows_a_prior_rejection(monkeypatch, status):
     from fastmcp import FastMCP

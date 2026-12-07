@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from app.agent.models import Agent
 from app.process.facade import validate_scheduled_process
+from app.services.contracts import ToolArgumentsRejectedError
 from app.task.models import Task, TaskStatus
 from core import websocket
 from core.database import get_db
@@ -74,6 +75,10 @@ class GoalConflictError(RuntimeError):
 
 class GoalRevisionConflict(GoalConflictError):
     """The Goal changed since the client last loaded it."""
+
+
+class GoalStaleRevision(GoalRevisionConflict, ToolArgumentsRejectedError):
+    """The supplied revision was refused before changing the Goal."""
 
 
 class GoalProcessLaunchDenied(PermissionError):
@@ -970,9 +975,9 @@ async def create(data: GoalCreate) -> GoalRead:
 
 def _assert_revision(goal: Goal, command: GoalCommand | GoalUpdate) -> None:
     if goal.revision != command.expected_revision:
-        raise GoalRevisionConflict(
+        raise GoalStaleRevision(
             f"Goal revision conflict: expected {command.expected_revision}, "
-            f"current {goal.revision}."
+            f"current {goal.revision}. Read the current Goal before retrying."
         )
 
 

@@ -1026,6 +1026,8 @@ Use `goal_complete` to stop future cycles while keeping history; reserve
 The system-assigned self-learning Goal defaults to a weekly cadence and can be rescheduled, paused or resumed. While its Task is running,
 `goal_retrospective_evidence` lists its source window and reads redacted observations for an exact
 Task URI. Use `goal_retrospective_learn` to apply a justified change to your personal skills.
+Pass the returned `task_uri` as `source_task_uri` and copy references from
+`learning_evidence_refs` for the chosen action. If that list is empty, skip the action.
 `goal_retrospective_record` stores the concise HTML tracking summary using the Goal revision
 returned by the evidence tool. Cite recorded observations and report the effects acknowledged by
 the tools. Keep a later check in the summary when a procedure needs confirmation.

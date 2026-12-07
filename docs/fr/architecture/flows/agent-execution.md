@@ -812,6 +812,9 @@ du round ou sur la soumission Deep.
 Claude restitue au modèle les erreurs des outils MCP externes déclarés en lecture seule.
 Le serveur revérifie `readOnlyHint` avant l'appel. Une annotation `destructiveHint: true`
 impose le journal d'effets, même si l'outil se déclare aussi en lecture seule.
+En reprise, le catalogue des Services et les lectures de compétences restent consultables
+avec les droits actuels, même si un ancien checkpoint les avait classés comme des effets.
+Ces lectures consomment le budget d'outils normal et ne contournent pas un effet à réconcilier.
 
 Avant chaque requête modèle, l'historique est compacté selon la fenêtre de contexte résolue. Les
 paires appel/retour d'outil restent des unités atomiques et les éléments les plus récents sont

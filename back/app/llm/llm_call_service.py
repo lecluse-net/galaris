@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 from collections.abc import Collection, Sequence
 from datetime import date, datetime, time, timedelta, timezone
@@ -1649,14 +1650,27 @@ async def _record_failure_incident(db: AsyncSession, call: LLMCall) -> None:
 
     error_message = str(call.error or f"LLM call ended with status {call.status}")
     error_type = error_message.partition(":")[0].strip()
-    if not error_type or len(error_type) > 300 or " " in error_type:
+    if len(error_type) > 300 or not error_type.replace(".", "").isidentifier():
         error_type = "LLMCallError"
+    error_code = None
+    if error_message.lstrip().startswith("{"):
+        try:
+            envelope = as_dict(json.loads(error_message))
+        except (ValueError, RecursionError):
+            envelope = {}
+        provider_error = as_dict(envelope.get("error"))
+        if any(provider_error.get(key) == "usage_limit_reached" for key in ("type", "code")):
+            error_type = "usage_limit_reached"
+            error_code = "rate_limited"
+            # Variable reset timestamps and provider account metadata are not a new failure.
+            error_message = "Provider subscription usage limit reached."
     event = FailureEvent(
         idempotency_key=f"llm-call:{call.id}",
         kind="llm",
         occurred_at=call.completed_at or datetime.now(timezone.utc),
         phase="provider_response",
         error_type=error_type,
+        error_code=error_code,
         error_message=error_message,
         retryable=None,
         will_retry=False,

@@ -16,6 +16,7 @@ from app.goal.schemas import GoalCommand, GoalSettingsUpdate, GoalUpdate
 from app.goal.tests.factories import make_goal
 from app.goal.tests.test_calendar import START, clock, create_goal
 from app.goal.tests.test_goal_runner import _new_agent
+from app.services.contracts import ToolExecutionContext, ToolPermissionRejectedError, tool_execution
 from app.services.mcp_loader import execute_native_mcp_tool, list_enabled_native_mcp_definitions
 from app.services.mandatory_services import sync_integrated_service_connections
 from app.skill import Skill, SkillLearningEvidence, storage
@@ -150,12 +151,14 @@ async def test_scheduled_review_applies_verified_personal_learning_and_continues
     summary = await call("goal_retrospective_evidence")
     assert summary["period_start"] == original_start
     for hidden in (foreign, old, review.id):
-        with pytest.raises(PermissionError, match="outside"):
+        with pytest.raises(ToolPermissionRejectedError, match="evidence window"):
             await retrospective.evidence(owner.id, review.id, f"galaris://task/{hidden}")
     observed = await call("goal_retrospective_evidence", source_task_uri=recent_uri)
     assert observed["learning_eligible"] is True
     tool = next(item for item in observed["observations"] if item["kind"] == "tool_result")
     assert "synthetic-test-value" not in tool["detail"]
+    assert observed["learning_evidence_refs"]["CREATE"] == [tool["reference"]]
+    assert observed["learning_evidence_refs"]["WEAKEN"] == []
     code = summary["skill_code_prefix"] + "verify-fixture"
     proposal = {
         "action": "CREATE", "code": code, "label": "Verify the fixture",
@@ -163,8 +166,18 @@ async def test_scheduled_review_applies_verified_personal_learning_and_continues
         "evidence_refs": [tool["reference"]], "rationale": "The recorded check succeeded.",
         "confidence": 0.9,
     }
-    with pytest.raises(ValueError, match="only references"):
-        await retrospective.learn(owner.id, review.id, recent_uri, {**proposal, "evidence_refs": ["fabricated"]})
+    for bad_uri, bad_proposal, advice in (
+        (recent_uri, {**proposal, "evidence_refs": ["fabricated"]}, "only references"),
+        (recent_uri, {**proposal, "action": "synthetic-invalid-action"}, "action"),
+        (f"galaris://task/{foreign}", proposal, "evidence window"),
+    ):
+        execution = ToolExecutionContext(uuid4(), "goal_retrospective_learn")
+        with tool_execution(execution):
+            rejected = await call("goal_retrospective_learn", source_task_uri=bad_uri, operation=bad_proposal)
+        assert rejected.is_error and advice in rejected.content[0].text
+        assert "synthetic-invalid-action" not in rejected.content[0].text
+        assert execution.outcome == "rejected"
+        assert await db.scalar(select(Skill.id).where(Skill.code == code)) is None
     assert (await call("goal_retrospective_learn", source_task_uri=recent_uri, operation=proposal))["changed"] == 1
     assert (await call("goal_retrospective_learn", source_task_uri=recent_uri, operation=proposal))["changed"] == 0
     package = await db.scalar(select(Skill).where(Skill.code == code))

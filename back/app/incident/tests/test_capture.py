@@ -26,13 +26,16 @@ async def test_conversation_recovery_requires_durable_success(db, monkeypatch, s
     import asyncio
 
     from app.agent import ExecutionResult
-    from app.conversation import controller, scheduler
+    from app.conversation import controller, facade, scheduler
     from app.conversation.contracts import ConversationExecutionError, ConversationLeaseLostError, ConversationOutcome
     from app.conversation.service import admit_message, claim_next_round
     from app.conversation.tests.test_service import _install_messenger, _message, _scope
     from app.incident import service
     from core import failure_journal
 
+    # Realtime observers are outside this test and their cancellable reads cannot
+    # share the rollback fixture's single connection with the worker.
+    monkeypatch.setattr(facade, "_activity_listeners", set())
     agent, connection, room = await _scope(db)
     message = await _message(db, connection, room, 1, "Check a synthetic calculation")
     await admit_message(message, agent_id=agent.id, connection_id=connection.id)
@@ -251,9 +254,16 @@ def test_administrative_exception_diagnostics_redact_quoted_secrets_and_urls():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("error", "error_type", "category"), [
+    ("ProviderError: unavailable", "ProviderError", "unavailable"),
+    ('{"error":{"type":"usage_limit_reached","resets_in_seconds":3600}}', "usage_limit_reached", "rate_limit"),
+])
 async def test_failed_llm_finalization_snapshots_full_trace(
     db: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
+    error: str,
+    error_type: str,
+    category: str,
 ) -> None:
     call = LLMCall(
         id=uuid4(),
@@ -277,7 +287,7 @@ async def test_failed_llm_finalization_snapshots_full_trace(
         trace={"response_text": "partial", "usage": {"total_tokens": 3}},
         raw_response='{"error":"provider failure"}',
         status="error",
-        error="ProviderError: unavailable",
+        error=error,
     )
 
     incident = await db.scalar(
@@ -286,6 +296,7 @@ async def test_failed_llm_finalization_snapshots_full_trace(
         )
     )
     assert incident is not None
+    assert (incident.error_type, incident.category) == (error_type, category)
     trace = await db.get(FailureIncidentTrace, incident.id)
     assert trace is not None
     assert trace.payload["llm_call"]["prompt"] == "private prompt"

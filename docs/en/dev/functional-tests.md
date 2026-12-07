@@ -3765,6 +3765,7 @@ denials without freezing the number of non-destructive actions.
 `app/goal/tests/test_weekly_retrospective.py` covers weekly defaults, existing Goal renaming,
 editable cadence, evidence windows, admission, MCP tools, idempotent writing and cycle continuation.
 `goals.spec.mjs` exercises editing the cadence and pausing both tabs independently.
+An invalid proposal explains which fields or evidence to correct without leaving an unresolved effect.
 
 `app/skill/tests/test_learning.py` follows evidence-backed learning through the personal catalogue,
 canonical file, Harness capabilities and projection. It covers owner isolation, thresholds,

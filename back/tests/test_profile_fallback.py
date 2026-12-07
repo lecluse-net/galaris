@@ -26,6 +26,7 @@ from app.conversation.service import claim_next_round
 from app.document.data.models import Dataset
 from app.harness import claude_driver
 from app.harness.conversation import HarnessConversationController
+from app.incident.models import FailureIncident
 from app.llm import LLM, LLMProvider, LlmProfile, llm_call_service, proxy_service
 from app.llm.models import LLMCall, LLMInference
 from app.llm.pydantic_ai_utils import build_model_for_llm
@@ -260,7 +261,10 @@ async def test_task_keeps_the_secondary_after_failover_and_one_native_tool_effec
                     and ("content" if cut_after_tool == "text" else "tool_calls") in delta
                     and any(message["role"] == "tool" for message in body["messages"]))
     else:
-        mode["first_error"] = (429, {"message": "Synthetic primary saturation"})
+        mode["first_error"] = (429, {
+            "type": "usage_limit_reached", "message": "Synthetic subscription quota reached",
+            "resets_in_seconds": 3600,
+        })
     async with _gateway(monkeypatch), asyncio.timeout(30), aclosing(stream_agent(admitted)) as events:
         [result] = [event.result async for event in events if event.result is not None]
 
@@ -278,6 +282,10 @@ async def test_task_keeps_the_secondary_after_failover_and_one_native_tool_effec
     calls = (await db.scalars(select(LLMCall).where(LLMCall.task_id == task.id).order_by(LLMCall.started_at))).all()
     assert [call.status for call in calls] == (["completed", "error", "completed"] if cut_after_tool
                                                else ["error", "completed", "completed"])
+    if not cut_after_tool:
+        incident = await db.scalar(select(FailureIncident).where(FailureIncident.llm_call_id == calls[0].id))
+        assert incident is not None
+        assert (incident.error_type, incident.category) == ("usage_limit_reached", "rate_limit")
     assert [(call.task_attempt_id, call.agent_run_id, call.requester_user_id) for call in calls] == [
         (admitted.attempt_id, admitted.run_id, user.id),
     ] * 3

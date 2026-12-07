@@ -107,6 +107,7 @@ async def search_web(ctx: McpToolContext, query: str) -> str:
 @mcp_tool("service", approval="enabled", approval_reason="Governed bounded read or control without a new sensitive effect",
 
     name="services_list",
+    effect_policy="read",
     description=(
         "List authorized MCP functions and distinguish those present in this run from "
         "those requiring a new execution context, grouped by service and connection. "

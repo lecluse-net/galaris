@@ -622,9 +622,18 @@ async def edit_file(
     return _json_model(edited)
 
 
+def _validate_file_copy_arguments(_ctx: McpToolContext, arguments: dict[str, Any]) -> None:
+    for field in ("source", "destination"):
+        try:
+            parse_resource_uri(arguments[field], allow_empty=field == "destination")
+        except ResourceUriError as exc:
+            raise ToolArgumentsRejectedError(f"Invalid {field} URI. {exc}") from exc
+
+
 @mcp_tool("file_sharing", approval="ask", approval_reason="Mutation, disclosure, paid processing or execution requires one-action approval",
 
     name="file_copy",
+    validate_arguments=_validate_file_copy_arguments,
     authorization_preflight=_file_preflight,
     description=(
         "Copy bytes between any two resource URIs with bounded memory. An existing collection "

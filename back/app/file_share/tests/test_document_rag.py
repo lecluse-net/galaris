@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from itertools import count
 from uuid import UUID
 from unittest.mock import AsyncMock
 
@@ -21,7 +22,7 @@ from core.storage import StoredFileDerivative
 @pytest.mark.asyncio
 @pytest.mark.parametrize('runtime', ['internal', 'hermes'])
 async def test_mcp_search_can_requery_uploaded_file_without_creating_memories(committed_database, monkeypatch, runtime):
-    from app.file_share import mcp
+    from app.file_share import document_facade, mcp, resource_service
     from app.memory.models import MemoryItem, MemoryRevision
     from app.services.mcp_loader import McpToolContext
 
@@ -34,6 +35,19 @@ async def test_mcp_search_can_requery_uploaded_file_without_creating_memories(co
         created = await resource_create(ResourceContext(owner_id, runtime), 'file://', source, name='Synthetic searchable.txt')
         memories = await db.scalar(select(func.count()).select_from(MemoryItem))
         revisions = await db.scalar(select(func.count()).select_from(MemoryRevision))
+    original_info = resource_service.resource_info
+    reads = count()
+
+    async def info(*args, **kwargs):
+        result = await original_info(*args, **kwargs)
+        if result.uri == created.uri:
+            assert result.checksum
+            # Some providers refresh access metadata without changing the bytes.
+            return result.model_copy(update={"modified_at": f"2026-01-01T00:00:00.{next(reads):06d}Z"})
+        return result
+
+    monkeypatch.setattr(document_facade, "resource_info", info)
+    monkeypatch.setattr(resource_service, "resource_info", info)
     model = ConfiguredEmbeddingModel(key='synthetic-search-vector', code='synthetic', model_name='synthetic', base_url='http://unused.invalid')
     calls = []
     async def embed(self, texts, **kwargs):

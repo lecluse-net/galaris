@@ -774,6 +774,9 @@ Deep submission.
 Claude returns errors from explicitly read-only external MCP tools to the model. The server
 rechecks `readOnlyHint` before dispatch. A `destructiveHint: true` annotation requires effect
 journaling even when the tool also declares itself read-only.
+On resumption, the Service catalogue and skill reads use current permissions even when an
+older checkpoint classified them as effects. These reads use the normal tool budget and
+cannot bypass an unresolved effect.
 
 Before each model request, history is compacted according to the resolved context window.
 Service call/return pairs remain atomic units, and the most recent elements are retained within the

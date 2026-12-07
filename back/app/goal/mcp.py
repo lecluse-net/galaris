@@ -48,7 +48,8 @@ async def goal_retrospective_evidence(
           approval="enabled", approval_reason="Apply verified learning to the agent's own personal skill",
           effect_policy="idempotent",
           description="Apply one evidence-backed improvement to your own personal skill during the self-learning cycle. "
-                      "Use an exact source_task_uri and evidence_refs from goal_retrospective_evidence. "
+                      "Use the exact task_uri as source_task_uri and copy evidence_refs from learning_evidence_refs "
+                      "for the chosen action in goal_retrospective_evidence. Skip actions with no eligible references. "
                       "operation takes action (CREATE, REINFORCE, REVISE, WEAKEN), evidence_refs, rationale, "
                       "confidence (0 to 1); CREATE requires code (use the returned prefix), label and complete "
                       "SKILL.md markdown. Existing skills require target_skill_id; REVISE also requires "

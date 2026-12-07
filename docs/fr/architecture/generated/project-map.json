@@ -2209,6 +2209,7 @@
           "back/app/file_share/mcp.py",
           "back/app/file_share/resource_contracts.py",
           "back/app/file_share/resource_observation.py",
+          "back/app/file_share/resource_service.py",
           "back/app/file_share/thumbnail_service.py",
           "back/app/file_share/transport.py"
         ],
@@ -2458,7 +2459,9 @@
       {
         "files": [
           "back/app/goal/access.py",
-          "back/app/goal/mcp.py"
+          "back/app/goal/goal_service.py",
+          "back/app/goal/mcp.py",
+          "back/app/goal/retrospective.py"
         ],
         "source": "app.goal",
         "target": "app.services"
@@ -9244,7 +9247,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "copy_file",
-        "line": 640,
+        "line": 649,
         "module": "app.file_share",
         "name": "file_copy",
         "namespace": "file_sharing"
@@ -9260,7 +9263,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "delete_file",
-        "line": 722,
+        "line": 731,
         "module": "app.file_share",
         "name": "file_delete",
         "namespace": "file_sharing"
@@ -9292,7 +9295,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "move_file",
-        "line": 692,
+        "line": 701,
         "module": "app.file_share",
         "name": "file_move",
         "namespace": "file_sharing"
@@ -9308,7 +9311,7 @@
       {
         "file": "back/app/file_share/mcp.py",
         "handler": "rename_file",
-        "line": 671,
+        "line": 680,
         "module": "app.file_share",
         "name": "file_rename",
         "namespace": "file_sharing"
@@ -9396,7 +9399,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_ask_referrer",
-        "line": 168,
+        "line": 169,
         "module": "app.goal",
         "name": "goal_ask_referrer",
         "namespace": "goal"
@@ -9404,7 +9407,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_complete",
-        "line": 505,
+        "line": 506,
         "module": "app.goal",
         "name": "goal_complete",
         "namespace": "goal"
@@ -9412,7 +9415,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_create",
-        "line": 221,
+        "line": 222,
         "module": "app.goal",
         "name": "goal_create",
         "namespace": "goal"
@@ -9420,7 +9423,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_delete",
-        "line": 559,
+        "line": 560,
         "module": "app.goal",
         "name": "goal_delete",
         "namespace": "goal"
@@ -9428,7 +9431,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_pause",
-        "line": 457,
+        "line": 458,
         "module": "app.goal",
         "name": "goal_pause",
         "namespace": "goal"
@@ -9436,7 +9439,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_resume",
-        "line": 481,
+        "line": 482,
         "module": "app.goal",
         "name": "goal_resume",
         "namespace": "goal"
@@ -9452,7 +9455,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "goal_retrospective_learn",
-        "line": 57,
+        "line": 58,
         "module": "app.goal",
         "name": "goal_retrospective_learn",
         "namespace": "goal"
@@ -9460,7 +9463,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "goal_retrospective_record",
-        "line": 68,
+        "line": 69,
         "module": "app.goal",
         "name": "goal_retrospective_record",
         "namespace": "goal"
@@ -9468,7 +9471,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_run_now",
-        "line": 531,
+        "line": 532,
         "module": "app.goal",
         "name": "goal_run_now",
         "namespace": "goal"
@@ -9476,7 +9479,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_update",
-        "line": 378,
+        "line": 379,
         "module": "app.goal",
         "name": "goal_update",
         "namespace": "goal"
@@ -9484,7 +9487,7 @@
       {
         "file": "back/app/goal/mcp.py",
         "handler": "mcp_goal_update_suivi",
-        "line": 340,
+        "line": 341,
         "module": "app.goal",
         "name": "goal_update_suivi",
         "namespace": "goal"
@@ -10500,7 +10503,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_catalog_refresh",
-        "line": 420,
+        "line": 421,
         "module": "app.services",
         "name": "service_catalog_refresh",
         "namespace": "service"
@@ -10588,7 +10591,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_create",
-        "line": 366,
+        "line": 367,
         "module": "app.services",
         "name": "service_create",
         "namespace": "service"
@@ -10596,7 +10599,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_delete",
-        "line": 384,
+        "line": 385,
         "module": "app.services",
         "name": "service_delete",
         "namespace": "service"
@@ -10604,7 +10607,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_function_get",
-        "line": 408,
+        "line": 409,
         "module": "app.services",
         "name": "service_function_get",
         "namespace": "service"
@@ -10612,7 +10615,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_function_list",
-        "line": 402,
+        "line": 403,
         "module": "app.services",
         "name": "service_function_list",
         "namespace": "service"
@@ -10620,7 +10623,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_function_set",
-        "line": 414,
+        "line": 415,
         "module": "app.services",
         "name": "service_function_set",
         "namespace": "service"
@@ -10628,7 +10631,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_get",
-        "line": 360,
+        "line": 361,
         "module": "app.services",
         "name": "service_get",
         "namespace": "service"
@@ -10636,7 +10639,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_global_params_set",
-        "line": 390,
+        "line": 391,
         "module": "app.services",
         "name": "service_global_params_set",
         "namespace": "service"
@@ -10644,7 +10647,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_impact",
-        "line": 378,
+        "line": 379,
         "module": "app.services",
         "name": "service_impact",
         "namespace": "service"
@@ -10652,7 +10655,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_list",
-        "line": 354,
+        "line": 355,
         "module": "app.services",
         "name": "service_list",
         "namespace": "service"
@@ -10660,7 +10663,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_mcp_test",
-        "line": 396,
+        "line": 397,
         "module": "app.services",
         "name": "service_mcp_test",
         "namespace": "service"
@@ -10668,7 +10671,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "service_update",
-        "line": 372,
+        "line": 373,
         "module": "app.services",
         "name": "service_update",
         "namespace": "service"
@@ -10676,7 +10679,7 @@
       {
         "file": "back/app/services/mcp.py",
         "handler": "list_mcp_tools",
-        "line": 116,
+        "line": 117,
         "module": "app.services",
         "name": "services_list",
         "namespace": "service"
@@ -10684,7 +10687,7 @@
       {
         "file": "back/app/skill/mcp.py",
         "handler": "mcp_skill_delete",
-        "line": 62,
+        "line": 64,
         "module": "app.skill",
         "name": "skill_delete",
         "namespace": "skills"
@@ -10692,7 +10695,7 @@
       {
         "file": "back/app/skill/mcp.py",
         "handler": "mcp_skill_read",
-        "line": 29,
+        "line": 31,
         "module": "app.skill",
         "name": "skill_read",
         "namespace": "skills"
@@ -10700,7 +10703,7 @@
       {
         "file": "back/app/skill/mcp.py",
         "handler": "mcp_skill_release_ownership",
-        "line": 88,
+        "line": 90,
         "module": "app.skill",
         "name": "skill_release_ownership",
         "namespace": "skills"
@@ -10708,7 +10711,7 @@
       {
         "file": "back/app/skill/mcp.py",
         "handler": "mcp_skill_set_authorization",
-        "line": 70,
+        "line": 72,
         "module": "app.skill",
         "name": "skill_set_authorization",
         "namespace": "skills"
@@ -10716,7 +10719,7 @@
       {
         "file": "back/app/skill/mcp.py",
         "handler": "mcp_skill_set_category_authorization",
-        "line": 79,
+        "line": 81,
         "module": "app.skill",
         "name": "skill_set_category_authorization",
         "namespace": "skills"
@@ -10724,7 +10727,7 @@
       {
         "file": "back/app/skill/mcp.py",
         "handler": "mcp_skill_set_enabled",
-        "line": 54,
+        "line": 56,
         "module": "app.skill",
         "name": "skill_set_enabled",
         "namespace": "skills"
@@ -10732,7 +10735,7 @@
       {
         "file": "back/app/skill/mcp.py",
         "handler": "mcp_skill_update",
-        "line": 46,
+        "line": 48,
         "module": "app.skill",
         "name": "skill_update",
         "namespace": "skills"
@@ -10740,7 +10743,7 @@
       {
         "file": "back/app/skill/mcp.py",
         "handler": "mcp_skills_list",
-        "line": 13,
+        "line": 14,
         "module": "app.skill",
         "name": "skills_list",
         "namespace": "skills"
