@@ -16,7 +16,7 @@
           {{ $t('services.globalParamsHint') }}
         </q-banner>
         <div v-if="!loading && !loadError" class="q-gutter-y-md">
-          <div v-for="row in globalParamRows" :key="row.name" class="tool-section">
+          <q-card v-for="row in globalParamRows" :key="row.name" flat bordered class="tool-section">
             <div class="row items-start q-col-gutter-md">
               <div class="col">
                 <div class="text-weight-medium">{{ localizedParamLabel(row, tool?.code) }}</div>
@@ -52,7 +52,7 @@
                 @update:model-value="setGlobalParamForced(row, $event)"
               />
             </div>
-          </div>
+          </q-card>
         </div>
       </q-card-section>
 
@@ -187,28 +187,11 @@ watch(() => [props.modelValue, props.tool?.id] as const, ([open]) => {
 onBeforeUnmount(() => { opening++ })
 </script>
 <style scoped>
-
-
-.tool-section {
-  border: 1px solid rgba(0, 0, 0, .24);
-  border-radius: 4px;
-}
-
 .tool-section {
   padding: 16px;
-  background: #ffffff;
-}
-
-:global(body.body--dark) .tool-section {
-  background: #1d1d1d;
-}
-
-:global(body.body--dark) .tool-section {
-  border-color: rgba(255, 255, 255, .6);
 }
 
 @media (max-width: 1023px) {
-
   .tool-section {
     padding: 12px;
   }
