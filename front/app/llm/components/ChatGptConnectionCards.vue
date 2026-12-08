@@ -42,7 +42,7 @@
         </q-card-section>
         <q-card-actions v-if="canEdit"
           align="right" class="connection-actions">
-          <q-btn v-if="row.provider_id === null" flat no-caps color="primary" :disable="busy" :label="t('common.cancel')"
+          <q-btn v-if="row.provider_id === null" no-caps color="primary" :disable="busy" :label="t('common.cancel')"
             @click="emit('discard')" />
           <q-btn v-if="showStaging(row)" no-caps color="primary" icon="login"
             :label="t(row.status === 'connected' ? 'llm.chatGptConnections.reconnect' : 'llm.connectExternalAccount')"
@@ -54,7 +54,7 @@
             :disable="busy" :label="t('common.save')" @click="emit('save-assignment', row.provider_id, assignment(row))" />
           <slot v-else-if="isOwn(row)" name="actions" />
           <q-btn v-if="row.provider_id !== null"
-            flat no-caps color="negative" icon="delete" :loading="removing" :disable="busy" :label="t('common.delete')"
+            no-caps color="negative" icon="delete" :loading="removing" :disable="busy" :label="t('common.delete')"
             @click="deleteId = row.provider_id" />
         </q-card-actions>
       </q-card>
