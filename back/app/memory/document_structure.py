@@ -24,7 +24,7 @@ from .models import MemoryItem, MemoryLink
 from app.document import Document, DocumentAttachment, DocumentTag, DocumentTagAssignment
 from .urls import associate_memory_url
 from .semantic_index import stage_embedding_refresh
-from core.storage import get_storage, NativeFileStorage
+from core.storage import get_storage, NativeFileStorage, StoredFile
 from core.storage import prepare_content
 
 
@@ -208,6 +208,9 @@ async def sync_document_structure(document: Document, content: bytes | None = No
                           if key not in ("resource_media_type", "resource_size_bytes")}
         await associate_memory_url(node.id, f"document://{document.id}/attachments/{attachment.id}")
         if node.file_sha256 is None:
+            # Registration has already verified the immutable managed bytes.
+            node.file_sha256 = await db.scalar(select(StoredFile.sha256).where(StoredFile.id == attachment.id))
+        if node.file_sha256 is None:
             storage = get_storage("native")
             if not isinstance(storage, NativeFileStorage):
                 raise ValueError("Attachment fingerprints require native storage")
@@ -237,8 +240,10 @@ async def sync_document_structure(document: Document, content: bytes | None = No
                 companion.primary_url = sorted(locations)[0] if locations else None
     await db.flush()
     if document.deleted_at is None:
-        payload = content if content is not None else await get_storage(document.provider_code).read(document.resource_id)
-        references: set[tuple[UUID, UUID | None]] = document_references(payload.decode("utf-8")) if document.document_format in {"text", "html"} else set()
+        references: set[tuple[UUID, UUID | None]] = set()
+        if document.document_format in {"text", "html"}:
+            payload = content if content is not None else await get_storage(document.provider_code).read(document.resource_id)
+            references = document_references(payload.decode("utf-8"))
         for document_id, attachment_id in references:
             target = await db.scalar(select(MemoryItem).where(MemoryItem.id == document_id, MemoryItem.node_kind == "document"))
             if target is None:

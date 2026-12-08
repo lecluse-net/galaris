@@ -17,7 +17,7 @@ from app.document import document_attachment_service as attachments
 from app.memory.attachment_description import record_attachment_description
 from app.memory.document_structure import reconcile_document_structure, document_references
 from app.memory.models import MemoryAutomationJob, MemoryItem, MemoryLink
-from app.document import DocumentAttachment
+from app.document import Document, DocumentAttachment
 from app.memory.schemas import MemoryGraphRootsRequest, MemoryItemCreate, MemoryItemUpdate, MemoryPayload, MemoryRecallRequest
 from app.document.schemas import DocumentGrantUpdate
 
@@ -34,6 +34,52 @@ def png():
     output = BytesIO()
     Image.new("RGB", (2, 2), "blue").save(output, format="PNG")
     return output.getvalue()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing_content", ["binary_document", "registered_attachment"])
+async def test_reconciliation_preserves_structure_when_managed_bytes_are_missing(db, agents, memory_storage, missing_content):
+    from app.document.content import bind_binary_content
+    from core.storage import StoredFile, file_path
+
+    owner, _ = agents
+    source = await document(owner, "Synthetic file references")
+    attachment = await create_indexed_attachment(
+        source.id, actor_agent_id=owner.id, name="synthetic.png", media_type="image/png", content=png(),
+    )
+    record = await db.get(DocumentAttachment, attachment.id)
+    assert record is not None and record.memory_item_id is not None
+    companion = await db.get(MemoryItem, record.memory_item_id)
+    assert companion is not None
+    edge_query = select(MemoryLink.id).where(
+        MemoryLink.source_item_id == source.id,
+        MemoryLink.target_item_id == companion.id,
+        MemoryLink.relation_type == "has_attachment",
+    )
+    edge_id = await db.scalar(edge_query)
+    assert edge_id is not None
+    digest = companion.file_sha256
+    assert digest == hashlib.sha256(png()).hexdigest()
+    binary = None
+    if missing_content == "binary_document":
+        target = await document(owner, "Synthetic binary document")
+        binary = await db.get(Document, target.id)
+        await bind_binary_content(binary, attachment.id)
+        binary.document_format = "example.binary"
+    else:
+        companion.file_sha256 = None
+    await db.commit()
+    file_path(attachment.id).unlink()
+
+    await reconcile_document_structure()
+    await db.commit()
+
+    assert (await db.get(StoredFile, attachment.id)).sha256 == digest
+    assert record.active and record.memory_item_id == companion.id
+    assert companion.file_sha256 == digest
+    assert await db.scalar(edge_query) == edge_id
+    if binary is not None:
+        assert binary.file_id == attachment.id
 
 
 @pytest.mark.asyncio
