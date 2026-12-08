@@ -58,6 +58,8 @@ endif
 
 # Development-specific mounts and commands must win over installation defaults.
 ifeq ($(APP_ENV),dev)
+GALARIS_DEV_SOURCE_GID ?= $(shell id -g)
+export GALARIS_DEV_SOURCE_GID
 	COMPOSE_FILES += -f compose.dev.yaml
 	COMPOSE_STOP_FILES += -f compose.dev.yaml
 endif

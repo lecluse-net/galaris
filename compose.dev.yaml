@@ -59,6 +59,8 @@ services:
     frontend:
         build:
             target: dev-stage
+        group_add:
+            - "${GALARIS_DEV_SOURCE_GID:-1000}"
         volumes:
             - ./front:/app
             - ./plugins/sample/drawing:/app/plugins/sample/drawing:ro
