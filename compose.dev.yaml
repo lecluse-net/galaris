@@ -55,9 +55,6 @@ services:
                 --reload-exclude 'test_*.py' --reload-exclude '*_test.py' --reload-exclude 'conftest.py'
         healthcheck:
             interval: 300s
-            # Keep probing during the full update timeout, even when DbAdmin is slow.
-            start_period: 300s
-            start_interval: 5s
 
     frontend:
         build:
